@@ -2423,22 +2423,44 @@ fn request_asks() {
 }
 
 const ASK_RETRY: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(10) };
+const ASK_RETRY_MAX: Duration = ASK_RETRY.saturating_mul(12);
 
-/// One wait at a time, however many lists came back without a machine.
-fn request_asks_later() {
+/// The last wait before the asks are listed again for a connected machine that did not answer. It grows, since a machine whose ktrl has no
+/// `ask.list` never answers.
+#[derive(Default)]
+struct AskRetry(Option<Duration>);
+
+impl AskRetry {
+    /// `wait` says whether it took the wait: one that already runs keeps its length.
+    fn listed(&mut self, unanswered: bool, wait: impl FnOnce(Duration) -> bool) {
+        if !unanswered {
+            self.0 = None;
+            return;
+        }
+        let next = self.0.map_or(ASK_RETRY, |last| (last * 2).min(ASK_RETRY_MAX));
+        if wait(next) {
+            self.0 = Some(next);
+        }
+    }
+}
+
+/// One wait at a time, however many lists came back without a machine. False when one already runs.
+fn request_asks_later(after: Duration) -> bool {
     static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
+        return false;
     }
-    let waiter = std::thread::Builder::new().name("ktrl-asks-retry".into()).spawn(|| {
-        std::thread::sleep(ASK_RETRY);
+    let waiter = std::thread::Builder::new().name("ktrl-asks-retry".into()).spawn(move || {
+        std::thread::sleep(after);
         WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
         request_asks();
     });
     if let Err(e) = waiter {
         WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
         tracing::warn!("cannot wait to list the asks again: {e}");
+        return false;
     }
+    true
 }
 
 static SHARE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
@@ -2696,6 +2718,7 @@ pub fn apply_share_for_test(share: Value) {
 /// The pending asks of every machine are listed when the stream starts and after each snapshot, since a snapshot does not name those of a
 /// linked machine and an older ktrl names none; `ask.changed` keeps them current between. Its own connection keeps a slow machine from holding up `call`.
 fn ask_loop() {
+    let mut retry = AskRetry::default();
     while ASK_REFRESH.1.recv_blocking().is_ok() {
         let changes = shared().ask_changes;
         let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("ask.list", json!({})));
@@ -2710,9 +2733,8 @@ fn ask_loop() {
                     let silent: Vec<&str> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["error"].is_string()).filter_map(|m| m["name"].as_str()).collect();
                     s.asks.retain(|id, _| silent.contains(&machine_of_id(id)));
                     // An offline machine sends a snapshot when it comes back. One that was only slow sends nothing.
-                    if reply["machines"].as_array().into_iter().flatten().any(|m| m["error"].is_string() && m["state"] == "connected") {
-                        request_asks_later();
-                    }
+                    let unanswered = reply["machines"].as_array().into_iter().flatten().any(|m| m["error"].is_string() && m["state"] == "connected");
+                    retry.listed(unanswered, request_asks_later);
                     s.asks.extend(reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))));
                 });
             }
@@ -3331,6 +3353,26 @@ mod tests {
         assert!(pool.lock().idle.iter().all(Option::is_none), "the connection the daemon still works on is dropped");
         assert_eq!(got.lock().unwrap().iter().filter(|m| *m == "session.create").count(), 1, "a write is not sent twice");
         assert!(call_through(&pool, &paths, "inbox.list", json!({})).is_ok());
+    }
+
+    #[test]
+    fn the_wait_for_a_machine_that_never_lists_its_asks_grows_to_a_limit_and_starts_again_after_an_answer() {
+        let mut retry = AskRetry::default();
+        let mut waits = Vec::new();
+        let mut list = |unanswered: bool, free: bool| {
+            retry.listed(unanswered, |wait| {
+                waits.push(wait.as_millis() / ASK_RETRY.as_millis());
+                free
+            });
+        };
+        for _ in 0..6 {
+            list(true, true);
+        }
+        list(false, true);
+        list(true, true);
+        list(true, false);
+        list(true, true);
+        assert_eq!(waits, [1, 2, 4, 8, 12, 12, 1, 2, 2], "a list while a wait runs does not make the next one longer");
     }
 
     #[cfg(unix)]

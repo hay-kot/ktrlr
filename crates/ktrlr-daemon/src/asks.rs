@@ -123,10 +123,12 @@ pub(crate) fn end_lost(state: &mut State) {
 /// What the waiting asks may take of a snapshot: an option's text has no limit, and a line over the protocol's limit ends the link.
 const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
 
-/// What a hub needs to alert for an ask: who asks and how the question starts. The person reads and answers the whole one from `ask.list`.
+/// What a hub needs to alert for an ask: who asks, how the question starts and how many there are. The person reads and answers the whole one from `ask.list`.
 fn shortened(ask: &Ask) -> Ask {
     let start = |text: &str| text.chars().take(200).collect::<String>();
-    Ask { question: start(&ask.question), header: ask.header.as_deref().map(start), options: Vec::new(), questions: Vec::new(), ..ask.clone() }
+    let header = |text: &Option<String>| text.as_deref().map(start);
+    let questions = ask.questions.iter().map(|q| AskQuestion { id: q.id.clone(), question: start(&q.question), header: header(&q.header), options: Vec::new(), multi: q.multi, other: q.other });
+    Ask { question: start(&ask.question), header: header(&ask.header), options: Vec::new(), questions: questions.collect(), ..ask.clone() }
 }
 
 /// This machine's asks that still wait, oldest first, for a hub that did not hear of them. The newest go in first. One that no longer fits
@@ -655,6 +657,23 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[1].body.as_deref().unwrap().starts_with("Go? "));
         assert_eq!(rows_of(&hub.inner.state(), "box")[0].1, huge.id);
+    }
+
+    #[test]
+    fn a_shortened_ask_of_several_questions_keeps_their_number_in_the_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let question = |text: &str| json!({"question": text.repeat(2 << 20), "options": [{"label": "Yes", "description": "x".repeat(1 << 20)}, {"label": "No"}]});
+        let input = json!({"questions": [question("a"), question("b"), question("c")], "wait": 0});
+        create(&daemon.inner, None, serde_json::from_value(input).unwrap()).unwrap();
+        let listed = pending(&daemon.inner.state());
+        assert!(serde_json::to_string(&listed).unwrap().len() < 8192);
+
+        let hub_dir = tempfile::tempdir().unwrap();
+        let hub = crate::Daemon::open_for_test(hub_dir.path());
+        remote_snapshot(&mut hub.inner.state(), "box", &listed);
+        let rows = hub.inner.state().sessions.notifications(None, 100, true, None, Some("box")).unwrap();
+        assert_eq!(rows[0].title, "An agent asks 3 questions");
     }
 
     #[test]
