@@ -962,7 +962,7 @@ impl Op for ConversationMode {
         toolset: TOOLSET,
         summary: "Set the permission mode of a session's agent (experimental)",
         guidance: "Set the agent's permission mode to one of the conversation view's `modes`. The session keeps it, so a switch to the terminal or back relaunches the agent in it. \
-                   claude applies it at once, also mid-turn. codex applies it when its process starts again: an idle one stops now and resumes on the next message; a working one fails with kind conflict. \
+                   claude applies it at once, also mid-turn. codex applies it when its process starts again: an idle one stops now and resumes on the next message, or at once when queued prompts wait; a working one fails with kind conflict, and so does one the daemon still catches up with after a restart. \
                    An agent with no modes (pi) or an unknown mode fails with kind invalid. Answers the conversation view without items.",
     };
     type In = ConversationModeIn;
@@ -1017,7 +1017,7 @@ impl Op for ConversationModel {
         summary: "Set the model and effort of a session's agent (experimental)",
         guidance: "Set the agent's model, its effort level (thinking level) or both, from the conversation view's `models` and the model's `efforts`. \
                    The session keeps them, so a switch to the terminal or back relaunches the agent with them. \
-                   claude applies a model at once, and an effort when its process starts again: an idle one stops now and resumes on the next message; a working one fails with kind conflict. \
+                   claude applies a model at once, and an effort when its process starts again: an idle one stops now and resumes on the next message, or at once when queued prompts wait; a working one fails with kind conflict, and so does one the daemon still catches up with after a restart. \
                    codex and pi apply both at once. A value the agent does not list fails with kind invalid. Answers the conversation view without items.",
     };
     type In = ConversationModelIn;

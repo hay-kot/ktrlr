@@ -234,6 +234,17 @@ pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool
     }
 }
 
+/// Whether prompts wait that go out as soon as the agent can take one: the person did not stop the queue.
+pub(super) fn goes_on(state: &crate::State, key: &ConvKey) -> bool {
+    match state.sessions.queue_stopped(&key.session, &key.agent) {
+        Ok(stopped) => !stopped && !waiting(state, key).is_empty(),
+        Err(e) => {
+            tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
+            false
+        }
+    }
+}
+
 /// Writes the first waiting prompt when the conversation is idle, its process runs and the person did not stop the queue. One
 /// prompt goes per idle: the conversation counts as busy from the take until the write ends, so two calls at once cannot send two.
 pub(super) fn deliver_next(inner: &Arc<Inner>, key: &ConvKey) {

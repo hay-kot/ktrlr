@@ -701,9 +701,7 @@ impl Conversation {
         let Some(process) = self.take_process() else { return (None, false) };
         self.driver = None;
         self.asking.clear();
-        self.status = ConversationStatus::Stopped;
-        let changed = self.end_cut_off_turn(ConversationStatus::Idle, now_ms());
-        self.end_turn();
+        let (_, changed) = self.end_with_process();
         (Some(process), changed)
     }
 
@@ -2047,6 +2045,14 @@ fn in_turn(status: ConversationStatus) -> bool {
     matches!(status, ConversationStatus::Working | ConversationStatus::Blocked)
 }
 
+/// The refusal of a call that needs to know what the agent does now, while a replay has only shown what it did earlier.
+fn replay_conflict(conversation: &Conversation, session: &str, again: &str) -> Result<(), RpcError> {
+    if !conversation.replaying {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Conflict, format!("session {session} is still catching up with its agent: {again} in a moment")))
+}
+
 /// The refusal of a change that would end a claude process while a Stop hook it started still runs: the hook is the
 /// process's child, so it ends too, and an `asyncRewake` hook's wake never comes (t-tiwztlr7).
 fn stop_hook_conflict(conversation: &Conversation, session: &str, change: &str, hint: &str) -> Result<(), RpcError> {
@@ -2997,9 +3003,7 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         let conversation = entry(&mut state, &slot.key, agent);
         // The replay may still hold the answer an earlier daemon sent. A second reply would go to the agent for a
         // request it has resolved, so the answer waits for the replay to end (`caught_up`).
-        if conversation.replaying {
-            return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still catching up with its agent: answer again in a moment", session.id)));
-        }
+        replay_conflict(conversation, &session.id, "answer again")?;
         let expired = conversation.expire(now_ms());
         if !expired.is_empty() {
             let went_idle = publish_expired(&mut state, &slot.key, &expired);
@@ -3304,12 +3308,19 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), (None, false))
         } else {
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
+            replay_conflict(conversation, &session.id, "change the mode again")?;
             if conversation.turn_runs() {
                 return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
             }
-            (None, conversation.take_process_between_turns())
+            let taken = conversation.take_process_between_turns();
+            // Without a process the unsent messages may not be read in yet, and to keep none would delete them.
+            if taken.0.is_some() {
+                unsent::keep(inner, &state, &slot.key);
+            }
+            (None, taken)
         }
     };
+    let ended = stopped.is_some();
     stop_process(stopped);
     let mode = input.mode.clone();
     agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.mode = Some(mode))?;
@@ -3318,12 +3329,27 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             stdin.write(record)?;
         }
     }
+    show_new_setting(inner, &slot.key, agent, ended, items_changed)
+}
+
+/// Tells the view about a new mode, model or effort. When the change `ended` the agent's process, prompts that wait in the queue start it
+/// again: only a running one takes them (`queue::deliver_next`), and the person's next message would go before them.
+fn show_new_setting(inner: &Arc<Inner>, key: &ConvKey, agent: Agent, ended: bool, items_changed: bool) -> Result<ConversationView, RpcError> {
     let mut state = inner.state();
     if items_changed {
-        publish_restarted(&mut state, &slot.key);
+        publish_restarted(&mut state, key);
     }
-    publish_changed(&mut state, &slot.key);
-    view_of(&state, &slot.key, agent.as_str(), false)
+    if ended && queue::goes_on(&state, key) {
+        drop(state);
+        // The slot is read anew: the one the caller holds has the old setting.
+        let started = conversation_session(inner, &key.session, Some(&key.agent)).and_then(|(slot, agent)| ensure_process(inner, &slot, agent));
+        state = inner.state();
+        if let Err(e) = started {
+            entry(&mut state, key, agent).error = Some(e.message);
+        }
+    }
+    publish_changed(&mut state, key);
+    view_of(&state, key, agent.as_str(), false)
 }
 
 /// Whether `model` and `effort` are options the agent lists. With no list yet the CLI judges, so a bad name fails at its
@@ -3360,6 +3386,9 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         check_choice(agent, &conversation.models, current, model, effort)?;
         // claude takes an effort only at launch, so a changed one needs a new process. The relaunch has the model too.
         let restart = agent.adapter().effort_needs_restart() && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
+        if restart {
+            replay_conflict(conversation, &session.id, "change the effort again")?;
+        }
         if restart && conversation.turn_runs() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the effort when its turn ends"));
         }
@@ -3378,8 +3407,12 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             (None, Some(old)) if !keeps(old) => Some(None),
             _ => None,
         };
+        if restart {
+            unsent::keep(inner, &state, &slot.key);
+        }
         (stdin, stopped, items_changed, records, effort_prop)
     };
+    let ended = stopped.is_some();
     stop_process(stopped);
     let (model_value, effort_value) = (model.map(str::to_owned), effort_prop);
     agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| {
@@ -3395,12 +3428,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             stdin.write(record)?;
         }
     }
-    let mut state = inner.state();
-    if items_changed {
-        publish_restarted(&mut state, &slot.key);
-    }
-    publish_changed(&mut state, &slot.key);
-    view_of(&state, &slot.key, agent.as_str(), false)
+    show_new_setting(inner, &slot.key, agent, ended, items_changed)
 }
 
 /// The running process's stdin, starting the process when none runs.
@@ -5210,6 +5238,45 @@ mod tests {
         let mut conversation = unread(&[("tidy", "/tidy")]);
         conversation.end_with_process();
         assert_eq!(handed_back(&mut conversation, &["from the next process"]), [("from the next process".to_owned(), false)]);
+    }
+
+    #[cfg(unix)]
+    fn idle_process() -> Process {
+        let (ours, _agents) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stdin = Arc::new(AgentInput::new(Pipe::new(ours).unwrap(), None, false, Limits::both(Duration::from_secs(60))).unwrap());
+        Process { stdin, child: None, pid: NO_SUCH_PID, generation: 1, run: "r".into(), host: None }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_replaced_between_turns_hands_no_message_back_later() {
+        let mut conversation = Conversation { process: Some(idle_process()), status: ConversationStatus::Idle, ..unread(&[("tidy", "/tidy")]) };
+        assert!(conversation.take_process_between_turns().0.is_some());
+        assert_eq!(handed_back(&mut conversation, &["from the next process"]), [("from the next process".to_owned(), false)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_replaced_between_turns_gives_back_the_message_it_never_read() {
+        let mut conversation = Conversation { process: Some(idle_process()), status: ConversationStatus::Idle, ..unread(&[("s", "stuck")]) };
+        conversation.pending.push(Pending { id: "s".into(), began: false, draft: Draft { text: "stuck".into(), ..Draft::default() }, runs: Vec::new(), way: Way::Held });
+        let (_, changed) = conversation.take_process_between_turns();
+        assert!(changed && conversation.pending.is_empty());
+        assert_eq!(conversation.not_sent.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["s"]);
+        assert!(conversation.transcript.items.iter().all(|item| item.kind != ItemKind::Event), "no turn was cut off");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_replaced_between_turns_takes_what_only_it_could_report() {
+        let mut conversation = Conversation { process: Some(idle_process()), status: ConversationStatus::Idle, ..Conversation::default() };
+        let ended = ToolCall { name: "subagent".into(), status: ToolStatus::Done, ..ToolCall::default() };
+        conversation.transcript.entry("c", || Item { tool: Some(ended), ..adapter::item("c", ItemKind::Tool) });
+        let report = json!({"version": 1, "call": "c", "subagents": [{"id": "s", "status": "running"}]});
+        pi::background::widget(&mut conversation.transcript, &json!({"widgetKey": "ktrlr-subagents", "widgetLines": [format!("KTRLR_SUBAGENTS_JSON:{report}")]}));
+        assert!(pi::background::at_work(&conversation.transcript));
+        assert!(conversation.take_process_between_turns().1);
+        assert!(!pi::background::at_work(&conversation.transcript));
     }
 
     #[test]

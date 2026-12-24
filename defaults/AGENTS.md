@@ -2274,7 +2274,8 @@ doesn't show.
   (claude default, accept edits, plan; codex read only, auto), never into a
   risky one. claude changes mode at once, also mid-turn; codex takes the new
   preset when its process starts again, so an idle one restarts on the next
-  message and a working one refuses. pi has no modes and no chip.
+  message, or at once when queued messages wait, and a working one refuses. pi
+  has no modes and no chip.
   `conversation.show` answers `mode`, `modes` and `mode_info` (per mode its
   `value`, `label`, `hint`, whether Shift+Tab `cycles` through it and
   whether it is `risky`); `conversation.mode
@@ -2291,7 +2292,10 @@ doesn't show.
   idle until the first message, so the list is there before you write; while
   it is not, the chip only shows and its tooltip says why. claude applies a
   model at once; its effort needs a new process, so an idle one restarts on
-  the next message and a working one refuses. codex and pi apply both at once.
+  the next message, or at once when queued messages wait, and a working one
+  refuses. codex and pi apply both at once. Right after a daemon restart both
+  changes can be refused for a moment, until the daemon has caught up with the
+  agent.
   `conversation.show` answers `model`, `effort` and `models` (`value`, `label`,
   `efforts`); `conversation.model {session, model?, effort?}` sets them from a
   script.

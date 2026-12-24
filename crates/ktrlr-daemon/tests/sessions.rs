@@ -19810,6 +19810,205 @@ done
     }
 }
 
+/// A `claude` that logs its pid, its launches and the messages it reads. After its first turn it asks for a tool that no turn waits for,
+/// unless `$0.asked` exists. A message "hold" is a turn that only an interrupt ends, and a turn "block" ends, with nothing read
+/// meanwhile, once `$0.go` exists.
+#[cfg(unix)]
+const QUEUE_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' "$$" > "$0.pid"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'; continue ;;
+    *'"type":"user"'*'}') printf '%s\n' "$line" >> "$0.prompts" ;;
+    *) continue ;;
+  esac
+  printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}'
+  case "$line" in
+    *hold*) continue ;;
+    *block*) while [ ! -e "$0.go" ]; do sleep 0.05; done ;;
+  esac
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+  if [ ! -e "$0.asked" ]; then
+    : > "$0.asked"
+    printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"tool_use_id":"toolu_1"}}'
+  fi
+done
+"#;
+
+/// A `codex app-server` that logs the turns it is asked for. After its first turn it asks for an approval that no turn waits for.
+#[cfg(unix)]
+const QUEUE_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*) printf '{"id":%s,"result":{"thread":{"id":"th-q","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      printf '%s\n' "$line" >> "$0.prompts"
+      printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n{"method":"turn/started","params":{"turn":{"id":"tu-1"}}}\n' "$id"
+      if [ -e "$0.asked" ]; then
+        printf '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}\n'
+      else
+        : > "$0.asked"
+        printf '{"method":"item/started","params":{"item":{"type":"commandExecution","id":"x-1","command":"touch a","commandActions":[],"status":"inProgress"}}}\n'
+        printf '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}\n'
+        printf '{"method":"item/commandExecution/requestApproval","id":100,"params":{"itemId":"x-1","command":"touch a"}}\n'
+      fi ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn beside(agent: &Path, name: &str) -> String {
+    std::fs::read_to_string(format!("{}.{name}", agent.display())).unwrap_or_default()
+}
+
+/// The question that held the queue ends with the process, so nothing else would send the prompts on, and the person's next message
+/// would go before them.
+#[cfg(unix)]
+#[test]
+fn a_new_mode_or_effort_sends_on_the_prompts_queued_under_a_question() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    for (agent, stub, op, key, value) in [("codex", QUEUE_CODEX, "conversation.mode", "mode", "read-only"), ("claude", QUEUE_CLAUDE, "conversation.model", "effort", "high")] {
+        let program = executable(&h.dir.path().join("bin").join(agent), stub);
+        let prompts = || beside(&program, "prompts").lines().map(str::to_owned).collect::<Vec<_>>();
+        let id = create_id(&mut conn, json!({"name": agent, "path": h.folder(agent), "agent": program.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+        queue_up(&mut conn, &id, &format!("{agent}-1"), "queued first");
+        queue_up(&mut conn, &id, &format!("{agent}-2"), "queued second");
+        let changed = conn.call(op, json!({"session": id, (key): value})).unwrap();
+        assert_eq!(changed[key], value, "{agent}: {changed}");
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts().len() == 3);
+        conn.call("conversation.send", json!({"session": id, "text": "sent last"})).unwrap();
+        wait_until("the agent to read the last message", || prompts().len() == 4);
+        for (prompt, text) in prompts().iter().zip(["go", "queued first", "queued second", "sent last"]) {
+            assert!(prompt.contains(&format!("\"{text}\"")), "{agent}: {text} is not in {prompt}");
+        }
+        let launches = beside(&program, "args");
+        assert_eq!(launches.lines().count(), 2, "{agent}: one new process: {launches}");
+        assert!(agent != "claude" || launches.lines().nth(1).unwrap().contains("--effort high"), "it has the new setting: {launches}");
+        conn.call("session.stop", json!({"session": id})).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_effort_starts_no_agent_for_a_stopped_queue_or_when_none_ran() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), QUEUE_CLAUDE);
+    let launches = || beside(&claude, "args").lines().count();
+    let open = |conn: &mut Conn, name: &str| {
+        let id = create_id(conn, json!({"name": name, "path": h.folder(name), "agent": claude.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        id
+    };
+    let stays = |conn: &mut Conn, id: &str| {
+        let before = launches();
+        let changed = conn.call("conversation.model", json!({"session": id, "effort": "high"})).unwrap();
+        assert_eq!((changed["status"].as_str(), changed["effort"].as_str(), queued(&changed)), (Some("stopped"), Some("high"), vec!["q-1".to_owned()]), "{changed}");
+        assert_eq!(launches(), before, "no claude started");
+    };
+
+    let none_ran = open(&mut conn, "none-ran");
+    conn.call("conversation.send", json!({"session": none_ran, "text": "go"})).unwrap();
+    conversation_until(&mut conn, &none_ran, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+    queue_up(&mut conn, &none_ran, "q-1", "next");
+    assert!(std::process::Command::new("kill").arg(beside(&claude, "pid").trim()).status().unwrap().success());
+    conversation_until(&mut conn, &none_ran, |v| v["status"] == "stopped");
+    stays(&mut conn, &none_ran);
+    conn.call("conversation.queue_remove", json!({"session": none_ran, "id": "q-1"})).unwrap();
+
+    let stopped = open(&mut conn, "stopped");
+    conn.call("conversation.send", json!({"session": stopped, "text": "hold"})).unwrap();
+    conversation_until(&mut conn, &stopped, |v| v["status"] == "working" && texts(v).contains(&"assistant: ok".to_owned()));
+    queue_up(&mut conn, &stopped, "q-1", "next");
+    conn.call("conversation.interrupt", json!({"session": stopped})).unwrap();
+    conversation_until(&mut conn, &stopped, |v| v["status"] == "idle");
+    stays(&mut conn, &stopped);
+}
+
+/// claude did not read the message before the daemon went, and its turn ended while none ran. In the replay the conversation is idle
+/// with that message still on its way.
+#[cfg(unix)]
+#[test]
+fn a_new_effort_during_a_replay_keeps_a_message_the_agent_never_read() {
+    let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), QUEUE_CLAUDE);
+    let flag = |name: &str| std::fs::write(format!("{}.{name}", claude.display()), "").unwrap();
+    flag("asked");
+    let id = create_id(&mut conn, json!({"name": "replay-effort", "path": h.folder("replay-effort"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "block"})).unwrap();
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: ok".to_owned()));
+    // More than a pipe holds, so claude cannot have all of it before it reads again.
+    let long = "unread ".repeat(40_000);
+    let (socket, params) = (h.paths.socket.clone(), json!({"session": id, "text": long}));
+    let sent = std::thread::spawn(move || Conn::greeted(&socket).call("conversation.send", params));
+    let host = conversation_hosts(&h, bare(&id)).remove(0).0;
+    let log = |name: &str| std::fs::read_to_string(host.join(name)).unwrap_or_default();
+    wait_until("the message to be on its way", || log("noted").lines().any(|line| line.contains("\"sent\"") && line.contains("unread")));
+
+    let (held, reached) = channel();
+    let (release, released) = channel();
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|record| record["type"] == "result"), held, release: released });
+    h.restart_after(|_| {
+        flag("go");
+        wait_until("claude to end the turn", || log("out").contains("\"type\":\"result\""));
+    });
+    drop(sent);
+    let mut conn = h.conn();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the turn's end");
+    let effort = json!({"session": id, "effort": "high"});
+    let early = conn.call("conversation.model", effort.clone());
+    release.send(()).unwrap();
+    let back = conversation_until(&mut conn, &id, |v| unsent(v).len() == 1);
+    assert_eq!(unsent(&back)[0].1, long, "the whole message is there to send again");
+    let refused = early.expect_err("what the agent still does is not known in a replay");
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let changed = conn.call("conversation.model", effort).unwrap();
+    assert_eq!(changed["effort"], "high", "{changed}");
+    let after = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(unsent(&after).len(), 1, "{after}");
+}
+
+/// A replay reads as idle between two turns, also when the agent is at work by now.
+#[cfg(unix)]
+#[test]
+fn a_new_mode_during_a_replay_does_not_end_the_turn_that_runs() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), PAUSING_CODEX);
+    std::fs::write(format!("{}.go1", codex.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "replay-mode", "path": h.folder("replay-mode"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "101", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+
+    let (held, reached) = channel();
+    let (release, released) = channel();
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|record| record["method"] == "turn/completed"), held, release: released });
+    h.restart();
+    let mut conn = h.conn();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the first turn's end");
+    let early = conn.call("conversation.mode", json!({"session": id, "mode": "read-only"}));
+    release.send(()).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(user_rows(&view), ["one", "two"], "{view}");
+    assert_eq!(kind(&early.expect_err("a turn runs")), "conflict");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_prompt_queued_under_a_question_after_a_stop_goes_out_once_it_is_answered() {
