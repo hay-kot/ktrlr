@@ -143,16 +143,32 @@ function restartDaemon() {
 }
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
-/** A session whose pi has `settings` too: pi reads them when it starts. */
-async function sessionWith(name: string, settings: object): Promise<Session> {
-  if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
+/** Settings that a check's pi needs. pi reads them when it starts, so they are written before its session. */
+const settings: Record<string, object> = {
+  steps: { defaultTools: ["+ls", "+find"] },
+  compact: { compaction: { keepRecentTokens: 1 } },
+};
+function addSettings(more: object) {
   const file = join(lab!, "agent/settings.json");
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...settings }, null, 2));
-  const session = new Session(name);
-  await until("pi", () => session.view().status === "idle", 30);
-  return session;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...more }, null, 2));
+}
+function needsSteps() {
+  if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
 }
 const dividers = (view: View) => view.items.filter((i) => i.event?.kind === "compacted").map((i) => i.text);
+/** The `live` view has one divider, and so has the view after a restart and when a new pi starts on the session file. */
+async function oneDivider(s: Session, live: View) {
+  restartDaemon();
+  const after = await s.idle(30);
+  // A new pi has no records yet, so the view comes from the session file.
+  ktrl("conversation", "close", s.id, "--agent", "pi");
+  ktrl("session", "open", s.id, "agent");
+  ktrl("conversation", "switch", s.id, "conversation");
+  const loaded = await until("conversation from its file", () => { const view = s.view(); return view.items.length > 0 && view; }, 30);
+  s.keep({ live: dividers(live), after: dividers(after), loaded: dividers(loaded) });
+  assert(dividers(live).length === 1 && dividers(live)[0], `live: ${JSON.stringify(dividers(live))}, from the file: ${JSON.stringify(dividers(loaded))}`);
+  for (const [when, view] of [["after a restart", after], ["from the file", loaded]] as const) assert(JSON.stringify(dividers(view)) === JSON.stringify(dividers(live)), `${when}: ${JSON.stringify(dividers(view))}`);
+}
 
 const checks: Record<string, (s: Session) => Promise<string>> = {
   /** A turn on the model. */
@@ -348,9 +364,9 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
   },
 
   /** A tool that calls nine others, one of which starts a subagent: each names its caller, live and after a restart. */
-  async steps() {
+  async steps(s) {
+    needsSteps();
     if (!extensions.includes("pi-extensions.md")) throw new NotRun("the lab is up without site/docs/guides/pi-extensions.md");
-    const s = await sessionWith("steps-tools", { defaultTools: ["+ls", "+find"] });
     await s.turn("Call your look_around tool once. Then reply with only the word finished.");
     const inside = (view: View) => {
       const caller = view.items.find((i) => i.tool?.name === "look_around")?.id;
@@ -370,7 +386,7 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
 
   /** pi cannot reach the model at first: the live line counts its tries, and the turn ends without an error once it can. */
   async retry(s) {
-    if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
+    needsSteps();
     const offline = join(lab!, "agent/offline");
     writeFileSync(offline, "");
     try {
@@ -387,23 +403,23 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
   },
 
   /** A compaction is one divider, live, after a restart and when pi starts again on its session file. */
-  async compact() {
-    const s = await sessionWith("compact-now", { compaction: { keepRecentTokens: 1 } });
+  async compact(s) {
+    needsSteps();
     await s.turn("Write four sentences about rivers.");
     await s.turn("Write four sentences about lakes.");
     s.send("/squash");
-    const live = await until("divider", () => dividers(s.view()).length > 0 && s.view(), 90);
-    restartDaemon();
-    const after = await s.idle(30);
-    // A new pi has no records yet, so the view comes from the session file.
-    ktrl("conversation", "close", s.id, "--agent", "pi");
-    ktrl("session", "open", s.id, "agent");
-    ktrl("conversation", "switch", s.id, "conversation");
-    const loaded = await until("conversation from its file", () => { const view = s.view(); return view.items.length > 0 && view; }, 30);
-    s.keep({ live: dividers(live), after: dividers(after), loaded: dividers(loaded) });
-    assert(dividers(live).length === 1 && dividers(live)[0], `live: ${JSON.stringify(dividers(live))}`);
-    for (const [when, view] of [["after a restart", after], ["from the file", loaded]] as const) assert(JSON.stringify(dividers(view)) === JSON.stringify(dividers(live)), `${when}: ${JSON.stringify(dividers(view))}`);
+    await oneDivider(s, await until("divider", () => dividers(s.view()).length > 0 && s.view(), 90));
     return "one divider with the summary, live, after a restart and from the session file";
+  },
+
+  /** An extension that appends a compaction itself: pi sends no compaction_end for it. */
+  async appended(s) {
+    needsSteps();
+    await s.turn("/fold");
+    await s.turn("Reply with only the word ready.");
+    assert(s.log("out").includes('"type":"entry_appended"') && !s.log("out").includes('"type":"compaction_end"'), "pi did not append the extension's compaction by itself");
+    await oneDivider(s, s.view());
+    return "one divider for the extension's own compaction, live, after a restart and from the session file";
   },
 
   /** A background run that ends just before a Stop: the model still hears of it. */
@@ -485,10 +501,11 @@ let failed = 0;
 for (const name of picked.length ? picked : Object.keys(checks)) {
   let session: Session | undefined;
   try {
+    if (settings[name] && extensions.includes("pi-lab-steps.ts")) addSettings(settings[name]);
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact"].includes(name)) session.keep();
+    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

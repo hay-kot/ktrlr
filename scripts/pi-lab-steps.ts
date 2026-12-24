@@ -1,7 +1,7 @@
-// The extension of the steps, retry and compact checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
+// The extension of the steps, retry, compact and appended checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
 //
 // look_around calls other tools as any extension can. While the lab's file `offline` exists, this pi reaches no model, so pi's own
-// retries run. /squash compacts the conversation.
+// retries run. /squash compacts the conversation, and /fold makes this extension append a compaction of its own when the next turn ends.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +36,14 @@ export default function (pi: ExtensionAPI) {
       for (const [name, args] of steps) await ctx.executeTool(name, args, { signal });
       return { content: [{ type: "text", text: `${steps.length} calls` }], details: {} };
     },
+  });
+
+  let fold = false;
+  pi.registerCommand("fold", { description: "Append a compaction when the next turn ends", handler: async () => void (fold = true) });
+  pi.on("agent_before_settle", async (event) => {
+    if (!fold) return;
+    fold = false;
+    return { entries: [...event.entries, { type: "compaction", summary: "The extension's own summary.", firstKeptEntryId: null }] };
   });
 
   pi.registerCommand("squash", { description: "Compact the conversation", handler: async (_args, ctx) => ctx.compact() });
