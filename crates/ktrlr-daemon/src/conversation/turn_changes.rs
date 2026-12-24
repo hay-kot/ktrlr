@@ -136,7 +136,7 @@ pub(super) fn begin_unsent(inner: &Arc<Inner>, state: &State, key: &ConvKey, at:
 /// the card goes out when they are in.
 pub(super) fn settle(inner: &Arc<Inner>, state: &mut State, key: &ConvKey) {
     let Some(dir) = checkout(state, &key.session) else { return };
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status) || c.asks_outside_turn()) else { return };
     let Some(open) = conversation.turns.open.take() else { return };
     let started_at = open.started_at;
     conversation.turns.closing.push(Closing { open, ended_at: now_ms() });

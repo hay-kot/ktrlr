@@ -65802,6 +65802,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
                 "type": [
@@ -67171,6 +67178,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
                 "type": [
@@ -68183,6 +68197,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
@@ -69321,6 +69342,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
@@ -70690,6 +70718,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
                 "type": [
@@ -71580,6 +71615,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
                 "type": [
@@ -72469,6 +72511,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
@@ -73403,6 +73452,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
@@ -74383,6 +74439,13 @@
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
               },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",
                 "type": [
@@ -75290,6 +75353,13 @@
               "name": {
                 "description": "Unique within the session: the agent's terminal name, and the key of its conversation view.",
                 "type": "string"
+              },
+              "outside_turn": {
+                "description": "Whether no turn waits for that answer, as for a question of an extension between turns, so that the answer finishes none. None while the agent does not wait, and from an older ktrl.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "question": {
                 "description": "What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.",

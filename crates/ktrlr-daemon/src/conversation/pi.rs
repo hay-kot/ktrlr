@@ -710,7 +710,6 @@ impl FoldApi for Fold {
                 self.running = false;
                 self.streaming = None;
                 self.doing = None;
-                self.dialogs.clear();
                 let closed = self.close_cancelled(items);
                 replies.push(session_stats());
                 let error = self.error.take().filter(|_| record["aborted"] != true);
@@ -858,6 +857,11 @@ impl FoldApi for Fold {
 
     fn at_rest(&self) -> bool {
         !self.running && self.streaming.is_none() && self.dialogs.is_empty()
+    }
+
+    /// An extension can ask without a run, and pi never says that it stopped waiting.
+    fn questions_outlive_turns(&self) -> bool {
+        true
     }
 
     fn refused(&self, record: &Value) -> bool {
@@ -1632,7 +1636,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupt_cancels_the_dialogs_still_open_and_a_settle_forgets_them() {
+    fn an_interrupt_cancels_the_dialogs_still_open_also_after_a_settle() {
         let mut fold = Fold::default();
         let mut items = Transcript::default();
         fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d1","method":"input","title":"Name"}));
@@ -1641,7 +1645,8 @@ mod tests {
         assert_eq!(out[1], json!({"type":"extension_ui_response","id":"d1","cancelled":true}));
         fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d2","method":"input","title":"Name"}));
         fold.apply(&mut items, &json!({"type":"agent_settled","aborted":false}));
-        assert_eq!(fold.interrupt().len(), 1);
+        assert!(!fold.at_rest(), "pi still waits for the answer");
+        assert_eq!(fold.interrupt()[1]["id"], "d2");
     }
 
     #[test]

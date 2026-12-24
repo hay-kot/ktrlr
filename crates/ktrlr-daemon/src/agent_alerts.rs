@@ -429,7 +429,7 @@ impl Linked {
         rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
     }
 
-    /// A `conversation.changed` of the machine, which alone tells a start from work and whether a turn asked.
+    /// A `conversation.changed` of the machine, which alone tells a start from work, and for an older ktrl whether a turn asked.
     pub(crate) fn conversation(&mut self, machine: &str, view: &Value) {
         let agent = view["agent_name"].as_str().or_else(|| view["terminal"].as_str());
         let (Some(session), Some(agent)) = (view["session"].as_str(), agent) else { return };
@@ -465,6 +465,10 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
         let no_turn_ended = known.asked_outside_turn && prev.as_deref() == Some("blocked");
         let asks_anew = is_another_wait(known.wait.as_deref(), wait.as_deref());
         known.wait.clone_from(&wait);
+        // An older ktrl leaves it out, and then only its conversation event tells.
+        if let Some(outside_turn) = view["outside_turn"].as_bool() {
+            known.asked_outside_turn = outside_turn;
+        }
         // Whatever was known before: a queued note can be about an agent this hub no longer knew.
         if !waits(word.as_deref()) {
             crate::push::agent_answered(state, machine, session, name);
@@ -577,6 +581,22 @@ mod tests {
             }
             let events: Vec<_> = state.sessions.notifications(None, 10, false, None, None).unwrap().into_iter().map(|row| row.event).collect();
             assert_eq!(events, expected);
+        }
+    }
+
+    /// The hub's first look at a machine is a session row, with no conversation event before it.
+    #[test]
+    fn a_hub_that_started_while_a_linked_agent_asked_outside_a_turn_raises_no_finished() {
+        for (outside_turn, expected) in [(json!(true), vec![]), (json!(false), vec![NotificationEvent::Finished]), (Value::Null, vec![NotificationEvent::Finished])] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = crate::Daemon::open_for_test(dir.path());
+            let mut state = daemon.inner.state();
+            let row = |status: &str, wait: Value, outside: &Value| json!({"id": "s-1", "name": "Fix login", "agents": [{"name": "pi", "view": "conversation", "status": status, "wait": wait, "outside_turn": outside}]});
+            linked_session(&mut state, "box", &row("blocked", json!("w1"), &outside_turn), true);
+            state.linked_agents.conversation("box", &json!({"session": "s-1", "agent_name": "pi", "status": "idle"}));
+            linked_session(&mut state, "box", &row("idle", Value::Null, &Value::Null), false);
+            let events: Vec<_> = state.sessions.notifications(None, 10, false, None, None).unwrap().into_iter().map(|row| row.event).collect();
+            assert_eq!(events, expected, "outside_turn {outside_turn}");
         }
     }
 

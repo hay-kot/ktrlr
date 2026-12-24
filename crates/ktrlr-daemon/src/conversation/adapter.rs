@@ -266,6 +266,11 @@ pub(crate) trait Fold: Send {
         Vec::new()
     }
 
+    /// Whether the agent still waits on the questions that are open when a turn ends. Most agents drop theirs with the turn.
+    fn questions_outlive_turns(&self) -> bool {
+        false
+    }
+
     /// Whether `record`, an answer an earlier daemon sent to a question, declined or cancelled it.
     fn refused(&self, _record: &Value) -> bool {
         false

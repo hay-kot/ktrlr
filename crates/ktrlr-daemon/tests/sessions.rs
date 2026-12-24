@@ -18962,3 +18962,39 @@ while IFS= read -r line; do :; done
     assert_eq!(events, ["needs_you"], "{rows}");
     conn.call("session.stop", json!({"session": id})).unwrap();
 }
+
+/// The run is over, so its changes show at once, and the question keeps the queue back.
+#[cfg(unix)]
+#[test]
+fn a_run_that_settles_under_an_open_pi_dialog_leaves_the_question_open() {
+    const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  printf '%s\n' "$line" >> "$0.prompts"
+  printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n'
+  if [ -e made.txt ]; then printf '{"type":"agent_settled","aborted":false}\n'; continue; fi
+  printf '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n'
+  while [ ! -e "$0.go" ]; do sleep 0.05; done
+  echo made > made.txt
+  printf '{"type":"agent_settled","aborted":false}\n{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"run","statusText":"over"}\n'
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), AGENT);
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", pi.display())).unwrap().lines().count();
+    let id = create_id(&mut conn, json!({"name": "settles", "path": h.folder("settles"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    queue_up(&mut conn, &id, "q-1", "next");
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["extension_statuses"].is_array() && v["turns"].as_array().is_some_and(|t| t.len() == 1));
+    assert_eq!((view["status"].as_str(), view["turn_started_at"].is_null()), (Some("blocked"), true), "the card is still open: {view}");
+    assert_eq!((queued_texts(&view), prompts()), (vec!["next".to_owned()], 1), "{view}");
+    let row = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(row["agents"][0]["outside_turn"], true, "a hub reads it from the row: {row}");
+    conn.call("conversation.answer", json!({"session": id, "request": "d1", "answers": {"answer": ["Yes"]}})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts() == 2);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}

@@ -1247,6 +1247,11 @@ impl Conversations {
         self.by_key.get(&ConvKey::new(session, agent)).is_some_and(Conversation::asks_outside_turn)
     }
 
+    /// `asks_outside_turn` of an agent that waits, and None for one that does not (`SessionAgent::outside_turn`).
+    pub(crate) fn waits_outside_turn(&self, session: &str, agent: &str) -> Option<bool> {
+        self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked).map(Conversation::asks_outside_turn)
+    }
+
     /// What the agent `agent` waits for the person to answer, in words: its questions, or the tool it wants to run.
     pub(crate) fn question(&self, session: &str, agent: &str) -> Option<String> {
         let conversation = self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked)?;
@@ -3814,7 +3819,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             // A question its agent closed with the turn takes no answer any more.
             let Conversation { asking, transcript, .. } = conversation;
             asking.retain(|request, _| transcript.items.iter().any(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(request.as_str()))));
-            conversation.status = ConversationStatus::Idle;
+            let still_asks = !asking.is_empty() && conversation.driver.as_ref().is_some_and(|driver| driver.questions_outlive_turns());
+            conversation.status = if still_asks { ConversationStatus::Blocked } else { ConversationStatus::Idle };
             conversation.error = error;
             status_moved = true;
         }
