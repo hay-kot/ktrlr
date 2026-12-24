@@ -330,7 +330,7 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const after = await s.idle(30);
     s.keep({ live: children(live), resumed: children(resumed), ended: children(ended), after: children(after) });
     assert(widgets(s).length, "pi-subagents showed no widget");
-    assert(children(resumed)[0]?.status === "running" && children(resumed)[0].started_at === children(live)[0].started_at, `after the restart ${JSON.stringify(children(resumed))}`);
+    assert(children(resumed)[0]?.status === "running" && children(resumed)[0].started_at === children(live)[0].started_at, `before the restart ${JSON.stringify(children(live))}, after it ${JSON.stringify(children(resumed))}`);
     assert(ends(after) === ends(ended), `before the second restart ${ends(ended)}, after it ${ends(after)}`);
     return "at work after the turn and over a restart, then done on its call, also after a second restart";
   },
