@@ -27,9 +27,8 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(3);
 /// Handshakes in flight at once. Anyone who learns the endpoint's address can start one, so they are capped.
 const MAX_PENDING_HANDSHAKES: usize = 16;
 
-/// Handshakes in flight from one remote IP, so one address cannot fill every slot above. A relayed connection has no IP
-/// the host can see and counts only against the total.
-const MAX_PENDING_PER_IP: usize = 4;
+/// Handshakes in flight from one source, so one peer cannot fill every slot above.
+const MAX_PENDING_PER_SOURCE: usize = 4;
 
 /// Open connections per endpoint id. An allowed peer needs one; a few cover a redial that overlaps the old link's end.
 const MAX_LINKS_PER_PEER: usize = 4;
@@ -354,24 +353,39 @@ pub(crate) fn dialable(addr: &EndpointAddr, local: bool) -> EndpointAddr {
     EndpointAddr::from_parts(addr.id, relays.chain(direct.take(MAX_DIRECT_ADDRS)))
 }
 
+/// Who a handshake counts against: the address of a direct connection, the endpoint id the relay names for a relayed one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Direct(IpAddr),
+    Relayed(EndpointId),
+}
+
+fn source_of(from: &IncomingAddr) -> Option<Source> {
+    match from {
+        IncomingAddr::Ip(addr) => Some(Source::Direct(addr.ip())),
+        IncomingAddr::Relay { endpoint_id, .. } => Some(Source::Relayed(*endpoint_id)),
+        _ => None,
+    }
+}
+
 async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
     let pending = Arc::new(AtomicUsize::new(0));
-    let pending_per_ip = Slots::<IpAddr>::new(MAX_PENDING_PER_IP);
+    let pending_per_source = Slots::<Source>::new(MAX_PENDING_PER_SOURCE);
     let links = Slots::<EndpointId>::new(MAX_LINKS_PER_PEER);
     while let Some(incoming) = endpoint.accept().await {
         if pending.load(Ordering::SeqCst) >= MAX_PENDING_HANDSHAKES {
             tracing::debug!("too many share handshakes at once: one dropped");
             continue;
         }
-        let ip_slot = match incoming.remote_addr() {
-            IncomingAddr::Ip(addr) => match pending_per_ip.take(addr.ip()) {
+        let source_slot = match source_of(&incoming.remote_addr()) {
+            Some(source) => match pending_per_source.take(source) {
                 Some(slot) => Some(slot),
                 None => {
-                    tracing::debug!("too many share handshakes from one address: one dropped");
+                    tracing::debug!("too many share handshakes from one source: one dropped");
                     continue;
                 }
             },
-            _ => None,
+            None => None,
         };
         let Ok(accepting) = incoming.accept() else { continue };
         pending.fetch_add(1, Ordering::SeqCst);
@@ -388,7 +402,7 @@ async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
             })
             .await;
             pending.fetch_sub(1, Ordering::SeqCst);
-            drop(ip_slot);
+            drop(source_slot);
             match opened {
                 Ok(Ok((link, conn, slot))) => {
                     // The slot lives as long as the connection, so a peer cannot hold more than its share of them. The task holds a
@@ -505,6 +519,17 @@ mod slot_tests {
 
         accepted.send(&"still here").await.unwrap();
         assert_eq!(dialed.recv::<String>().await.unwrap(), "still here");
+    }
+
+    #[test]
+    fn a_relayed_peer_fills_only_its_own_handshake_slots() {
+        let relayed = |seed: u8| IncomingAddr::Relay { url: "https://relay.example.com".parse().unwrap(), endpoint_id: iroh::SecretKey::from_bytes(&[seed; 32]).public() };
+        let slots = Slots::<Source>::new(MAX_PENDING_PER_SOURCE);
+        let take = |seed| slots.take(source_of(&relayed(seed)).expect("a relayed handshake counts against its peer"));
+        let held: Vec<_> = (0..MAX_PENDING_PER_SOURCE).map(|_| take(1).unwrap()).collect();
+        assert!(take(1).is_none(), "one peer holds {} slots and gets no more", held.len());
+        assert!(take(2).is_some(), "another peer still gets in through the same relay");
+        assert_eq!(source_of(&IncomingAddr::Ip("192.168.0.2:1".parse().unwrap())), source_of(&IncomingAddr::Ip("192.168.0.2:2".parse().unwrap())), "the port does not make another source");
     }
 
     #[test]
