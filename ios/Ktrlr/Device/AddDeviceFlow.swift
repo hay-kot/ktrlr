@@ -57,7 +57,7 @@ struct AddDeviceFlow: View {
         case .ways:
             WaysStep(error: model.codeError, scan: CodeScanner.hasCamera ? { model.show(.scan) } : nil, byHand: { model.show(.form) }) { model.apply(code: $0, from: .pasted) }
         case .scan:
-            ScanStep { model.apply(code: $0, from: .scanned) }
+            ScanStep { model.apply(code: $0, from: $1) }
         case .form:
             form
         case .code(let offer):
@@ -212,7 +212,7 @@ struct AddDeviceFlow: View {
 }
 
 /// The three ways to name the hub. Scan leads, since the code also carries the host key.
-private struct WaysStep: View {
+struct WaysStep: View {
     @Environment(\.theme) private var theme
     let error: String?
     /// Nil on a device with no camera.

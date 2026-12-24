@@ -6,7 +6,7 @@ import UIKit
 struct ScanStep: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.theme) private var theme
-    let found: (String) -> Void
+    let found: (String, AddDeviceModel.CodeSource) -> Void
     @State private var access = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var seen: String?
 
@@ -42,7 +42,7 @@ struct ScanStep: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             Text("Point the camera at the code on the computer.")
                 .foregroundStyle(theme.color("muted"))
-            PasteLinkRow(title: "Paste the link instead", apply: found)
+            PasteLinkRow(title: "Paste the link instead") { found($0, .pasted) }
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 12)
@@ -55,7 +55,7 @@ struct ScanStep: View {
         .task(id: seen) {
             guard let seen else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            found(seen)
+            found(seen, .scanned)
         }
     }
 }

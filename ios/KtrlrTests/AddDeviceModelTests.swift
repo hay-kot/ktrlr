@@ -316,4 +316,26 @@ final class AddDeviceModelTests: XCTestCase {
         model.user = " "
         XCTAssertFalse(model.canConnect)
     }
+
+    /// Walks what a view's body holds, so a test can press a button the way the screen wired it.
+    private func firstView<V>(_ type: V.Type, in value: Any, depth: Int = 0) -> V? {
+        if let found = value as? V { return found }
+        guard depth < 40 else { return nil }
+        for child in Mirror(reflecting: value).children {
+            if let found = firstView(type, in: child.value, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
+    func testALinkPastedOnEitherScreenIsNotCalledScanned() throws {
+        for step in [AddDeviceModel.Step.ways, .scan] {
+            let model = pairedModel(FakeProbe([]))
+            model.show(step)
+            let sheet = AddDeviceFlow(model: model) { _ in }.body
+            let screen: Any = step == .scan ? try XCTUnwrap(firstView(ScanStep.self, in: sheet)).body : try XCTUnwrap(firstView(WaysStep.self, in: sheet)).body
+            try XCTUnwrap(firstView(PasteLinkRow.self, in: screen)).apply(code())
+            guard case .code(let offer) = model.screen else { return XCTFail("\(step): \(model.screen)") }
+            XCTAssertEqual(offer.source, .pasted, "\(step): \(offer.source.keyNote)")
+        }
+    }
 }

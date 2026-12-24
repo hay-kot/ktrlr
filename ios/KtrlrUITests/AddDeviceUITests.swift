@@ -164,7 +164,8 @@ final class AddDeviceUITests: XCTestCase {
         let fingerprint = app.staticTexts["trust-fingerprint"]
         XCTAssertTrue(fingerprint.waitForExistence(timeout: 30), "the link opens Add a device on the hub's key")
         XCTAssertEqual(fingerprint.label, hub.fingerprint)
-        XCTAssertTrue(app.descendants(matching: .any)["trust-from-code"].exists, "it says the key is the code's")
+        let note = app.staticTexts["trust-from-code"]
+        XCTAssertTrue(note.exists && note.label.contains("a link that opened Ktrlr"), "it says where the key is from: \(note.label)")
         try save(app, hub.shots, "pairing-host-key.png")
         app.buttons["trust-confirm"].tap()
 

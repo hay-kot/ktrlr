@@ -38,8 +38,8 @@ if [ "${KTRLR_IOS_PUSH:-}" != 1 ]; then
   echo "ios-device: signing without push (a free personal team cannot sign it); KTRLR_IOS_PUSH=1 keeps it in"
 fi
 
-# A development profile allows only Apple's sandbox push service, and Release asks for production.
 mise run ios-core
+# A development profile allows only Apple's sandbox push service, and Release asks for production: hence KTRLR_APS_ENVIRONMENT.
 nice -n 10 xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Release \
   -destination "platform=iOS,id=$udid" -derivedDataPath ios/build-device -allowProvisioningUpdates \
   DEVELOPMENT_TEAM="$team" KTRLR_APP_ID="$bundle" KTRLR_APP_ENTITLEMENTS="$entitlements" KTRLR_APS_ENVIRONMENT=development CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic

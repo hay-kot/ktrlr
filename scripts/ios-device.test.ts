@@ -19,7 +19,8 @@ function run(env: Record<string, string> = {}) {
     result: { devices: [{ hardwareProperties: { reality: "physical", deviceType: "iPhone", udid: "PHONE" }, deviceProperties: { name: "Demo" } }] },
   })}' > "$5"`);
   const done = Bun.spawnSync(["sh", script], {
-    env: { PATH: `${bin}:${process.env.PATH}`, HOME: bin, KTRLR_IOS_TEAM: "TEAM", KTRLR_IOS_BUNDLE_ID: "com.example.ktrlr", ...env },
+    // The real HOME: a jq from mise reads its settings there.
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, KTRLR_IOS_TEAM: "TEAM", KTRLR_IOS_BUNDLE_ID: "com.example.ktrlr", ...env },
   });
   const lines = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
   return { code: done.exitCode, err: done.stderr.toString(), build: lines.find((l) => l.startsWith("xcodebuild")) ?? "", install: lines.find((l) => l.includes("install app")) ?? "" };
