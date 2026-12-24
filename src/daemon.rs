@@ -2687,7 +2687,10 @@ fn ask_loop() {
                     if s.ask_changes != changes {
                         return request_asks();
                     }
-                    s.asks = reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))).collect();
+                    // A machine that did not answer lists no asks, and its own still wait.
+                    let silent: Vec<&str> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["error"].is_string()).filter_map(|m| m["name"].as_str()).collect();
+                    s.asks.retain(|id, _| silent.contains(&machine_of_id(id)));
+                    s.asks.extend(reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))));
                 });
             }
             Err(e) => tracing::info!("ask.list: {}", e.message),
@@ -3338,14 +3341,16 @@ mod tests {
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
         let waiting = Arc::new(Mutex::new(json!([])));
+        let machines = Arc::new(Mutex::new(json!([])));
         let (stream_tx, stream_rx) = std::sync::mpsc::channel();
         let (listed_tx, listed) = std::sync::mpsc::channel();
         let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
         let answer_rx = Arc::new(Mutex::new(answer_rx));
-        let asks = Arc::clone(&waiting);
+        let (asks, statuses) = (Arc::clone(&waiting), Arc::clone(&machines));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
+                let statuses = Arc::clone(&statuses);
                 let (asks, stream_tx, listed_tx, answer_rx) = (Arc::clone(&asks), stream_tx.clone(), listed_tx.clone(), Arc::clone(&answer_rx));
                 std::thread::spawn(move || {
                     let mut out = stream.try_clone().unwrap();
@@ -3355,7 +3360,7 @@ mod tests {
                             "hello" => json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] }),
                             "events.subscribe" => json!({ "seq": 1, "snapshot": { "machine": "local" } }),
                             "ask.list" => {
-                                let reply = json!({ "asks": asks.lock().unwrap().clone() });
+                                let reply = json!({ "asks": asks.lock().unwrap().clone(), "machines": statuses.lock().unwrap().clone() });
                                 listed_tx.send(()).unwrap();
                                 answer_rx.lock().unwrap().recv().unwrap();
                                 reply
@@ -3404,6 +3409,15 @@ mod tests {
         shows("box/s-1", &["box/ask-1"]);
         shows("s-1", &["ask-1"]);
 
+        *waiting.lock().unwrap() = json!([local("pending"), ask("local/ask-3", "local/s-3", "pending")]);
+        *machines.lock().unwrap() = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected", "error": "box did not answer in time" }]);
+        send("missed", gap(15, "local"));
+        list_asked("after a gap while a linked machine is slow");
+        answer.send(()).unwrap();
+        shows("s-3", &["ask-3"]);
+        assert_eq!(cards("box/s-1"), ["box/ask-1"], "a machine that did not answer lost its card");
+        *machines.lock().unwrap() = json!([]);
+
         *waiting.lock().unwrap() = json!([local("pending")]);
         send("missed", gap(20, "box"));
         list_asked("after a gap of a linked machine");
@@ -3420,6 +3434,17 @@ mod tests {
         assert_eq!(cards("s-1"), [""; 0], "the older list brought an answered ask back");
         answer.send(()).unwrap();
         shows("s-1", &["ask-2"]);
+
+        send("missed", gap(30, "local"));
+        list_asked("after a third gap");
+        let later = ask("local/ask-4", "local/s-4", "pending");
+        send("event", json!({ "seq": 31, "machine": "local", "type": "ask.changed", "data": later }));
+        shows("s-4", &["ask-4"]);
+        *waiting.lock().unwrap() = json!([ask("local/ask-2", "local/s-1", "pending"), later]);
+        answer.send(()).unwrap();
+        list_asked("again when one was asked while the list was on its way");
+        assert_eq!(cards("s-4"), ["ask-4"], "the older list took a new ask away");
+        answer.send(()).unwrap();
     }
 
     /// What the log writer puts down for the events `log` sends, at debug.
