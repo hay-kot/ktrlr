@@ -333,10 +333,19 @@ impl Joined {
         for entry in self.items.values_mut().filter(|entry| entry.view.machine == machine) {
             entry.stamp += 1;
             entry.missed = Some(entry.stamp);
+            // The gap can have lost a newer version of these, which they would cover on top of the next read.
+            entry.pending.clear();
         }
     }
 
-    /// The stamp a read of `id` starts with.
+    /// A read of `id` starts: its answer has the rows that came so far. Answers the stamp for `apply_read`.
+    pub fn start_read(&mut self, id: &str) -> Option<u64> {
+        let entry = self.items.get_mut(id)?;
+        entry.pending.clear();
+        Some(entry.stamp)
+    }
+
+    #[cfg(test)]
     pub fn stamp(&self, id: &str) -> Option<u64> {
         self.items.get(id).map(|entry| entry.stamp)
     }
@@ -447,6 +456,20 @@ mod tests {
         joined.apply("local", &view("sj-1", "offline", 1));
         joined.replace(&json!({ "joined": [view("sj-1", "live", 1)], "machines": [] }), seen);
         assert_eq!(joined.get("local/sj-1").unwrap().state, JoinedState::Offline, "the older list undid the event");
+    }
+
+    #[test]
+    fn a_row_from_before_a_gap_or_a_read_does_not_go_on_top_of_its_answer() {
+        let mut joined = Joined::default();
+        joined.apply("local", &view("sj-1", "live", 1));
+        joined.rows_held("local/sj-1", 1);
+        joined.missed("local");
+        joined.row("local/sj-1", &json!({ "id": "r1", "text": "old" }));
+        joined.missed("local");
+        assert!(joined.rows_held("local/sj-1", 1).is_empty(), "the second gap can have lost a newer r1");
+        joined.row("local/sj-1", &json!({ "id": "r2" }));
+        joined.start_read("local/sj-1");
+        assert!(joined.rows_held("local/sj-1", 1).is_empty(), "the read that starts now has r2");
     }
 
     #[test]

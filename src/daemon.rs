@@ -1804,7 +1804,8 @@ pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
     shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
 }
 
-/// Counts a gap in `machine`'s events without waking the watchers. Name a machine of the test's own: a gap on `local` reads other tests' views again.
+/// Counts a gap in `machine`'s events without waking the watchers. Name a machine of the test's own: a gap on `local` moves the counts of every
+/// local item for the tests on other threads. The counts over all machines (memories, inbox, plugins, Drive projects) move for any machine.
 #[cfg(test)]
 pub fn count_gap_for_test(machine: &str) {
     *shared().gaps.entry(machine.to_owned()).or_default() += 1;
@@ -2584,7 +2585,7 @@ fn request_joined_read(id: String) {
 /// Reads the rows of a joined share with `share.joined` when its revision moved or events were lost. Its own connection keeps a slow read from holding up `call`.
 fn joined_loop() {
     while let Ok(id) = JOINED_READ.1.recv_blocking() {
-        let stamp = shared().joined.stamp(&id);
+        let stamp = shared().joined.start_read(&id);
         let read = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.joined", json!({ "joined": id })));
         match read {
             Ok(mut reply) => {
