@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ::share::wire::HostMsg;
 use base64::Engine as _;
@@ -69,7 +69,7 @@ pub(crate) enum Outcome {
     Skipped(&'static str),
 }
 
-/// The scaled copy of each image of one share, made once however many guests ask.
+/// The scaled copy of each image of one share, made once however many guests ask, and again once its file changed.
 #[derive(Default)]
 pub(crate) struct ImageCache {
     limits: ImageLimits,
@@ -78,9 +78,42 @@ pub(crate) struct ImageCache {
 
 #[derive(Default)]
 struct Entries {
-    by_id: HashMap<String, Arc<OnceLock<Outcome>>>,
+    by_id: HashMap<String, Entry>,
     order: VecDeque<(String, usize)>,
     bytes: usize,
+}
+
+struct Entry {
+    version: Option<Version>,
+    cell: Arc<OnceLock<Outcome>>,
+}
+
+/// A file's size and modification time. A file image's id names its path, so the file can change under it; inline bytes never do.
+type Version = (u64, SystemTime);
+
+fn version(source: &Source) -> Option<Version> {
+    match source {
+        Source::File(path) => std::fs::metadata(path).ok().and_then(|meta| Some((meta.len(), meta.modified().ok()?))),
+        Source::Inline { .. } => None,
+    }
+}
+
+impl Entries {
+    /// The cell of image `id` as `source` is now. A source of another version replaces the copy; no source takes what is there.
+    fn cell(&mut self, id: &str, source: Option<&Source>) -> Arc<OnceLock<Outcome>> {
+        let version = source.and_then(version);
+        if let Some(entry) = self.by_id.get(id).filter(|entry| source.is_none() || entry.version == version) {
+            return entry.cell.clone();
+        }
+        if let Some(at) = self.order.iter().position(|(kept, _)| kept == id)
+            && let Some((_, size)) = self.order.remove(at)
+        {
+            self.bytes -= size;
+        }
+        let cell = Arc::<OnceLock<Outcome>>::default();
+        self.by_id.insert(id.to_owned(), Entry { version, cell: cell.clone() });
+        cell
+    }
 }
 
 impl ImageCache {
@@ -91,7 +124,7 @@ impl ImageCache {
 
     /// The image ready to send. Reads and scales on the calling thread, so call it where blocking is fine.
     fn prepare(&self, id: &str, source: Option<Source>) -> Outcome {
-        let cell = crate::lock(&self.entries).by_id.entry(id.to_owned()).or_default().clone();
+        let cell = crate::lock(&self.entries).cell(id, source.as_ref());
         let mut made = false;
         let outcome = cell
             .get_or_init(|| {
@@ -103,13 +136,17 @@ impl ImageCache {
             })
             .clone();
         if made && let Outcome::Ready(prepared) = &outcome {
-            self.keep(id, prepared.data.len());
+            self.keep(id, &cell, prepared.data.len());
         }
         outcome
     }
 
-    fn keep(&self, id: &str, size: usize) {
+    fn keep(&self, id: &str, cell: &Arc<OnceLock<Outcome>>, size: usize) {
         let mut entries = crate::lock(&self.entries);
+        // A newer version can have taken the id while this one was read and scaled.
+        if !entries.by_id.get(id).is_some_and(|entry| Arc::ptr_eq(&entry.cell, cell)) {
+            return;
+        }
         entries.order.push_back((id.to_owned(), size));
         entries.bytes += size;
         while entries.bytes > MAX_CACHE_BYTES && entries.order.len() > 1 {
@@ -329,6 +366,23 @@ mod tests {
         assert!(matches!(cache.prepare("gone", Some(gone)), Outcome::Skipped(NOT_AVAILABLE)));
         let garbage = vec![7u8; MAX_SHARED_IMAGE + 1];
         assert!(matches!(cache.prepare("junk", Some(inline("image/png", &garbage))), Outcome::Skipped(TOO_LARGE)));
+    }
+
+    #[test]
+    fn a_file_that_changed_is_read_again_and_its_old_copy_leaves_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        let (before, after) = (small_png(), noisy_png(8));
+        std::fs::write(&path, &before).unwrap();
+        let cache = ImageCache::default();
+        let first = ready(cache.prepare("file-1", Some(Source::File(path.clone()))));
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&first.data).unwrap(), before);
+        std::fs::write(&path, &after).unwrap();
+        let second = ready(cache.prepare("file-1", Some(Source::File(path.clone()))));
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&second.data).unwrap(), after);
+        assert!(Arc::ptr_eq(&second, &ready(cache.prepare("file-1", Some(Source::File(path))))), "an unchanged file is not read again");
+        let entries = crate::lock(&cache.entries);
+        assert_eq!((entries.order.len(), entries.bytes), (1, second.data.len()));
     }
 
     #[test]

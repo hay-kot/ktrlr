@@ -2156,6 +2156,30 @@ fn a_guest_reads_the_images_of_the_shared_conversation_from_its_own_daemon_and_a
     assert_eq!(kind(&host_side), "not_found", "the host joined nothing: {host_side}");
 }
 
+#[test]
+fn a_guest_that_redials_after_an_image_file_changed_gets_the_new_picture() {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut pair = joined_pair("Alex Kim");
+    let (gid, _) = pair.live("Alex Kim");
+    pair.host.answer(&mut pair.hconn, &pair.shared);
+    let (before, after) = (png(4, false), png(6, false));
+    let attached = pair.hconn.call("conversation.attach", json!({"session": pair.shared, "name": "shot.png", "data": b64.encode(&before)})).unwrap();
+    let path = attached["path"].as_str().unwrap().to_owned();
+    pair.hconn.call("conversation.send", json!({"session": pair.shared, "text": "look", "attachments": [path]})).unwrap();
+    let shown =
+        joined_until(&mut pair.gconn, &pair.joined, |v| v["rows"].as_array().unwrap().iter().any(|r| r["text"].as_str().is_some_and(|t| t.starts_with("look")) && r["images"][0]["available"] == true));
+    let row = shown["rows"].as_array().unwrap().iter().find(|r| r["text"].as_str().is_some_and(|t| t.starts_with("look"))).unwrap();
+    let id = row["images"][0]["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("file-"), "{row}");
+    let mut picture = || pair.gconn.call("share.joined_image", json!({"joined": pair.joined, "image": id})).unwrap_or(Value::Null);
+    assert_eq!(picture()["data"], b64.encode(&before));
+
+    std::fs::write(&path, &after).unwrap();
+    assert!(pair.host.daemon.drop_share_guest_link(bare(&pair.share), gid));
+    until_showing("the new picture", &mut picture, |v| v["data"] == b64.encode(&after));
+}
+
 fn guest_of(share: &Value, id: u8) -> &Value {
     share["guests"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap()
 }
