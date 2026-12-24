@@ -212,7 +212,7 @@ mod tests {
             picked: [("q1".to_owned(), picked.iter().map(|p| (*p).to_owned()).collect())].into(),
             typed: if typed.is_empty() { Default::default() } else { [("q1".to_owned(), typed.to_owned())].into() },
         };
-        let question = |multi: bool| Question { id: "q1".into(), header: String::new(), question: "Which store?".into(), options: Vec::new(), multi, other: true };
+        let question = |multi: bool| Question { id: "q1".into(), header: String::new(), question: "Which store?".into(), options: Vec::new(), multi, other: true, long: None };
         assert_eq!(answer_of(&question(false), &with(&["Join table"], "")), ["Join table"]);
         assert_eq!(answer_of(&question(false), &with(&["Join table"], "a view")), ["a view"]);
         assert_eq!(answer_of(&question(true), &with(&["Join table", "JSON column"], "a view")), ["Join table", "JSON column", "a view"]);

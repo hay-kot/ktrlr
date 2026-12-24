@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use serde_json::Value;
 
 use crate::settings::{color as c, z};
@@ -45,6 +45,8 @@ pub struct Question {
     pub multi: bool,
     /// Whether a typed answer is allowed.
     pub other: bool,
+    /// The text to edit, for a question that takes several lines (pi's editor dialog). The answer is the whole text as it stands, also an empty one.
+    pub long: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,7 @@ pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
             options: options_of(q),
             multi: q["multiSelect"] == true,
             other: !codex || q["isOther"] == true,
+            long: (q["multiline"] == true).then(|| text(&q["prefill"])),
         })
         .collect()
 }
@@ -87,7 +90,8 @@ pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
 /// `questions`, from a daemon older than the field, holds one question, keyed `q1` as that daemon would name it. A
 /// question takes typed text unless it says `other: false`.
 pub fn from_ask_record(ask: &Value) -> Vec<Question> {
-    let question = |id: String, q: &Value| Question { id, header: text(&q["header"]), question: text(&q["question"]), options: options_of(q), multi: q["multi"] == true, other: q["other"] != false };
+    let question =
+        |id: String, q: &Value| Question { id, header: text(&q["header"]), question: text(&q["question"]), options: options_of(q), multi: q["multi"] == true, other: q["other"] != false, long: None };
     match ask["questions"].as_array().filter(|questions| !questions.is_empty()) {
         Some(questions) => questions.iter().map(|q| question(text(&q["id"]), q)).collect(),
         None => vec![question(ASK_FIRST_QUESTION.to_owned(), ask)],
@@ -129,6 +133,43 @@ pub enum Place {
     OverTerminal,
 }
 
+/// The field for a typed answer.
+#[derive(Clone)]
+enum Field {
+    Line(Entity<InputState>),
+    Lines(Entity<TextareaState>),
+}
+
+impl Field {
+    fn value(&self, cx: &App) -> String {
+        match self {
+            Field::Line(field) => field.read(cx).value().trim().to_owned(),
+            Field::Lines(field) => field.read(cx).value().to_string(),
+        }
+    }
+
+    fn set(&self, text: &str, window: &mut Window, cx: &mut App) {
+        match self {
+            Field::Line(field) => field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx)),
+            Field::Lines(field) => field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx)),
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Field::Line(field) => field.update(cx, |field, cx| field.focus(window, cx)),
+            Field::Lines(field) => field.update(cx, |field, cx| field.focus(window, cx)),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Field::Line(field) => Input::new(field).into_any_element(),
+            Field::Lines(field) => Textarea::new(field).into_any_element(),
+        }
+    }
+}
+
 pub struct QuestionCard {
     /// Names the card's parts for tests and `do` calls: `question-card-<key>`.
     key: String,
@@ -136,7 +177,7 @@ pub struct QuestionCard {
     place: Place,
     step: usize,
     picked: HashMap<String, Vec<String>>,
-    others: HashMap<String, Entity<InputState>>,
+    others: HashMap<String, Field>,
     /// How many other asks wait behind this one, where only one shows.
     more: usize,
     error: Option<String>,
@@ -191,18 +232,36 @@ impl QuestionCard {
         self.changed(cx);
     }
 
-    fn other_field(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn other_field(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) -> Field {
         if let Some(field) = self.others.get(question) {
             return field.clone();
         }
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Other\u{2026}"));
-        cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } => this.advance(cx),
-            // Typed text marks the Other row picked.
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        })
-        .detach();
+        let long = self.questions.iter().find(|q| q.id == question).and_then(|q| q.long.clone());
+        let field = if let Some(prefill) = long {
+            // Enter answers and Shift+Enter breaks the line, as in the composer.
+            let field = cx.new(|cx| {
+                let mut field = TextareaState::new(window, cx).auto_grow(3, 12).submit_on_enter(true);
+                field.set_value(prefill, window, cx);
+                field
+            });
+            cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.advance(cx),
+                InputEvent::Change => this.changed(cx),
+                _ => {}
+            })
+            .detach();
+            Field::Lines(field)
+        } else {
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Other\u{2026}"));
+            cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.advance(cx),
+                // Typed text marks the Other row picked.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            })
+            .detach();
+            Field::Line(field)
+        };
         self.others.insert(question.to_owned(), field.clone());
         field
     }
@@ -247,15 +306,18 @@ impl QuestionCard {
     /// Every question's picks and typed text so far.
     pub fn answers(&self, cx: &App) -> Answers {
         let picked = self.picked.iter().filter(|(_, labels)| !labels.is_empty()).map(|(q, labels)| (q.clone(), labels.clone())).collect();
-        let typed = self.others.iter().map(|(q, field)| (q.clone(), field.read(cx).value().trim().to_owned())).filter(|(_, t)| !t.is_empty()).collect();
+        let mut typed: BTreeMap<String, String> = self.others.iter().map(|(q, field)| (q.clone(), field.value(cx))).filter(|(_, t)| !t.is_empty()).collect();
+        // Text to edit answers as it stands: unchanged, or emptied.
+        for (id, prefill) in self.questions.iter().filter_map(|q| Some((&q.id, q.long.as_ref()?))) {
+            typed.insert(id.clone(), self.others.get(id).map_or_else(|| prefill.clone(), |field| field.value(cx)));
+        }
         Answers { picked, typed }
     }
 
     /// Puts `text` in the shown question's Other field, as `conversation.question` does with `other`.
     pub fn type_other(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(question) = self.shown().filter(|q| q.other).map(|q| q.id.clone()) else { return Err("this question takes no typed answer".to_owned()) };
-        let field = self.other_field(&question, window, cx);
-        field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+        self.other_field(&question, window, cx).set(text, window, cx);
         self.changed(cx);
         Ok(())
     }
@@ -281,8 +343,7 @@ impl QuestionCard {
         }
         let Some(option) = keystroke.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else { return false };
         if option == question.options.len() + 1 && question.other {
-            let field = self.other_field(&question.id, window, cx);
-            field.update(cx, |field, cx| field.focus(window, cx));
+            self.other_field(&question.id, window, cx).focus(window, cx);
             return true;
         }
         let Some(label) = question.options.get(option - 1).map(|o| o.label.clone()) else { return false };
@@ -443,8 +504,8 @@ impl Render for QuestionCard {
         }
         if question.other {
             let field = self.other_field(&question.id, window, cx);
-            let typed = !field.read(cx).value().trim().is_empty();
-            card = card.child(row(question.options.len(), typed).child(div().flex_1().min_w_0().child(Input::new(&field))));
+            let typed = question.long.is_none() && !field.value(cx).is_empty();
+            card = card.child(row(question.options.len(), typed).child(div().flex_1().min_w_0().child(field.element())));
         }
         if let Some(error) = self.error.clone() {
             card = card.child(div().px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
@@ -455,11 +516,14 @@ impl Render for QuestionCard {
         let mut hints = Vec::new();
         if self.place == Place::Transcript {
             hints = vec![
-                key_hint(format!("1\u{2013}{choices}")).into_any_element(),
-                "pick".into_any_element(),
+                key_hint(if choices == 1 { "1".to_owned() } else { format!("1\u{2013}{choices}") }).into_any_element(),
+                if question.options.is_empty() { "type" } else { "pick" }.into_any_element(),
                 key_hint("\u{21b5}").into_any_element(),
                 if last { "answer" } else { "next" }.into_any_element(),
             ];
+            if question.long.is_some() {
+                hints.extend([key_hint("\u{21e7}\u{21b5}").into_any_element(), "new line".into_any_element()]);
+            }
             if stepped {
                 hints.extend([key_hint("\u{21e7}\u{21e5}").into_any_element(), "back".into_any_element()]);
             }
@@ -505,7 +569,7 @@ impl Render for QuestionCard {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Answers, Question, QuestionOption, from_agent_tool, from_ask_record};
+    use super::{Answers, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
     use serde_json::json;
 
     #[test]
@@ -519,7 +583,8 @@ mod tests {
                 question: "Which database?".into(),
                 options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }],
                 multi: true,
-                other: true
+                other: true,
+                long: None
             }]
         );
         let codex = json!({"name": "request_user_input", "input": {"questions": [{"id": "db", "question": "Which?", "options": [], "isOther": false}]}});
@@ -530,6 +595,17 @@ mod tests {
         let q = &from_agent_tool(&neutral)[0];
         assert_eq!((q.id.as_str(), q.other, q.options.len()), ("answer", true, 1));
         assert!(from_agent_tool(&json!({"name": "Bash", "input": {"questions": []}})).is_empty());
+    }
+
+    #[test]
+    fn a_question_of_several_lines_carries_the_text_to_edit() {
+        let long = |more: serde_json::Value| {
+            let mut q = json!({"id": "answer", "question": "Edit", "options": [], "isOther": true});
+            q.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            from_agent_tool(&json!({"name": "ask_person", "input": {"questions": [q]}}))[0].long.clone()
+        };
+        assert_eq!(long(json!({"multiline": true, "prefill": "one\n two"})).as_deref(), Some("one\n two"));
+        assert_eq!((long(json!({"multiline": true})).as_deref(), long(json!({}))), (Some(""), None));
     }
 
     #[test]
@@ -544,10 +620,28 @@ mod tests {
                 question: "Which store?".into(),
                 options: vec![QuestionOption { label: "Join table".into(), description: "one row per tag".into() }, QuestionOption { label: "JSON column".into(), description: String::new() }],
                 multi: true,
-                other: true
+                other: true,
+                long: None
             }]
         );
         assert!(!from_ask_record(&json!({"id": "a-2", "question": "Go?", "other": false}))[0].other, "other: false takes no typed text");
+    }
+
+    /// An editor's answer is its whole text: untouched, with its own spaces and lines, or emptied.
+    #[gpui::test]
+    fn a_text_to_edit_answers_as_it_stands(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let questions = from_agent_tool(
+            &json!({"name": "ask_person", "input": {"questions": [{"id": "answer", "question": "Edit", "options": [], "isOther": true, "multiline": true, "prefill": "one\n  two\n"}]}}),
+        );
+        let (card, cx) = cx.add_window_view(|_, _| QuestionCard::new("d1", questions, Place::Transcript));
+        let answer = |cx: &mut gpui::VisualTestContext| card.read_with(cx, |card, cx| card.answers(cx).merged());
+        let is = |text: &str| std::collections::BTreeMap::from([("answer".to_owned(), vec![text.to_owned()])]);
+        assert_eq!(answer(cx), is("one\n  two\n"));
+        for text in ["a\n\n  b \n", ""] {
+            card.update_in(cx, |card, window, cx| card.type_other(text, window, cx)).unwrap();
+            assert_eq!(answer(cx), is(text));
+        }
     }
 
     #[test]

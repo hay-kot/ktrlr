@@ -50,7 +50,7 @@ ktrl agent view claude terminal --machine box
 | --- | --- | --- |
 | Claude | `claude -p` in stream-json mode | Plans, questions, subagents, every permission mode. |
 | Codex | `codex app-server` | Questions and plans. Keeps the session's approval and sandbox flags. |
-| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip, no questions. Shows the subagents of [some extensions](#pi-subagents). |
+| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip. Shows the [questions](#answer-an-agents-question), notices and [status](#what-pi-extensions-show) of its extensions, and the subagents of [some of them](#pi-subagents). |
 | Gemini, Copilot, OpenCode | ACP, the Agent Client Protocol | See [Use Gemini, Copilot or OpenCode](#use-gemini-copilot-or-opencode). |
 
 The conversation runs the agent's own CLI. ktrlr never reads your login or token, sets no API key and calls no model provider. The view does not show what the CLI does not print, such as usage limits.
@@ -212,7 +212,9 @@ For several questions, the card shows them one at a time, with **Back** and **Ne
 - **Decline** answers none, and the turn goes on.
 - **Stop** ends the turn.
 
-Each agent asks in its own way, and each shows as this card: Claude's questions, Codex's, a form question from an ACP agent such as OpenCode, Gemini or Copilot, and a select, confirm or text prompt from a pi extension. A pi prompt that wants several lines of text is still declined.
+Each agent asks in its own way, and each shows as this card: Claude's questions, Codex's, a form question from an ACP agent such as OpenCode, Gemini or Copilot, and a select, confirm or text prompt from a pi extension.
+
+A pi extension can also ask you to edit a text of several lines. <kbd>Enter</kbd> answers with the whole text, and <kbd>Shift+Enter</kbd> starts a new line. Some extensions wait only for a while. When that time is over, the card closes and says **Expired**, and pi goes on without your answer.
 
 ### Questions from any agent
 
@@ -283,6 +285,16 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 - **Stop** ends the turn and every subagent pi waits for. You cannot stop only one.
 - A subagent runs its tools without asking, as pi does.
 - After you start pi again, a call that another tool made shows no output and no subagents. pi does not save them.
+
+## What pi extensions show
+
+A pi extension can show more than its questions:
+
+- **Notices** are rows in the conversation, such as "Warning: Command blocked". They also show on the iPhone.
+- **Status texts** are in the line under the box. Hover them to read all of them.
+- **Widgets**, such as a todo list, have a chip in that line with the widget's name, or "2 widgets". Click it to read them.
+
+ktrlr leaves out terminal colours, and widgets that hold data for programs. It does not show an extension's own terminal screens, and an extension cannot change the text in your message box.
 
 ## Watch background shells
 

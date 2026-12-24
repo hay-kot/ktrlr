@@ -55,8 +55,8 @@ use ktrlr_ops::agent::conversation::{
     ConversationAttached, ConversationClose, ConversationCloseIn, ConversationDismiss, ConversationDismissIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage,
     ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn,
     ConversationQueue, ConversationQueueMove, ConversationQueueRemove, ConversationQueueSend, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus,
-    ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, HarnessEvent, Item, ItemKind,
-    ModeInfo, ModelChoice, NotSent, SubagentStatus, ToolStatus,
+    ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, ExtensionText, HarnessEvent,
+    Item, ItemKind, ModeInfo, ModelChoice, NotSent, SubagentStatus, ToolStatus,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -78,6 +78,9 @@ use ::workspaces::driver::{self, Driver, IdSource, InTerminal, Launch, cut_words
 
 /// How often a growing text item goes out while it streams. A turn streams hundreds of deltas; clients only need to keep up with reading.
 const STREAM_PUBLISH: Duration = Duration::from_millis(50);
+
+/// How long the thread that closes expired questions sleeps at most before it looks again.
+const EXPIRY_STEP_MS: u64 = 1000;
 /// How much of the process's stderr a failure keeps for its notice.
 const STDERR_TAIL: usize = 2048;
 
@@ -165,6 +168,8 @@ pub(crate) struct ModelNews {
     /// The tokens in the context as of the agent's last model call, and its model's context window.
     pub(crate) context_used: Option<u64>,
     pub(crate) context_window: Option<u64>,
+    /// What the agent's extensions changed of what they show, in order.
+    pub(crate) extension_ui: Vec<ExtensionUi>,
     /// The agent emptied its context (`/clear`), so the tokens it last reported no longer hold.
     pub(crate) context_cleared: bool,
     /// The agent left its conversation for a new one (`/clear`), whose id it has yet to say. A compaction empties the context and stays.
@@ -177,6 +182,13 @@ pub(crate) struct ModelNews {
     pub(crate) taken: Vec<String>,
     /// The turn that ended was one Ktrlr stopped, or the one that begins is one the agent still owes a stop.
     pub(crate) stopped: bool,
+}
+
+/// One change of what an agent's extensions show beside the conversation, by the extension's own key. No text takes it away.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ExtensionUi {
+    Status { key: String, text: Option<String> },
+    Widget { key: String, text: Option<String> },
 }
 
 /// Why an agent left its conversation.
@@ -479,6 +491,8 @@ struct Conversation {
     driver: Option<Box<dyn Fold>>,
     /// Open approvals: request id to what the answer needs (`Fold::held_for`).
     asking: BTreeMap<String, Value>,
+    /// When the agent stops waiting for an answer (ms since the epoch), for the requests that have such a time.
+    expiries: BTreeMap<String, u64>,
     /// The question that made the conversation wait. It stays while others come and go, until the next time it waits.
     waits_for: Option<String>,
     /// When each streaming item last went out.
@@ -519,6 +533,12 @@ struct Conversation {
     /// it resumes holds the same context.
     context_used: Option<u64>,
     context_window: Option<u64>,
+    /// What the running process's extensions show, by their keys.
+    statuses: BTreeMap<String, String>,
+    widgets: BTreeMap<String, String>,
+    /// When a change of those last went out, and whether one waits for `flush_unsent`: an extension can animate them.
+    extension_ui_sent: Option<Instant>,
+    extension_ui_due: bool,
     /// The agent left its conversation (`ModelNews::conversation_left`) and has not named the next one, so the slot still holds the id
     /// of the one it left.
     between_conversations: bool,
@@ -654,7 +674,56 @@ impl Conversation {
     /// Takes the process, which ends or is replaced. A replay of what it said ends with it.
     fn take_process(&mut self) -> Option<Process> {
         self.replaying = false;
+        self.statuses.clear();
+        self.widgets.clear();
         self.process.take()
+    }
+
+    /// Takes in what the agent's extensions changed of what they show. Answers whether anything looks different now.
+    fn show_extension_ui(&mut self, changes: Vec<ExtensionUi>) -> bool {
+        let mut moved = false;
+        for change in changes {
+            let (shown, key, text) = match change {
+                ExtensionUi::Status { key, text } => (&mut self.statuses, key, text),
+                ExtensionUi::Widget { key, text } => (&mut self.widgets, key, text),
+            };
+            moved |= match text {
+                Some(text) => shown.insert(key, text.clone()).as_ref() != Some(&text),
+                None => shown.remove(&key).is_some(),
+            };
+        }
+        moved
+    }
+
+    /// The status once nothing waits for an answer: the turn that asked goes on, and what asked outside a turn leaves none.
+    fn unblocked(&self) -> ConversationStatus {
+        if self.turn_started_at.is_some() { ConversationStatus::Working } else { ConversationStatus::Idle }
+    }
+
+    /// Closes the requests whose time passed by `now`, without a word to the agent, which went on by itself. Answers their items.
+    fn expire(&mut self, now: u64) -> Vec<Item> {
+        self.expiries.retain(|request, _| self.asking.contains_key(request));
+        let due: Vec<(String, u64)> = self.expiries.iter().filter(|(_, at)| **at <= now).map(|(request, at)| (request.clone(), *at)).collect();
+        let mut closed = Vec::new();
+        for (request, at) in due {
+            self.expiries.remove(&request);
+            self.asking.remove(&request);
+            if let Some(driver) = self.driver.as_mut() {
+                driver.expired(&request);
+            }
+            let Some(item) = self.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(request.as_str()))) else { continue };
+            let tool = item.tool.as_mut().expect("found by its tool");
+            (tool.status, tool.request, tool.output) = (ToolStatus::Lost, None, EXPIRED.to_owned());
+            stamp(item, at);
+            closed.push(item.clone());
+        }
+        if !closed.is_empty() {
+            if self.asking.is_empty() && self.status == ConversationStatus::Blocked {
+                self.status = self.unblocked();
+            }
+            self.refresh_activity();
+        }
+        closed
     }
 
     /// Ends the turn and gives back the messages on their way, when the process is gone. Answers the status before, and
@@ -815,6 +884,9 @@ fn now_ms() -> u64 {
 
 /// The mark a turn gets when the agent's process ended inside it: a restart, a crash or a stop.
 const CUT_OFF: &str = "Interrupted: the agent stopped before its turn ended";
+
+/// What a question says that the agent stopped waiting on.
+const EXPIRED: &str = "Expired: nobody answered in time";
 
 fn cut_off_before_input(item: &Item) -> bool {
     item.tool.as_ref().is_some_and(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking) && t.output.is_empty() && t.input.as_object().is_none_or(Map::is_empty))
@@ -1554,7 +1626,13 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         shell_waiting: conversation.map_or(0, Conversation::shell_waiting),
         steer: conversation.and_then(|c| c.driver.as_ref()).map(|d| d.steer()),
         turns: conversation.map(|c| c.turns.done.clone()).unwrap_or_default(),
+        extension_statuses: conversation.map(|c| extension_texts(&c.statuses)).unwrap_or_default(),
+        extension_widgets: conversation.map(|c| extension_texts(&c.widgets)).unwrap_or_default(),
     }
+}
+
+fn extension_texts(by_key: &BTreeMap<String, String>) -> Vec<ExtensionText> {
+    by_key.iter().map(|(key, text)| ExtensionText { key: key.clone(), text: text.clone() }).collect()
 }
 
 /// What a view of a replaying conversation shows. A request the replay has not seen answered is not open yet: its turn reads
@@ -2834,6 +2912,16 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         if conversation.replaying {
             return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still catching up with its agent: answer again in a moment", session.id)));
         }
+        let expired = conversation.expire(now_ms());
+        if !expired.is_empty() {
+            let went_idle = publish_expired(&mut state, &slot.key, &expired);
+            drop(state);
+            if went_idle {
+                queue::deliver_next(inner, &slot.key);
+            }
+            state = inner.state();
+        }
+        let conversation = entry(&mut state, &slot.key, agent);
         let Some(held) = conversation.asking.remove(&input.request) else {
             return Err(RpcError::new(ErrorKind::NotFound, format!("no tool of session {} waits on request {}", session.id, input.request)));
         };
@@ -2849,7 +2937,7 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
             stamp(item, now_ms());
             item.clone()
         });
-        conversation.status = if conversation.asking.is_empty() { ConversationStatus::Working } else { ConversationStatus::Blocked };
+        conversation.status = if conversation.asking.is_empty() { conversation.unblocked() } else { ConversationStatus::Blocked };
         conversation.refresh_activity();
         if let Some(item) = changed {
             publish_item(&mut state, &slot.key, &item);
@@ -2858,6 +2946,10 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         (stdin, record)
     };
     stdin.write(&record)?;
+    // A question asked outside a turn held the queue, and no turn ends after it.
+    if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.status == ConversationStatus::Idle) {
+        queue::deliver_next(inner, &slot.key);
+    }
     if let Some(mode) = input.mode {
         agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.mode = Some(mode))?;
         let mut state = inner.state();
@@ -2865,6 +2957,37 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         return view_of(&state, &slot.key, agent.as_str(), false);
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false)
+}
+
+/// Sends out the questions that closed because their time passed. Answers whether the conversation is idle now, so its queue can go on.
+fn publish_expired(state: &mut State, key: &ConvKey, items: &[Item]) -> bool {
+    items.iter().for_each(|item| publish_item(state, key, item));
+    publish_changed(state, key);
+    state.conversations.by_key.get(key).is_some_and(|c| c.status == ConversationStatus::Idle)
+}
+
+/// Closes the questions of process `generation` as their times pass, on a thread of its own that ends with the last of them.
+fn watch_expiries(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+    let (inner, key) = (Arc::clone(inner), key.clone());
+    let watch = move || {
+        while !inner.stopping.load(Ordering::SeqCst) {
+            let mut state = inner.state();
+            let Some(conversation) = state.conversations.by_key.get_mut(&key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+            let closed = conversation.expire(now_ms());
+            let next = conversation.expiries.values().min().copied();
+            let went_idle = !closed.is_empty() && publish_expired(&mut state, &key, &closed);
+            drop(state);
+            if went_idle {
+                queue::deliver_next(&inner, &key);
+            }
+            let Some(next) = next else { return };
+            // In steps, so that the thread ends soon after its question is answered or the daemon stops.
+            std::thread::sleep(Duration::from_millis(next.saturating_sub(now_ms()).clamp(1, EXPIRY_STEP_MS)));
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("conversation-expiry".into()).spawn(watch) {
+        tracing::warn!("cannot watch a question's time: {e}");
+    }
 }
 
 /// Stops the agent's turn, as the host's own Stop does. A guest who is an Editor reaches it through the share's role worker.
@@ -3256,6 +3379,8 @@ fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Convers
         seen_effort: conversation.seen_effort.clone(),
         context_used: conversation.context_used,
         context_window: conversation.context_window,
+        statuses: conversation.statuses.clone(),
+        widgets: conversation.widgets.clone(),
         times: run_times(&conversation.transcript.items),
     };
     link.compact(history_mark(inner, slot, agent), &kept, inner.options.conversation_compact_after);
@@ -3307,6 +3432,8 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             conversation.seen_effort = kept.seen_effort;
             conversation.context_used = kept.context_used;
             conversation.context_window = kept.context_window;
+            conversation.statuses = kept.statuses;
+            conversation.widgets = kept.widgets;
             times = kept.times;
         }
     }
@@ -3523,7 +3650,7 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
         }
     }
     if conversation.asking.is_empty() && conversation.status == ConversationStatus::Blocked {
-        conversation.status = ConversationStatus::Working;
+        conversation.status = conversation.unblocked();
     }
 }
 
@@ -3542,6 +3669,8 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
     conversation.replaying = false;
     conversation.unsent.clear();
+    conversation.expire(now_ms());
+    let expiries = !conversation.expiries.is_empty();
     // What the last daemon was still sending when it stopped: the agent has none of it, or a torn line.
     let lost: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Replayed)).map(|p| p.id.clone()).collect();
     if !lost.is_empty() {
@@ -3567,6 +3696,9 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
     drop(state);
+    if expiries {
+        watch_expiries(inner, key, generation);
+    }
     queue::deliver_next(inner, key);
 }
 
@@ -3604,6 +3736,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let ready_on_record = driver.ready_on_record();
     let mut news = driver.take_news();
+    let extension_ui = std::mem::take(&mut news.extension_ui);
+    let mut expires = false;
     let mut status_moved = false;
     let mut began_unsent = false;
     let mut mode_seen = news.mode.take();
@@ -3656,6 +3790,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 changed.push(item.id.clone());
             }
             conversation.end_turn();
+            // A question its agent closed with the turn takes no answer any more.
+            let Conversation { asking, transcript, .. } = conversation;
+            asking.retain(|request, _| transcript.items.iter().any(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(request.as_str()))));
             conversation.status = ConversationStatus::Idle;
             conversation.error = error;
             status_moved = true;
@@ -3667,6 +3804,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 // Codex and ACP agents number their requests from zero in each process, and an ACP form is named by that number alone.
                 let run = conversation.process.as_ref().map_or("", |process| process.run.as_str());
                 conversation.waits_for = Some(format!("{run}/{tool}/{request}"));
+            }
+            if let Some(ms) = conversation.driver.as_ref().and_then(|d| d.waits_for_ms(&held)) {
+                conversation.expiries.insert(request.clone(), wall.saturating_add(ms));
+                expires = !conversation.replaying;
             }
             conversation.asking.insert(request, held);
             conversation.status = ConversationStatus::Blocked;
@@ -3736,7 +3877,14 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.unsent.remove(&item.id);
     }
     conversation.unsent.extend(held);
-    let flush = !replaying && !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
+    let extension_ui_moved = conversation.show_extension_ui(extension_ui);
+    let paced = conversation.extension_ui_sent.is_none_or(|at| now.duration_since(at) >= STREAM_PUBLISH);
+    conversation.extension_ui_due |= extension_ui_moved && !replaying;
+    let view_moved = status_moved || conversation.extension_ui_due && paced;
+    if view_moved && std::mem::take(&mut conversation.extension_ui_due) {
+        conversation.extension_ui_sent = Some(now);
+    }
+    let flush = !replaying && (!conversation.unsent.is_empty() || conversation.extension_ui_due) && !std::mem::replace(&mut conversation.flush_due, true);
     // A replay publishes nothing until it catches up (`caught_up`).
     let restarted = restarted || !handed_back.is_empty();
     status_moved |= !handed_back.is_empty();
@@ -3749,7 +3897,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 publish_item(&mut state, key, item);
             }
         }
-        if status_moved {
+        if view_moved || status_moved {
             publish_changed(&mut state, key);
         }
         // What the person sends from here on is for the new conversation, which a guest must not read, whether or not the agent has named
@@ -3809,6 +3957,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if turn_began {
         recheck_codex_host(inner, key, generation);
     }
+    if expires {
+        watch_expiries(inner, key, generation);
+    }
     if queue_ready {
         queue::deliver_next(inner, key);
     }
@@ -3824,8 +3975,15 @@ fn flush_unsent(inner: &Arc<Inner>, key: &ConvKey) {
     for item in &items {
         conversation.sent_at.insert(item.id.clone(), now);
     }
+    let changed = std::mem::take(&mut conversation.extension_ui_due);
+    if changed {
+        conversation.extension_ui_sent = Some(now);
+    }
     for item in &items {
         publish_item(&mut state, key, item);
+    }
+    if changed {
+        publish_changed(&mut state, key);
     }
 }
 

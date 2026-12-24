@@ -55,7 +55,8 @@ macro_rules! names_agent {
 
 /// The tool item an adapter makes for an agent's own ask channel that has no tool of its own (ACP elicitation, pi's
 /// dialogs). Its input is codex's request_user_input shape: `{"questions": [{"id", "header", "question", "options",
-/// "multiSelect", "isOther"}]}`, plus keys only the adapter reads back.
+/// "multiSelect", "isOther"}]}`, plus keys only the adapter reads back. A question with `multiline: true` takes text of
+/// several lines that starts as its `prefill`, and takes an empty text too.
 pub const QUESTION_TOOL: &str = "ask_person";
 
 /// A model the agent offers, as `conversation.model` takes it.
@@ -248,6 +249,7 @@ pub enum ToolStatus {
     Denied,
     /// The agent's process ended before it said how the call ended: a claude background subagent whose end the
     /// transcript does not have when the daemon reads it again. It may have finished or not; nothing will report it.
+    /// Also a question that nobody answered in the time its agent gave it, which its `output` then says.
     Lost,
 }
 
@@ -571,6 +573,20 @@ pub struct ConversationView {
     /// What `conversation.send` does while a turn runs, as the agent's protocol allows: absent until the agent's process is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+    /// The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_statuses: Vec<ExtensionText>,
+    /// The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_widgets: Vec<ExtensionText>,
+}
+
+/// A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtensionText {
+    /// The extension's own name for it, unique among the conversation's statuses or widgets.
+    pub key: String,
+    pub text: String,
 }
 
 fn is_zero(count: &u32) -> bool {

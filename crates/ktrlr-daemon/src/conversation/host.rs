@@ -59,6 +59,11 @@ pub(super) struct Kept {
     pub seen_effort: Option<String>,
     pub context_used: Option<u64>,
     pub context_window: Option<u64>,
+    /// What the agent's extensions show. An extension says it once, so nothing after `replay_from` repeats it.
+    #[serde(default)]
+    pub statuses: BTreeMap<String, String>,
+    #[serde(default)]
+    pub widgets: BTreeMap<String, String>,
     /// The times of the tool calls, by item id: the agent's transcript has none.
     #[serde(default)]
     pub times: BTreeMap<String, RunTimes>,

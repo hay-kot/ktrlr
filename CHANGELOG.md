@@ -8,6 +8,8 @@
 
 - Subagents of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension show in a pi conversation, as Claude's do. A call that starts several has a row for each in the subagents list: its status, last step, tokens and time, why it failed, and its model where it is not the conversation's. Several in one call show no last step, and their tokens only at the end, because the extension does not report more. The iPhone app counts and names them too. This covers subagents pi waits for. One in the background still shows as an ordinary tool call.
 - Subagents of pi's own `subagent` example extension show in a pi conversation too, and so do those of any pi extension that reports them to ktrlr. An extension does that with one small object in its tool's `details`. [Show a pi extension's subagents](https://ktrlr.app/guides/pi-extensions/) has the fields and an example. Subagents of any other extension still show as ordinary tool calls.
+- A pi conversation shows what pi's extensions show in a terminal. Notices are rows in the conversation, on the iPhone too. On the desktop, status texts are in the line under the message box, and widgets of text open from a chip there.
+- A pi extension that asks you to edit a text of several lines now gets your answer. Before, ktrlr declined it. Enter answers, and Shift+Enter starts a new line.
 
 #### Improvements
 
@@ -23,6 +25,8 @@
 - A message queue you stopped with **Stop** stays stopped when Ktrlr or the agent starts again, for example after an update. Before, the first queued message went to the agent at once. A queue you did not stop still goes on.
 - Tool calls in a pi or codex conversation keep how long they ran when Ktrlr restarts, for example after an update. Before, each of them read as if it had taken no time.
 - A pick in the subagents list goes to the subagent's card also while the conversation follows its end. Before, it opened the card but stayed at the end.
+- A question from a pi extension that waits only for a while closes when its time is over, and the session stops asking for you. Before, the card stayed, and your answer went nowhere.
+- **Stop** also closes the open question of a pi extension. Before, its card stayed.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.
 - A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.

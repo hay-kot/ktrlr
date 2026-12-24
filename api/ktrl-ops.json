@@ -4238,6 +4238,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -4853,7 +4870,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -4974,6 +4991,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -5521,6 +5552,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -6136,7 +6184,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -6257,6 +6305,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -6725,6 +6787,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -7340,7 +7419,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -7461,6 +7540,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -8247,6 +8340,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -8862,7 +8972,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -8983,6 +9093,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -9451,6 +9575,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -10066,7 +10207,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -10187,6 +10328,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -10664,6 +10819,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -11279,7 +11451,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -11400,6 +11572,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -11867,6 +12053,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -12482,7 +12685,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -12603,6 +12806,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -13259,6 +13476,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -13874,7 +14108,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -13995,6 +14229,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -14466,6 +14714,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -15081,7 +15346,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -15202,6 +15467,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -15670,6 +15949,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -16285,7 +16581,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -16407,6 +16703,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -16879,6 +17189,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -17494,7 +17821,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -17615,6 +17942,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -18101,6 +18442,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -18716,7 +19074,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -18837,6 +19195,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -19305,6 +19677,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -19920,7 +20309,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -20041,6 +20430,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -20504,6 +20907,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -21119,7 +21539,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -21240,6 +21660,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -21729,6 +22163,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -22344,7 +22795,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -22465,6 +22916,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -23018,6 +23483,23 @@
               }
             ]
           },
+          "ExtensionText": {
+            "description": "A text an extension of the agent keeps on screen until it changes it or takes it away. It has no terminal colours.",
+            "properties": {
+              "key": {
+                "description": "The extension's own name for it, unique among the conversation's statuses or widgets.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "text"
+            ],
+            "type": "object"
+          },
           "FileStatus": {
             "description": "How a file changed.",
             "enum": [
@@ -23633,7 +24115,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -23754,6 +24236,20 @@
               "string",
               "null"
             ]
+          },
+          "extension_statuses": {
+            "description": "The status texts the agent's extensions show (pi's `setStatus`), one line each, sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
+          },
+          "extension_widgets": {
+            "description": "The blocks of text lines the agent's extensions show beside the conversation (pi's `setWidget`), sorted by key; empty when none does.",
+            "items": {
+              "$ref": "#/$defs/ExtensionText"
+            },
+            "type": "array"
           },
           "first_prompt": {
             "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
@@ -82490,7 +82986,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -83538,7 +84034,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -85757,7 +86253,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -87803,7 +88299,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -88706,7 +89202,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
@@ -94875,7 +95371,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]

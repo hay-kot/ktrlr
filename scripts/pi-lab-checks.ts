@@ -11,8 +11,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 
 type Child = { id: string; title: string; status: string; error?: string; started_at?: number; ended_at?: number };
-type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
-type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
+type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; request?: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
+type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string; extension_statuses?: Shown[]; extension_widgets?: Shown[] };
+type Shown = { key: string; text: string };
 type Ask = { id: string; status: string; questions: { id: string }[] };
 
 const lab = process.env.KTRLR_PI_LAB;
@@ -94,6 +95,17 @@ class Session {
     mkdirSync(results, { recursive: true });
     writeFileSync(join(results, `${this.name}.json`), JSON.stringify({ extensions: extensions.trim().split("\n"), note, view: this.view() }, null, 2));
   }
+}
+
+/** The dialogs of pi's extensions, by their questions. */
+const dialog = (view: View, question: string) => view.items.find((i) => i.tool?.name === "ask_person" && i.tool.input?.questions?.[0]?.question === question)?.tool;
+const notices = (view: View) => view.items.filter((i) => i.kind === "notice").map((i) => i.text);
+/** The answers ktrlr sent to pi's dialogs. */
+const answered = (s: Session) => s.log("noted").split("\n").filter((line) => line.includes("extension_ui_response"));
+/** Answers the dialog that asks `question` once it shows. */
+async function answer(s: Session, question: string, text: string) {
+  const { request } = await until(`dialog "${question}"`, () => { const tool = dialog(s.view(), question); return tool?.status === "asking" && tool; }, 20);
+  ktrl("conversation", "answer", s.id, request!, "--answers", JSON.stringify({ answer: [text] }));
 }
 
 function assert(ok: unknown, what: string) {
@@ -475,6 +487,50 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     run("daemon", "start");
     await until("queued message after the restart", () => s.model().includes("papaya") && s.view().status === "idle" && !waiting(s.view()));
     return "a stopped queue waited until the next turn, and one that was not stopped went on";
+  },
+
+  /** What an extension shows is in the view, stays across a restart of the daemon, and goes when the extension takes it away. */
+  async screen(s) {
+    needsSteps();
+    s.send("/screen");
+    const mine = (view: View) => JSON.stringify([view.extension_statuses?.find((t) => t.key === "lab")?.text, view.extension_widgets?.find((t) => t.key === "lab-list")?.text]);
+    const all = JSON.stringify(["lab is up", "[x] read\n[ ] write"]);
+    const live = await until("status and widget", () => { const view = s.view(); return view.status === "idle" && mine(view) === all && view; }, 20);
+    assert(notices(live).includes("Warning: the lab says hello"), `the notices are ${JSON.stringify(notices(live))}`);
+    assert(!live.extension_widgets!.some((t) => t.key === "ktrlr-subagents"), "a widget of data shows");
+    restartDaemon();
+    const after = await s.idle(30);
+    assert(mine(after) === all, `after a restart: ${mine(after)}`);
+    s.send("/blank");
+    await until("an empty screen", () => mine(s.view()) === "[null,null]", 20);
+    return "status, widget and notice, also after a restart, and gone when taken away";
+  },
+
+  /** Two dialogs at once: the editor's lines and the pick both reach the extension as they were given. */
+  async form(s) {
+    needsSteps();
+    s.send("/form");
+    await answer(s, "Which?", "B");
+    await answer(s, "Edit the plan", "one\n\n  three\n");
+    const got = `got ${JSON.stringify(["one\n\n  three\n", "B"])}`;
+    await until("what the extension got", () => notices(s.view()).includes(got), 20);
+    await s.idle(20);
+    return got;
+  },
+
+  /** A dialog whose time passes closes by itself. pi gets no answer to it, and a late one is refused. */
+  async expiry(s) {
+    needsSteps();
+    s.send("/brief");
+    const { request } = await until("dialog", () => { const tool = dialog(s.view(), "Quick?"); return tool?.status === "asking" && tool; }, 20);
+    await until("closed card", () => dialog(s.view(), "Quick?")?.status === "lost", 20);
+    await until("what the extension got", () => notices(s.view()).includes("got null"), 20);
+    const view = await s.idle(20);
+    let refused = "";
+    try { ktrl("conversation", "answer", s.id, request!, "--answers", '{"answer":["A"]}'); } catch (error) { refused = String(error); }
+    assert(/waits on request/.test(refused), `a late answer: ${refused || "taken"}`);
+    assert(!answered(s).length, `pi was sent ${answered(s).join(" ")}`);
+    return `${dialog(view, "Quick?")!.output}`;
   },
 
   /** Every extension the lab was started with loads, and none reports an error in a turn. */

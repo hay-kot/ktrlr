@@ -3,9 +3,11 @@
 //! skipped, so a newer pi degrades to fewer items.
 //!
 //! pi runs tools without asking (`docs/security.md`), so a pi conversation has no approvals. Its extensions' `select`,
-//! `confirm` and `input` dialogs (`docs/rpc-extension-ui.md`) show as the question card, as an `ask_person` tool item.
+//! `confirm`, `input` and `editor` dialogs (`docs/rpc-extension-ui.md`) show as the question card, as an `ask_person` tool
+//! item. Their notices are notice items, and their status texts and widgets go in the view (`ui`).
 
 mod subagents;
+mod ui;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -502,6 +504,8 @@ pub(crate) struct Fold {
     aborts: u32,
     /// The ids of the dialogs pi waits on: an interrupt cancels them, since pi blocks until each has a response.
     dialogs: BTreeSet<String>,
+    /// The ones an interrupt cancelled, whose cards close when the run settles.
+    cancelled: BTreeSet<String>,
     /// What pi said about its models since the runtime last took it.
     pub(crate) news: ModelNews,
 }
@@ -535,6 +539,11 @@ impl Fold {
     /// its extensions queued too and does not hand their notices back, so a stop with nothing to take back leaves the queue alone.
     fn clear(&mut self) -> Option<Value> {
         (!self.own_queued.is_empty() || !self.unanswered.is_empty()).then(|| self.request("clear", "clear_queue"))
+    }
+
+    /// Closes the cards of the dialogs an interrupt cancelled. Answers their items' ids.
+    fn close_cancelled(&mut self, items: &mut Transcript) -> Vec<String> {
+        std::mem::take(&mut self.cancelled).iter().filter_map(|id| close_dialog(items, id)).collect()
     }
 
     fn abort(&mut self) -> Value {
@@ -702,16 +711,22 @@ impl FoldApi for Fold {
                 self.streaming = None;
                 self.doing = None;
                 self.dialogs.clear();
+                let closed = self.close_cancelled(items);
                 replies.push(session_stats());
                 let error = self.error.take().filter(|_| record["aborted"] != true);
-                (Vec::new(), Signal::TurnDone { error })
+                (closed, Signal::TurnDone { error })
             }
             "response" if record["success"] == false && record["command"] == "prompt" => {
                 self.running = false;
                 (Vec::new(), Signal::TurnDone { error: Some(record["error"].as_str().unwrap_or("pi refused the prompt").to_owned()) })
             }
             // A prompt that ran no model work (an extension command) never settles, so it ends the turn here.
-            "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.running => (Vec::new(), Signal::TurnDone { error: None }),
+            "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.running => (self.close_cancelled(items), Signal::TurnDone { error: None }),
+            // A stop of a dialog that an extension opened between turns: no run settles after it.
+            "response" if record["command"] == "abort" && !self.running && self.unanswered.is_empty() && !self.cancelled.is_empty() => {
+                self.news.stopped = true;
+                (self.close_cancelled(items), Signal::TurnDone { error: None })
+            }
             "response" if record["success"] == true && record["command"] == "get_state" => {
                 self.news.model = model_value(&record["data"]["model"]);
                 self.news.effort = record["data"]["thinkingLevel"].as_str().map(str::to_owned);
@@ -726,21 +741,27 @@ impl FoldApi for Fold {
                 (Vec::new(), Signal::None)
             }
             "extension_ui_request" => match (record["method"].as_str(), record["id"].as_str()) {
-                (Some(method @ ("select" | "confirm" | "input")), Some(id)) => {
-                    let tool = format!("dialog-{id}");
-                    let input = json!({ "questions": [dialog_question(method, record)], "piDialog": method });
+                (Some(method @ ("select" | "confirm" | "input" | "editor")), Some(id)) => {
+                    let tool = dialog_item(id);
+                    let input = json!({ "questions": [ui::dialog_question(method, record)], "piDialog": method, "timeoutMs": record["timeout"] });
                     let call = ToolCall { name: QUESTION_TOOL.into(), input, status: ToolStatus::Asking, request: Some(id.to_owned()), ..ToolCall::default() };
                     items.entry(&tool, || new_item(&tool, ItemKind::Tool)).tool = Some(call);
                     self.dialogs.insert(id.to_owned());
                     (vec![tool.clone()], Signal::Asking { request: id.to_owned(), tool })
                 }
-                // The card has no multi-line editor, and pi blocks until the dialog has a response, so it is cancelled
-                // at once, as a timeout would.
-                (Some("editor"), Some(id)) => {
-                    replies.push(json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
+                (Some("notify"), Some(id)) => match ui::notice(record) {
+                    Some(text) => {
+                        let id = format!("notice-{id}");
+                        items.entry(&id, || Item { text, ..new_item(&id, ItemKind::Notice) });
+                        (vec![id], Signal::None)
+                    }
+                    None => (Vec::new(), Signal::None),
+                },
+                // `set_editor_text` would overwrite what the person writes, and `setTitle` names a terminal's window.
+                _ => {
+                    self.news.extension_ui.extend(ui::shown(record));
                     (Vec::new(), Signal::None)
                 }
-                _ => (Vec::new(), Signal::None),
             },
             _ => (Vec::new(), Signal::None),
         };
@@ -785,6 +806,7 @@ impl FoldApi for Fold {
         let clear = self.clear();
         self.stop_waits = !self.stop_waits && self.waits_for_steers();
         let abort = (!self.stop_waits).then(|| self.abort());
+        self.cancelled.extend(self.dialogs.iter().cloned());
         let cancels = std::mem::take(&mut self.dialogs).into_iter().map(|id| json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
         clear.into_iter().chain(abort).chain(cancels).collect()
     }
@@ -822,7 +844,16 @@ impl FoldApi for Fold {
     }
 
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
-        json!({ "id": request, "method": tool_input["piDialog"] })
+        json!({ "id": request, "method": tool_input["piDialog"], "timeoutMs": tool_input["timeoutMs"] })
+    }
+
+    /// pi settles a dialog by itself at its timeout, and does not say so. It reads 0 as no timeout.
+    fn waits_for_ms(&self, held: &Value) -> Option<u64> {
+        held["timeoutMs"].as_u64().filter(|ms| *ms > 0)
+    }
+
+    fn expired(&mut self, request: &str) {
+        self.dialogs.remove(request);
     }
 
     fn at_rest(&self) -> bool {
@@ -842,21 +873,16 @@ impl FoldApi for Fold {
     }
 }
 
-/// The one question of a pi dialog, in codex's shape. A select offers its options only, a confirm Yes and No, an input
-/// takes typed text.
-fn dialog_question(method: &str, request: &Value) -> Value {
-    let title = request["title"].as_str().unwrap_or_default();
-    let labels: Vec<String> = match method {
-        "select" => request["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect(),
-        "confirm" => vec!["Yes".to_owned(), "No".to_owned()],
-        _ => Vec::new(),
-    };
-    let question = match request["message"].as_str().filter(|m| !m.is_empty()) {
-        Some(message) if method == "confirm" => format!("{title}\n\n{message}"),
-        _ => title.to_owned(),
-    };
-    let options: Vec<Value> = labels.iter().map(|label| json!({ "label": label, "description": "" })).collect();
-    json!({ "id": "answer", "header": "pi", "question": question, "options": options, "multiSelect": false, "isOther": method == "input" })
+fn dialog_item(id: &str) -> String {
+    format!("dialog-{id}")
+}
+
+/// Closes the card of dialog `id`, which was cancelled. Answers its item's id when it was still open.
+fn close_dialog(items: &mut Transcript, id: &str) -> Option<String> {
+    let item = dialog_item(id);
+    let tool = items.get_mut(&item)?.tool.as_mut().filter(|tool| tool.status == ToolStatus::Asking)?;
+    (tool.status, tool.request) = (ToolStatus::Denied, None);
+    Some(item)
 }
 
 /// Asks pi how full the context is. pi counts it itself (`contextUsage`, the number its footer shows), so it is asked
@@ -1527,11 +1553,76 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_dialog_is_cancelled_at_once_and_a_notify_is_ignored() {
-        let (items, signals, replies) =
-            run(&[json!({"type":"extension_ui_request","id":"e1","method":"editor","title":"Edit"}), json!({"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"})]);
-        assert_eq!(replies, [json!({"type":"extension_ui_response","id":"e1","cancelled":true})]);
-        assert!(signals.iter().all(|s| *s == Signal::None) && items.get("dialog-e1").is_none());
+    fn an_editor_asks_for_several_lines_and_its_text_goes_back_as_written() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let (_, signal, replies) = fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"e1","method":"editor","title":"Edit","prefill":"one\n  two\n"}));
+        assert_eq!((signal, replies.len()), (Signal::Asking { request: "e1".into(), tool: "dialog-e1".into() }, 0));
+        let input = items.get("dialog-e1").unwrap().tool.as_ref().unwrap().input.clone();
+        let question = &input["questions"][0];
+        assert_eq!((&question["multiline"], &question["prefill"], &question["isOther"]), (&json!(true), &json!("one\n  two\n"), &json!(true)));
+        let held = fold.held_for("e1", input);
+        for text in ["one\n\n  three\n", ""] {
+            let answers = BTreeMap::from([("answer".to_owned(), vec![text.to_owned()])]);
+            assert_eq!(fold.answer("e1", &held, true, None, Some(&answers), None), json!({"type":"extension_ui_response","id":"e1","value":text}));
+        }
+    }
+
+    #[test]
+    fn a_notice_is_a_row_and_statuses_and_widgets_are_news() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let mut ask = |more: Value| {
+            let mut record = json!({"type":"extension_ui_request","id":"u1"});
+            record.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let (changed, signal, replies) = fold.apply(&mut items, &record);
+            assert_eq!((signal, replies.len()), (Signal::None, 0), "{record}");
+            (changed, fold.take_news().extension_ui)
+        };
+        assert_eq!(ask(json!({"method":"notify","message":"Blocked","notifyType":"warning"})), (vec!["notice-u1".to_owned()], vec![]));
+        assert_eq!(ask(json!({"method":"setStatus","statusKey":"ci","statusText":"green"})).1, [super::super::ExtensionUi::Status { key: "ci".into(), text: Some("green".into()) }]);
+        assert_eq!(ask(json!({"method":"setWidget","widgetKey":"todo","widgetLines":["a","b"]})).1, [super::super::ExtensionUi::Widget { key: "todo".into(), text: Some("a\nb".into()) }]);
+        for ignored in
+            [json!({"method":"setTitle","title":"pi"}), json!({"method":"set_editor_text","text":"mine now"}), json!({"method":"setWidget","widgetKey":"subagent-async","widgetLines":["{}"]})]
+        {
+            assert_eq!(ask(ignored), (vec![], vec![]));
+        }
+        let rows: Vec<(ItemKind, &str)> = items.items.iter().map(|i| (i.kind, i.text.as_str())).collect();
+        assert_eq!(rows, [(ItemKind::Notice, "Warning: Blocked")]);
+    }
+
+    #[test]
+    fn only_a_dialog_with_a_time_expires_and_a_stop_then_sends_no_cancel_for_it() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let mut wait = |timeout: Value| {
+            fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d1","method":"input","title":"Name","timeout":timeout}));
+            let held = fold.held_for("d1", items.get("dialog-d1").unwrap().tool.as_ref().unwrap().input.clone());
+            fold.waits_for_ms(&held)
+        };
+        assert_eq!((wait(json!(250)), wait(json!(0)), wait(Value::Null)), (Some(250), None, None));
+        assert!(!fold.at_rest());
+        fold.expired("d1");
+        assert!(fold.at_rest());
+        assert_eq!(fold.interrupt().len(), 1, "the abort only");
+    }
+
+    #[test]
+    fn a_stop_closes_the_card_of_a_dialog_in_a_run_and_of_one_between_runs() {
+        for running in [true, false] {
+            let mut fold = Fold::default();
+            let mut items = Transcript::default();
+            if running {
+                fold.apply(&mut items, &json!({"type":"agent_start"}));
+            }
+            fold.apply(&mut items, &json!({"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}));
+            fold.interrupt();
+            let (changed, signal, _) = fold.apply(&mut items, &json!({"type":"response","command":"abort","success":true}));
+            let ended = if running { fold.apply(&mut items, &json!({"type":"agent_settled","aborted":true})) } else { (changed, signal, vec![]) };
+            assert_eq!((ended.0, ended.1), (vec!["dialog-d1".to_owned()], Signal::TurnDone { error: None }), "running: {running}");
+            let tool = items.get("dialog-d1").unwrap().tool.as_ref().unwrap();
+            assert_eq!((tool.status, tool.request.as_deref()), (ToolStatus::Denied, None));
+        }
     }
 
     #[test]

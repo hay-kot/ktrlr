@@ -258,7 +258,7 @@ impl ConversationView {
     }
 
     /// The line under the composer holds what belongs to the session, not to the next message (Hayden, t-du0xurze):
-    /// its subagents and shells at the left, the context meter and the permission mode at the right. While the
+    /// its subagents, its shells and what its extensions show at the left, the context meter and the permission mode at the right. While the
     /// composer holds a `!` command the left says where it runs. The place and the machine are not here: the sidebar
     /// and the status bar show them, as they do the branch, the changes and the checkout folder (t-ab80b7bk).
     pub(super) fn context_line(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -271,7 +271,9 @@ impl ConversationView {
                 div().id("conversation-context-subagents").debug_selector(|| "conversation-context-subagents".into()).flex_none().child(chip).into_any_element()
             });
             let shells = self.shells_chip(cx).map(|chip| div().id("conversation-context-shells").debug_selector(|| "conversation-context-shells".into()).flex_none().child(chip).into_any_element());
-            chip.into_iter().chain(shells).collect()
+            let widgets =
+                self.widgets_chip(view, cx).map(|chip| div().id("conversation-context-widgets").debug_selector(|| "conversation-context-widgets".into()).flex_none().child(chip).into_any_element());
+            chip.into_iter().chain(shells).chain(widgets).chain(super::extension_ui::status_line(view)).collect()
         };
         context_row(left, super::context_meter::meter(view), self.mode_chip(view, can_write, cx))
     }

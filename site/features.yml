@@ -52,6 +52,7 @@ features:
   - { id: conversation-background-shells, area: Chats, title: Background shells in the conversation view (status, output, addresses, Stop), page: guides/conversation-view.md#watch-background-shells, status: page, media: none, since: 0.1.283 }
   - { id: conversation-pi-subagents, area: Chats, title: Subagents of the pi-subagents extension in a pi conversation, page: guides/conversation-view.md#pi-subagents, status: page, media: none, since: 0.1.340 }
   - { id: conversation-pi-subagents-contract, area: Chats, title: Subagents that any pi extension reports to ktrlr, page: guides/pi-extensions.md, status: page, media: none, since: 0.1.340 }
+  - { id: conversation-pi-extension-ui, area: Chats, title: "Notices, status texts and widgets of pi extensions", page: guides/conversation-view.md#what-pi-extensions-show, status: page, media: none, since: 0.1.340 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }

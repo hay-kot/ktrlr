@@ -1,7 +1,9 @@
-// The extension of the steps, retry, compact and appended checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
+// The extension of the steps, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
 //
 // look_around calls other tools as any extension can. While the lab's file `offline` exists, this pi reaches no model, so pi's own
 // retries run. /squash compacts the conversation, and /fold makes this extension append a compaction of its own when the next turn ends.
+// /screen shows a status, two widgets and a notice, and /blank takes them away. /form asks two dialogs at once, and /brief one with a time;
+// both say in a notice what they got.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -44,6 +46,34 @@ export default function (pi: ExtensionAPI) {
     if (!fold) return;
     fold = false;
     return { entries: [...event.entries, { type: "compaction", summary: "The extension's own summary.", firstKeptEntryId: null }] };
+  });
+
+  pi.registerCommand("screen", {
+    description: "Show a status, widgets and a notice",
+    handler: async (_args, ctx) => {
+      ctx.ui.setStatus("lab", "\u001b[32mlab\u001b[0m is up");
+      ctx.ui.setWidget("lab-list", ["\u001b[1m[x]\u001b[0m read", "[ ] write"]);
+      ctx.ui.setWidget("ktrlr-subagents", ['{"v":1}']);
+      ctx.ui.setTitle("lab");
+      ctx.ui.setEditorText("not yours");
+      ctx.ui.notify("the lab says hello", "warning");
+    },
+  });
+  pi.registerCommand("blank", {
+    description: "Take the status and the widgets away",
+    handler: async (_args, ctx) => {
+      ctx.ui.setStatus("lab", undefined);
+      ctx.ui.setWidget("lab-list", undefined);
+    },
+  });
+  const said = (value: unknown) => `got ${JSON.stringify(value ?? null)}`;
+  pi.registerCommand("form", {
+    description: "Ask two dialogs at once",
+    handler: async (_args, ctx) => ctx.ui.notify(said(await Promise.all([ctx.ui.editor("Edit the plan", "one\ntwo"), ctx.ui.select("Which?", ["A", "B"])]))),
+  });
+  pi.registerCommand("brief", {
+    description: "Ask a dialog that expires",
+    handler: async (_args, ctx) => ctx.ui.notify(said(await ctx.ui.select("Quick?", ["A", "B"], { timeout: 3000 }))),
   });
 
   pi.registerCommand("squash", { description: "Compact the conversation", handler: async (_args, ctx) => ctx.compact() });

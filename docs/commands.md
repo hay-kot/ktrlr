@@ -284,6 +284,15 @@ Experimental (feature conversation). Show or hide the background shells popover 
 | `pane` | no |
 | `shown` | no |
 
+## `conversation.widgets`
+
+Experimental (feature conversation). Show or hide the popover with the widgets of the agent's extensions (pi's setWidget) in a conversation pane (default: the focused one, else the only one), as a click on its chip does: shown true or false, else it toggles. With no widget it stays hidden. Answers { shown, widgets: [{ key, text }], statuses: [{ key, text }] }, where statuses are the extensions' status texts (pi's setStatus) in the line under the composer.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `shown` | no |
+
 ## `conversation.scroll`
 
 Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to "bottom" jumps to the latest and follows new output again, as the jump button and End do. to "previous_message" or "next_message" goes to the person's message before or after the one that shows, as Alt+Up and Alt+Down do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.

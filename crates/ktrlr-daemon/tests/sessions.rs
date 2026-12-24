@@ -12493,18 +12493,13 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
     assert!(terminal.argv.iter().any(|a| a.contains("--ask-for-approval never --sandbox danger-full-access resume th-1")), "{:?}", terminal.argv);
 }
 
-/// A `pi --mode rpc` that answers each prompt with one bash call and a reply, the records pi 1.7.0 writes, trimmed. It
-/// asks an editor dialog first, which hangs unless the daemon cancels it (pi's select, confirm and input dialogs ask the person). It records its arguments.
+/// A `pi --mode rpc` that answers each prompt with one bash call and a reply, the records pi 1.7.0 writes, trimmed. It records its arguments.
 const STUB_PI: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 printf '%s\n' '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"shells"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"prompt"'*)
-      printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"editor","title":"Trust?"}'
-      IFS= read -r answer
-      case "$answer" in *'"id":"d1"'*) ;; *) exit 3 ;; esac
-      case "$answer" in *'"cancelled":true'*) ;; *) exit 3 ;; esac
       printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
       printf '%s\n' '{"type":"agent_start"}'
       printf '%s\n' '{"type":"message_start","message":{"role":"user","content":"echoed","timestamp":10}}'
@@ -12521,6 +12516,125 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// A `pi --mode rpc` whose extensions use the screen. It keeps every record it reads in `$0.in`. A prompt with a word of these in it
+/// starts a run that: `show` sets statuses and widgets and gives a notice, `clear` takes them away, `two` asks an editor and a select
+/// at once and waits for both answers, `brief` asks with a time of 300 ms and runs on until the file `$0.go` exists.
+#[cfg(unix)]
+const UI_PI: &str = r#"#!/bin/sh
+ask() { printf '{"type":"extension_ui_request",%s}\n' "$1"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n'
+  case "$line" in
+    *show*)
+      ask '"id":"s1","method":"setStatus","statusKey":"ci","statusText":"\u001b[32mCI green\u001b[0m"'
+      ask '"id":"s2","method":"setStatus","statusKey":"branch","statusText":"on main"'
+      ask '"id":"w1","method":"setWidget","widgetKey":"todo","widgetLines":["[x] Read","[ ] Write"]'
+      ask '"id":"w2","method":"setWidget","widgetKey":"subagent-async","widgetLines":["{\"runs\":[]}"]'
+      ask '"id":"n1","method":"notify","message":"Saved a.txt"' ;;
+    *clear*)
+      ask '"id":"s3","method":"setStatus","statusKey":"ci"'
+      ask '"id":"w3","method":"setWidget","widgetKey":"todo"' ;;
+    *two*)
+      ask '"id":"e1","method":"editor","title":"Edit the plan","prefill":"one"'
+      ask '"id":"c1","method":"select","title":"Which?","options":["A","B"]'
+      for n in 1 2; do IFS= read -r answer; printf '%s\n' "$answer" >> "$0.in"; done ;;
+    *brief*)
+      ask '"id":"b1","method":"select","title":"Quick?","options":["A","B"],"timeout":300'
+      while [ ! -e "$0.go" ]; do sleep 0.05; done ;;
+  esac
+  printf '{"type":"agent_settled","aborted":false}\n'
+done
+"#;
+
+#[cfg(unix)]
+fn ui_pi(h: &Harness, conn: &mut Conn, name: &str) -> (String, std::path::PathBuf) {
+    let pi = executable(&h.dir.path().join("bin/pi"), UI_PI);
+    let folder = h.folder(name);
+    let view = create(conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    (id, pi)
+}
+
+/// What the stub was answered: its `extension_ui_response` records.
+#[cfg(unix)]
+fn ui_answers(pi: &std::path::Path) -> Vec<Value> {
+    let read = std::fs::read_to_string(format!("{}.in", pi.display())).unwrap();
+    read.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|record| record["type"] == "extension_ui_response").collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn what_pi_extensions_show_is_in_the_view_and_stays_across_a_daemon_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = ui_pi(&h, &mut conn, "pi-shows");
+    let shown = |v: &Value| (v["extension_statuses"].clone(), v["extension_widgets"].clone());
+    let all = (json!([{"key": "branch", "text": "on main"}, {"key": "ci", "text": "CI green"}]), json!([{"key": "todo", "text": "[x] Read\n[ ] Write"}]));
+    conn.call("conversation.send", json!({"session": id, "text": "show"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["extension_widgets"].is_array());
+    assert_eq!(shown(&view), all, "without colours and without the widget of data: {view}");
+    assert!(texts(&view).contains(&"notice: Saved a.txt".to_owned()), "{view}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(shown(&view), all, "the extension does not say it again: {view}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "clear"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["extension_widgets"].is_null());
+    assert_eq!(view["extension_statuses"], json!([{"key": "branch", "text": "on main"}]));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn two_pi_dialogs_at_once_are_both_answered_and_an_editor_takes_several_lines() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, pi) = ui_pi(&h, &mut conn, "pi-two");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let asking = |v: &Value| v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "asking").count();
+    conversation_until(&mut conn, &id, |v| asking(v) == 2);
+    conn.call("conversation.answer", json!({"session": id, "request": "c1", "answers": {"answer": ["B"]}})).unwrap();
+    let one = conversation_until(&mut conn, &id, |v| asking(v) == 1);
+    assert_eq!(one["status"], "blocked", "the editor still waits: {one}");
+    conn.call("conversation.answer", json!({"session": id, "request": "e1", "answers": {"answer": ["one\n\n  two\n"]}})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(ui_answers(&pi), [json!({"type": "extension_ui_response", "id": "c1", "value": "B"}), json!({"type": "extension_ui_response", "id": "e1", "value": "one\n\n  two\n"})]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_expired_pi_dialog_closes_sends_nothing_and_takes_no_late_answer_also_after_a_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, pi) = ui_pi(&h, &mut conn, "pi-brief");
+    conn.call("conversation.send", json!({"session": id, "text": "brief"})).unwrap();
+    let card = |v: &Value| v["items"].as_array().unwrap().iter().find(|i| i["id"] == "dialog-b1").cloned().unwrap_or_default();
+    let mut ended = Value::Null;
+    for restarted in [false, true] {
+        if restarted {
+            h.restart();
+            conn = h.conn();
+        }
+        let view = conversation_until(&mut conn, &id, |v| card(v)["tool"]["status"] == "lost");
+        assert_eq!((view["status"].as_str(), card(&view)["tool"]["output"].as_str()), (Some("working"), Some("Expired: nobody answered in time")), "the run goes on: {view}");
+        let late = conn.call("conversation.answer", json!({"session": id, "request": "b1", "answers": {"answer": ["A"]}})).unwrap_err();
+        assert_eq!(kind(&late), "not_found", "{late:?}");
+        if restarted {
+            assert_eq!(card(&view)["ended_at"], ended, "it ended when its time was over, not at the restart");
+        }
+        ended = card(&view)["ended_at"].clone();
+    }
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(ui_answers(&pi), [] as [Value; 0]);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
 
 /// A `pi --mode rpc` whose run n streams "first n", waits for the file `$0.go<n>`, then streams "second n" and
 /// settles. It echoes each prompt as pi does, and records its arguments. Only a line with its end is a prompt: pi drops

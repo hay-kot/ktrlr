@@ -253,6 +253,14 @@ pub(crate) trait Fold: Send {
     /// What an answer to `request` needs later, kept when the tool asks.
     fn held_for(&self, request: &str, tool_input: Value) -> Value;
 
+    /// How long the agent waits for an answer to what `held` was kept for, when it goes on without one after a while.
+    fn waits_for_ms(&self, _held: &Value) -> Option<u64> {
+        None
+    }
+
+    /// Nobody answered `request` in that time, so the agent no longer takes an answer.
+    fn expired(&mut self, _request: &str) {}
+
     /// The records that ask the running agent to switch to permission `mode`, for the agents that take it at once.
     fn set_mode(&mut self, _mode: &str) -> Vec<Value> {
         Vec::new()

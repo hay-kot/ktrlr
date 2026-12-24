@@ -21,6 +21,7 @@ use crate::conversation_completions as completions;
 use crate::conversation_draft as draft;
 mod chat;
 mod context_meter;
+mod extension_ui;
 mod find;
 mod history;
 mod proposals;
@@ -3345,7 +3346,7 @@ impl ConversationView {
     fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
         match (menu, id.split_once(':')) {
             (ChipMenu::Subagents, _) => self.reveal(session_info::call_of(id), cx),
-            (ChipMenu::Shells, _) => {}
+            (ChipMenu::Shells | ChipMenu::Widgets, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
             (ChipMenu::Model, Some(("effort", level))) => self.set_model(json!({ "effort": level }), cx),
@@ -3485,6 +3486,9 @@ impl ConversationView {
         let menu = self.chip_menu?;
         if menu == ChipMenu::Shells {
             return Some(self.shells_popover(cx));
+        }
+        if menu == ChipMenu::Widgets {
+            return self.widgets_popover(view, cx);
         }
         let entries = daemon::with_conversation(&self.session, &self.agent, |c| menu_entries(menu, view, c.map_or(&[], |c| &c.items)));
         let this = cx.entity().downgrade();
@@ -4053,6 +4057,8 @@ enum ChipMenu {
     Subagents,
     /// The context line's background shells chip: a popover of its own, not a menu.
     Shells,
+    /// The context line's chip of what the agent's extensions show, with a popover of its own too.
+    Widgets,
 }
 
 impl ChipMenu {
@@ -4062,6 +4068,7 @@ impl ChipMenu {
             ChipMenu::Model => "conversation-model",
             ChipMenu::Subagents => "conversation-subagents",
             ChipMenu::Shells => "conversation-shells",
+            ChipMenu::Widgets => "conversation-widgets",
         }
     }
 
@@ -4071,6 +4078,7 @@ impl ChipMenu {
             ChipMenu::Model => "conversation-model-menu",
             ChipMenu::Subagents => "conversation-subagents-menu",
             ChipMenu::Shells => "conversation-shells-menu",
+            ChipMenu::Widgets => "conversation-widgets-menu",
         }
     }
 }
@@ -4080,7 +4088,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
         ChipMenu::Subagents => session_info::subagent_entries(session_info::shown(session_info::lineage(items, session_info::stopped(view))), view["model"].as_str()),
-        ChipMenu::Shells => Vec::new(),
+        ChipMenu::Shells | ChipMenu::Widgets => Vec::new(),
     }
 }
 

@@ -2050,7 +2050,7 @@ conversation id, so moving back to the terminal resumes it there (`claude
 thread id itself: a session or chat that has none gets the one codex names on
 the first message, and a chat resumes that thread when it starts again. codex keeps the session's `--ask-for-approval` and `--sandbox` flags.
 pi runs its tools without asking, so a pi conversation has no Allow and
-Decline, and an extension's dialogs are cancelled. gemini, copilot and
+Decline; its extensions' dialogs show as question cards. gemini, copilot and
 opencode run through ACP, the Agent Client Protocol (`gemini --acp`,
 `copilot --acp`, `opencode acp`): the agent names the conversation id, a tool
 that asks shows the agent's own allow and reject, the modes, models, effort
@@ -2208,7 +2208,7 @@ doesn't show.
   whole message, switches the pane to the terminal and runs it there.
 - A question the agent asks (claude's AskUserQuestion, codex's
   request_user_input, an ACP agent's form elicitation, a pi extension's
-  select, confirm or input dialog) waits as a compact numbered list. Number keys pick, the
+  select, confirm, input or editor dialog) waits as a compact numbered list. Number keys pick, the
   number after the last option types an Other answer, Enter goes on or
   answers, Shift+Tab goes back. Three ways out stay apart: Skip question (S)
   leaves one question of several unanswered, Decline answers none and the
@@ -2390,11 +2390,16 @@ doesn't show.
   answers}` answers it from a script: `answers` maps each question's id
   (claude: the question text) to the picked labels or typed text, for example
   `{"Which database?": ["Postgres"]}`. An ACP agent's form elicitation
-  (`elicitation/create`) and a pi extension's select, confirm and input dialogs
+  (`elicitation/create`) and a pi extension's select, confirm, input and editor dialogs
   are the same card, a tool named `ask_person`: an elicitation's question ids
   are its form fields' names, a pi dialog's is `answer` (confirm takes Yes or
-  No). Decline sends the agent decline, Stop cancels. pi's editor dialogs are
-  still declined, and ktrlr offers no URL elicitation. An interrupted turn ends with an "Interrupted"
+  No). Decline sends the agent decline, Stop cancels. An editor dialog's question has
+  `multiline` and the `prefill` to edit, and takes the whole text back. A dialog with a time closes
+  when it is over: its call is `lost` with an "Expired" output, and an answer then fails with `not_found`.
+  A pi extension's notices are `notice` items, and its status texts and widgets are the view's
+  `extension_statuses` and `extension_widgets` (`{key, text}` each), which the desktop shows in the
+  line under the composer; `conversation.widgets {pane?, shown?}` shows or hides the widgets' popover.
+  ktrlr offers no URL elicitation. An interrupted turn ends with an "Interrupted"
   divider (an `event` item of kind `interrupted`). A command of the agent's
   own (`/compact`, `/context`) shows as a command row (kind `slash`) with
   what it printed; `/clear` adds a "Context cleared" divider (kind `cleared`)
