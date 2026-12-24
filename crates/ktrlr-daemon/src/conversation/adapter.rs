@@ -101,6 +101,12 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether the agent can leave its conversation for a new one by itself, with no command of the person's, during a turn that runs in
+    /// permission mode `mode`.
+    fn leaves_by_itself_in(&self, _mode: Option<&str>) -> bool {
+        false
+    }
+
     /// Whether a running process takes a new permission mode over its protocol. Otherwise the mode needs a new one.
     fn sets_mode_live(&self) -> bool {
         false

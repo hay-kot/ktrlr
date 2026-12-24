@@ -931,7 +931,9 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 /// one message at a time, and answers `/clear` with a reset record that names no usable id. An init with the new id follows at once, or
 /// only with the next turn when `late`, as 2.1.345 did. "start over" makes it leave the conversation by itself, as an approved plan with
 /// a cleared context does. Turn n on a "hold" says "holding n" and lasts until the file `$0.go<n>` exists; one that also says "merge"
-/// takes the next message into the turn, as claude does with a follow-up. A "slow" turn begins only once `$0.go-start` exists, and a
+/// takes the next message into the turn, as claude does with a follow-up. A hold "in plan mode" runs in plan mode, and one that also says
+/// "leaves by itself" leaves the conversation when it goes on, as an approved plan with a cleared context does, and runs the message it
+/// took in the new one. A "slow" turn begins only once `$0.go-start` exists, and a
 /// "/clear linger" says nothing until `$0.go-clear` exists, as behind a slow `SessionEnd` hook.
 ///
 /// Its command list is `$0.commands` (`own_new`). During a hold it takes a new one from `$0.changed` and says so. `/new` is a turn while the
@@ -975,9 +977,11 @@ while IFS= read -r line; do
       case "$line" in *slow*) await -start ;; esac
       init
       case "$line" in *hold*)
+        case "$line" in *'in plan mode'*) printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"plan"}' ;; esac
         say "holding $t" a
         case "$line" in *merge*) IFS= read -r more; printf '%s\n' "$more" >> "$0.in" ;; esac
-        await "$t" ;;
+        await "$t"
+        case "$line" in *'leaves by itself'*) reset plan_mode_exit; say "a reply" b; result; continue ;; esac ;;
       esac
       say "a reply" b
       result ;;
@@ -1416,6 +1420,80 @@ fn an_agent_that_leaves_its_conversation_by_itself_ends_the_share_before_the_fir
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words after the clear"})).unwrap();
     let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
     assert!(seen["rows"].as_array().unwrap().iter().all(|row| row["text"] != "words after the clear"), "{seen}");
+}
+
+/// t-7axmsow3: no record says which conversation claude ran a follow-up in. When it leaves the conversation by itself during the turn, the
+/// host's follow-up can run in the new one, which the guest must not read.
+#[test]
+fn a_message_sent_during_a_plan_mode_turn_that_leaves_by_itself_never_reaches_the_guest() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold, merge in plan mode, leaves by itself"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
+    joined_until(&mut p.gconn, &p.joined, |v| rows_say(v, "holding 2"));
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words for the next conversation"})).unwrap();
+    go(&p.host, 2);
+    let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert!(!rows_say(&seen, "words for the next conversation"), "{seen}");
+}
+
+#[test]
+fn a_guest_let_in_during_a_plan_mode_turn_does_not_read_a_follow_up_the_turn_has_not_settled() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    hconn.call("conversation.send", json!({"session": shared, "text": "hold, merge in plan mode, leaves by itself"})).unwrap();
+    conversation_until(&mut hconn, &shared, |v| says(v, "holding 2"));
+    hconn.call("conversation.send", json!({"session": shared, "text": "words for the next conversation"})).unwrap();
+    conversation_until(&mut hconn, &shared, |v| says(v, "words for the next conversation"));
+
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    let (_, live) = p.live("Alex Kim");
+    assert!(rows_say(&live, "holding 2") && !rows_say(&live, "words for the next conversation"), "{live}");
+    go(&p.host, 2);
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert!(!rows_say(&seen, "words for the next conversation"), "{seen}");
+}
+
+#[test]
+fn a_follow_up_in_a_plan_mode_turn_reaches_the_guest_when_the_turn_ends_in_the_same_conversation() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold, merge in plan mode"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "a follow-up"})).unwrap();
+    go(&p.host, 2);
+    joined_until(&mut p.gconn, &p.joined, |v| rows_say(v, "a follow-up"));
+    assert_eq!(share_until(&mut p.hconn, &p.share, |_| true)["state"], "live");
+}
+
+#[test]
+fn a_follow_up_outside_plan_mode_reaches_the_guest_while_the_turn_still_runs() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut hconn = host.conn();
+    let shared = answered_chat(&mut hconn);
+    let mut p = pair_on(host, hconn, shared, "Alex Kim");
+    p.live("Alex Kim");
+
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold and merge"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "a follow-up"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| rows_say(v, "a follow-up"));
+    go(&p.host, 2);
+}
+
+fn rows_say(joined: &Value, text: &str) -> bool {
+    joined["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["text"] == text))
 }
 
 /// t-u4xr9k66: a guest whose link was lost as the share ended never heard the end. The host had no link to send it on and turned each

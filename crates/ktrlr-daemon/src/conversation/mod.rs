@@ -544,6 +544,11 @@ struct Conversation {
     /// of the one it left.
     between_conversations: bool,
     leaving: Leaving,
+    /// The running turn ran in a mode where the agent can leave the conversation by itself (`AgentAdapter::leaves_by_itself_in`).
+    turn_may_leave: bool,
+    /// The person's messages sent during such a turn. No record says whether the agent ran one before it left or in the new conversation,
+    /// so a share's guests get them only once the turn ended in the conversation they share.
+    held_from_guests: Vec<String>,
     /// The person's `!command` that runs now (`conversation.shell`).
     shell: Option<shell::Running>,
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
@@ -589,6 +594,10 @@ impl Conversation {
     fn leaves(&self, text: &str) -> bool {
         let commands: &[CommandChoice] = if self.commands_stale { &[] } else { &self.commands };
         self.agent.is_some_and(|agent| agent.adapter().leaves_conversation(text, commands))
+    }
+
+    fn may_leave_by_itself(&self) -> bool {
+        self.turn_may_leave || self.agent.is_some_and(|agent| agent.adapter().leaves_by_itself_in(self.reported_mode.as_deref()))
     }
 
     fn waits_to_leave(&self) -> bool {
@@ -765,6 +774,8 @@ impl Conversation {
         let cut = self.end_cut_off_turn(if self.unbegun || between_turns { ConversationStatus::Idle } else { was }, now_ms());
         self.end_turn();
         self.unread.clear();
+        self.turn_may_leave = false;
+        self.held_from_guests.clear();
         (was, back || cut)
     }
 
@@ -1620,7 +1631,17 @@ fn share_status(status: ConversationStatus, turn_started_at: Option<u64>) -> Con
 /// The items and status of the conversation `key` as a guest of a share is first shown them; none for a conversation that is gone.
 pub(crate) fn items_and_status(state: &State, key: &ConvKey) -> Option<(Vec<Item>, ConversationStatus)> {
     let view = view_of(state, key, agent_word(state, key), true).ok()?;
-    Some((view.items, share_status(view.status, view.turn_started_at)))
+    Some((for_guests(state, key, view.items), share_status(view.status, view.turn_started_at)))
+}
+
+fn held_from_guests(state: &State, key: &ConvKey, id: &str) -> bool {
+    state.conversations.by_key.get(key).is_some_and(|c| c.held_from_guests.iter().any(|held| held == id))
+}
+
+/// `items` without the ones a share's guests do not get yet (`Conversation::held_from_guests`).
+fn for_guests(state: &State, key: &ConvKey, mut items: Vec<Item>) -> Vec<Item> {
+    items.retain(|item| !held_from_guests(state, key, &item.id));
+    items
 }
 
 /// Where the bytes of the images `items` name are, to hand to a share's guests. Looks nothing up on disk.
@@ -1742,14 +1763,17 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
 /// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.
 fn publish_restarted(state: &mut State, key: &ConvKey) {
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
-    let sources = image_sources(state, key, &view.items);
-    state.shares.restarted(key, &view.items, share_status(view.status, view.turn_started_at), &sources);
+    let shared = for_guests(state, key, view.items.clone());
+    let sources = image_sources(state, key, &shared);
+    state.shares.restarted(key, &shared, share_status(view.status, view.turn_started_at), &sources);
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
-    let sources = image_sources(state, key, std::slice::from_ref(item));
-    state.shares.item(key, item, &sources);
+    if !held_from_guests(state, key, &item.id) {
+        let sources = image_sources(state, key, std::slice::from_ref(item));
+        state.shares.item(key, item, &sources);
+    }
     let data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "terminal": key.agent, "item": item });
     state.hub.publish(Topic::Sessions, "conversation.item", data);
 }
@@ -2624,6 +2648,8 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, brak
             conversation.turn_started_at = Some(now);
             conversation.unbegun = false;
             turn_changes::begin(conversation, from, now);
+        } else if conversation.may_leave_by_itself() {
+            conversation.held_from_guests.push(id.clone());
         }
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
@@ -3819,6 +3845,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.reported_mode = mode_seen.clone();
         status_moved = true;
     }
+    conversation.turn_may_leave |= in_turn(conversation.status) && conversation.may_leave_by_itself();
     let mut adopted = news.conversation.take();
     let left = news.conversation_left;
     // The first record of a turn after the agent left its conversation names the new one.
@@ -3844,8 +3871,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
     let mut queue_ready = false;
     let mut stopped_late = false;
+    let mut settled_for_guests = Vec::new();
     match signal {
         Signal::TurnDone { error } => {
+            conversation.turn_may_leave = false;
+            let held = std::mem::take(&mut conversation.held_from_guests);
+            settled_for_guests = held.iter().filter_map(|id| conversation.transcript.get(id).cloned()).collect();
             // The run a stop was for can end before the agent gets the abort. The abort then ends the next run, and `stopping` is gone.
             queue_ready = conversation.stopping.is_none() && !stopped;
             stopped_late = stopped && !conversation.replaying;
@@ -3977,6 +4008,11 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         // it yet.
         if left.is_some() || will_leave {
             crate::share::conversation_closed(&mut state, Some(key));
+        }
+        // After the end above: a turn that left by itself must not hand the guests what was sent during it.
+        let sources = image_sources(&state, key, &settled_for_guests);
+        for item in &settled_for_guests {
+            state.shares.item(key, item, &sources);
         }
     }
     if status_moved {

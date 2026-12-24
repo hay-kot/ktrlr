@@ -1449,6 +1449,13 @@ impl AgentAdapter for Adapter {
         !(tells && commands.iter().any(|c| c.kind == "skill" && c.name == name))
     }
 
+    /// An approved plan can clear the context (reset trigger `plan_mode_exit`). Its other triggers of that kind have no known cause, and the
+    /// Agent SDK reference says only `/clear` resets a headless run, which a plain allow of the plan confirmed with 2.1.358. This guards a
+    /// claude that changes that.
+    fn leaves_by_itself_in(&self, mode: Option<&str>) -> bool {
+        mode == Some("plan")
+    }
+
     fn writes_history(&self) -> bool {
         true
     }
