@@ -269,8 +269,7 @@ fn a_templated_panel_against_the_chain_it_replaces(cx: &mut TestAppContext) {
     const ITERATIONS: usize = 50;
     const ROUNDS: usize = 7;
 
-    let inline = time_board(cx, INLINE_WATCHLIST, ITERATIONS, ROUNDS);
-    let templated = time_board(cx, TEMPLATED_WATCHLIST, ITERATIONS, ROUNDS);
+    let [inline, templated] = cpu_per_build(cx, [INLINE_WATCHLIST, TEMPLATED_WATCHLIST], ITERATIONS, ROUNDS);
 
     println!(
         "\n[H] template against builder chain — 40-row watchlist\
@@ -291,22 +290,37 @@ fn a_templated_panel_against_the_chain_it_replaces(cx: &mut TestAppContext) {
     );
 }
 
-fn time_board(cx: &mut TestAppContext, source: &str, iterations: usize, rounds: usize) -> std::time::Duration {
-    let (runtime, mut context, object) = script_object(cx, source);
-    context.update(|window, cx| {
-        let mut build = || runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
-        build();
+/// The CPU time of one build of each board: the best of `rounds` rounds of `iterations` builds.
+///
+/// The CPU time of the test thread, with the boards taking turns each round. Wall time also counted the time the thread
+/// waited for a core, so on a loaded machine one board could take its rounds in a busy spell and lose a race it wins.
+fn cpu_per_build(cx: &mut TestAppContext, sources: [&str; 2], iterations: usize, rounds: usize) -> [std::time::Duration; 2] {
+    use crate::engine::quickjs::thread_cpu;
 
-        let mut best = std::time::Duration::MAX;
-        for _ in 0..rounds {
-            let started = std::time::Instant::now();
-            for _ in 0..iterations {
+    let mut boards = sources.map(|source| script_object(cx, source));
+    let mut best = [std::time::Duration::MAX; 2];
+    for _ in 0..rounds {
+        for ((runtime, context, object), best) in boards.iter_mut().zip(&mut best) {
+            // Each board's runtime is the app global while it builds, as it was when it was the only board.
+            context.update(|window, cx| {
+                runtime.set_global(cx);
+                let mut build = || runtime.build_snapshot(object, None, crate::policy::default(), window, cx).expect("render");
                 build();
-            }
-            best = best.min(started.elapsed() / iterations as u32);
+                let started = thread_cpu::now();
+                for _ in 0..iterations {
+                    build();
+                }
+                *best = (*best).min(thread_cpu::now().saturating_sub(started) / iterations as u32);
+            });
         }
-        best
-    })
+    }
+    // A view object holds values of its runtime, and a runtime freed with live values aborts.
+    for (runtime, context, object) in boards {
+        drop(object);
+        drop(context);
+        drop(runtime);
+    }
+    best
 }
 
 const INLINE_WATCHLIST: &str = r#"
@@ -422,8 +436,7 @@ fn what_automatic_templating_of_the_safe_helpers_would_buy(cx: &mut TestAppConte
     const ITERATIONS: usize = 50;
     const ROUNDS: usize = 7;
 
-    let plain = time_board(cx, BOARD_PLAIN, ITERATIONS, ROUNDS);
-    let templated = time_board(cx, BOARD_TEMPLATED_HELPERS, ITERATIONS, ROUNDS);
+    let [plain, templated] = cpu_per_build(cx, [BOARD_PLAIN, BOARD_TEMPLATED_HELPERS], ITERATIONS, ROUNDS);
 
     println!(
         "\n[I] automatic templating of leaf helpers — 20-row board, 6 cells\

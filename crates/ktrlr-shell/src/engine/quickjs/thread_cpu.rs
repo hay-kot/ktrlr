@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// The CPU time the calling thread has used since it started. Only differences between two reads on the same thread mean anything.
 #[cfg(unix)]
-pub(super) fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     let mut spent = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `spent` is a valid timespec for the call to fill.
     let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spent) } != 0;
@@ -21,7 +21,7 @@ pub(super) fn now() -> Duration {
 
 /// The CPU time the calling thread has used since it started. Only differences between two reads on the same thread mean anything.
 #[cfg(windows)]
-pub(super) fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
 
