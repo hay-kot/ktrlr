@@ -1606,6 +1606,7 @@ fn a_guests_approved_message_in_a_plan_mode_turn_that_leaves_by_itself_never_rea
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "hold, merge in plan mode, leaves by itself"})).unwrap();
     conversation_until(&mut p.hconn, &p.shared, |v| says(v, "holding 2"));
     let id = p.propose("words from the guest");
+    p.host_sees(&id, "waiting");
     p.approve(&id).unwrap();
     conversation_until(&mut p.hconn, &p.shared, |v| v["items"].as_array().is_some_and(|items| items.iter().any(|i| i["text"].as_str().is_some_and(|t| t.contains("words from the guest")))));
     go(&p.host, 2);
