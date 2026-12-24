@@ -36,8 +36,7 @@ const MAX_LINKS_PER_PEER: usize = 4;
 /// What a peer hears when it holds more connections than its share.
 const TOO_MANY: u32 = 429;
 
-/// What a peer may send on one connection before this side reads it. A frame is at most `MAX_FRAME`, so this holds one and the start
-/// of the next.
+/// What a peer may send on one connection before this side reads it: the largest frame and the start of the next.
 const RECEIVE_WINDOW: u32 = 2 << 20;
 
 /// Direct addresses of a peer that a dial tries. A real host has a few interfaces.
@@ -168,10 +167,17 @@ pub struct ShareEndpoint {
     acceptor: tokio::task::JoinHandle<()>,
 }
 
-/// A link is one two-way stream. QUIC lets a peer open a hundred of each kind by default, and what it sends on a stream nobody reads
-/// stays in this process's memory.
+/// A link is one two-way stream and no datagrams. QUIC lets a peer open a hundred streams of each kind by default and send datagrams, and
+/// what nobody reads stays in this process's memory.
 fn one_stream() -> QuicTransportConfig {
-    QuicTransportConfig::builder().max_concurrent_bidi_streams(VarInt::from_u32(1)).max_concurrent_uni_streams(VarInt::from_u32(0)).receive_window(VarInt::from_u32(RECEIVE_WINDOW)).build()
+    let window = VarInt::from_u32(RECEIVE_WINDOW);
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(VarInt::from_u32(1))
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .stream_receive_window(window)
+        .receive_window(window)
+        .datagram_receive_buffer_size(None)
+        .build()
 }
 
 impl ShareEndpoint {
@@ -530,6 +536,147 @@ mod slot_tests {
 
         accepted.send(&"still here").await.unwrap();
         assert_eq!(dialed.recv::<String>().await.unwrap(), "still here");
+    }
+
+    async fn pair_up(config: impl Fn() -> EndpointConfig) -> (ShareEndpoint, ShareEndpoint, PeerAddr) {
+        let host = ShareEndpoint::bind(&config()).await.unwrap();
+        let guest = ShareEndpoint::bind(&config()).await.unwrap();
+        host.allow(guest.id());
+        guest.allow(host.id());
+        let addr = host.addr().await.unwrap();
+        (host, guest, addr)
+    }
+
+    async fn linked(host: &ShareEndpoint, guest: &ShareEndpoint, addr: &PeerAddr) -> (Link, Link) {
+        let mut dialed = guest.dial(addr).await.unwrap();
+        dialed.send(&"hello").await.unwrap();
+        let mut accepted = host.accept().await.unwrap();
+        assert_eq!(accepted.recv::<String>().await.unwrap(), "hello");
+        (dialed, accepted)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_cannot_send_datagrams_that_nobody_reads() {
+        let (host, guest, addr) = pair_up(|| EndpointConfig::new(None).loopback()).await;
+        let (dialed, accepted) = linked(&host, &guest, &addr).await;
+        let from_guest = dialed.connection().send_datagram(vec![0u8].into());
+        let from_host = accepted.connection().send_datagram(vec![0u8].into());
+        assert!(from_guest.is_err() && from_host.is_err(), "guest {from_guest:?}, host {from_host:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_cannot_send_far_ahead_of_what_the_other_side_reads() {
+        // Well over the window and what the sender's own side buffers, about 10 MiB.
+        const SENT: usize = 32 << 20;
+        let (host, guest, addr) = pair_up(|| EndpointConfig::new(None).loopback()).await;
+        let (mut dialed, _accepted) = linked(&host, &guest, &addr).await;
+        let body = vec![0u8; SENT];
+        // timing: the send may not end inside this window
+        let sent = tokio::time::timeout(Duration::from_secs(3), dialed.send_raw_frame(SENT as u32, &body)).await;
+        assert!(sent.is_err(), "the host took {SENT} bytes that nobody read");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_address_holds_no_more_unfinished_handshakes_than_its_share() {
+        let config = EndpointConfig::new(None).loopback();
+        let host = ShareEndpoint::bind(&config).await.unwrap();
+        let addr = host.addr().await.unwrap();
+        let mut guests = Vec::new();
+        for _ in 0..=MAX_PENDING_PER_SOURCE {
+            let guest = ShareEndpoint::bind(&config).await.unwrap();
+            host.allow(guest.id());
+            guest.allow(host.id());
+            guests.push(guest);
+        }
+        // A connection that opens no stream holds its place for `HANDSHAKE_WAIT`. On a loaded machine a round can take longer than that
+        // and proves nothing, so it runs again.
+        loop {
+            let started = std::time::Instant::now();
+            let mut silent = Vec::new();
+            for guest in &guests[..4] {
+                silent.push(guest.endpoint.connect(addr.0.clone(), ALPN).await);
+            }
+            let fifth = guests[4].endpoint.connect(addr.0.clone(), ALPN).await;
+            // timing: the places are held for this long
+            if started.elapsed() < HANDSHAKE_WAIT && silent.iter().all(Result::is_ok) {
+                assert!(fifth.is_err(), "a fifth unfinished handshake from one address got in");
+                return;
+            }
+        }
+    }
+
+    async fn carries_large_frames(config: impl Fn() -> EndpointConfig) {
+        const FRAMES: usize = 16;
+        let (host, guest, addr) = pair_up(config).await;
+        let (mut dialed, mut accepted) = linked(&host, &guest, &addr).await;
+        let big = "x".repeat(crate::link::MAX_FRAME as usize - 2);
+        let send = async {
+            for _ in 0..FRAMES {
+                accepted.send(&big).await.unwrap();
+            }
+        };
+        let receive = async {
+            for _ in 0..FRAMES {
+                assert_eq!(dialed.recv::<String>().await.unwrap().len(), big.len());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(send, receive) }).await.expect("large frames stalled");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_largest_frames_cross_a_direct_path_and_a_relay() {
+        carries_large_frames(|| EndpointConfig::new(None).loopback()).await;
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        carries_large_frames(|| EndpointConfig::new(Some(url.clone())).relay_only().insecure_relay_tls()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn four_guests_behind_one_relay_join_at_once_and_one_redials() {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let config = || EndpointConfig::new(Some(url.clone())).relay_only().insecure_relay_tls();
+        let host = ShareEndpoint::bind(&config()).await.unwrap();
+        let mut guests = Vec::new();
+        for _ in 0..4 {
+            let guest = ShareEndpoint::bind(&config()).await.unwrap();
+            host.allow(guest.id());
+            guest.allow(host.id());
+            guests.push(guest);
+        }
+        let addr = host.addr().await.unwrap();
+        let join = async |guest: &ShareEndpoint| {
+            let mut link = guest.dial(&addr).await.unwrap();
+            link.send(&"hello").await.unwrap();
+            link
+        };
+        let all = async {
+            let accept = async {
+                let mut held = Vec::new();
+                for _ in 0..4 {
+                    held.push(host.accept().await.unwrap());
+                }
+                held
+            };
+            tokio::join!(join(&guests[0]), join(&guests[1]), join(&guests[2]), join(&guests[3]), accept)
+        };
+        let (first, _second, _third, _fourth, held) = tokio::time::timeout(Duration::from_secs(60), all).await.expect("four guests did not all get in");
+        drop((first, held));
+        let redials = async {
+            let mut back = 0;
+            while back < 8 {
+                let Ok(mut link) = guests[0].dial(&addr).await else { continue };
+                if link.send(&"hello").await.is_err() {
+                    continue;
+                }
+                tokio::select! {
+                    accepted = host.accept() => {
+                        drop(accepted.unwrap());
+                        back += 1;
+                    }
+                    _ = link.recv::<String>() => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), redials).await.expect("the redialing guest was shut out");
     }
 
     #[test]
