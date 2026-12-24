@@ -14,6 +14,8 @@ final class DeviceManager {
     var changedKeyDismissed = false
     /// The app runs on the made-up hub in memory. Nothing of it is saved, so a relaunch starts at the first run.
     private(set) var isDemo = false
+    /// The device the hub on screen was made for. A device just added is on screen before a relaunch makes it the active one.
+    private var attached: UUID?
     /// Told when a device goes, so that its hub stops sending notes.
     weak var push: PushCenter?
     private let makeKeys: () throws -> KeyStore
@@ -34,7 +36,8 @@ final class DeviceManager {
         #if DEBUG
         if Poke.endpoints != nil { return nil }
         #endif
-        return isDemo ? nil : store.active
+        if isDemo { return nil }
+        return store.devices.first { $0.id == attached } ?? store.active
     }
 
     /// The demo is for a phone with no hub. A devices file that cannot be read may hold one.
@@ -87,6 +90,7 @@ final class DeviceManager {
 
     func remove(_ device: Device, from hub: HubStore) {
         hub.detach(farewell: push?.forget(device.id))
+        attached = nil
         store.remove(device.id)
         PushKeyStore().delete(device.id)
         HubCache.remove(for: device.id.uuidString)
@@ -103,6 +107,7 @@ final class DeviceManager {
     }
 
     private func attach(_ device: Device, keys: KeyStore, to hub: HubStore) {
+        attached = device.id
         let config = DeviceConfig(routes: device.routes.map { $0.core() }, user: device.user, name: device.name, pinnedHostKey: device.pinnedHostKey)
         hub.attach(ssh: true) { listener in
             Hub.overSsh(config: config, signer: keys, cachePath: HubCache.path(for: device.id.uuidString), listener: listener)

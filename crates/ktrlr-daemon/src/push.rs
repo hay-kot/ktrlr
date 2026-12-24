@@ -4,7 +4,7 @@
 //! The queue is in memory on purpose: after a restart, old news must not arrive. Nothing here logs, stores in a reply or derives
 //! `Debug` for a key or a handle. The network is never used under the state lock.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use aws_lc_rs::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ktrlr_cloud_proto::{ApiError, PushSend};
-use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::machines::{LOCAL, LinkState};
 use ktrlr_ops::core::push::{PushDeviceIn, PushList, PushListIn, PushListOut, PushPhoneView, PushRegister, PushRegisterIn, PushTest, PushTestOut, PushUnregister, PushUnregisterOut};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Serialize;
@@ -59,6 +59,9 @@ struct Note {
     terminal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notification: Option<i64>,
+    /// Needs you in the app lists it, so the open app announces it by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listed: bool,
 }
 
 /// The note's text for one phone, without the choice of body.
@@ -72,6 +75,7 @@ struct Subject {
     agent: Option<String>,
     terminal: Option<String>,
     notification: Option<i64>,
+    listed: bool,
 }
 
 impl Subject {
@@ -86,6 +90,7 @@ impl Subject {
             agent: self.agent.clone(),
             terminal: self.terminal.clone(),
             notification: self.notification,
+            listed: self.listed,
         }
     }
 }
@@ -197,6 +202,7 @@ fn subject(state: &State, row: &Notification) -> Subject {
         agent: row.target.agent.clone(),
         terminal: row.target.terminal.clone(),
         notification: Some(row.id),
+        listed: ktrlr_proto::needs_you_lists(row.event.as_str(), row.source.as_deref(), row.kind.as_str()),
     }
 }
 
@@ -248,8 +254,8 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct Outbox {
     queue: Vec<Pending>,
-    /// The addresses of the terminals whose agent waits for the person now, for the badge.
-    pub(crate) waiting_terminals: BTreeSet<String>,
+    /// Whether the agent of each terminal waits for the person now, by address. None before core first listed them.
+    pub(crate) terminals: Option<BTreeMap<String, bool>>,
     pub(crate) signal: Arc<Signal>,
 }
 
@@ -277,6 +283,11 @@ pub(crate) fn terminal_answered(state: &mut State, machine: &str, terminal: &str
 /// The agent in the conversation view no longer waits.
 pub(crate) fn agent_answered(state: &mut State, machine: &str, session: &str, agent: &str) {
     drop_answered(state, |row| row.machine == machine && row.target.terminal.is_none() && row.target.session.as_deref() == Some(session) && row.target.agent.as_deref() == Some(agent));
+}
+
+/// Core no longer lists the machine.
+pub(crate) fn machine_gone(state: &mut State, machine: &str) {
+    drop_answered(state, |row| row.machine == machine);
 }
 
 // ---- the relay ---------------------------------------------------------------
@@ -336,17 +347,31 @@ fn stale(phone: &PushPhone, relay: &str) -> bool {
 }
 
 /// Whether an unread row is about something that still waits. The history keeps the row of an answered agent unread, so only
-/// the agent itself can tell.
-fn still_waits(state: &State, row: &Notification) -> bool {
+/// the agent itself can tell. A row nobody can tell about still waits.
+pub(crate) fn still_waits(state: &State, row: &Notification) -> bool {
     if row.event != NotificationEvent::NeedsYou {
         return true;
     }
-    match (&row.target.terminal, &row.target.session, &row.target.agent) {
-        (Some(terminal), ..) if row.machine == LOCAL_MACHINE => state.push.waiting_terminals.contains(terminal),
-        (Some(terminal), ..) => state.push.waiting_terminals.contains(&format!("{}/{terminal}", row.machine)),
+    let known = match (&row.target.terminal, &row.target.session, &row.target.agent) {
+        (Some(terminal), ..) => {
+            let Some(terminals) = &state.push.terminals else { return true };
+            let address = if row.machine == LOCAL_MACHINE { terminal.clone() } else { format!("{}/{terminal}", row.machine) };
+            terminals.get(&address).copied()
+        }
         (None, Some(session), Some(agent)) => crate::agent_alerts::conversation_waits(state, &row.machine, session, agent),
-        _ => true,
+        _ => return true,
+    };
+    known.unwrap_or_else(|| !lists_every_agent(state, &row.machine, row.target.terminal.is_some()))
+}
+
+/// Whether an agent of `machine` that this daemon does not know is gone. A linked machine that this daemon has not reached may
+/// still have it, and core lists no terminals of a machine that is offline.
+fn lists_every_agent(state: &State, machine: &str, in_terminal: bool) -> bool {
+    if machine == LOCAL_MACHINE {
+        return true;
     }
+    let reached = |link: LinkState| state.linked_agents.has_seen(machine) && (!in_terminal || link == LinkState::Connected);
+    state.links.listed && state.links.entries.get(machine).is_none_or(|entry| reached(entry.link))
 }
 
 /// How many things wait for the person, each counted once however many rows it has.
@@ -537,7 +562,8 @@ fn test(inner: &Inner, input: PushDeviceIn) -> Result<PushTestOut, RpcError> {
     if phone.relay != relay {
         return unsent("the phone registered at another relay: it registers again when it next connects");
     }
-    let subject = Subject { title: "Ktrlr".to_owned(), question: "Test notification".to_owned(), machine: LOCAL.to_owned(), session: None, agent: None, terminal: None, notification: None };
+    let subject =
+        Subject { title: "Ktrlr".to_owned(), question: "Test notification".to_owned(), machine: LOCAL.to_owned(), listed: false, session: None, agent: None, terminal: None, notification: None };
     // A test note holds nothing to hide, so it shows its text whatever the phone chose.
     let note = sealed_note(&PushPhone { show_question: true, ..phone.clone() }, &subject).ok_or_else(|| RpcError::new(ErrorKind::Internal, "cannot seal a note"))?;
     let answer = post(&relay, &PushSend { handle: phone.handle.clone(), note, collapse_id: "ktrlr-test".to_owned(), badge });
@@ -570,6 +596,7 @@ mod tests {
             agent: Some("claude".into()),
             terminal: Some("t7".into()),
             notification: Some(12),
+            listed: false,
         }
     }
 

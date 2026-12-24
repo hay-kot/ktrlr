@@ -473,6 +473,8 @@ struct Conversation {
     driver: Option<Box<dyn Fold>>,
     /// Open approvals: request id to what the answer needs (`Fold::held_for`).
     asking: BTreeMap<String, Value>,
+    /// The question that made the conversation wait. It stays while others come and go, until the next time it waits.
+    waits_for: Option<String>,
     /// When each streaming item last went out.
     sent_at: HashMap<String, Instant>,
     /// Streaming items that changed since they last went out, and whether a flush for them is on its way: the last
@@ -1064,6 +1066,11 @@ impl Conversations {
         let conversation = self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked)?;
         let tool = conversation.transcript.items.iter().rev().filter_map(|i| i.tool.as_ref()).find(|t| t.status == ToolStatus::Asking)?;
         question_of(tool)
+    }
+
+    /// Names what the agent `agent` waits for (`SessionAgent::wait`).
+    pub(crate) fn wait(&self, session: &str, agent: &str) -> Option<String> {
+        self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked)?.waits_for.clone()
     }
 
     fn keys_of(&self, session: &str) -> Vec<ConvKey> {
@@ -3312,6 +3319,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         Signal::Asking { request, tool } => {
             let input = conversation.transcript.get(&tool).and_then(|i| i.tool.as_ref()).map(|t| t.input.clone()).unwrap_or(Value::Null);
             let held = conversation.driver.as_ref().map_or(Value::Null, |d| d.held_for(&request, input));
+            if conversation.status != ConversationStatus::Blocked {
+                // Codex numbers its requests from zero in each process, so the request alone comes back.
+                conversation.waits_for = Some(format!("{tool}/{request}"));
+            }
             conversation.asking.insert(request, held);
             conversation.status = ConversationStatus::Blocked;
             status_moved = true;

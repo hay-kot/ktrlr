@@ -114,6 +114,12 @@ impl Message {
     }
 }
 
+/// Whether Needs you lists what a `needs` row of the notification history is about: an agent that waits, an ask, or a plugin's
+/// approval. The daemon tells the phone so in each note, and the phone counts its badge by it.
+pub fn needs_you_lists(event: &str, source: Option<&str>, kind: &str) -> bool {
+    event == "needs_you" || source == Some("ask") || kind == "mod"
+}
+
 pub fn request(id: Value, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }

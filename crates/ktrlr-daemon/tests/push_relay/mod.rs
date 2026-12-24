@@ -180,6 +180,12 @@ impl Core {
         self.report(address, EventKind::Created(terminal));
     }
 
+    /// Core stops listing the terminal, as when its machine goes offline.
+    pub fn leave(&self, address: &str) {
+        self.terminals.lock().unwrap().retain(|t| t.address != address);
+        self.report(address, EventKind::Removed);
+    }
+
     fn report(&self, address: &str, kind: EventKind) {
         let change = vec![Change::Event(Event { seq: 1, terminal: address.to_owned(), kind })];
         self.watchers.lock().unwrap().retain(|w| w.send(change.clone()).is_ok());

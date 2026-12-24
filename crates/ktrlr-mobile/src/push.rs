@@ -44,11 +44,11 @@ pub struct PushTarget {
     pub notification: Option<i64>,
 }
 
-/// The rows of the hub's history that ask for the person and that nobody has read.
+/// The rows of the hub's history that ask for the person: nobody has read them, and what they are about still waits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct UnreadNeeds {
     pub ids: Vec<i64>,
-    /// How many things they are about that never have a Needs you item, such as a pull request.
+    /// How many things they are about that Needs you does not list, such as a pull request.
     pub without_item: u32,
 }
 
@@ -120,13 +120,17 @@ fn read_params(target: &PushTarget) -> Option<Value> {
     Some(Value::Object(params))
 }
 
-/// What a `notification.list` of the unread rows says. An agent, an ask and a plugin's approval each have a Needs you item.
+/// What a `notification.list` of the unread rows says.
 fn unread_needs(reply: &Value) -> UnreadNeeds {
-    let rows: Vec<&Value> = reply["notifications"].as_array().into_iter().flatten().filter(|row| row["level"] == "needs").collect();
-    let has_item = |row: &Value| row["event"] == "needs_you" || row["source"] == "ask" || row["kind"] == "mod";
-    // Counted as the hub counts its badge: once per session, and once per title for a row about none.
-    let about = |row: &Value| if row["session"].is_null() { format!("{}{}", row["source"], row["title"]) } else { row["session"].to_string() };
-    let without_item: BTreeSet<String> = rows.iter().filter(|row| !has_item(row)).map(|row| format!("{}{}", row["machine"], about(row))).collect();
+    let settled = |row: &Value| reply["settled"].as_array().is_some_and(|ids| ids.contains(&row["id"]));
+    let rows: Vec<&Value> = reply["notifications"].as_array().into_iter().flatten().filter(|row| row["level"] == "needs" && !settled(row)).collect();
+    let listed = |row: &Value| ktrlr_proto::needs_you_lists(row["event"].as_str().unwrap_or_default(), row["source"].as_str(), row["kind"].as_str().unwrap_or_default());
+    // Counted as the hub counts its badge: once per agent, terminal or session, and by who raised it and its title when it is about none.
+    let about = |row: &Value| {
+        let of_place = ["machine", "session", "agent", "terminal"].map(|key| row[key].to_string()).join(" ");
+        if row["session"].is_null() && row["terminal"].is_null() { format!("{of_place} {} {}", row["source"], row["title"]) } else { of_place }
+    };
+    let without_item: BTreeSet<String> = rows.iter().filter(|row| !listed(row)).map(|row| about(row)).collect();
     UnreadNeeds { ids: rows.iter().filter_map(|row| row["id"].as_i64()).collect(), without_item: without_item.len() as u32 }
 }
 
@@ -269,6 +273,13 @@ mod tests {
         approval["kind"] = json!("mod");
         let rows = json!({"notifications": [info, approval, row(4, "raised", Some("ship"), Some("s-2")), row(3, "raised", Some("ship"), Some("s-1")), row(2, "raised", Some("ship"), Some("s-1")), row(1, "needs_you", None, Some("s-1")), row(6, "raised", Some("ask"), Some("s-1"))]});
         assert_eq!(unread_needs(&rows), UnreadNeeds { ids: vec![5, 4, 3, 2, 1, 6], without_item: 2 });
+    }
+
+    #[test]
+    fn a_row_whose_agent_no_longer_waits_is_not_an_unread_need() {
+        let rows = json!([{"id": 2, "level": "needs", "event": "needs_you"}, {"id": 1, "level": "needs", "event": "needs_you"}]);
+        assert_eq!(unread_needs(&json!({"notifications": rows, "settled": [1]})).ids, [2]);
+        assert_eq!(unread_needs(&json!({"notifications": rows})).ids, [2, 1], "an older ktrl cannot tell");
     }
 
     #[test]

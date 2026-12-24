@@ -166,7 +166,7 @@ fn a_blocked_terminal_agent_sends_one_sealed_note_at_once_when_no_one_is_at_a_de
     assert_eq!((rows.len(), h.sent()), (1, 1));
     assert_eq!(
         h.relay.notes()[0],
-        json!({"v": 1, "title": "Fix login", "body": "Needs you", "machine": "local", "session": SESSION, "agent": "claude", "terminal": "t1", "notification": rows[0]["id"]})
+        json!({"v": 1, "title": "Fix login", "body": "Needs you", "machine": "local", "session": SESSION, "agent": "claude", "terminal": "t1", "notification": rows[0]["id"], "listed": true})
     );
     let send = &h.relay.sends()[0];
     assert_eq!((send["handle"].as_str(), send["badge"].as_u64(), send["collapse_id"].as_str().unwrap().len()), (Some(HANDLE), Some(1), 64));
@@ -447,7 +447,10 @@ fn a_note_reaches_apple_through_the_real_relay_and_opens_on_the_phone() {
     assert!(pushed.path.ends_with(push_support::TOKEN), "{}", pushed.path);
     let payload: Value = serde_json::from_slice(&pushed.body).unwrap();
     let note = push_relay::open(payload["note"].as_str().unwrap());
-    assert_eq!(note, json!({"v": 1, "title": "Fix login", "body": "Needs you", "machine": "local", "session": SESSION, "agent": "claude", "terminal": "t1", "notification": h.rows()[0]["id"]}));
+    assert_eq!(
+        note,
+        json!({"v": 1, "title": "Fix login", "body": "Needs you", "machine": "local", "session": SESSION, "agent": "claude", "terminal": "t1", "notification": h.rows()[0]["id"], "listed": true})
+    );
     assert_eq!(payload["aps"]["badge"], 1);
 }
 
@@ -517,4 +520,28 @@ fn a_collapse_id_differs_per_phone_and_is_no_plain_hash_of_the_title() {
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"local\n\n\n\n\nbackup\nDisk almost full");
     let guessed: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
     assert_ne!(one[0], guessed, "who sees the id cannot test a guessed title");
+}
+
+#[test]
+fn the_history_says_which_unread_rows_no_longer_wait() {
+    let h = Harness::start();
+    let settled = || h.call("notification.list", json!({"unread": true}))["settled"].clone();
+    h.blocked("t1", 1);
+    h.call("notification.raise", json!({"title": "Look at it", "level": "needs", "session": SESSION, "terminal": "t1"}));
+    assert_eq!(settled(), Value::Null, "both wait");
+    let agent = h.rows().iter().find(|row| row["event"] == "needs_you").unwrap()["id"].clone();
+    h.core.status("t1", "working");
+    wait_until("the agent's row to settle", || settled() == json!([agent]));
+    assert_eq!(h.rows().iter().filter(|row| row["read_at"].is_null()).count(), 2, "the history keeps both unread");
+}
+
+#[test]
+fn a_note_says_whether_needs_you_lists_what_it_is_about() {
+    let h = Harness::start();
+    h.register("d1", false);
+    h.call("notification.raise", json!({"title": "Look at it", "level": "needs", "session": SESSION, "agent": "claude"}));
+    h.call("ask.create", json!({"session": SESSION, "question": "Which store?", "options": [{"label": "A"}, {"label": "B"}], "wait": 0}));
+    h.wait_rows(2);
+    h.settle();
+    assert_eq!(h.relay.notes().iter().map(|note| note["listed"] == true).collect::<Vec<_>>(), [false, true]);
 }

@@ -102,6 +102,8 @@ pub(crate) struct Entry {
 #[derive(Default)]
 pub(crate) struct LinkTable {
     pub entries: BTreeMap<String, Entry>,
+    /// Core's list has been read in this daemon run, so a machine without an entry is gone.
+    pub listed: bool,
     /// Why the newest read of core's list failed; None when it worked.
     pub core_error: Option<String>,
     /// The newest seq of each remote machine's own event counter.
@@ -409,6 +411,7 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
     let gone: Vec<String> = {
         let mut state = inner.state();
         state.links.core_error = None;
+        state.links.listed = true;
         for m in &machines {
             if !state.links.entries.contains_key(&m.name) {
                 let entry = Entry::new(m.target.clone(), m.via);
@@ -436,6 +439,7 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
         for name in &gone {
             state.links.entries.remove(name);
             state.links.seqs.remove(name);
+            crate::agent_alerts::forget_machine(&mut state, name);
             state.hub.publish(Topic::Machines, "machine.removed", serde_json::json!({ "name": name }));
         }
         gone

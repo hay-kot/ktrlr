@@ -493,11 +493,11 @@ impl Inner {
         drop(wake.wait_timeout_while(guard, wait, |_| !self.stopping.load(Ordering::SeqCst) && !self.git_check_due.swap(false, Ordering::SeqCst)));
     }
 
-    /// Starts the git poll's next pass now. It reads only the checkouts that are due.
     fn push_now(&self) -> i64 {
         self.options.push_clock.as_ref().map_or_else(now_ms, |clock| clock())
     }
 
+    /// Starts the git poll's next pass now. It reads only the checkouts that are due.
     fn check_git_soon(&self) {
         self.git_check_due.store(true, Ordering::SeqCst);
         self.wake_nappers();

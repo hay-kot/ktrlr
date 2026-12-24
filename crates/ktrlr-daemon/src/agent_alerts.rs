@@ -181,9 +181,9 @@ impl Tracker {
         std::mem::take(&mut self.answered)
     }
 
-    /// The terminals whose agent waits for the person now.
-    fn waiting(&self) -> BTreeSet<String> {
-        self.terminals.iter().filter(|(_, known)| waits(known.word.as_deref()) && !known.sub_agent).map(|(address, _)| address.clone()).collect()
+    /// Whether the agent of each terminal waits for the person now. None before core first listed them.
+    fn waiting(&self) -> Option<BTreeMap<String, bool>> {
+        self.primed.then(|| self.terminals.iter().map(|(address, known)| (address.clone(), waits(known.word.as_deref()) && !known.sub_agent)).collect())
     }
 
     fn forget(&mut self, address: &str) {
@@ -275,18 +275,43 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
     }
 }
 
-/// Whether the agent in the conversation view waits for the person now, as far as this daemon knows.
-pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, agent: &str) -> bool {
+/// Whether the agent in the conversation view waits for the person now. None for one this daemon does not know.
+pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, agent: &str) -> Option<bool> {
     let key = (session.to_owned(), agent.to_owned());
     if machine == LOCAL_MACHINE {
-        return waits(state.live.view_agent_words.get(&key).copied());
+        return state.live.view_agent_words.get(&key).map(|word| waits(Some(word)));
     }
-    state.linked_agents.agents.get(machine).and_then(|agents| agents.get(&key)).is_some_and(|known| waits(known.word.as_deref()))
+    state.linked_agents.agents.get(machine)?.get(&key).map(|known| waits(known.word.as_deref()))
+}
+
+/// Forgets a machine that core no longer lists, and the notes about its agents that did not go out yet. Another machine can get its name.
+pub(crate) fn forget_machine(state: &mut State, machine: &str) {
+    state.linked_agents.forget(machine);
+    crate::push::machine_gone(state, machine);
+}
+
+/// Forgets the agents of the machine's sessions that `keep` refuses.
+pub(crate) fn keep_linked_sessions(state: &mut State, machine: &str, keep: impl Fn(&str) -> bool) {
+    drop_linked(state, machine, |session, _| keep(session));
+}
+
+/// An agent that is gone has nothing to answer, so its note must not go out.
+fn drop_linked(state: &mut State, machine: &str, keep: impl Fn(&str, &str) -> bool) {
+    for (session, agent) in state.linked_agents.retain(machine, keep) {
+        crate::push::agent_answered(state, machine, &session, &agent);
+    }
+}
+
+/// Whether two names of what an agent waits for are of two waits. A ktrl older than the names gives none, and then nobody can tell.
+fn is_another_wait(before: Option<&str>, now: Option<&str>) -> bool {
+    before.zip(now).is_some_and(|(before, now)| before != now)
 }
 
 #[derive(Default)]
 struct LinkedAgent {
     word: Option<String>,
+    /// What it waits for (`SessionAgent::wait`).
+    wait: Option<String>,
     /// Its session shows a starting conversation as working, which must not end with a "finished".
     starting: bool,
 }
@@ -308,11 +333,30 @@ impl Linked {
         self.seen.insert(machine.to_owned())
     }
 
-    /// Keeps the agents of `machine`'s sessions that `keep` accepts.
-    pub(crate) fn retain(&mut self, machine: &str, keep: impl Fn(&str) -> bool) {
+    /// Whether a snapshot of `machine` came in this daemon run.
+    pub(crate) fn has_seen(&self, machine: &str) -> bool {
+        self.seen.contains(machine)
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.agents.remove(machine);
+        self.seen.remove(machine);
+        self.ship_rows.remove(machine);
+    }
+
+    /// Keeps the machine's agents that `keep` accepts by session and name. Answers the others.
+    fn retain(&mut self, machine: &str, keep: impl Fn(&str, &str) -> bool) -> Vec<(String, String)> {
+        let mut dropped = Vec::new();
         if let Some(agents) = self.agents.get_mut(machine) {
-            agents.retain(|(session, _), _| keep(session));
+            agents.retain(|(session, agent), _| {
+                let kept = keep(session, agent);
+                if !kept {
+                    dropped.push((session.clone(), agent.clone()));
+                }
+                kept
+            });
         }
+        dropped
     }
 
     /// Forgets which conversations were starting: the event that ends a start may have come while the link was down.
@@ -349,20 +393,21 @@ impl Linked {
 pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quiet: bool) {
     let Some(session) = row["id"].as_str() else { return };
     let Some(agents) = row["agents"].as_array() else { return };
-    if let Some(known) = state.linked_agents.agents.get_mut(machine) {
-        known.retain(|(of, name), _| of != session || agents.iter().any(|view| view["name"].as_str() == Some(name)));
-    }
+    drop_linked(state, machine, |of, name| of != session || agents.iter().any(|view| view["name"].as_str() == Some(name)));
     for view in agents {
         let Some(name) = view["name"].as_str() else { continue };
         let known = state.linked_agents.agents.entry(machine.to_owned()).or_default().entry((session.to_owned(), name.to_owned())).or_default();
         let in_view = view["view"] == AgentView::Conversation.as_str();
         let word = in_view.then(|| view["status"].as_str().map(|word| if known.starting { "idle" } else { word }.to_owned())).flatten();
         let prev = std::mem::replace(&mut known.word, word.clone());
+        let wait = view["wait"].as_str().map(str::to_owned);
+        let asks_anew = is_another_wait(known.wait.as_deref(), wait.as_deref());
+        known.wait = wait;
         // Whatever was known before: a reconnect forgets the agents, and the answer may have come while the link was down.
         if !waits(word.as_deref()) {
             crate::push::agent_answered(state, machine, session, name);
         }
-        let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref(), Some(word))).filter(|_| !quiet) else { continue };
+        let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref().filter(|_| !asks_anew), Some(word))).filter(|_| !quiet) else { continue };
         let raised = Raised {
             alert: found,
             machine: machine.to_owned(),
@@ -391,7 +436,7 @@ fn watch(inner: &Arc<Inner>) {
     let mut backoff = Duration::from_secs(1);
     // Kept across streams: a status change while core was unreachable shows in the next snapshot.
     let mut tracker = Tracker::default();
-    let mut waiting = BTreeSet::new();
+    let mut waiting = None;
     while !inner.stopping.load(Ordering::SeqCst) {
         match inner.terminals.watch() {
             Ok(mut stream) => {
@@ -403,7 +448,7 @@ fn watch(inner: &Arc<Inner>) {
                         let raised = tracker.apply(change);
                         let now = tracker.waiting();
                         if now != waiting {
-                            inner.state().push.waiting_terminals.clone_from(&now);
+                            inner.state().push.terminals.clone_from(&now);
                             waiting = now;
                         }
                         answered(inner, &tracker.take_answered());
@@ -613,5 +658,12 @@ mod tests {
         let mut tracker = primed(vec![renamed]);
         let raised = tracker.apply(&report("t3", Some("blocked")));
         assert_eq!(notification(&raised[0], None).target.agent, None, "a terminal that is no session's has no agent of one");
+    }
+
+    #[test]
+    fn only_two_named_waits_can_differ() {
+        for (before, now, differs) in [(Some("a"), Some("b"), true), (Some("a"), Some("a"), false), (None, Some("a"), false), (Some("a"), None, false), (None, None, false)] {
+            assert_eq!(is_another_wait(before, now), differs, "{before:?} {now:?}");
+        }
     }
 }

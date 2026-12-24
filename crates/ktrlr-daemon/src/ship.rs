@@ -29,9 +29,10 @@ const MAX_ANSWER: usize = 1 << 20;
 /// The kv namespace of each session's own settings, keyed by bare session id.
 pub(crate) const OWN_NS: &str = "session.ship";
 
-/// The kv namespace of the agent each session's pull request messages go to, keyed by bare session id. A session with none sends them as `session.send` does.
 /// The source of the notifications of pull request reactions.
 pub(crate) const SOURCE: &str = "ship";
+
+/// The kv namespace of the agent each session's pull request messages go to, keyed by bare session id. A session with none sends them as `session.send` does.
 const AGENT_NS: &str = "session.ship.agent";
 
 fn own_agent(state: &State, session: &str) -> Option<String> {
@@ -373,7 +374,18 @@ mod tests {
     use ktrlr_kernel::Timestamp;
 
     fn agent(name: &str, state: AgentState, active: i64) -> SessionAgent {
-        SessionAgent { question: None, name: name.to_owned(), driver: None, view: "terminal".to_owned(), state, conversation: None, terminal: None, status: None, active_at: Some(Timestamp(active)) }
+        SessionAgent {
+            question: None,
+            wait: None,
+            name: name.to_owned(),
+            driver: None,
+            view: "terminal".to_owned(),
+            state,
+            conversation: None,
+            terminal: None,
+            status: None,
+            active_at: Some(Timestamp(active)),
+        }
     }
 
     #[test]

@@ -72,6 +72,20 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(store.hasHub, "leaving a demo that does not run keeps the real hub")
     }
 
+    func testNotificationsBelongToTheHubOnScreenAndNotToTheFirstSavedOne() throws {
+        let devices = manager(makesKeys: true)
+        let store = HubStore { _ in nil }
+        let studio = Device(name: "Studio", host: "studio.invalid", user: "demo")
+        let attic = Device(name: "Attic", host: "attic.invalid", user: "demo")
+        try devices.add(studio, to: store)
+        XCTAssertEqual(devices.pushDevice?.id, studio.id)
+        try devices.add(attic, to: store)
+        XCTAssertEqual(devices.pushDevice?.id, attic.id, "the added hub must not get the first one's id and key")
+
+        let relaunched = manager(makesKeys: true)
+        XCTAssertEqual(relaunched.pushDevice?.id, studio.id, "a relaunch connects to the first one")
+    }
+
     func testAPhoneWithAHubHasNoDemo() throws {
         let saved = DeviceStore(url: file)
         saved.add(Device(name: "Studio", host: "studio.invalid", user: "demo"))

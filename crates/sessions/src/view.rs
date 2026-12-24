@@ -104,6 +104,9 @@ pub struct SessionAgent {
     /// What an agent in the conversation view waits for the person to answer: its question, or the tool it wants to run, cut at 500 characters. None while it does not wait, and for an agent in a terminal, whose report has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
     /// When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<Timestamp>,
@@ -293,6 +296,7 @@ mod tests {
             terminal: None,
             status: status.map(str::to_owned),
             question: None,
+            wait: None,
             active_at: None,
         };
         let view = SessionView::new(session(), None, vec![term("claude", Role::Agent, Some("working"))]);

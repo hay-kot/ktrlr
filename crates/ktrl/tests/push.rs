@@ -10,14 +10,14 @@ mod daemon_common;
 mod push_relay;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::Scratch;
 use daemon_common::{Conn, serve};
 use ktrlr_daemon::{Daemon, DaemonOptions, HcOutput, MachineCatalog};
 use ktrlr_proto::Paths;
-use push_relay::{Core, Relay, key};
+use push_relay::{Clock, Core, Relay, key};
 use serde_json::{Value, json};
 use test_support::{wait_for as wait_until, wait_for_some};
 
@@ -52,14 +52,20 @@ done
 printf '}}\n'
 "#;
 
-struct Catalog(&'static str);
+/// Core's machine list. `hc machine rm` empties it, and `NO_CORE` is a core that does not answer.
+struct Catalog(Mutex<&'static str>);
 
 impl MachineCatalog for Catalog {
-    fn hc(&self, _: &[&str], _: Option<&[u8]>, _: Duration) -> std::io::Result<HcOutput> {
-        Ok(HcOutput { code: 0, stdout: self.0.into(), stderr: String::new() })
+    fn hc(&self, args: &[&str], _: Option<&[u8]>, _: Duration) -> std::io::Result<HcOutput> {
+        let mut listed = self.0.lock().unwrap();
+        if args.starts_with(&["machine", "rm"]) {
+            *listed = NO_MACHINES;
+        }
+        Ok(HcOutput { code: i32::from(*listed == NO_CORE), stdout: (*listed).into(), stderr: String::new() })
     }
 }
 
+const NO_CORE: &str = "";
 const NO_MACHINES: &str = r#"{"machines":[]}"#;
 const BOX: &str = r#"{"machines":[{"name":"box","target":"box.example","host":"box.example","state":"connected","version":"0.1.23"}]}"#;
 
@@ -67,20 +73,36 @@ struct Machine {
     daemon: Daemon,
     core: Arc<Core>,
     scratch: Scratch,
+    push_clock: Clock,
 }
 
 impl Machine {
     /// A daemon on a scratch home, at the paths `Scratch::stdio_argv` reaches.
     fn start(scratch: Scratch, core: Core, catalog: &'static str, config: Value) -> Machine {
+        let push_clock = Clock::default();
+        let (daemon, core) = Machine::open(&scratch, core, catalog, &config, &push_clock);
+        Machine { daemon, core, scratch, push_clock }
+    }
+
+    /// Ends the daemon and starts another on the same home.
+    fn restart(&mut self, catalog: &'static str, config: &Value) {
+        self.daemon.stop();
+        self.core.close();
+        std::fs::remove_file(self.scratch.path("s.sock")).unwrap();
+        (self.daemon, self.core) = Machine::open(&self.scratch, Core::default(), catalog, config, &self.push_clock);
+    }
+
+    fn open(scratch: &Scratch, core: Core, catalog: &'static str, config: &Value, push_clock: &Clock) -> (Daemon, Arc<Core>) {
         let data = scratch.path("data");
         let paths = Paths { config_home: scratch.path("config"), data_home: data.clone(), run_dir: data.clone(), socket: scratch.path("s.sock") };
         std::fs::create_dir_all(&data).unwrap();
-        scratch.write_daemon_json(&config);
+        scratch.write_daemon_json(config);
         let core = Arc::new(core);
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         options.terminals = Some(core.clone());
-        options.machines = Some(Arc::new(Catalog(catalog)));
+        options.machines = Some(Arc::new(Catalog(Mutex::new(catalog))));
+        options.push_clock = Some(push_clock.reader());
         options.claude_config_dir = Some(data.join("claude"));
         options.codex_home = Some(data.join("codex"));
         options.pi_sessions_dir = Some(data.join("pi"));
@@ -91,7 +113,7 @@ impl Machine {
         let daemon = Daemon::open(options).unwrap();
         serve(&daemon, &paths);
         wait_until("the daemon to watch core", || core.watched());
-        Machine { daemon, core, scratch }
+        (daemon, core)
     }
 
     fn call(&self, method: &str, params: Value) -> Value {
@@ -159,11 +181,26 @@ impl Hub {
         self.rows().into_iter().filter(|row| row["level"] == "needs").collect()
     }
 
+    /// The badge that a phone gets now, less the row that this raises to see it.
+    fn badge(&self) -> u64 {
+        let sent = self.relay.sends().len();
+        self.hub.call("notification.raise", json!({"title": format!("Look {sent}"), "level": "needs"}));
+        self.settle();
+        let sends = self.relay.sends();
+        assert_eq!(sends.len(), sent + 1, "{sends:?}");
+        let raised = self.needs().iter().filter(|row| row["title"].as_str().unwrap().starts_with("Look ")).count() as u64;
+        sends[sent]["badge"].as_u64().unwrap() - raised
+    }
+
+    fn settle(&self) {
+        self.hub.daemon.tick_push();
+        wait_until("the push sender to settle", || self.hub.daemon.push_settled());
+    }
+
     /// The one row and the one note, once the sender has nothing left to do.
     fn one(&self) -> (Value, Value) {
         wait_until("a needs row on the hub", || !self.needs().is_empty());
-        self.hub.daemon.tick_push();
-        wait_until("the push sender to settle", || self.hub.daemon.push_settled());
+        self.settle();
         let (rows, notes) = (self.needs(), self.relay.notes());
         assert_eq!((rows.len(), notes.len()), (1, 1), "{rows:?} {notes:?}");
         (rows[0].clone(), notes[0].clone())
@@ -177,6 +214,8 @@ fn blocks_in_conversation(at: &str) {
     h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
 
     let (row, note) = h.one();
+    assert_eq!((row["body"].as_str(), note["body"].as_str()), (Some("Allow Write: a.txt"), Some("Allow Write: a.txt")), "the bell and the phone say what it wants to do");
+    assert_eq!(h.relay.sends()[0]["badge"], 1);
     let machine = if at == "box" { "box" } else { "local" };
     assert_eq!((row["machine"].as_str(), note["machine"].as_str(), note["title"].as_str()), (Some(machine), Some(machine), Some("Fix login")), "{row} {note}");
     assert_eq!((note["agent"].as_str(), note["terminal"].as_str()), (Some("claude"), None), "{note}");
@@ -185,6 +224,7 @@ fn blocks_in_conversation(at: &str) {
     h.hub.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true}));
     wait_until("the finished row", || h.rows().len() > 1);
     h.one();
+    assert_eq!(h.badge(), 0, "an answered agent does not wait");
 }
 
 #[test]
@@ -237,30 +277,44 @@ fn an_ask_of_a_linked_machine_sends_one_note() {
     asks("box");
 }
 
-fn pull_request_reacts(at: &str, while_down: bool) {
-    let h = Hub::new(Core::default(), Core::default(), json!({"ship": {"watch": {"checks": "notify"}}}));
-    let path = h.path();
-    test_support::git(&path, &["init", "-q", "-b", "main"]);
-    test_support::git(&path, &["remote", "add", "origin", "git@github.com:o/r.git"]);
-    let machine = if at == "box" { &h.remote } else { &h.hub };
+/// The pull request of the checkout at `path`, whose checks the closure sets.
+fn pull_request<'a>(machine: &'a Machine, path: &Path) -> impl Fn(&str) + 'a {
+    test_support::git(path, &["init", "-q", "-b", "main"]);
+    test_support::git(path, &["remote", "add", "origin", "git@github.com:o/r.git"]);
     let data = machine.scratch.path("data");
-    let put = |checks: &str| {
+    machine.scratch.write_executable("data/fake-gh", FAKE_GH);
+    move |checks: &str| {
         let node = json!({"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN", "isDraft": false, "title": "Fix it", "additions": 1, "deletions": 0,
             "mergeable": "MERGEABLE", "headRefOid": "a1", "reviews": {"totalCount": 0}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": checks}}}]}});
         std::fs::write(data.join("pr-node.tmp"), node.to_string()).unwrap();
         std::fs::rename(data.join("pr-node.tmp"), data.join("pr-node.json")).unwrap();
-    };
+    }
+}
+
+fn has_reacted(machine: &Machine) -> bool {
+    machine.call("notification.list", json!({}))["notifications"].as_array().unwrap().iter().any(|row| row["source"] == "ship")
+}
+
+fn pull_request_reacts(at: &str, while_down: bool) {
+    let h = Hub::new(Core::default(), Core::default(), json!({"ship": {"watch": {"checks": "notify"}}}));
+    let path = h.path();
+    let machine = if at == "box" { &h.remote } else { &h.hub };
+    let data = machine.scratch.path("data");
+    let put = pull_request(machine, &path);
     put("SUCCESS");
-    machine.scratch.write_executable("data/fake-gh", FAKE_GH);
     let session = h.session(at, &path);
     wait_until("the pull request", || h.hub.call("session.show", json!({"session": session}))["pr"]["checks"] == "passing");
-    if while_down {
+    if at == "box" {
         let cable = Cable::new(&h, json!({"ship": {"watch": {"checks": "notify"}}}));
-        cable.cut();
-        put("FAILURE");
-        wait_until("box to record the reaction", || h.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().iter().any(|row| row["source"] == "ship"));
-        assert!(h.needs().is_empty(), "the hub cannot know yet");
-        cable.restore();
+        if while_down {
+            cable.cut();
+            put("FAILURE");
+            wait_until("box to record the reaction", || has_reacted(&h.remote));
+            assert!(h.needs().is_empty(), "the hub cannot know yet");
+            cable.restore();
+        } else {
+            put("FAILURE");
+        }
         h.one();
         // The row is still unread on box, and the hub has it.
         cable.cut();
@@ -410,4 +464,140 @@ fn an_agent_that_was_blocked_before_the_hub_first_looked_is_not_news() {
     h.hub.call("conversation.answer", json!({"session": format!("box/{session}"), "request": "r1", "allow": true}));
     wait_until("the finished row", || !h.rows().is_empty());
     assert!(h.needs().is_empty(), "{:?}", h.needs());
+}
+
+/// Asks for a new permission on each message.
+const REPEATING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n+1))
+      printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"tool_use","id":"toolu_%s","name":"Write","input":{"file_path":"f%s.txt"}}]}}\n' $n $n $n
+      printf '{"type":"control_request","request_id":"r%s","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"f%s.txt"},"tool_use_id":"toolu_%s"}}\n' $n $n $n ;;
+    *'"behavior":"allow"'*)
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+fn asks_a_second_question(link_down: bool) {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.remote.scratch.write_executable("claude", REPEATING_CLAUDE);
+    let bare = session.trim_start_matches("box/");
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    let cable = Cable::new(&h, json!({}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "one"}));
+    h.one();
+
+    if link_down {
+        cable.cut();
+    }
+    let on_box = || h.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().clone();
+    h.remote.call("conversation.answer", json!({"session": bare, "request": "r1", "allow": true}));
+    wait_until("box to finish the first turn", || on_box().iter().any(|row| row["event"] == "finished"));
+    h.remote.call("conversation.send", json!({"session": bare, "text": "two"}));
+    wait_until("box to record the second question", || on_box().iter().filter(|row| row["level"] == "needs").count() == 2);
+    if link_down {
+        cable.restore();
+    }
+    wait_until("the hub to raise a row for the second question, which waits now", || h.needs().len() == 2);
+    h.settle();
+    let notes = h.relay.notes();
+    assert_eq!(notes.iter().map(|note| note["body"].as_str().unwrap()).collect::<Vec<_>>(), ["Allow Write: f1.txt", "Allow Write: f2.txt"]);
+}
+
+#[test]
+fn a_second_question_of_an_agent_of_a_linked_machine_sends_its_own_note() {
+    asks_a_second_question(false);
+}
+
+#[test]
+fn a_second_question_asked_while_the_link_is_down_sends_its_note_when_it_is_back() {
+    asks_a_second_question(true);
+}
+
+#[test]
+fn a_reaction_from_before_the_hub_first_looked_is_not_news() {
+    let folder = common::folder("ktrl-push-");
+    let path = common::canonical(folder.path());
+    let h = Hub::after(Core::default(), Core::default(), json!({"ship": {"watch": {"checks": "notify"}}}), |remote| {
+        let put = pull_request(remote, &path);
+        put("SUCCESS");
+        remote.scratch.write_executable("claude", STUB_CLAUDE);
+        let made = remote.call("session.create", json!({"name": "Fix login", "path": path, "agent": remote.scratch.path("claude"), "wait": true}));
+        wait_until("the pull request", || remote.call("session.show", json!({"session": made["id"]}))["pr"]["checks"] == "passing");
+        put("FAILURE");
+        wait_until("box to record the reaction", || has_reacted(remote));
+    });
+    // A connected link has its snapshot applied.
+    assert!(h.needs().is_empty(), "{:?}", h.needs());
+}
+
+/// A hub that knows of one blocked conversation agent on `box`, and its session there.
+fn waits_on_box() -> (Hub, String) {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
+    wait_until("a needs row on the hub", || h.needs().len() == 1);
+    (h, session)
+}
+
+#[test]
+fn the_agents_of_a_removed_machine_leave_the_badge() {
+    let (h, _) = waits_on_box();
+    h.one();
+    assert_eq!(h.badge(), 1);
+    h.hub.call("machine.remove", json!({"machine": "box"}));
+    assert_eq!(h.badge(), 0);
+}
+
+#[test]
+fn an_agent_of_a_machine_that_did_not_connect_since_the_hub_started_stays_in_the_badge() {
+    let (mut h, _) = waits_on_box();
+    h.one();
+    let offline = json!({"push": {"relay": h.relay.url}, "machines": {"box": {"argv": ["/usr/bin/false"]}}});
+    h.hub.restart(NO_CORE, &offline);
+    assert_eq!(h.badge(), 1, "an unread machine list says nothing about box");
+    h.hub.restart(BOX, &offline);
+    wait_until("the hub to list box", || h.hub.call("machine.list", json!({}))["machines"].as_array().unwrap().iter().any(|m| m["name"] == "box"));
+    assert_eq!(h.badge(), 1, "nobody knows that it was answered");
+}
+
+#[test]
+fn an_agent_deleted_while_its_note_waits_for_the_desktop_sends_nothing() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("input.active", json!({"app": "app-a", "sessions": []}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
+    wait_until("a needs row on the hub", || h.needs().len() == 1);
+    h.hub.call("session.delete", json!({"session": session, "force": true}));
+    wait_until("the hub to drop the session", || !h.hub.call("session.list", json!({})).to_string().contains(&session));
+    h.hub.push_clock.advance(121_000);
+    h.settle();
+    assert_eq!(h.relay.sends().len(), 0);
+}
+
+#[test]
+fn a_terminal_agent_that_core_stops_listing_with_its_machine_offline_stays_in_the_badge() {
+    let core = Core::default();
+    core.agent("box/t7", "s-push0001");
+    let h = Hub::new(core, Core::default(), json!({}));
+    let cable = Cable::new(&h, json!({}));
+    h.hub.core.status("box/t7", "blocked");
+    h.one();
+    cable.cut();
+    h.hub.core.leave("box/t7");
+    // Its status goes to the badge on another thread, so a later one of core shows that this one arrived.
+    h.hub.core.appear("t9", "s-push0002");
+    h.hub.core.status("t9", "blocked");
+    wait_until("the later row", || h.needs().len() == 2);
+    h.settle();
+    assert_eq!(h.badge(), 2);
+    cable.restore();
+    assert_eq!(h.badge(), 1, "core lists every terminal of box again, without this one");
 }

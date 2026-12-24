@@ -338,34 +338,35 @@ final class PushCenter {
         let delivered = await system.delivered()
         guard scene.active, scene.live, scene.device == device else { return }
         system.setBadge(store.needsYouCount + Int(unread?.withoutItem ?? 0))
-        let saved = keys.keys()
         let settled = delivered.filter { note in
-            guard note.date < asOf.addingTimeInterval(-Self.clearingMargin), let target = note.sealed.flatMap({ PushNote.open($0, keys: saved) })?.target else { return false }
-            return isSettled(target, unread: unread)
+            guard note.date < asOf.addingTimeInterval(-Self.clearingMargin), let found = note.sealed.flatMap(opened), found.isOfThisHub else { return false }
+            return isSettled(found.target, unread: unread)
         }
         if !settled.isEmpty { system.removeDelivered(settled.map(\.id)) }
     }
 
-    /// Whether what a note is about no longer waits. A pull request has no Needs you item, so only the hub's history can tell.
+    /// Whether a note is done: its own row was read, or the hub says that its agent no longer waits. What Needs you lists says
+    /// nothing about it, since not every row is listed there.
     private func isSettled(_ target: PushNoteTarget, unread: UnreadNeeds?) -> Bool {
-        if target.namesPart {
-            return canSee(machine: target.machine) && pushPlace(target: target.core, items: store.needsYou).item == nil
-        }
-        guard let row = target.notification, let unread else { return false }
+        // Only the note of `ktrl push test` has no row, and nothing waits for it.
+        guard let row = target.notification else { return target.session == nil && target.terminal == nil }
+        guard let unread else { return false }
         return !unread.ids.contains(row)
     }
 
-    /// Whether a note that arrives while the app is open shows as a notification. The in-app banner covers what has a Needs you item.
+    /// Whether a note that arrives while the app is open shows as a notification. The in-app banner announces what Needs you lists,
+    /// on the hub on screen and while its link is up.
     func shows(arriving sealed: String?) -> Bool {
-        guard !scene.demo, let target = sealed.flatMap({ PushNote.open($0, keys: keys.keys()) })?.target, !target.namesPart else { return false }
-        let machine = target.machine.isEmpty ? "local" : target.machine
-        if target.session == nil { return !store.needsYou.contains { $0.machine == machine && $0.session == nil } }
-        return pushPlace(target: target.core, items: store.needsYou).item == nil
+        guard !scene.demo, let found = sealed.flatMap(opened) else { return false }
+        return !(found.isOfThisHub && scene.live && found.target.listed == true)
     }
 
-    /// An unreachable machine's questions are not in the snapshot, which does not mean that someone answered them.
-    private func canSee(machine: String) -> Bool {
-        machine.isEmpty || machine == "local" || store.snapshot.machines.contains { $0.name == machine && $0.link == "connected" }
+    /// A note's target, and whether the hub on screen sent it. Rows and terminals have small numbers that every hub uses, so
+    /// another hub's note says nothing about what this one has. The key tells, since each hub has its own.
+    private func opened(_ sealed: String) -> (target: PushNoteTarget, isOfThisHub: Bool)? {
+        let own = scene.device.flatMap { try? keys.key(for: $0) }
+        if let own, let note = PushNote.open(sealed, keys: [own]) { return (note.target, true) }
+        return PushNote.open(sealed, keys: keys.keys()).map { ($0.target, false) }
     }
 
     // MARK: Taps
@@ -382,8 +383,8 @@ final class PushCenter {
             pendingTap = nil
             return
         }
-        let target: PushNoteTarget?
-        if case .note(let sealed) = tap { target = PushNote.open(sealed, keys: keys.keys())?.target } else { target = nil }
+        var target: PushNoteTarget?
+        if case .note(let sealed) = tap, let found = opened(sealed), found.isOfThisHub { target = found.target }
         guard let target, scene.hasHubs else {
             pendingTap = nil
             navigation.showNeedsYou()

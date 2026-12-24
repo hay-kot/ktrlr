@@ -39190,6 +39190,14 @@
             },
             "type": "array"
           },
+          "settled": {
+            "description": "The ids of the listed unread rows whose agent no longer waits, since someone answered it elsewhere. The rows stay unread.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "unread": {
             "description": "Every unread row of the history, whatever the filters.",
             "format": "uint64",
@@ -63389,6 +63397,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -64747,6 +64762,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -65749,6 +65771,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -66876,6 +66905,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -68233,6 +68269,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -69112,6 +69155,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -69991,6 +70041,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -70914,6 +70971,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -71882,6 +71946,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -72779,6 +72850,13 @@
               "view": {
                 "description": "`terminal` or `conversation`.",
                 "type": "string"
+              },
+              "wait": {
+                "description": "Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

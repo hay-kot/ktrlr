@@ -2172,6 +2172,8 @@ the person most over all of its agents. A blocked agent in a view shows on the s
 An agent in either view raises a notification when it needs the person (`needs_you`) and when its turn ends
 (`finished`), and the row names it: `session` and `agent`, plus `terminal` for an agent in a terminal.
 While an agent in the conversation view waits for the person, its entry has `question`: what it asks, or the tool it wants to run.
+Its notification shows that text in the bell and the history. `wait` names what it waits for and differs for each wait, so a hub tells a new
+question from the last one. A ktrl without `wait` leaves it out.
 
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's
@@ -3863,7 +3865,8 @@ unavailable (exit 5) with the reason and both paths.
   A desktop app used in the last 2 minutes holds it back. `ktrl push list
   [--machine box]` shows the relay and the phones, `ktrl push test <device>`
   sends one now and answers what the relay said, `ktrl push unregister <device>`
-  stops it. A phone registers itself with `ktrl push register` (`--device --name
+  stops them until the app next connects; to stop for good, turn notifications
+  off in the app. A phone registers itself with `ktrl push register` (`--device --name
   --handle --relay --key`, and `--show-question` to get the question's text).
   With no phone registered, nothing is sent. The iPhone app registers itself when the
   person turns on Settings > Notifications there, so an agent never needs `push register`.

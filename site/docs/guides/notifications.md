@@ -155,7 +155,7 @@ The mod pushes only what needs you and what failed. A failed push never stops th
 | `ktrl notification read --all` | Mark read. `--ids`, `--session`, `--terminal`, `--task` select. |
 | `ktrl push list` | The relay and the phones that get pushes. |
 | `ktrl push test <device>` | Send a test and show what the relay said. |
-| `ktrl push unregister <device>` | Stop pushes to a phone. |
+| `ktrl push unregister <device>` | Stop pushes until the app next connects. To stop for good, turn notifications off in the app. |
 
 The input of each op is in the [protocol reference](../docs/ktrl-protocol.md#op-index).
 

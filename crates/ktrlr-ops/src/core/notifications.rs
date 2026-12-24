@@ -247,6 +247,9 @@ pub struct NotificationListOut {
     pub notifications: Vec<Notification>,
     /// Every unread row of the history, whatever the filters.
     pub unread: u64,
+    /// The ids of the listed unread rows whose agent no longer waits, since someone answered it elsewhere. The rows stay unread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled: Vec<i64>,
 }
 
 pub struct NotificationList;

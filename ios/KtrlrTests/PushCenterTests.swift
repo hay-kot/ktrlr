@@ -493,15 +493,50 @@ final class PushCenterTests: XCTestCase {
     }
 
     func testOnlyAnArrivingNoteWithNoInAppBannerShowsWhileTheAppIsOpen() async throws {
-        await connect(items: [item("a"), item("ask", session: "local/s-2", agent: nil)])
+        // An agent of s-1 waits. That says nothing about the other notes of the session.
+        await connect(items: [item("a")], sessions: [session("local/s-1", name: "api")])
         let cases: [([String: Any], Bool)] = [
-            (["machine": "local", "session": "s-3", "notification": 7], true),
-            (["machine": "local", "session": "s-2", "notification": 8], false),
-            (["machine": "local", "session": "s-3", "agent": "claude", "notification": 9], false),
-            (["machine": "local", "terminal": "t9", "notification": 10], false),
+            (["machine": "local", "session": "s-1", "agent": "claude", "notification": 6, "listed": true], false),
+            (["machine": "local", "session": "s-1", "notification": 7], true),
+            (["machine": "local", "session": "s-1", "agent": "claude", "notification": 8], true),
+            (["machine": "local", "terminal": "t9", "notification": 9], true),
+            (["machine": "local", "notification": 10], true),
+            (["machine": "local", "notification": 11, "listed": true], false),
         ]
         for (fields, shows) in cases { XCTAssertEqual(center.shows(arriving: try note(fields)), shows, "\(fields)") }
         XCTAssertFalse(center.shows(arriving: nil))
+        await disconnect()
+        XCTAssertTrue(center.shows(arriving: try note(cases[0].0)), "with the link down no in-app banner can announce it")
+    }
+
+    func testANoteStaysWhileItsRowIsUnreadThoughNeedsYouDoesNotListIt() async throws {
+        system.notes = [DeliveredNote(id: "raised", sealed: try note(["machine": "local", "session": "s-1", "agent": "claude", "notification": 7]), date: Date().addingTimeInterval(-60))]
+        hub.unread = UnreadNeeds(ids: [7], withoutItem: 1)
+        await connect(sessions: [session("local/s-1", name: "api")])
+        XCTAssertEqual(system.removed, [], "a note of ktrl notification raise --agent has no Needs you item")
+        hub.unread = UnreadNeeds(ids: [], withoutItem: 0)
+        await push(items: [], sessions: [session("local/s-1", name: "api")])
+        await update()
+        XCTAssertEqual(system.removed, ["raised"])
+    }
+
+    func testAnotherHubsNotesTouchNothingOfTheHubOnScreen() async throws {
+        let other = UUID()
+        defer { keys.delete(other) }
+        let theirs = try sealed(["machine": "local", "session": "s-1", "agent": "claude", "terminal": "t9", "notification": 7, "listed": true], key: keys.makeKey(for: other))
+        _ = try keys.makeKey(for: device)
+        system.notes = [DeliveredNote(id: "theirs", sealed: theirs, date: Date().addingTimeInterval(-60))]
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        await push(items: [item("a")], sessions: [session("local/s-1", name: "api")], loose: [LooseTerminal(address: "t9", name: "bash", machine: "local", status: nil)])
+        await update()
+        XCTAssertEqual(system.removed, [], "row 7 of this hub is another row")
+        XCTAssertTrue(center.shows(arriving: theirs), "no in-app banner is about another hub")
+
+        center.tapped(sealed: theirs)
+        await center.settle()
+        await flush()
+        XCTAssertEqual(nav.path, NavigationPath([Place.needsYou]))
+        XCTAssertTrue(hub.seen.isEmpty, "a tap must not read a row of this hub")
     }
 
     func testATapOnAPullRequestNoteReadsOnlyItsRow() async throws {
@@ -515,20 +550,21 @@ final class PushCenterTests: XCTestCase {
     func testNotesOfAnsweredQuestionsGoAway() async throws {
         let before = Date().addingTimeInterval(-60)
         system.notes = [
-            DeliveredNote(id: "waits", sealed: try note(["machine": "local", "session": "s-1", "agent": "claude"]), date: before),
-            DeliveredNote(id: "answered", sealed: try note(["machine": "local", "session": "s-2", "agent": "claude"]), date: before),
+            DeliveredNote(id: "waits", sealed: try note(["machine": "local", "session": "s-1", "agent": "claude", "notification": 1]), date: before),
+            DeliveredNote(id: "answered", sealed: try note(["machine": "local", "session": "s-2", "agent": "claude", "notification": 2]), date: before),
             DeliveredNote(id: "test", sealed: try note(["machine": "local"]), date: before),
-            DeliveredNote(id: "away", sealed: try note(["machine": "attic", "session": "s-3"]), date: before),
-            DeliveredNote(id: "newer", sealed: try note(["machine": "local", "session": "s-4"]), date: Date().addingTimeInterval(60)),
-            DeliveredNote(id: "unopened", sealed: try sealed(["machine": "local", "session": "s-5"], key: Data(repeating: 7, count: 32)), date: before),
+            DeliveredNote(id: "away", sealed: try note(["machine": "attic", "session": "s-3", "agent": "claude", "notification": 3]), date: before),
+            DeliveredNote(id: "newer", sealed: try note(["machine": "local", "session": "s-4", "notification": 4]), date: Date().addingTimeInterval(60)),
+            DeliveredNote(id: "unopened", sealed: try sealed(["machine": "local", "session": "s-5", "notification": 5], key: Data(repeating: 7, count: 32)), date: before),
             DeliveredNote(id: "other", sealed: nil, date: before),
         ]
+        hub.unread = UnreadNeeds(ids: [1, 3], withoutItem: 0)
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
         await push(items: [item("a")], machines: [machine("attic", link: "offline")])
         await update { $0.active = false }
         XCTAssertTrue(system.removed.isEmpty)
         await update { $0.active = true }
-        XCTAssertEqual(Set(system.removed), ["answered"])
+        XCTAssertEqual(Set(system.removed), ["answered", "test"], "nothing waits for a test note")
     }
 }
 

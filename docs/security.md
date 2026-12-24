@@ -96,7 +96,7 @@ With a registered phone, each new notification that asks you to act makes one HT
 
 The request holds the phone's relay handle, the note, a hash that groups repeats, and a count of what waits for you. The note is sealed with AES-256-GCM under a key that the phone and your daemon share and the relay never gets. It holds the session's name, "Needs you" or the question if you turned that on, the machine's name, and ids. The relay and Apple see its size and when it was sent. The relay also sees the internet address of the daemon and, at registration, of the phone. It writes neither to disk, and counts requests in memory to limit misuse.
 
-The daemon keeps each phone's handle and key in `sessions.db` in the data folder. `ktrl push unregister` deletes them, and so does turning notifications off in the app. The phone keeps its key in the Keychain, on that phone only.
+The daemon keeps each phone's handle and key in `sessions.db` in the data folder. Turning notifications off in the app deletes them. So does `ktrl push unregister`, until the app next connects. The phone keeps its key in the Keychain, on that phone only.
 
 ## Network encryption
 

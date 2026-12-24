@@ -41,7 +41,8 @@ fn raise(state: &mut State, input: &NotificationRaiseIn) -> Result<Notification,
 fn list(state: &State, input: &NotificationListIn) -> Result<NotificationListOut, RpcError> {
     let notifications = state.sessions.notifications(input.before, input.limit(), input.unread, input.kind.map(Into::into), input.machine.as_deref()).map_err(store_error)?;
     let unread = state.sessions.unread_notifications().map_err(store_error)?;
-    Ok(NotificationListOut { notifications, unread })
+    let settled = notifications.iter().filter(|row| row.read_at.is_none() && !crate::push::still_waits(state, row)).map(|row| row.id).collect();
+    Ok(NotificationListOut { notifications, unread, settled })
 }
 
 fn read(state: &mut State, input: &NotificationReadIn) -> Result<NotificationReadOut, RpcError> {

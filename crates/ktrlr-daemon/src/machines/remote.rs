@@ -289,7 +289,7 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
         save_rows(&mut state, machine, SESSIONS, rows);
         let listed: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
         let quiet = state.linked_agents.first_look(machine);
-        state.linked_agents.retain(machine, |session| listed.contains(&session));
+        crate::agent_alerts::keep_linked_sessions(&mut state, machine, |session| listed.contains(&session));
         if method == "snapshot" {
             state.linked_agents.forget_starts(machine);
         }
@@ -385,7 +385,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Sessions if event.kind == "session.deleted" => {
             apply_to_cache(&mut state, machine, &event.kind, &event.data);
             if let Some(session) = event.data["id"].as_str() {
-                state.linked_agents.retain(machine, |known| known != session);
+                crate::agent_alerts::keep_linked_sessions(&mut state, machine, |known| known != session);
             }
         }
         Topic::Sessions if event.kind.starts_with("session.") => {
