@@ -293,12 +293,7 @@ pub(in crate::conversation) fn notice(items: &mut Transcript, message: &Value) -
         let steps = if workflow {
             rows(&row["childRuns"]).filter_map(Step::noticed).collect()
         } else {
-            vec![Step {
-                id: "0".to_owned(),
-                report: Report { kind: text(&row["agent"]).map(|agent| one_line(agent, MAX_TITLE)), status: Some(status), ..Report::default() },
-                ended_at,
-                ..Step::default()
-            }]
+            vec![Step { id: "0".to_owned(), report: Report { kind: text(&row["agent"]).map(|agent| one_line(agent, MAX_TITLE)), status: Some(status), ..Report::default() }, ..Step::default() }]
         };
         // A step of a workflow speaks through the workflow's own end.
         let is_step = row["workflowRunId"].is_string() && row["workflowRunId"] != id;
@@ -396,7 +391,8 @@ impl Seen {
             merge(child, Report { title, ..step.report.clone() });
             child.started_at = step.started_at.or(child.started_at);
             if !child.status.open() {
-                child.ended_at = step.ended_at.or(child.ended_at);
+                // The end of the whole is the latest this one can have ended. For a message that is when pi heard of it, some seconds late.
+                child.ended_at = step.ended_at.or(child.ended_at).or(self.ended_at);
             }
         }
         let Some(end) = self.status.filter(|status| !status.open()) else { return };
@@ -971,6 +967,26 @@ mod tests {
         let own = json!({"runId": "m", "mode": "single", "state": "complete", "endedAt": 9, "steps": [{"agent": "scout", "status": "complete"}]});
         found(&mut items, &look("m"), &Found::Status(Seen::filed(&own), Some(false)), true);
         assert_eq!(states(&items), ["map Done", "fix Lost"]);
+    }
+
+    #[test]
+    fn a_message_does_not_move_an_end_that_the_widget_gave() {
+        let run = |state: &str| json!({"id": "r", "kind": "subagent", "label": "scout", "state": state, "startedAt": 5, "endedAt": 50, "children": [{"id": "step:0", "kind": "step", "label": "Map it", "state": state, "agent": "scout"}]});
+        let ended_at = |items: &Transcript| items.items[0].tool.as_ref().unwrap().subagents[0].ended_at;
+        let done = json!({"agent": "scout", "status": "completed", "runId": "r"});
+
+        let mut items = Transcript::default();
+        list(&mut items, json!([run("running")]));
+        list(&mut items, json!([run("complete")]));
+        notify(&mut items, done.clone());
+        assert_eq!(ended_at(&items), Some(50));
+
+        let mut unheard = Transcript::default();
+        list(&mut unheard, json!([run("running")]));
+        notify(&mut unheard, done);
+        assert_eq!(ended_at(&unheard), Some(70), "the only time there is");
+        list(&mut unheard, json!([run("complete")]));
+        assert_eq!(ended_at(&unheard), Some(50));
     }
 
     #[test]
