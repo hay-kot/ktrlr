@@ -923,13 +923,47 @@ fn tests_wait_on_a_condition_not_on_time() {
 
 // ---- Downloads: a redirect never leaves https --------------------------------
 
-/// The curl calls of `text` that follow redirects, one line each, with the line before it, where rustfmt may put the
-/// first arguments. A command shown to a person (`curl ... | sh` in a constant) is not a call.
-fn downloads(text: &str) -> Vec<(&str, &str)> {
-    let follows =
-        |line: &&str| ["\"-fsSL\"", "\"-sSL\"", "$(curl", "curl.exe -f", "curl.exe --proto", "{ curl -", "|| curl -"].iter().any(|call| line.contains(call)) || line.trim_start().starts_with("curl -");
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with(['#', '/'])).collect();
-    lines.iter().enumerate().filter(|(_, line)| follows(line)).map(|(at, line)| (if at > 0 { lines[at - 1] } else { "" }, *line)).collect()
+struct Download<'a> {
+    line: &'a str,
+    guarded: bool,
+}
+
+/// How far above its flags a call may name curl: rustfmt puts long arguments on lines of their own.
+const CALL_LINES: usize = 4;
+
+/// The curl calls of `text` that follow redirects. A command shown to a person (`curl ... | sh` in a constant) is not a call.
+fn downloads(text: &str) -> Vec<Download<'_>> {
+    let words = |line: &str| line.split(|c: char| c.is_whitespace() || "\"'(),;[]{}`".contains(c)).map(str::to_owned).collect::<Vec<_>>();
+    let is_curl = |word: &String| word == "curl" || word.starts_with("curl.");
+    let follows = |word: &String| word == "--location" || word.strip_prefix('-').is_some_and(|flags| flags.contains('L') && flags.chars().all(|c| c.is_ascii_alphabetic()));
+    let guards = |line: &str| line.matches("--proto-redir").count() + line.matches("HTTPS_REDIRECTS").count();
+    let lines: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with(['#', '/']) && !line.contains(": &str = \"curl ")).collect();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate().filter(|(_, line)| words(line).iter().any(follows)) {
+        let Some(call) = (at.saturating_sub(CALL_LINES)..=at).rev().find(|n| words(lines[*n]).iter().any(is_curl)) else { continue };
+        let calls = words(line).iter().filter(|word| is_curl(word)).count().max(1);
+        let guarded = lines[call..=at].iter().map(|line| guards(line)).sum::<usize>() >= calls;
+        found.push(Download { line: line.trim(), guarded });
+    }
+    found
+}
+
+#[test]
+fn the_download_scan_knows_every_spelling_of_following_a_redirect() {
+    for open in [
+        r#"command("curl").args(["-fL", url])"#,
+        r#"command("curl").arg("-L").arg(url)"#,
+        r#"command("curl").args(["--location", url])"#,
+        "command(\"curl\")\n    .args([\"-sSfL\", \"-o\"])",
+        "if curl -fsSL \"$url\" -o app; then",
+        "cd x && curl -LO \"$url\"",
+        "curl --proto-redir =https -fsSL a || curl -fsSL a",
+    ] {
+        assert_eq!(downloads(open).iter().filter(|download| !download.guarded).count(), 1, "{open}");
+    }
+    for fine in [r#"command("curl").args(HTTPS_REDIRECTS).args(["-fL", url])"#, r#"command("curl").args(["-fsS", url])"#, r#"command("ssh").args(["-L", forward])"#, "# curl -fsSL x | sh"] {
+        assert!(downloads(fine).iter().all(|download| download.guarded), "{fine}");
+    }
 }
 
 /// A server that answers with a redirect to plain http would hand the download to the network.
@@ -942,12 +976,10 @@ fn every_download_refuses_a_redirect_to_plain_http() {
     let (mut seen, mut wrong) = (0, Vec::new());
     for path in &sources {
         let text = read(path);
-        for (before, line) in downloads(&text) {
+        for download in downloads(&text) {
             seen += 1;
-            let calls = line.matches("curl -").count().max(1);
-            let guarded = line.matches("--proto-redir").count() + line.matches("HTTPS_REDIRECTS").count() + usize::from(before.trim() == ".args(crate::update::HTTPS_REDIRECTS)");
-            if guarded < calls {
-                wrong.push(format!("{}: {}", relative(path), line.trim()));
+            if !download.guarded {
+                wrong.push(format!("{}: {}", relative(path), download.line));
             }
         }
     }

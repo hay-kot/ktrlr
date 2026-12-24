@@ -82,7 +82,7 @@
 
 #### Fixes
 
-- Installs, updates and the downloads of ktrl and herdr-core stop when a server sends them on to a plain `http://` address.
+- Updates and the other downloads that Ktrlr and its install scripts make stop when a server sends them on to a plain `http://` address. The installer of herdr-core on WSL makes its own.
 
 ## [0.1.339] - 2026-12-24
 
