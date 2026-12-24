@@ -736,13 +736,18 @@ pub mod click_tests {
         Nothing,
     }
 
-    /// Runs `click` and says what it opened. `opened_url` never clears, so only the first `Here` of a test counts.
+    /// Runs `click` and says what it opened.
     pub fn opened_by(cx: &mut VisualTestContext, click: impl FnOnce(&mut VisualTestContext)) -> Opened {
-        cx.update(|_, cx| cx.set_global(Forwards::default()));
+        // The test platform keeps the last address it opened: without this one, an earlier click's would count for this click.
+        const BEFORE: &str = "before:the-click";
+        cx.update(|_, cx| {
+            cx.set_global(Forwards::default());
+            cx.open_url(BEFORE);
+        });
         click(cx);
         cx.run_until_parked();
         let forwarded = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Forwards>().0)).pop();
-        match (forwarded, cx.opened_url()) {
+        match (forwarded, cx.opened_url().filter(|url| url != BEFORE)) {
             (Some((machine, port)), None) => Opened::On(machine, port),
             (_, Some(url)) => Opened::Here(url),
             (None, None) => Opened::Nothing,
