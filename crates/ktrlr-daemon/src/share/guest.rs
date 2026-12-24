@@ -433,8 +433,13 @@ impl Transcript {
     }
 
     /// Keeps the bytes of image `id`, if a held row names it, and answers the rows that now show it as available (or with the host's
-    /// note). An image no row names is dropped: its row is gone or never came.
+    /// note). An image no row names is dropped: its row is gone or never came. One that is settled changes only when bytes come for an
+    /// image that had a note, as after a redial: every row that names it is published again, so a host must not cause that at will.
     fn image(&mut self, id: String, stored: StoredImage) -> Vec<Arc<Item>> {
+        match (self.images.get(&id), &stored) {
+            (None, _) | (Some(StoredImage::Missing(_)), StoredImage::Bytes { .. }) => {}
+            _ => return Vec::new(),
+        }
         if !self.rows.iter().any(|held| held.item.images.iter().any(|image| image.id == id)) {
             return Vec::new();
         }
@@ -1825,6 +1830,32 @@ mod tests {
         assert!(matches!(joined.apply(note, 6), Applied::Rows(_)));
         assert_eq!(availability(&joined), [("img-1".to_owned(), false, "shot.png".to_owned(), Some("Image not shared: too large".to_owned()))]);
         assert_eq!(joined.transcript.image_data("img-1"), None);
+    }
+
+    fn note_event(id: &str, note: &str) -> Event {
+        Event::Image { id: id.into(), media_type: String::new(), data: String::new(), note: Some(note.into()) }
+    }
+
+    #[test]
+    fn a_repeated_image_frame_does_not_publish_every_row_again() {
+        let mut joined = welcomed();
+        joined.apply(snap((0..MAX_ROWS).map(|n| image_row(&format!("r{n}"), "x")).collect(), false), 4);
+        let Applied::Rows(rows) = joined.apply(note_event("x", "first"), 5) else { panic!("the first note shows") };
+        assert_eq!(rows.len(), MAX_ROWS);
+        for n in 0..20 {
+            assert_eq!(joined.apply(note_event("x", &format!("note {n}")), 6), Applied::Ignored);
+        }
+    }
+
+    #[test]
+    fn the_bytes_of_an_image_that_had_only_a_note_show_and_a_later_note_does_not_take_them_away() {
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "img-1")], false), 4);
+        joined.apply(note_event("img-1", "Image not available"), 5);
+        let Applied::Rows(rows) = joined.apply(image_event("img-1", "AAAA"), 6) else { panic!("the bytes show") };
+        assert!(rows[0].images[0].available);
+        assert_eq!(joined.apply(note_event("img-1", "Image not available"), 7), Applied::Ignored);
+        assert!(joined.transcript.image_data("img-1").is_some());
     }
 
     #[test]
