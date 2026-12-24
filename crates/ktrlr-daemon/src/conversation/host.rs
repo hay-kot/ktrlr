@@ -105,6 +105,11 @@ impl Link {
         Link { dir, applied: Arc::new(AtomicU64::new(from)), from: Arc::new(AtomicU64::new(from)) }
     }
 
+    /// Names the process: its folder is its own (`folder`) and stays while it runs.
+    pub(super) fn run(&self) -> String {
+        self.dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
     /// Moves where a reattach starts its replay up to now, once the log has grown `after` bytes past the last start:
     /// the agent's transcript, read up to `history`'s length, then holds everything before. Called at an idle send,
     /// when claude or pi has written the last turn to its transcript and its fold is at rest. The log itself stays

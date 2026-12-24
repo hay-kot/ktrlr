@@ -63377,6 +63377,10 @@
                   "null"
                 ]
               },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -64742,6 +64746,10 @@
                   "null"
                 ]
               },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -65750,6 +65758,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -66884,6 +66896,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -68249,6 +68265,10 @@
                   "null"
                 ]
               },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -69135,6 +69155,10 @@
                   "null"
                 ]
               },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -70020,6 +70044,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -70950,6 +70978,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
               },
               "state": {
                 "$ref": "#/$defs/AgentState"
@@ -71926,6 +71958,10 @@
                   "null"
                 ]
               },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/$defs/AgentState"
               },
@@ -72829,6 +72865,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "replaying": {
+                "description": "Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.",
+                "type": "boolean"
               },
               "state": {
                 "$ref": "#/$defs/AgentState"

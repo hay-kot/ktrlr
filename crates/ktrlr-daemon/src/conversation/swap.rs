@@ -264,7 +264,7 @@ fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, view: AgentVie
 
 /// Removes the new agent `name` of a switch that could not start it.
 fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
-    let runtime = inner.state().conversations.by_key.remove(&ConvKey::new(session, name));
+    let runtime = remove(&mut inner.state(), &ConvKey::new(session, name));
     stop_process(runtime.and_then(|conversation| conversation.process));
     let mut state = inner.state();
     if let Err(e) = state.sessions.delete_agent(session, name) {
@@ -282,7 +282,7 @@ fn end_old_agent(inner: &Arc<Inner>, old: &Slot, terminal: Option<&Terminal>) {
         let mut state = inner.state();
         // A share of the old agent's conversation ends with it: the new agent's conversation is another one.
         crate::share::conversation_closed(&mut state, Some(&old.key));
-        state.conversations.by_key.remove(&old.key)
+        remove(&mut state, &old.key)
     };
     stop_process(runtime.and_then(|conversation| conversation.process));
     if let Some(terminal) = terminal

@@ -159,6 +159,22 @@ impl SessionStore {
         Ok(self.conn.query_row(sql, params![machine, session, agent], |r| r.get(0)).optional()?.flatten())
     }
 
+    /// Keeps whether the phones still get a note of these rows.
+    pub fn set_push_owed(&mut self, ids: &[i64], owed: bool) -> Result<(), SessionError> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute("UPDATE notifications SET push_owed = ? WHERE id = ?", params![owed, id])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// The unread rows whose note the phones still get, oldest first.
+    pub fn owed_pushes(&self) -> Result<Vec<Notification>, SessionError> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM notifications WHERE read_at IS NULL AND push_owed = 1 ORDER BY id ASC"))?;
+        let rows = stmt.query_map([], row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Moves the rows about `from` to the machine's new name.
     pub fn rename_notifications(&mut self, from: &str, to: &str) -> Result<(), SessionError> {
         self.conn.execute("UPDATE notifications SET machine = ? WHERE machine = ?", params![to, from])?;
@@ -251,7 +267,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(&format!(
-                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; ALTER TABLE notifications DROP COLUMN wait; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
+                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; ALTER TABLE notifications DROP COLUMN wait; ALTER TABLE notifications DROP COLUMN push_owed; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
                 ))
                 .unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index(&format!("ADD COLUMN {column}")) as u32).unwrap();
@@ -310,6 +326,16 @@ mod tests {
         assert_eq!(last(&store, "local", "codex"), None);
         store.rename_notifications("box", "lab").unwrap();
         assert_eq!((last(&store, "box", "claude"), last(&store, "lab", "claude").as_deref()), (None, Some("w4")));
+    }
+
+    #[test]
+    fn only_an_unread_row_whose_note_did_not_go_out_owes_one() {
+        let mut store = store();
+        let ids: Vec<i64> = ["sent", "read", "held", "never queued"].map(|title| store.append_notification(&raised("local", title, NotificationTarget::default()), Timestamp(1)).unwrap().id).to_vec();
+        store.set_push_owed(&ids[..3], true).unwrap();
+        store.set_push_owed(&ids[..1], false).unwrap();
+        store.mark_notifications_read(ReadWhich::Ids(&ids[1..2]), Timestamp(2)).unwrap();
+        assert_eq!(store.owed_pushes().unwrap().iter().map(|row| row.id).collect::<Vec<_>>(), [ids[2]]);
     }
 
     #[test]

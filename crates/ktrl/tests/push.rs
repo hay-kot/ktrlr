@@ -752,6 +752,8 @@ fn a_restart_of_a_linked_machine_does_not_tell_again_of_a_conversation_that_wait
         scratch.write_file("data/hold-replay", "");
     });
     wait_until("the hub to see the agent start again", || h.listed_status(&session) == "working");
+    let listed = h.hub.call("notification.list", json!({}));
+    assert_eq!(listed["settled"], Value::Null, "nobody can tell before the replay ends: {listed}");
     std::fs::remove_file(h.remote.scratch.path("data/hold-replay")).unwrap();
     wait_until("the hub to see that it still waits", || h.listed_status(&session) == "blocked");
     // The answer's row shows that the hub heard everything before it.
@@ -860,4 +862,109 @@ fn two_questions_at_once_of_an_agent_of_a_linked_machine_are_one_wait() {
     }
     wait_until("the finished row", || h.rows().iter().any(|row| row["event"] == "finished"));
     assert_eq!(h.needs().len(), 1, "{:?}", h.needs());
+}
+
+#[test]
+fn a_note_held_for_the_desktop_survives_a_restart_of_the_hub() {
+    let (mut h, session) = holds_a_note("local");
+    assert!(h.relay.sends().is_empty(), "held while the desktop is in use");
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart(NO_MACHINES, &config);
+    wait_until("the next daemon to take the agent over", || h.status(&session) == "blocked");
+    assert!(h.relay.sends().is_empty(), "the person may still use the desktop");
+    h.hub.push_clock.advance(121_000);
+    h.one();
+    h.hub.restart(NO_MACHINES, &config);
+    h.hub.push_clock.advance(121_000);
+    h.one();
+}
+
+#[test]
+fn a_note_held_for_the_desktop_survives_a_restart_of_the_linked_machine() {
+    let (mut h, session) = holds_a_note("box");
+    h.remote.restart_after(NO_MACHINES, &json!({}), |scratch| {
+        scratch.write_file("data/hold-replay", "");
+    });
+    wait_until("the hub to see the agent start again", || h.listed_status(&session) == "working");
+    std::fs::remove_file(h.remote.scratch.path("data/hold-replay")).unwrap();
+    wait_until("the hub to see that it still waits", || h.listed_status(&session) == "blocked");
+    h.hub.push_clock.advance(121_000);
+    h.one();
+}
+
+#[test]
+fn a_held_note_whose_agent_ended_while_the_hub_was_down_sends_nothing() {
+    let (mut h, _) = holds_a_note("local");
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart_after(NO_MACHINES, &config, |scratch| std::fs::remove_dir_all(scratch.path("data/conversation-hosts")).unwrap());
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+#[test]
+fn a_session_stopped_during_the_replay_leaves_the_badge() {
+    let (mut h, session) = waits_here(STUB_CLAUDE);
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart_after(NO_MACHINES, &config, |scratch| {
+        scratch.write_file("data/hold-replay", "");
+    });
+    h.hub.call("session.stop", json!({"session": session}));
+    std::fs::remove_file(h.hub.scratch.path("data/hold-replay")).unwrap();
+    assert_eq!(h.badge(), 0, "a stopped agent does not wait");
+}
+
+/// A blocked claude of this machine, whose session then switches to an ACP agent that says nothing more.
+fn switch_away(h: &Hub, session: &str) {
+    let id = h.hub.call("conversation.show", json!({"session": session}))["agent_session_id"].as_str().unwrap().to_owned();
+    let cwd = h.path().to_string_lossy().into_owned();
+    let records = [
+        json!({"parentUuid":null,"isSidechain":false,"type":"user","uuid":"u-1","timestamp":"2026-12-09T10:00:00.000Z","cwd":cwd,"sessionId":id,"message":{"role":"user","content":"make a file"}}),
+        json!({"parentUuid":"u-1","isSidechain":false,"type":"assistant","uuid":"u-2","timestamp":"2026-12-09T10:00:01.000Z","cwd":cwd,"sessionId":id,"message":{"id":"m-1","role":"assistant","content":[{"type":"text","text":"On it."}]}}),
+    ];
+    let text: String = records.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::create_dir_all(h.hub.scratch.path("data/claude/projects/any")).unwrap();
+    h.hub.scratch.write_file(&format!("data/claude/projects/any/{id}.jsonl"), &text);
+    h.hub.scratch.write_executable("gemini", "#!/bin/sh\ncat >/dev/null\n");
+    h.hub.call("session.switch", json!({"session": session, "to": h.hub.scratch.path("gemini"), "how": "handoff", "force": true}));
+}
+
+#[test]
+fn a_switched_away_agent_leaves_the_badge() {
+    let (h, session) = waits_here(STUB_CLAUDE);
+    switch_away(&h, &session);
+    assert_eq!(h.badge(), 0, "the old agent is closed and does not wait");
+}
+
+#[test]
+fn a_switched_away_agent_takes_its_queued_note_with_it() {
+    let (h, session) = holds_a_note("local");
+    switch_away(&h, &session);
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+/// Asks a form question on each prompt. Its requests are numbered from zero in each process, as ACP agents number them.
+const ASKING_ACP: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-s1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*) printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{"sessionId":"acp-s1","mode":"form","message":"Which db?","requestedSchema":{"type":"object","properties":{"db":{"type":"string"}}}}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_first_question_of_a_new_acp_conversation_is_news() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    h.hub.scratch.write_executable("gemini", ASKING_ACP);
+    let made = h.hub.call("session.create", json!({"name": "Ask", "path": h.path(), "agent": h.hub.scratch.path("gemini"), "wait": true}));
+    let session = made["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "one"}));
+    h.one();
+    h.hub.call("conversation.new", json!({"session": session, "force": true}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "two"}));
+    wait_until("the second question", || h.status(&session) == "blocked");
+    h.settle();
+    assert_eq!(h.needs().len(), 2, "{:?}", h.needs());
 }

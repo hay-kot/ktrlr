@@ -107,6 +107,9 @@ pub struct SessionAgent {
     /// Names what `question` waits for: the same while the agent waits, another one the next time. A hub whose link was down tells by it that the agent asks something new. None as for `question`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,
+    /// Its daemon just started again and still reads what an agent in the conversation view said before, so `status` cannot tell yet if it waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaying: bool,
     /// When the agent last changed (opened, closed, stopped, started): a click on a session with several agents opens the one with the newest. None for a running agent terminal that has no row yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<Timestamp>,
@@ -297,6 +300,7 @@ mod tests {
             status: status.map(str::to_owned),
             question: None,
             wait: None,
+            replaying: false,
             active_at: None,
         };
         let view = SessionView::new(session(), None, vec![term("claude", Role::Agent, Some("working"))]);

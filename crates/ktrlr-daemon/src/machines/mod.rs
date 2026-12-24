@@ -409,7 +409,11 @@ fn sync_locked(inner: &Arc<Inner>, renamed: Option<(&str, &str)>) -> Result<Vec<
     let machines = match listed {
         Ok(machines) => machines,
         Err(e) => {
-            inner.state().links.core_error = Some(e.message.clone());
+            let mut state = inner.state();
+            state.links.core_error = Some(e.message.clone());
+            if let Some((from, to)) = renamed {
+                move_kept(&mut state, from, to);
+            }
             return Err(e);
         }
     };

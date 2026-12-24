@@ -637,6 +637,8 @@ impl Daemon {
         plugins::start(&inner);
         agent_drivers::start(&inner);
         plugin_updates::start(&inner);
+        // Before anything raises a notification: a new one replaces a held one about the same thing.
+        push::restore(&inner);
         // Before the loader's first read, so moved workspaces list under their new keys with their chats from the start.
         plugin_migrate::run(&inner);
         agent_workspaces::start(&inner);

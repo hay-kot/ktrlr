@@ -256,8 +256,16 @@ struct Pending {
     first_try: Option<i64>,
     next_try: i64,
     backoff: i64,
+    /// From before this daemon started. Nothing it saw then can say that the agent was answered since.
+    restored: bool,
     /// The devices still to reach. None until the first try, so a phone that registers during the wait gets it too.
     devices: Option<Vec<String>>,
+}
+
+impl Pending {
+    fn new(row: Notification) -> Pending {
+        Pending { about: about(&row), row, first_try: None, next_try: 0, backoff: FIRST_RETRY_MS, restored: false, devices: None }
+    }
 }
 
 #[derive(Default)]
@@ -273,15 +281,42 @@ pub(crate) fn queue(state: &mut State, row: &Notification) {
     if row.level != NotificationLevel::Needs || state.sessions.push_phones(LOCAL).is_ok_and(|phones| phones.is_empty()) {
         return;
     }
-    let about = about(row);
-    state.push.queue.retain(|pending| pending.about != about);
-    state.push.queue.push(Pending { row: row.clone(), about, first_try: None, next_try: 0, backoff: FIRST_RETRY_MS, devices: None });
+    let pending = Pending::new(row.clone());
+    drop_queued(state, |queued| queued.about == pending.about);
+    state.push.queue.push(pending);
+    keep_owed(state, &[row.id], true);
     state.push.signal.notify();
+}
+
+fn keep_owed(state: &mut State, rows: &[i64], owed: bool) {
+    if let Err(error) = state.sessions.set_push_owed(rows, owed) {
+        tracing::error!(%error, "cannot keep which push notifications still go out");
+    }
+}
+
+/// Every note leaves the queue here, sent or not, so that the next daemon does not send it.
+fn drop_queued(state: &mut State, gone: impl Fn(&Pending) -> bool) {
+    let (gone, kept): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut state.push.queue).into_iter().partition(gone);
+    state.push.queue = kept;
+    if !gone.is_empty() {
+        keep_owed(state, &gone.iter().map(|pending| pending.row.id).collect::<Vec<_>>(), false);
+    }
+}
+
+/// Queues the notes that the last daemon still held. They wait as if someone used the desktop just now: the app's reports are not
+/// kept, and by then the agents' replays and the linked machines can tell what still waits.
+pub(crate) fn restore(inner: &Inner) {
+    let next_try = inner.push_now() + QUIET_MS;
+    let mut state = inner.state();
+    match state.sessions.owed_pushes() {
+        Ok(rows) => state.push.queue.extend(rows.into_iter().map(|row| Pending { next_try, restored: true, ..Pending::new(row) })),
+        Err(error) => tracing::error!(%error, "cannot read which push notifications still go out"),
+    }
 }
 
 /// Drops the queued notes of agent alerts that `answered` matches: their agent no longer waits.
 fn drop_answered(state: &mut State, answered: impl Fn(&Notification) -> bool) {
-    state.push.queue.retain(|pending| pending.row.event != NotificationEvent::NeedsYou || !answered(&pending.row));
+    drop_queued(state, |pending| pending.row.event == NotificationEvent::NeedsYou && answered(&pending.row));
 }
 
 /// The agent in terminal `terminal` of `machine` no longer waits.
@@ -423,13 +458,15 @@ fn next_step(state: &mut State, relay: &str, now: i64) -> Step {
         }
     };
     if relay.is_empty() || phones.is_empty() {
-        state.push.queue.clear();
+        drop_queued(state, |_| true);
     }
-    let sessions = &state.sessions;
-    state.push.queue.retain(|pending| {
-        let unread = sessions.notification(pending.row.id).is_ok_and(|row| row.is_some_and(|row| row.read_at.is_none()));
-        unread && pending.first_try.is_none_or(|first| now - first < GIVE_UP_MS)
-    });
+    let is_over = |pending: &Pending| {
+        let unread = state.sessions.notification(pending.row.id).is_ok_and(|row| row.is_some_and(|row| row.read_at.is_none()));
+        let too_late = pending.first_try.is_some_and(|first| now - first >= GIVE_UP_MS);
+        !unread || too_late || (pending.restored && pending.next_try <= now && !still_waits(state, &pending.row))
+    };
+    let over: Vec<i64> = state.push.queue.iter().filter(|pending| is_over(pending)).map(|pending| pending.row.id).collect();
+    drop_queued(state, |pending| over.contains(&pending.row.id));
     if state.push.queue.is_empty() {
         return Step::Wait(None);
     }
@@ -452,7 +489,8 @@ fn next_step(state: &mut State, relay: &str, now: i64) -> Step {
             })
             .collect();
         if sends.is_empty() {
-            state.push.queue.remove(at);
+            let row = pending.row.id;
+            drop_queued(state, |pending| pending.row.id == row);
             continue;
         }
         let pending = &mut state.push.queue[at];
@@ -479,7 +517,7 @@ fn finish(state: &mut State, row: i64, answers: &[(String, String, Answer)], now
     pending.backoff = (pending.backoff * 2).min(MAX_RETRY_MS);
     let too_late = pending.first_try.is_some_and(|first| pending.next_try - first > GIVE_UP_MS);
     if retry.is_empty() || too_late {
-        state.push.queue.remove(at);
+        drop_queued(state, |pending| pending.row.id == row);
     }
 }
 

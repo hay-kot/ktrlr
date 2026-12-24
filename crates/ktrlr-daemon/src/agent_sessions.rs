@@ -180,6 +180,7 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
                 terminal: terminal.map(|t| t.address.clone()),
                 question: if agent_rows::in_conversation(&row) { conversations.question(&session.id, &row.name) } else { None },
                 wait: if agent_rows::in_conversation(&row) { conversations.wait(&session.id, &row.name) } else { None },
+                replaying: agent_rows::in_conversation(&row) && conversations.is_replaying(&session.id, &row.name),
                 driver: row.identity.map(|identity| identity.driver),
                 name: row.name,
                 view: row.view,
@@ -203,6 +204,7 @@ fn agents_of(rows: Vec<AgentRecord>, session: &Session, live: &[Terminal], start
                 status: session_terminal(terminal).status,
                 question: None,
                 wait: None,
+                replaying: false,
                 active_at: None,
                 name,
             });

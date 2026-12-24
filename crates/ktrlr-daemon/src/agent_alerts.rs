@@ -263,7 +263,8 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
         Some(word) => state.live.view_agent_words.insert(key, word),
         None => state.live.view_agent_words.remove(&key),
     };
-    if waits(prev) && !waits(word) {
+    // Whatever was known before: a queued note can be from before this daemon started.
+    if !waits(word) {
         crate::push::agent_answered(state, LOCAL_MACHINE, session, agent);
     }
     let Some(found) = word.and_then(|word| alert(prev, Some(word))) else { return };
@@ -296,15 +297,6 @@ fn append_view_agent(state: &mut State, mut row: NewNotification, wait: Option<S
     }
 }
 
-/// Forgets the conversation agents of a deleted session, and the notes about them that did not go out yet.
-pub(crate) fn forget_session(state: &mut State, session: &str) {
-    let gone: Vec<(String, String)> = state.live.view_agent_words.keys().filter(|(of, _)| of == session).cloned().collect();
-    for key in gone {
-        state.live.view_agent_words.remove(&key);
-        crate::push::agent_answered(state, LOCAL_MACHINE, session, &key.1);
-    }
-}
-
 /// Whether the agent in the conversation view waits for the person now. None for one this daemon does not know. One that nobody can
 /// tell about yet, since its replay still runs, counts as waiting.
 pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, agent: &str) -> Option<bool> {
@@ -315,7 +307,7 @@ pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, ag
         }
         return state.live.view_agent_words.get(&key).map(|word| waits(Some(word)));
     }
-    state.linked_agents.agents.get(machine)?.get(&key).map(|known| waits(known.word.as_deref()))
+    state.linked_agents.agents.get(machine)?.get(&key).map(|known| known.replaying || waits(known.word.as_deref()))
 }
 
 /// Forgets a machine that core no longer lists, and the notes about its agents that did not go out yet. Another machine can get its name.
@@ -354,6 +346,8 @@ struct LinkedAgent {
     wait: Option<String>,
     /// Its session shows a starting conversation as working, which must not end with a "finished".
     starting: bool,
+    /// Its daemon started again and cannot tell yet if it waits (`SessionAgent::replaying`). The rest is from before.
+    replaying: bool,
 }
 
 /// The conversation agents of linked machines, by machine, then session and agent. A linked machine's terminals reach the watch
@@ -450,6 +444,10 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
         let Some(name) = view["name"].as_str() else { continue };
         let known = state.linked_agents.agents.entry(machine.to_owned()).or_default().entry((session.to_owned(), name.to_owned())).or_default();
         let in_view = view["view"] == AgentView::Conversation.as_str();
+        known.replaying = in_view && view["replaying"] == true;
+        if known.replaying {
+            continue;
+        }
         let word = in_view.then(|| view["status"].as_str().map(|word| if known.starting { "idle" } else { word }.to_owned())).flatten();
         let prev = std::mem::replace(&mut known.word, word.clone());
         let wait = view["wait"].as_str().map(str::to_owned);

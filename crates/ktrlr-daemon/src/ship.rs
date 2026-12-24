@@ -377,6 +377,7 @@ mod tests {
         SessionAgent {
             question: None,
             wait: None,
+            replaying: false,
             name: name.to_owned(),
             driver: None,
             view: "terminal".to_owned(),

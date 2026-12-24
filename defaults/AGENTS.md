@@ -2173,7 +2173,7 @@ An agent in either view raises a notification when it needs the person (`needs_y
 (`finished`), and the row names it: `session` and `agent`, plus `terminal` for an agent in a terminal.
 While an agent in the conversation view waits for the person, its entry has `question`: what it asks, or the tool it wants to run.
 Its notification shows that text in the bell and the history. `wait` names what it waits for and differs for each wait, so a hub tells a new
-question from the last one. A ktrl without `wait` leaves it out.
+question from the last one. A ktrl without `wait` leaves it out. `replaying` is true for a moment after its ktrl starts again: `status` cannot tell yet if it waits.
 
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's
