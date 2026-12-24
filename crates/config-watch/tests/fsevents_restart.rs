@@ -3,6 +3,7 @@
 //! watch never came back (t-pjjldy0c, notify patch N1 in vendor/PATCHES.md).
 #![cfg(target_os = "macos")]
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -81,6 +82,48 @@ fn every_watch_registers_with_a_new_fseventsd_without_the_main_thread() {
     watcher.wait_for_lines("the handlers to hear that they missed events", "rescan", WATCHES);
 }
 
+/// FSEvents does not register a stream again when the new server dies before it answers, and the stream hears nothing of that.
+#[test]
+fn a_watch_comes_back_when_the_new_fseventsd_dies_while_it_registers() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = compile(&dir.path().join("standin"), &[]);
+    // One of the streams is notify's own, so the one without an answer is a watch in at least one of the two rounds.
+    for answers in ["5", "6"] {
+        let name = format!("dev.ktrlr.test.fsevents.twice.{answers}.{}", std::process::id());
+        let first = Process::start(Command::new(&server).arg(&name));
+        let watcher = watcher(dir.path(), &name, 0, "watcher_process");
+        watcher.wait_for_lines("the watches to be live", "watching", 1);
+
+        drop(first);
+        let second = Process::start(Command::new(&server).args([&name, answers]));
+        second.wait_for_lines("a registration to wait for the second server", "held", 1);
+        drop(second);
+        let _third = Process::start(Command::new(&server).arg(&name));
+        let mut back = BTreeSet::new();
+        while back.len() < WATCHES {
+            let line = watcher.lines.recv_timeout(PATIENCE).unwrap_or_else(|e| panic!("{} of {WATCHES} watches came back: {e}", back.len()));
+            back.extend(line.split_once("rescan ").map(|(_, watch)| watch.to_owned()));
+        }
+    }
+}
+
+/// Without a live stream nothing in the process hears that fseventsd is gone, and FSEvents keeps the dead port for every later start.
+#[test]
+fn a_watch_starts_after_a_restart_that_no_other_watch_saw() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = compile(&dir.path().join("standin"), &[]);
+    let name = format!("dev.ktrlr.test.fsevents.none.{}", std::process::id());
+    let first = Process::start(Command::new(&server).arg(&name));
+    let mut watcher = watcher(dir.path(), &name, 0, "late_watch_process");
+    first.wait_for_lines("the only watch to end", "unregistered", 1);
+
+    drop(first);
+    let _second = Process::start(Command::new(&server).arg(&name));
+    watcher.child.stdin.as_mut().unwrap().write_all(b"watch\n").unwrap();
+    let answer = std::iter::from_fn(|| watcher.lines.recv_timeout(PATIENCE).ok()).find(|line| line.contains("accepted") || line.contains("refused"));
+    assert!(answer.as_deref().is_some_and(|line| line.contains("accepted")), "the later watch: {answer:?}");
+}
+
 #[test]
 fn a_watch_that_cannot_reach_fseventsd_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -114,12 +157,25 @@ fn a_watch_whose_first_start_fails_starts_again() {
     watcher.wait_for_lines("the watch to be accepted", "accepted", 1);
 }
 
+fn one_watch() -> notify::Result<notify::RecommendedWatcher> {
+    let folder = PathBuf::from(std::env::var_os("FSEVENTS_FOLDER").unwrap());
+    let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
+    watcher.watch(&folder, RecursiveMode::Recursive).map(|()| watcher)
+}
+
 #[test]
 #[ignore = "the process of the tests with one watch"]
 fn one_watch_process() {
-    let folder = PathBuf::from(std::env::var_os("FSEVENTS_FOLDER").unwrap());
-    let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
-    println!("{}", if watcher.watch(&folder, RecursiveMode::Recursive).is_err() { "refused" } else { "accepted" });
+    println!("{}", if one_watch().is_err() { "refused" } else { "accepted" });
+}
+
+#[test]
+#[ignore = "the process that a_watch_starts_after_a_restart_that_no_other_watch_saw starts"]
+fn late_watch_process() {
+    drop(one_watch().unwrap());
+    for _watch in std::io::stdin().lines().map_while(Result::ok) {
+        println!("{}", if one_watch().is_err() { "refused" } else { "accepted" });
+    }
 }
 
 #[test]
@@ -136,10 +192,10 @@ fn a_dropped_watcher_lets_go_of_its_handler() {
 #[ignore = "the process that every_watch_registers_with_a_new_fseventsd_without_the_main_thread starts"]
 fn watcher_process() {
     let folder = PathBuf::from(std::env::var_os("FSEVENTS_FOLDER").unwrap());
-    let watch = |_| {
-        let mut watcher = notify::recommended_watcher(|event: notify::Result<notify::Event>| {
+    let watch = |number| {
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if event.is_ok_and(|event| event.need_rescan()) {
-                println!("rescan");
+                println!("rescan {number}");
             }
         })
         .unwrap();

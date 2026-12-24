@@ -24,7 +24,9 @@ use std::fmt;
 use std::os::raw;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 bitflags::bitflags! {
   #[repr(C)]
@@ -239,9 +241,24 @@ fn translate_flags(flags: StreamFlags, precise: bool) -> Vec<Event> {
     evs
 }
 
+#[derive(Clone)]
 struct StreamContextInfo {
+    /// HERDR: which of the `LiveStreams` it is.
+    number: usize,
     event_handler: Arc<Mutex<dyn EventHandler>>,
     recursive_info: HashMap<PathBuf, bool>,
+}
+
+impl StreamContextInfo {
+    /// Tells the handler that it missed events, as FSEvents does when a stream registers with a new fseventsd.
+    fn send_rescan(&self) {
+        for path in self.recursive_info.keys() {
+            for event in translate_flags(StreamFlags::MUST_SCAN_SUBDIRS | StreamFlags::KERNEL_DROPPED, true) {
+                let mut event_handler = self.event_handler.lock().expect("lock not to be poisoned");
+                event_handler.handle_event(Ok(event.add_path(path.clone())));
+            }
+        }
+    }
 }
 
 // Free the context when the stream created by `FSEventStreamCreate` is released.
@@ -266,6 +283,8 @@ extern "C" {
     fn dispatch_queue_create(label: *const raw::c_char, attr: *const raw::c_void) -> dispatch_queue_t;
     fn dispatch_sync_f(queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
     fn dispatch_async_f(queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
+    fn dispatch_after_f(when: u64, queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
+    fn dispatch_time(base: u64, nanoseconds: i64) -> u64;
     fn FSEventStreamSetDispatchQueue(stream: fs::FSEventStreamRef, queue: dispatch_queue_t);
 }
 
@@ -283,33 +302,37 @@ fn queue() -> dispatch_queue_t {
     *QUEUE.get_or_init(|| unsafe { dispatch_queue_create(label.as_ptr() as *const raw::c_char, ptr::null()) as usize }) as dispatch_queue_t
 }
 
+/// A stream that started. Its number outlives the `FSEventStreamRef`, which changes when the stream is made again.
 #[derive(Debug)]
-struct QueuedStream(fs::FSEventStreamRef);
+struct QueuedStream(usize);
 
 impl QueuedStream {
     /// Starts `stream`, which must not be scheduled yet. It waits for fseventsd here and not on the queue, so starts from
     /// several threads run together and hold up no other stream's events. Such a start can lose the port to a registration
     /// that runs on the queue at the same time, so one that fails is tried once more there. Not for a handler to call: it
     /// would wait for the queue it runs on.
-    fn start(stream: fs::FSEventStreamRef) -> Result<Self> {
-        if stream.is_null() {
+    fn start(stream: LiveStream) -> Result<Self> {
+        if stream.stream.is_null() {
             return Err(Error::generic("FSEventStreamCreate failed"));
         }
-        unsafe { FSEventStreamSetDispatchQueue(stream, queue()) };
-        let queued = QueuedStream(stream);
-        if unsafe { fs::FSEventStreamStart(stream) } == 0 && !queued.start_on_queue() {
+        unsafe { FSEventStreamSetDispatchQueue(stream.stream, queue()) };
+        if unsafe { fs::FSEventStreamStart(stream.stream) } == 0 && !Self::start_on_queue(stream.stream) {
+            on_queue(move || stream.end());
             return Err(Error::generic("FSEventStreamStart failed"));
         }
+        let queued = QueuedStream(stream.number);
+        let stream = LiveStream { heard: Instant::now(), ..stream };
+        on_queue(move || LiveStreams::with(|streams| streams.add(stream)));
         Ok(queued)
     }
 
-    fn start_on_queue(&self) -> bool {
+    fn start_on_queue(stream: fs::FSEventStreamRef) -> bool {
         struct Start(fs::FSEventStreamRef, bool);
         extern "C" fn start(work: *mut raw::c_void) {
             let work = unsafe { &mut *(work as *mut Start) };
             work.1 = unsafe { fs::FSEventStreamStart(work.0) } != 0;
         }
-        let mut work = Start(self.0, false);
+        let mut work = Start(stream, false);
         unsafe { dispatch_sync_f(queue(), &mut work as *mut Start as *mut raw::c_void, start) };
         work.1
     }
@@ -320,16 +343,216 @@ impl Drop for QueuedStream {
     /// queue can be waiting for fseventsd, or for a lock in another watcher's handler. So the handler can still get an event
     /// just after this.
     fn drop(&mut self) {
-        extern "C" fn end(stream: *mut raw::c_void) {
-            let stream = stream as fs::FSEventStreamRef;
-            unsafe {
-                fs::FSEventStreamStop(stream);
-                fs::FSEventStreamInvalidate(stream);
-                fs::FSEventStreamRelease(stream);
+        let number = self.0;
+        on_queue(move || {
+            if let Some(stream) = LiveStreams::with(|streams| streams.remove(number)) {
+                stream.end();
+            }
+        });
+    }
+}
+
+/// Runs `work` on the queue, after what waits there now.
+fn on_queue<F: FnOnce() + Send + 'static>(work: F) {
+    extern "C" fn run<F: FnOnce()>(work: *mut raw::c_void) {
+        let work = unsafe { Box::from_raw(work as *mut F) };
+        work();
+    }
+    unsafe { dispatch_async_f(queue(), Box::into_raw(Box::new(work)) as *mut raw::c_void, run::<F>) };
+}
+
+/// HERDR: what it takes to make a stream again.
+struct LiveStream {
+    number: usize,
+    stream: fs::FSEventStreamRef,
+    /// Owned by `stream`.
+    info: *const StreamContextInfo,
+    latency: cf::CFTimeInterval,
+    flags: fs::FSEventStreamCreateFlags,
+    /// When it last registered with fseventsd, as far as anyone here can tell.
+    heard: Instant,
+}
+
+// Safety: `QueuedStream::start` hands it to the queue, and only the queue uses it from then on.
+unsafe impl Send for LiveStream {}
+
+impl LiveStream {
+    fn create(
+        paths: cf::CFArrayRef,
+        info: StreamContextInfo,
+        since_when: fs::FSEventStreamEventId,
+        latency: cf::CFTimeInterval,
+        flags: fs::FSEventStreamCreateFlags,
+    ) -> Self {
+        let number = info.number;
+        // The stream owns the context and frees it when it is released. This means we will leak the context if we panic
+        // before reaching `FSEventStreamRelease`.
+        let info = Box::into_raw(Box::new(info));
+        let stream_context = fs::FSEventStreamContext {
+            version: 0,
+            info: info as *mut libc::c_void,
+            retain: None,
+            release: Some(release_context),
+            copy_description: None,
+        };
+        let stream = unsafe { fs::FSEventStreamCreate(cf::kCFAllocatorDefault, callback, &stream_context, paths, since_when, latency, flags) };
+        LiveStream { number, stream, info, latency, flags, heard: Instant::now() }
+    }
+
+    /// Only on the queue, where a start cannot run beside another registration.
+    fn started(self) -> Option<Self> {
+        if self.stream.is_null() {
+            return None;
+        }
+        unsafe { FSEventStreamSetDispatchQueue(self.stream, queue()) };
+        if unsafe { fs::FSEventStreamStart(self.stream) } == 0 {
+            self.end();
+            return None;
+        }
+        Some(self)
+    }
+
+    /// Only on the queue.
+    fn end(self) {
+        unsafe {
+            fs::FSEventStreamStop(self.stream);
+            fs::FSEventStreamInvalidate(self.stream);
+            fs::FSEventStreamRelease(self.stream);
+        }
+    }
+
+    /// Puts a new stream in place of this one, only on the queue. False when that one does not start: this one then stays.
+    fn make_again(&mut self) -> bool {
+        let info = unsafe { &*self.info }.clone();
+        let paths = unsafe { fs::FSEventStreamCopyPathsBeingWatched(self.stream) };
+        let new = Self::create(paths, info, fs::kFSEventStreamEventIdSinceNow, self.latency, self.flags).started();
+        unsafe { cf::CFRelease(paths) };
+        let made = new.is_some();
+        if let Some(new) = new {
+            std::mem::replace(self, new).end();
+        }
+        made
+    }
+}
+
+/// HERDR: every started stream of the process, used only on the queue.
+///
+/// When fseventsd dies while a stream registers with it, FSEvents does not try again and tells nobody. The other streams
+/// register one after the other and each hears that it missed events, so a stream that did not hear it by then is lost, and
+/// is made again.
+struct LiveStreams {
+    streams: Vec<LiveStream>,
+    /// When the first and the last stream heard of the latest restart.
+    restart: Option<(Instant, Instant)>,
+    checking: bool,
+    /// Whether the stream that nobody watches with was started.
+    kept: bool,
+}
+
+/// How long no stream may hear of a restart until all that will have heard of it.
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// A folder where nothing ever happens.
+const QUIET_FOLDER: &str = "/private/var/empty";
+
+impl LiveStreams {
+    fn with<T>(work: impl FnOnce(&mut Self) -> T) -> T {
+        static STREAMS: Mutex<LiveStreams> = Mutex::new(LiveStreams { streams: Vec::new(), restart: None, checking: false, kept: false });
+        work(&mut STREAMS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    fn add(&mut self, stream: LiveStream) {
+        self.streams.push(stream);
+        if !self.kept {
+            self.kept = self.keep_one();
+        }
+    }
+
+    /// Starts a stream that lives as long as the process. FSEvents drops its port to a dead fseventsd only when a stream
+    /// hears of the death. In a process with none, every later start fails on that port.
+    fn keep_one(&mut self) -> bool {
+        let info = StreamContextInfo {
+            number: next_number(),
+            event_handler: Arc::new(Mutex::new(|_: Result<Event>| {})),
+            recursive_info: HashMap::new(),
+        };
+        let mut err: cf::CFErrorRef = ptr::null_mut();
+        let stream = unsafe {
+            let folder = cf::str_path_to_cfstring_ref(QUIET_FOLDER, &mut err);
+            if folder.is_null() {
+                cf::CFRelease(err as cf::CFRef);
+                return false;
+            }
+            let paths = cf::CFArrayCreateMutable(cf::kCFAllocatorDefault, 0, &cf::kCFTypeArrayCallBacks);
+            cf::CFArrayAppendValue(paths, folder);
+            cf::CFRelease(folder);
+            let stream = LiveStream::create(paths, info, fs::kFSEventStreamEventIdSinceNow, 0.0, fs::kFSEventStreamCreateFlagNone);
+            cf::CFRelease(paths);
+            stream
+        };
+        let stream = stream.started();
+        let kept = stream.is_some();
+        self.streams.extend(stream);
+        kept
+    }
+
+    fn remove(&mut self, number: usize) -> Option<LiveStream> {
+        let at = self.streams.iter().position(|stream| stream.number == number)?;
+        Some(self.streams.swap_remove(at))
+    }
+
+    /// The stream `number` registered with a new fseventsd.
+    fn registered_again(&mut self, number: usize) {
+        let now = Instant::now();
+        let first = self.restart.filter(|(_, last)| now - *last < SETTLED).map_or(now, |(first, _)| first);
+        self.restart = Some((first, now));
+        if let Some(stream) = self.streams.iter_mut().find(|stream| stream.number == number) {
+            stream.heard = now;
+        }
+        self.check_later();
+    }
+
+    fn check_later(&mut self) {
+        extern "C" fn check(_: *mut raw::c_void) {
+            // The handlers run without the lock: one can hold the last reference to something that takes long to drop.
+            for info in LiveStreams::with(LiveStreams::make_lost_again) {
+                info.send_rescan();
             }
         }
-        unsafe { dispatch_async_f(queue(), self.0 as *mut raw::c_void, end) };
+        if !std::mem::replace(&mut self.checking, true) {
+            unsafe { dispatch_after_f(dispatch_time(0, SETTLED.as_nanos() as i64), queue(), ptr::null_mut(), check) };
+        }
     }
+
+    /// Makes the streams again that did not hear of the latest restart, and returns what they report to.
+    fn make_lost_again(&mut self) -> Vec<StreamContextInfo> {
+        self.checking = false;
+        let Some((first, last)) = self.restart else {
+            return Vec::new();
+        };
+        if last.elapsed() < SETTLED {
+            self.check_later();
+            return Vec::new();
+        }
+        let mut made = Vec::new();
+        let mut failed = false;
+        for stream in self.streams.iter_mut().filter(|stream| stream.heard < first) {
+            if stream.make_again() {
+                made.push(unsafe { &*stream.info }.clone());
+            } else {
+                failed = true;
+            }
+        }
+        if failed {
+            self.check_later();
+        }
+        made
+    }
+}
+
+fn next_number() -> usize {
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    NUMBER.fetch_add(1, Ordering::Relaxed)
 }
 
 impl FsEventWatcher {
@@ -442,32 +665,13 @@ impl FsEventWatcher {
 
         // We need to associate the stream context with our callback in order to propagate events
         // to the rest of the system. This will be owned by the stream, and will be freed when the
-        // stream is closed. This means we will leak the context if we panic before reaching
-        // `FSEventStreamRelease`.
-        let context = Box::into_raw(Box::new(StreamContextInfo {
+        // stream is closed.
+        let info = StreamContextInfo {
+            number: next_number(),
             event_handler: self.event_handler.clone(),
             recursive_info: self.recursive_info.clone(),
-        }));
-
-        let stream_context = fs::FSEventStreamContext {
-            version: 0,
-            info: context as *mut libc::c_void,
-            retain: None,
-            release: Some(release_context),
-            copy_description: None,
         };
-
-        let stream = unsafe {
-            fs::FSEventStreamCreate(
-                cf::kCFAllocatorDefault,
-                callback,
-                &stream_context,
-                self.paths,
-                self.since_when,
-                self.latency,
-                self.flags,
-            )
-        };
+        let stream = LiveStream::create(self.paths, info, self.since_when, self.latency, self.flags);
 
         let started = QueuedStream::start(stream);
         if let Err(e) = &started {
@@ -510,7 +714,7 @@ unsafe fn callback_impl(
     num_events: libc::size_t,                        // size_t numEvents
     event_paths: *mut libc::c_void,                  // void *eventPaths
     event_flags: *const fs::FSEventStreamEventFlags, // const FSEventStreamEventFlags eventFlags[]
-    _event_ids: *const fs::FSEventStreamEventId,     // const FSEventStreamEventId eventIds[]
+    event_ids: *const fs::FSEventStreamEventId,      // const FSEventStreamEventId eventIds[]
 ) {
     let event_paths = event_paths as *const *const libc::c_char;
     let info = info as *const StreamContextInfo;
@@ -526,6 +730,12 @@ unsafe fn callback_impl(
         let flag = StreamFlags::from_bits(flag).unwrap_or_else(|| {
             panic!("Unable to decode StreamFlags: {}", flag);
         });
+
+        // HERDR: FSEvents makes this event up when the stream registered with a new fseventsd. One for events that were
+        // really dropped has an id.
+        if flag.contains(StreamFlags::MUST_SCAN_SUBDIRS | StreamFlags::KERNEL_DROPPED) && *event_ids.add(p) == 0 {
+            LiveStreams::with(|streams| streams.registered_again((*info).number));
+        }
 
         let mut handle_event = false;
         for (p, r) in &(*info).recursive_info {
