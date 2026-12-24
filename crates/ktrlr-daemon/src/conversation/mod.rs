@@ -2263,15 +2263,20 @@ fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option
 /// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
 /// Answers the id of the user row the message became, or none when it was queued behind a running turn: its row appears when the turn ends.
 ///
+/// `braked` is for an Editor's message, which no person approved: it is written only while the brake still holds, checked under the same
+/// state lock hold that puts the message in the agent's pipe. codex takes its approval policy and sandbox when its process starts, and a
+/// mode switch ends that process under the same lock, so a message in the pipe went to the process the brake judged. A message that would
+/// wait for a turn to end is refused too: it would be written later, under whatever mode the host has by then.
+///
 /// `conversation` is the one the share is about. The approval ran off the state lock, so the slot may have moved to another conversation
 /// since (`/new`, `/resume`); the text then does not go there. A move between this check and the send is not caught.
-pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str) -> Result<Option<String>, RpcError> {
+pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str, braked: bool) -> Result<Option<String>, RpcError> {
     still_holds(&inner.state(), session, agent, conversation)?;
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
-    if queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
+    if !braked && queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
         return Ok(None);
     }
-    send_item(inner, input, true).map(|(_, item)| Some(item))
+    send_item(inner, input, true, braked).map(|(_, item)| Some(item))
 }
 
 /// Whether a message sent to conversation `key` now would wait in the queue behind a running turn instead of reaching the agent. A message
@@ -2304,20 +2309,27 @@ pub(crate) fn can_take_message(inner: &Arc<Inner>, session: &str, agent: &str) -
 }
 
 fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
-    send_item(inner, input, verbatim).map(|(view, _)| view)
+    send_item(inner, input, verbatim, false).map(|(view, _)| view)
 }
 
 /// `send_with`, and the id of the user row the message became.
-fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<(ConversationView, String), RpcError> {
+fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, braked: bool) -> Result<(ConversationView, String), RpcError> {
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
     }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
+    // Before the agent starts for a message that cannot go: the check under the lock below is the one that counts.
+    if braked {
+        still_braked(&inner.state(), &slot.key)?;
+    }
     let attachments = Attachments { verbatim, ..Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())? };
     load(inner, &slot, agent)?;
     let from = turn_changes::before_send(inner, &slot.key);
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot, agent)?;
+        if braked {
+            still_braked(&state, &slot.key)?;
+        }
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
         // a replayed one, and the transcript kept the old item in its place.
@@ -2407,6 +2419,16 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         return Err(refused);
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, item_id))
+}
+
+/// Refuses an Editor's message when the brake no longer holds or the message would wait for a turn to end.
+fn still_braked(state: &State, key: &ConvKey) -> Result<(), RpcError> {
+    let not_sent = |why: String| RpcError::new(ErrorKind::Conflict, format!("{why}, so the message was not sent"));
+    braking::brake(state, key).map_err(not_sent)?;
+    if queue::waits_for_turn_end(state, key) {
+        return Err(not_sent("the agent would hold the message until its turn ends".to_owned()));
+    }
+    Ok(())
 }
 
 /// The process's stdin, starting it when none runs, with the state locked while that process still is the conversation's.

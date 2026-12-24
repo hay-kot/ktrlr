@@ -241,6 +241,13 @@ impl Host {
         }
         let hold = paths.data_home.join("hold-replay");
         options.replay_hook = Some(Arc::new(move |_| wait_for("the test lets the replay go on", || !hold.exists())));
+        // The host switches the agent's mode in the gap between an Editor's decision and the write (the marker holds the session).
+        let (gap, socket) = (paths.data_home.join("role-gap"), paths.socket.clone());
+        options.before_role_write = Some(Arc::new(move || {
+            let Ok(session) = std::fs::read_to_string(&gap) else { return };
+            std::fs::remove_file(&gap).unwrap();
+            common::Conn::greeted(&socket).call("conversation.mode", json!({"session": session, "mode": "auto"})).unwrap();
+        }));
         let daemon = Daemon::open(options).unwrap();
         common::serve(&daemon, paths);
         daemon
@@ -3714,6 +3721,20 @@ fn an_editors_message_goes_without_approval_while_the_agent_asks() {
     assert!(s.codex_input().contains("guest name=\\\"Alex Kim\\\""), "it arrives as the guest's own block: {}", s.codex_input());
     let heard = s.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1" && proposal.state == share::wire::ProposalState::Approved));
     assert!(!heard.is_empty());
+}
+
+#[test]
+fn a_mode_switch_between_the_role_decision_and_the_write_leaves_the_message_unsent_and_visible_to_the_host() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    std::fs::write(s.host.paths.data_home.join("role-gap"), &s.session).unwrap();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "slipped past the brake".into() });
+    let seen = s.proposal("p1", "approved");
+    let reason = seen["not_sent"].as_str().unwrap_or_default();
+    assert!(reason.contains("so the message was not sent"), "the host sees why: {seen}");
+    s.host_says("host marker");
+    assert_eq!(s.reads_of("slipped past the brake"), 0, "codex never got the Editor's words: {}", s.codex_input());
+    assert!(!s.host.paths.data_home.join("role-gap").exists(), "the switch ran in the gap");
 }
 
 #[test]

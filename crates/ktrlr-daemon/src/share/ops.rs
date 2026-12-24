@@ -884,7 +884,11 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         log_decision(&mut state, &id, proposal, on_behalf_of.as_deref());
         text
     };
-    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text);
+    let by_role = matches!(by, Decide::Role);
+    if by_role && let Some(hook) = &inner.options.before_role_write {
+        hook();
+    }
+    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text, by_role);
     let mut state = inner.state();
     let finished = match state.shares.hosted.get_mut(&id) {
         Some(hosted) => hosted.finish_approval(proposal, sent),
