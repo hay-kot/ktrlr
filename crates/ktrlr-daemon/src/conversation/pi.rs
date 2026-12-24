@@ -675,6 +675,8 @@ impl FoldApi for Fold {
                 replies.push(session_stats());
                 (compacted(items, &record["result"]), Signal::None)
             }
+            // An extension's own compaction has no `compaction_end`, only the entry pi wrote to its file.
+            "entry_appended" if record["entry"]["type"] == "compaction" => (compacted(items, &record["entry"]), Signal::None),
             "response" if record["success"] == true && record["command"] == "get_session_stats" => {
                 let usage = &record["data"]["contextUsage"];
                 self.news.context_window = usage["contextWindow"].as_u64();
@@ -1330,6 +1332,18 @@ mod tests {
         assert_eq!(end(json!({"summary": "They fixed the limiter.", "firstKeptEntryId": "b", "tokensBefore": 1200})), 1, "the live record of the same compaction");
         assert_eq!(end(Value::Null), 1, "one that failed or was stopped");
         assert_eq!(end(json!({"summary": "They fixed the limiter.", "firstKeptEntryId": "x", "tokensBefore": 3400})), 2, "a later one");
+    }
+
+    /// pi sends no `compaction_end` for an entry that an extension's boundary handler returned.
+    #[test]
+    fn a_compaction_that_an_extension_appended_is_the_same_divider_live_and_from_the_session_file() {
+        let entry = json!({"type": "compaction", "id": "c", "parentId": null, "summary": "They fixed the limiter.", "firstKeptEntryId": "c", "tokensBefore": 1200});
+        let appended = |entry: &Value| json!({"type": "entry_appended", "entry": entry});
+        let mut items = load_entries(vec![entry.clone()]);
+        Fold::default().apply(&mut items, &appended(&entry));
+        assert_eq!(items.items.len(), 1, "the file already has it");
+        let live = run(&[appended(&entry), appended(&json!({"type": "custom", "customType": "x", "data": {"summary": "no compaction"}}))]).0;
+        assert_eq!(live.items.iter().map(|i| (&i.id, i.text.as_str())).collect::<Vec<_>>(), [(&items.items[0].id, "They fixed the limiter.")]);
     }
 
     #[test]
