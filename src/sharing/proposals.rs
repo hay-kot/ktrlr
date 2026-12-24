@@ -255,11 +255,16 @@ fn words_in_note(words: &[String]) -> String {
     format!("{}{more}", quoted.join(", "))
 }
 
+/// Text without spaces between its words, such as Chinese or Japanese, starts a new one after these. An agent may read an `@` there too.
+fn ends_a_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '。' | '、' | '？' | '！')
+}
+
 /// The words of `text` that start with `lead` and have a character after it that `starts` accepts. A word that holds `lead` after another character
 /// (an address like `a@b.c`) is not one. Quotes and brackets in front and punctuation behind are not part of the word.
 fn words_led_by(text: &str, lead: char, starts: impl Fn(char) -> bool) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for word in text.split(char::is_whitespace) {
+    for word in text.split(ends_a_word) {
         let word = word.trim_start_matches(['(', '[', '{', '"', '\'', '`', '<']);
         let Some(rest) = word.strip_prefix(lead) else { continue };
         if !rest.chars().next().is_some_and(&starts) {
@@ -289,7 +294,7 @@ pub fn at_references(text: &str) -> Vec<String> {
 fn quoted_at_references(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for (at, _) in text.match_indices('@') {
-        let starts_word = text[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | '<'));
+        let starts_word = text[..at].chars().next_back().is_none_or(|c| ends_a_word(c) || matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | '<'));
         let rest = &text[at + 1..];
         let Some(quote) = rest.chars().next().filter(|c| starts_word && matches!(c, '"' | '\'')) else { continue };
         let path = &rest[1..];
@@ -773,6 +778,7 @@ mod tests {
         assert!(at_references("mail alex@example.com or an @ alone or @!").is_empty());
         assert_eq!(at_references("@a @a"), ["@a"], "once");
         assert_eq!(at_references("read @\"my notes/a.md\", (@\"/etc/hosts\") and @'b c'"), ["@\"my notes/a.md\"", "@\"/etc/hosts\"", "@'b c'"]);
+        assert_eq!(at_references("看。@\"my notes/a.md\"、@src/a.rs"), ["@\"my notes/a.md\"", "@src/a.rs"]);
         assert_eq!(at_references("@\"no end"), ["@\"no"]);
         assert!(at_references("a@\"b\" or @\"\" or \"@\"").is_empty());
         assert_eq!(dollar_words("run $deploy now, or $HOME/x and \"$_x\""), ["$deploy", "$HOME/x", "$_x"]);

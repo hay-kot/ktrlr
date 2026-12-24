@@ -430,7 +430,7 @@ where
     Ok(false)
 }
 
-/// A web link to a loopback address (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`): printed in a
+/// A web link to a loopback address, in any spelling a browser takes (`names_this_computer`): printed in a
 /// terminal on another machine, it means that machine's port, which must be forwarded here first.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Loopback {
@@ -441,30 +441,9 @@ pub struct Loopback {
 
 impl Loopback {
     pub fn parse(url: &str) -> Option<Loopback> {
-        let (scheme, after) = url.split_once("://")?;
-        let default_port = match scheme.to_ascii_lowercase().as_str() {
-            "http" => 80,
-            "https" => 443,
-            _ => return None,
-        };
-        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-        let (authority, rest) = after.split_at(end);
-        let (host, port) = match authority.strip_prefix("[::1]") {
-            Some("") => ("[::1]", None),
-            Some(tail) => ("[::1]", Some(tail.strip_prefix(':')?)),
-            None => match authority.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (authority, None),
-            },
-        };
-        if !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(&host.to_ascii_lowercase().as_str()) {
-            return None;
-        }
-        let port = match port {
-            Some(digits) => digits.parse().ok().filter(|p| *p != 0)?,
-            None => default_port,
-        };
-        Some(Loopback { port, scheme: scheme.to_owned(), rest: rest.to_owned() })
+        let url = url::Url::parse(url).ok().filter(names_this_computer)?;
+        let port = url.port_or_known_default().filter(|port| *port != 0 && matches!(url.scheme(), "http" | "https"))?;
+        Some(Loopback { port, scheme: url.scheme().to_owned(), rest: url[url::Position::BeforePath..].to_owned() })
     }
 
     /// The same link to `local_port` on this computer.
@@ -486,10 +465,10 @@ pub fn is_page(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|page| scheme.eq_ignore_ascii_case(page)))
 }
 
-/// Whether a browser would open `url` on this computer. It reads the address as a browser does, so other spellings of a loopback
+/// Whether a browser would open `url` on this computer. `Url` reads the address as a browser does, so other spellings of a loopback
 /// address (`127.1`, `2130706433`, `user@localhost`) count too.
-fn opens_on_this_computer(url: &str) -> bool {
-    match url::Url::parse(url).ok().as_ref().and_then(url::Url::host) {
+fn names_this_computer(url: &url::Url) -> bool {
+    match url.host() {
         Some(url::Host::Domain(name)) => {
             let name = name.trim_end_matches('.');
             name == "localhost" || name.ends_with(".localhost")
@@ -504,14 +483,22 @@ fn opens_on_this_computer(url: &str) -> bool {
 /// port: it is forwarded here first and opened on the forward. One in a joined conversation names the host's computer, which this one
 /// cannot reach, so it does not open. A `ktrlr://file` link opens in this app's own reader. Of the rest only a page opens
 /// (`is_page`); a toast says why a link did not.
+///
+/// A page opens at the address that was checked, not at the text of the link: the system may read that text another way than a browser. For
+/// `http://example.com\@localhost`, macOS takes the backslash for a part of the user's name and opens `localhost`.
 pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
     let shown = || url.chars().take(200).collect::<String>();
-    if machine.is_some_and(crate::sharing::joined::is_hosts_machine) && opens_on_this_computer(url) {
-        not_opened(format!("It points to the host's own computer: {}", shown()));
-    } else if let Some((loopback, machine)) = remote_loopback(url, machine) {
-        open_forwarded(loopback, machine, None, cx);
-    } else if is_page(url) {
-        cx.open_url(url);
+    if is_page(url) {
+        match url::Url::parse(url) {
+            Err(e) => not_opened(format!("It is not a web address ({e}): {}", shown())),
+            Ok(page) if machine.is_some_and(crate::sharing::joined::is_hosts_machine) && names_this_computer(&page) => {
+                not_opened(format!("It points to the host's own computer: {}", shown()));
+            }
+            Ok(page) => match remote_loopback(url, machine) {
+                Some((loopback, machine)) => open_forwarded(loopback, machine, None, cx),
+                None => cx.open_url(page.as_str()),
+            },
+        }
     } else if crate::file_link::FileLink::parse(url).is_ok() {
         open(&Target::Url(url.to_owned()));
     } else if !url.starts_with('#') {
@@ -710,7 +697,11 @@ fn run_opener(command: &mut std::process::Command) {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{Loopback, is_page, opens_on_this_computer, remote_loopback};
+    use super::{Loopback, is_page, names_this_computer, remote_loopback};
+
+    fn opens_on_this_computer(url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|url| names_this_computer(&url))
+    }
 
     #[test]
     fn every_spelling_of_this_computer_is_seen() {
@@ -733,6 +724,14 @@ mod loopback_tests {
         }
         for elsewhere in ["https://example.com", "http://localhost.example.com", "http://192.168.0.2:3000", "mailto:a@localhost", "ktrlr://file/x", "notes.md"] {
             assert!(!opens_on_this_computer(elsewhere), "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn a_linked_machines_port_is_seen_in_every_spelling() {
+        for url in ["http://127.1:3000/x", "http://localhost.:3000/x", "http://user@localhost:3000/x", "http://2130706433:3000/x"] {
+            let (loopback, machine) = remote_loopback(url, Some("box")).unwrap_or_else(|| panic!("{url} opens here"));
+            assert_eq!((loopback.here(4000).as_str(), machine.as_str()), ("http://127.0.0.1:4000/x", "box"), "{url}");
         }
     }
 
@@ -760,10 +759,10 @@ mod loopback_tests {
         let l = Loopback::parse("http://localhost:5173/app?x=1#top").unwrap();
         assert_eq!((l.port, l.here(49152)), (5173, "http://127.0.0.1:49152/app?x=1#top".to_owned()));
         assert_eq!(Loopback::parse("https://127.0.0.1").unwrap().port, 443);
-        assert_eq!(Loopback::parse("http://0.0.0.0:8000").unwrap().here(8000), "http://127.0.0.1:8000");
+        assert_eq!(Loopback::parse("http://0.0.0.0:8000").unwrap().here(8000), "http://127.0.0.1:8000/");
         assert_eq!(Loopback::parse("http://[::1]:3000/").unwrap().port, 3000);
         assert_eq!(Loopback::parse("HTTP://LOCALHOST:3000").unwrap().port, 3000);
-        for other in ["http://example.com:3000", "http://localhost.evil.com/", "ftp://localhost:21", "http://user@localhost:3000", "http://localhost:0", "http://localhost:x", "file:///tmp/a"] {
+        for other in ["http://example.com:3000", "http://localhost.evil.com/", "ftp://localhost:21", "http://localhost:0", "http://localhost:x", "file:///tmp/a"] {
             assert_eq!(Loopback::parse(other), None, "{other}");
         }
     }

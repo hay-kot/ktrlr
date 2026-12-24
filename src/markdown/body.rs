@@ -261,11 +261,13 @@ mod tests {
     use super::{Body, hard_breaks};
     use gpui::{Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, point, px};
 
-    struct Words(&'static str, Option<&'static str>);
+    struct Words(&'static str, Option<&'static str>, bool);
 
     impl Render for Words {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(Body::new("words", self.0).from_machine(self.1.map(str::to_owned)))
+            let body = Body::new("words", self.0).from_machine(self.1.map(str::to_owned));
+            let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
+            div().size_full().child(if self.2 { body.long_form(reader) } else { body })
         }
     }
 
@@ -274,16 +276,21 @@ mod tests {
     }
 
     fn opened_by_a_click_on(cx: &mut TestAppContext, machine: Option<&'static str>, source: &'static str) -> Option<String> {
+        let cx = drawn(cx, Words(source, machine, false));
+        cx.simulate_click(point(px(20.0), px(10.0)), Modifiers::none());
+        cx.run_until_parked();
+        cx.opened_url()
+    }
+
+    fn drawn(cx: &mut TestAppContext, words: Words) -> &mut gpui::VisualTestContext {
         cx.update(gpui_base::init);
-        let (_, cx) = cx.add_window_view(|_, _| Words(source, machine));
+        let (_, cx) = cx.add_window_view(|_, _| words);
         // The Markdown parses in the background, then the next draw lays it out.
         for _ in 0..3 {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
-        cx.simulate_click(point(px(20.0), px(10.0)), Modifiers::none());
-        cx.run_until_parked();
-        cx.opened_url()
+        cx
     }
 
     #[gpui::test]
@@ -312,6 +319,40 @@ mod tests {
     #[gpui::test]
     fn a_link_in_a_joined_conversation_opens_no_port_of_this_computer(cx: &mut TestAppContext) {
         assert_eq!(opened_by_a_click_on(cx, Some("joined:local"), "[the docs that explain it](http://127.1:3000/x)"), None);
+    }
+
+    /// The system reads a backslash in an address another way than a browser, so it must get the address that was checked.
+    #[gpui::test]
+    fn a_joined_conversation_opens_the_address_that_was_checked(cx: &mut TestAppContext) {
+        let opened = opened_by_a_click_on(cx, Some("joined:local"), "<http://example.com\\@localhost:3000/the-preview-that-it-starts>");
+        assert_eq!(opened.as_deref(), Some("http://example.com/@localhost:3000/the-preview-that-it-starts"));
+    }
+
+    #[gpui::test]
+    fn a_reply_card_in_a_joined_conversation_opens_no_port_of_this_computer(cx: &mut TestAppContext) {
+        let mut opened = |machine| {
+            let cx = drawn(cx, Words(LOCAL_CARD, machine, true));
+            let card = cx.debug_bounds("forge-card-0").expect("the card");
+            cx.simulate_click(card.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.opened_url()
+        };
+        assert_eq!(opened(Some("joined:local")), None);
+        assert_eq!(opened(None).as_deref(), Some("http://127.0.0.1:3000/x"));
+    }
+
+    #[gpui::test]
+    fn a_chart_link_in_a_joined_conversation_opens_no_port_of_this_computer(cx: &mut TestAppContext) {
+        const CHART: &str = "```ktrlr-chart\ntitle: Rate\nstart: 1796744400\nstep: 60\nseries:\n  - name: a\n    values: [1, 2]\nlinks:\n  - label: Grafana\n    url: http://127.0.0.1:3000/x\n```";
+        let mut opened = |machine| {
+            let cx = drawn(cx, Words(CHART, machine, true));
+            let link = cx.debug_bounds("chart-link-0").expect("the link has a button");
+            cx.simulate_click(link.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.opened_url()
+        };
+        assert_eq!(opened(Some("joined:local")), None);
+        assert_eq!(opened(None).as_deref(), Some("http://127.0.0.1:3000/x"));
     }
 
     #[gpui::test]

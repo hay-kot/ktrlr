@@ -616,6 +616,7 @@ fn render_forge(forge: &Forge, key: usize, machine: Option<&str>) -> AnyElement 
         meta.extend(item.updated.as_ref().map(|u| format!("updated {u}")));
         div()
             .id(SharedString::from(format!("fence-forge-{key}-{i}")))
+            .debug_selector(move || format!("forge-card-{i}"))
             .flex()
             .flex_col()
             .gap(z(4.0))
