@@ -1046,7 +1046,15 @@ impl DiffView {
         let card_shown = |id: &String| self.cards.iter().position(|c| &c.comment.id == id).is_some_and(|ix| self.items.iter().any(|item| matches!(item, Item::Card(_, card) if *card == ix)));
         match &composer.purpose {
             Purpose::Lines { .. } | Purpose::File { .. } => self.overview || !self.items.iter().any(|item| matches!(item, Item::Composer(_))),
-            Purpose::Reply { .. } | Purpose::Edit { .. } if self.overview => self.composer_outdated(),
+            Purpose::Reply { .. } if self.overview => self.composer_outdated(),
+            // The Overview draws a draft's box on the card of an unplaced draft and in a thread that is unfolded.
+            Purpose::Edit { id } if self.overview => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| match &self.drafts[ix].parent {
+                Some(parent) => {
+                    let mut threads = self.reviews.iter().flat_map(|r| &r.open).flat_map(|r| &r.comments);
+                    !threads.any(|c| &c.id == parent && (c.status == data::CommentStatus::Open || c.status == data::CommentStatus::Dismissed && self.open_resolved.contains(parent)))
+                }
+                None => !self.unplaced.contains(&ix),
+            }),
             Purpose::Reply { parent } => !card_shown(parent),
             Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| match &self.drafts[ix].parent {
                 Some(parent) => !card_shown(parent),
@@ -5960,5 +5968,30 @@ mod tests {
         let marks: super::data::ViewedMarks = [("src/f0000.rs".to_owned(), "v1".to_owned())].into_iter().collect();
         read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "branch" })))), marks: Arc::new(Mutex::new(marks)), ..Fake::default() });
         still_typing(&view, cx, "with the edited draft folded");
+    }
+
+    #[gpui::test]
+    fn an_edit_being_typed_shows_in_the_overview_also_when_its_thread_was_resolved_in_a_gap(cx: &mut TestAppContext) {
+        use super::data::CommentStatus::{Dismissed, Open, Sent};
+        let state = |parent: Option<&str>, status| {
+            let mut state = reviewed(false);
+            state.draft = drafted(json!({ "base": "branch" })).draft;
+            state.draft.as_mut().unwrap().comments[0].parent = parent.map(str::to_owned);
+            for comment in state.open.iter_mut().flat_map(|r| &mut r.comments).filter(|c| c.id == "rc-5") {
+                comment.status = status;
+            }
+            Arc::new(Mutex::new(state))
+        };
+        for parent in [None, Some("rc-5")] {
+            let (view, cx) = open(cx, Fake { changes: changed(2), reviews: state(parent, Open), ..Fake::default() });
+            of_gap_machine(&view, cx);
+            view.update(cx, |v, cx| v.set_overview(true, cx));
+            view.update_in(cx, |v, window, cx| v.edit_draft("rc-d1", window, cx)).unwrap();
+            type_into_composer(&view, cx, "half a thought");
+            for status in [Open, Dismissed, Sent] {
+                read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: state(parent, status), ..Fake::default() });
+                still_typing(&view, cx, &format!("on {parent:?}, {status:?}"));
+            }
+        }
     }
 }
