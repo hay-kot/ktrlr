@@ -6,7 +6,8 @@
 
 #### Features
 
-- Subagents of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension show in a pi conversation, as Claude's do. A call that starts several has a row for each in the subagents list: its status, last step, tokens and time, why it failed, and its model where it is not the conversation's. Several in one call show no last step, and their tokens only at the end, because the extension does not report more. The iPhone app counts and names them too. This covers subagents pi waits for. One in the background still shows as an ordinary tool call, and so do the subagents of other extensions.
+- Subagents of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension show in a pi conversation, as Claude's do. A call that starts several has a row for each in the subagents list: its status, last step, tokens and time, why it failed, and its model where it is not the conversation's. Several in one call show no last step, and their tokens only at the end, because the extension does not report more. The iPhone app counts and names them too. This covers subagents pi waits for. One in the background still shows as an ordinary tool call.
+- Subagents of pi's own `subagent` example extension show in a pi conversation too, and so do those of any pi extension that reports them to ktrlr. An extension does that with one small object in its tool's `details`. [Show a pi extension's subagents](https://ktrlr.app/guides/pi-extensions/) has the fields and an example. Subagents of any other extension still show as ordinary tool calls.
 
 #### Fixes
 

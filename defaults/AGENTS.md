@@ -2417,8 +2417,13 @@ doesn't show.
   kind, status (`queued`, `running`, `done`, `failed`, `stopped`, `lost`),
   last step, error, tokens and model. Its `tool.kind` is `agent` whatever the
   tool is called. ktrlr reads the foreground runs of the `pi-subagents`
-  extension; a background run and any other extension's subagents stay a
-  plain tool call.
+  extension, pi's own `subagent` example, and any extension that puts
+  `"ktrlr": {"version": 1, "subagents": [{"id", "status", ...}]}` in its
+  tool's `details`, on each update and in the result. `status` there is
+  `queued`, `running`, `done`, `failed` or `stopped`; `title`, `kind`,
+  `last`, `error`, `tokens` and `model` are optional
+  (https://ktrlr.app/guides/pi-extensions/). A background run and any other
+  extension's subagents stay a plain tool call.
 - A shell or monitor claude runs in the background (Bash with
   `run_in_background`, Monitor) ends its call at once, so its run stops
   spinning; the call's `tool.background` says how the shell stands

@@ -16,6 +16,9 @@ const MAX_LINE: usize = 200;
 /// starts 64 children at most, with short ids.
 const MAX_CHILDREN: usize = 256;
 const MAX_ID: usize = 1024;
+/// What `site/docs/guides/pi-extensions.md` tells extension authors to write. A change that breaks their extensions takes a new
+/// version, read beside this one.
+const CONTRACT_VERSION: u64 = 1;
 
 /// What one report says about one child. Whatever it leaves out keeps its last value.
 struct Report {
@@ -30,14 +33,17 @@ struct Report {
 
 /// Puts the children that `details` reports into `tool`. Details of any other shape leave it as it is.
 pub(super) fn report(tool: &mut ToolCall, details: &Value) {
-    if !starts_foreground_children(details) {
-        return;
-    }
     let children = Children::of(&mut tool.subagents);
-    if details["mode"] == "workflow" {
-        workflow_children(details, children);
-    } else {
-        indexed_children(details, children);
+    if details["ktrlr"]["version"] == CONTRACT_VERSION {
+        contract_children(&details["ktrlr"], children);
+    } else if starts_foreground_children(details) {
+        if details["mode"] == "workflow" {
+            workflow_children(details, children);
+        } else {
+            indexed_children(details, children);
+        }
+    } else if is_pi_example(details) {
+        example_children(details, children);
     }
 }
 
@@ -78,6 +84,77 @@ pub(super) fn end(tool: &mut ToolCall, aborted: bool) {
         child.status = status;
         child.error.clone_from(&error);
     }
+}
+
+/// The children an extension reports in ktrlr's own shape. A row without a usable id or status is left out, and anything else
+/// that is missing or of the wrong type counts as not said.
+fn contract_children(contract: &Value, mut children: Children) {
+    for row in rows(&contract["subagents"]) {
+        let Some(id) = row["id"].as_str().filter(|id| !id.trim().is_empty()) else { continue };
+        let Some(status) = row["status"].as_str().and_then(contract_status) else { continue };
+        let Some(child) = children.child(id) else { continue };
+        let line = |key: &str, max| text(&row[key]).map(|value| one_line(value, max));
+        let report = Report {
+            title: line("title", MAX_TITLE),
+            kind: line("kind", MAX_TITLE),
+            status: Some(status),
+            last: line("last", MAX_LINE),
+            error: text(&row["error"]).and_then(first_line),
+            tokens: row["tokens"].as_u64().filter(|tokens| *tokens > 0),
+            model: model_of(row),
+        };
+        merge(child, report);
+    }
+}
+
+/// Only the words the author's page lists: any other word accepted here would be one to keep.
+fn contract_status(word: &str) -> Option<SubagentStatus> {
+    Some(match word {
+        "queued" => SubagentStatus::Queued,
+        "running" => SubagentStatus::Running,
+        "done" => SubagentStatus::Done,
+        "failed" => SubagentStatus::Failed,
+        "stopped" => SubagentStatus::Stopped,
+        _ => return None,
+    })
+}
+
+/// The example extension of pi 1.8.0 (`examples/extensions/subagent`), which people copy and change. It has no id of its own to
+/// know it by, so every result has to look like one of its results.
+fn is_pi_example(details: &Value) -> bool {
+    let is_result = |row: &Value| {
+        row["agent"].is_string()
+            && row["task"].is_string()
+            && matches!(row["agentSource"].as_str(), Some("user" | "project" | "unknown"))
+            && matches!(row["status"].as_str(), Some("pending" | "running" | "completed" | "failed" | "aborted"))
+    };
+    matches!(details["mode"].as_str(), Some("single" | "parallel" | "chain")) && details["isError"].is_boolean() && rows(&details["results"]).all(is_result)
+}
+
+/// The example gives its children no id. Their place in the list never changes: a chain only adds to its end.
+fn example_children(details: &Value, mut children: Children) {
+    for (at, result) in rows(&details["results"]).enumerate() {
+        let Some(child) = children.child(&at.to_string()) else { continue };
+        let report = Report {
+            title: text(&result["task"]).and_then(|task| task.lines().next()).map(|line| one_line(line, MAX_TITLE)),
+            kind: text(&result["agent"]).map(|agent| one_line(agent, MAX_TITLE)),
+            status: result["status"].as_str().and_then(status_of),
+            last: last_call(&result["messages"]),
+            error: text(&result["errorMessage"]).or_else(|| text(&result["stderr"])).and_then(first_line),
+            tokens: tokens_of(&Value::Null, result),
+            model: model_of(result),
+        };
+        merge(child, report);
+    }
+}
+
+/// The newest tool call in a child's messages. Every update carries all of them, so the search starts at the end.
+fn last_call(messages: &Value) -> Option<String> {
+    let mut parts = rows(messages).rev().filter(|message| message["role"] == "assistant").flat_map(|message| rows(&message["content"]).rev());
+    let call = parts.find(|part| part["type"] == "toolCall")?;
+    let name = text(&call["name"])?;
+    let about = ["command", "path", "file_path", "pattern"].into_iter().find_map(|key| text(&call["arguments"][key]));
+    Some(one_line(&about.map_or_else(|| name.to_owned(), |about| format!("{name}: {about}")), MAX_LINE))
 }
 
 /// pi-subagents 0.90.0. pi's own example extension has the same modes and results but no run id, and a background launch
@@ -165,7 +242,7 @@ fn status_of(word: &str) -> Option<SubagentStatus> {
         "running" => SubagentStatus::Running,
         "complete" | "completed" => SubagentStatus::Done,
         "failed" | "partial" | "rejected" => SubagentStatus::Failed,
-        "paused" | "stopped" => SubagentStatus::Stopped,
+        "paused" | "stopped" | "aborted" => SubagentStatus::Stopped,
         // It goes on without the call, and nothing in the call will say how it ends.
         "detached" => SubagentStatus::Lost,
         _ => return None,
@@ -215,7 +292,7 @@ fn tokens_of(progress: &Value, result: &Value) -> Option<u64> {
     tokens.filter(|tokens| *tokens > 0)
 }
 
-fn rows(list: &Value) -> impl Iterator<Item = &Value> {
+fn rows(list: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     list.as_array().into_iter().flatten()
 }
 
@@ -342,6 +419,127 @@ mod tests {
         assert_eq!(after(&[state("paused")]).subagents[0].status, SubagentStatus::Stopped);
     }
 
+    fn contract(subagents: Value) -> Value {
+        json!({"ktrlr": {"version": 1, "subagents": subagents}})
+    }
+
+    #[test]
+    fn an_extension_that_writes_the_contract_has_a_row_for_each_child() {
+        let mut tool = after(&[contract(json!([
+            {"id": "a", "title": "Find the limiter", "kind": "scout", "status": "running", "last": "grep: rate_limit", "tokens": 1200, "model": "fake/small:high"},
+            {"id": "b", "status": "queued"}
+        ]))]);
+        let first = Subagent {
+            id: "a".into(),
+            title: "Find the limiter".into(),
+            kind: Some("scout".into()),
+            status: SubagentStatus::Running,
+            last: Some("grep: rate_limit".into()),
+            tokens: Some(1200),
+            model: Some("fake/small".into()),
+            ..Subagent::default()
+        };
+        let second = Subagent { id: "b".into(), title: "Subagent".into(), status: SubagentStatus::Queued, ..Subagent::default() };
+        assert_eq!(tool.subagents, [first.clone(), second.clone()], "only the id and the status are required");
+        report(&mut tool, &contract(json!([{"id": "b", "status": "failed", "error": "No API key\nfor fake"}])));
+        let failed = Subagent { status: SubagentStatus::Failed, error: Some("No API key".into()), ..second };
+        assert_eq!(tool.subagents, [first.clone(), failed.clone()], "a child that a report leaves out stays as it was");
+        report(&mut tool, &contract(json!([{"id": "a", "status": "done", "error": "not a failure"}])));
+        assert_eq!(tool.subagents, [Subagent { status: SubagentStatus::Done, ..first }, failed], "and so does each field");
+        assert_eq!(after(&[contract(json!([{"id": "a", "status": "stopped"}]))]).subagents[0].status, SubagentStatus::Stopped);
+    }
+
+    #[test]
+    fn a_contract_row_with_wrong_types_loses_only_what_is_wrong() {
+        let odd = json!({"id": "a", "status": "running", "title": 7, "kind": ["scout"], "last": {}, "tokens": -4, "model": false, "error": 1});
+        let bad = [
+            json!({"id": 1, "status": "running"}),
+            json!({"id": " ", "status": "running"}),
+            json!({"status": "running"}),
+            json!({"id": "x"}),
+            json!({"id": "y", "status": "completed"}),
+            json!("z"),
+            Value::Null,
+        ];
+        let tool = after(&[contract(json!(bad.into_iter().chain([odd]).collect::<Vec<_>>()))]);
+        assert_eq!(tool.subagents, [Subagent { id: "a".into(), title: "Subagent".into(), status: SubagentStatus::Running, ..Subagent::default() }]);
+    }
+
+    #[test]
+    fn the_contract_has_the_same_limits_as_every_report() {
+        let long = "word ".repeat(2_000);
+        let mut list = vec![json!({"id": "x".repeat(1_025), "status": "running"}), json!({"id": "0", "status": "failed", "title": long, "kind": long, "model": long, "last": long, "error": long})];
+        list.extend((1..5_000).map(|at| json!({"id": at.to_string(), "status": "running"})));
+        let mut tool = after(&[contract(json!(list))]);
+        assert_eq!((tool.subagents.len(), tool.subagents[255].id.as_str()), (256, "255"));
+        let child = tool.subagents.remove(0);
+        let lengths = [Some(child.title), child.kind, child.model, child.last, child.error].map(|text| text.unwrap().chars().count());
+        assert_eq!(lengths, [121, 121, 121, 201, 201]);
+    }
+
+    #[test]
+    fn a_known_package_that_also_writes_the_contract_is_read_by_the_contract() {
+        let mut both = running(json!({}));
+        both["ktrlr"] = json!({"version": 1, "subagents": [{"id": "a", "title": "Mine", "status": "running"}]});
+        assert_eq!(rows(&after(&[both.clone()])), [("a", "Mine", SubagentStatus::Running)]);
+        both["ktrlr"]["version"] = json!(2);
+        assert_eq!(rows(&after(&[both])), [("0", "Find the limiter", SubagentStatus::Running)], "a version ktrlr cannot read hides nothing");
+    }
+
+    /// A result of the example extension of pi 1.8.0, as it goes over the wire.
+    fn example(status: &str, extra: Value) -> Value {
+        let mut result = json!({"agent": "scout", "agentSource": "user", "task": "Find the limiter\nand say where it is", "status": status, "exitCode": null, "messages": [], "stderr": "",
+                                "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "cost": 0, "contextTokens": 0, "turns": 0}, "model": "fake/fake"});
+        result.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        result
+    }
+
+    fn example_call(mode: &str, results: Value) -> Value {
+        json!({"mode": mode, "results": results, "isError": false})
+    }
+
+    #[test]
+    fn a_child_of_pis_example_extension_is_a_row_from_its_first_update_to_its_result() {
+        let mut tool = after(&[example_call("single", json!([example("running", json!({}))]))]);
+        let child = Subagent { id: "0".into(), title: "Find the limiter".into(), kind: Some("scout".into()), status: SubagentStatus::Running, model: Some("fake/fake".into()), ..Subagent::default() };
+        assert_eq!(tool.subagents, [child.clone()]);
+        let call = |name: &str, arguments: Value| json!({"role": "assistant", "content": [{"type": "text", "text": "I look"}, {"type": "toolCall", "id": "t", "name": name, "arguments": arguments}]});
+        let messages = json!([{"role": "user", "content": []}, call("read", json!({"path": "a.rs"})), call("bash", json!({"command": "rg limiter\n src"})), {"role": "toolResult", "content": []}]);
+        let usage = json!({"input": 800, "output": 40, "cacheRead": 9_000});
+        report(&mut tool, &example_call("single", json!([example("running", json!({"messages": messages, "usage": usage}))])));
+        let working = Subagent { last: Some("bash: rg limiter src".into()), tokens: Some(840), ..child };
+        assert_eq!(tool.subagents, [working.clone()], "its newest call, and what it used without the cache");
+        report(&mut tool, &example_call("single", json!([example("completed", json!({"exitCode": 0, "usage": usage}))])));
+        assert_eq!(tool.subagents, [Subagent { status: SubagentStatus::Done, ..working }]);
+    }
+
+    #[test]
+    fn each_status_of_pis_example_extension_has_its_own() {
+        let words = ["pending", "running", "completed", "failed", "aborted"];
+        let results: Vec<Value> = words.iter().map(|word| example(word, json!({"errorMessage": "Subagent exited with code 1", "stderr": "a warning"}))).collect();
+        let tool = after(&[example_call("parallel", json!(results))]);
+        let ended: Vec<_> = tool.subagents.iter().map(|child| (child.id.as_str(), child.status, child.error.as_deref())).collect();
+        assert_eq!(
+            ended,
+            [
+                ("0", SubagentStatus::Queued, None),
+                ("1", SubagentStatus::Running, None),
+                ("2", SubagentStatus::Done, None),
+                ("3", SubagentStatus::Failed, Some("Subagent exited with code 1")),
+                ("4", SubagentStatus::Stopped, None)
+            ]
+        );
+        let quiet = after(&[example_call("single", json!([example("failed", json!({"stderr": "\nNo API key"}))]))]);
+        assert_eq!(quiet.subagents[0].error.as_deref(), Some("No API key"), "what it printed, when it gives no reason");
+    }
+
+    #[test]
+    fn a_chain_of_pis_example_extension_adds_its_steps_as_they_start() {
+        let mut tool = after(&[example_call("chain", json!([example("running", json!({"step": 1}))]))]);
+        report(&mut tool, &example_call("chain", json!([example("completed", json!({"step": 1})), example("running", json!({"step": 2, "task": "Fix it"}))])));
+        assert_eq!(rows(&tool), [("0", "Find the limiter", SubagentStatus::Done), ("1", "Fix it", SubagentStatus::Running)]);
+    }
+
     #[test]
     fn calls_that_start_no_foreground_child_stay_plain() {
         for (why, details) in [
@@ -349,7 +547,18 @@ mod tests {
             ("a management call about a run", json!({"mode": "management", "runId": "r", "results": [{"index": 0, "agent": "worker", "exitCode": 0}]})),
             ("a background launch", json!({"mode": "single", "runId": "r", "asyncId": "r", "asyncDir": "/tmp/r", "results": []})),
             ("a refused launch", json!({"mode": "single", "results": []})),
-            ("pi's example extension, which has no run id", json!({"mode": "single", "agentScope": "user", "results": [{"agent": "scout", "exitCode": 0, "messages": []}]})),
+            (
+                "pi's example extension before it had a status",
+                json!({"mode": "single", "agentScope": "user", "results": [{"agent": "scout", "agentSource": "user", "task": "Map it", "exitCode": 0, "messages": []}]}),
+            ),
+            ("another tool with modes and results", json!({"mode": "parallel", "isError": false, "results": [{"agent": "scout", "task": "Map it", "status": "completed"}]})),
+            ("a result of the example beside one that is not", json!({"mode": "parallel", "isError": false, "results": [example("running", json!({})), {"agent": "scout"}]})),
+            ("the example's shape with a status of its own", json!({"mode": "single", "isError": false, "results": [example("thinking", json!({}))]})),
+            ("a refused call of the example", json!({"mode": "single", "isError": true, "results": []})),
+            ("a contract of a later version", json!({"ktrlr": {"version": 2, "subagents": [{"id": "a", "status": "running"}]}})),
+            ("a contract without a version", json!({"ktrlr": {"subagents": [{"id": "a", "status": "running"}]}})),
+            ("a contract whose version is text", json!({"ktrlr": {"version": "1", "subagents": [{"id": "a", "status": "running"}]}})),
+            ("a contract without a list", json!({"ktrlr": {"version": 1, "subagents": {"id": "a", "status": "running"}}})),
             ("another extension", json!({"workers": [{"n": "w1", "st": "busy"}]})),
             ("no details", Value::Null),
         ] {

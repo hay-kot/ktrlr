@@ -50,7 +50,7 @@ ktrl agent view claude terminal --machine box
 | --- | --- | --- |
 | Claude | `claude -p` in stream-json mode | Plans, questions, subagents, every permission mode. |
 | Codex | `codex app-server` | Questions and plans. Keeps the session's approval and sandbox flags. |
-| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip, no questions. Shows the subagents of the `pi-subagents` extension. |
+| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip, no questions. Shows the subagents of [some extensions](#pi-subagents). |
 | Gemini, Copilot, OpenCode | ACP, the Agent Client Protocol | See [Use Gemini, Copilot or OpenCode](#use-gemini-copilot-or-opencode). |
 
 The conversation runs the agent's own CLI. ktrlr never reads your login or token, sets no API key and calls no model provider. The view does not show what the CLI does not print, such as usage limits.
@@ -252,7 +252,7 @@ EOF
 
 A Claude subagent (its Task or Agent tool) is one card in its run. Open the card to see the subagent's steps and its report.
 
-In a pi conversation, a call of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension is one card too. It names every subagent the call started. See [pi subagents](#pi-subagents) for what it does not show.
+In a pi conversation, a call that starts subagents is one card too. It names every subagent the call started. See [pi subagents](#pi-subagents) for the extensions ktrlr reads and what it does not show.
 
 The line under the box has a subagents chip:
 
@@ -270,10 +270,12 @@ Click the chip to list each subagent with its status, kind, run time, last step 
 
 pi has no subagents of its own. They come from extensions, and ktrlr shows the ones it can read:
 
-- Subagents of `pi-subagents` that pi waits for show in the chip, the list and the card. This is tested with version 0.90.0.
+- Subagents of [pi-subagents](https://www.npmjs.com/package/pi-subagents) that pi waits for show in the chip, the list and the card. This is tested with version 0.90.0.
+- So do subagents of the `subagent` example that comes with pi. This is tested with pi 1.8.0. A copy that you changed shows too, while its results keep their shape.
+- So do subagents of any extension that reports them to ktrlr. See [Show a pi extension's subagents](pi-extensions.md).
 - When one call starts several subagents, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
 - A subagent in the background, which is how `pi-subagents` starts one by default, shows as an ordinary tool call that ends at once.
-- Subagents of other extensions show as ordinary tool calls.
+- Subagents of any other extension show as ordinary tool calls.
 - **Stop** ends the turn and every subagent pi waits for. You cannot stop only one.
 - A subagent runs its tools without asking, as pi does.
 

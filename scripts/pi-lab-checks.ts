@@ -105,13 +105,28 @@ function needs(extension: string) {
 const users = (view: View) => view.items.filter((i) => i.kind === "user" && !i.not_sent).map((i) => i.text);
 const waiting = (view: View) => (view.queue ?? []).map((q) => q.text).join("|");
 const calls = (view: View) => view.items.filter((i) => i.tool?.name === "subagent").map((i) => i.tool!);
-const children = (view: View) => calls(view).flatMap((tool) => tool.subagents ?? []);
+const children = (view: View) => view.items.flatMap((i) => i.tool?.subagents ?? []);
 const open = (child: Child) => ["queued", "running"].includes(child.status);
 /** What the model asked for decides whether a check of foreground children ran at all: pi-subagents starts them in the background unless told not to. */
 const foreground = (view: View) => calls(view).filter((tool) => tool.input?.async === false && !tool.input?.action);
 const PARALLEL = (first: string, second: string) =>
   `Call your subagent tool once, with exactly these arguments: workflow "parallel", async false, args {"tasks":[{"agent":"delegate","label":"First one","task":${JSON.stringify(first)}},{"agent":"delegate","label":"Second one","task":${JSON.stringify(second)}}]}. Then reply with only the word finished.`;
 const ends = (view: View) => JSON.stringify(children(view).map((c) => [c.id, c.status, c.started_at, c.ended_at]));
+/** Sends `text`, which starts two children, and answers them at work, then the view after the turn. */
+async function twoAtWork(s: Session, text: string, during?: () => void): Promise<{ live: Child[]; view: View }> {
+  const before = children(s.view()).length;
+  s.send(text);
+  const live = await until("two children at work", () => {
+    const now = s.view();
+    const started = children(now).slice(before);
+    if (now.status === "idle") throw new NotRun("the model did not start two subagents");
+    return started.filter(open).length === 2 && started;
+  });
+  during?.();
+  const view = await s.idle(180);
+  return { live, view: { ...view, items: view.items.filter((i) => i.tool?.subagents?.length).slice(-1) } };
+}
+const states = (list: Child[]) => list.map((c) => `${c.title}: ${c.status}`).join(", ");
 function restartDaemon() {
   run("daemon", "stop");
   run("daemon", "start");
@@ -270,6 +285,45 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return "both still stopped after the restart, with the same times";
   },
 
+  /** The example of the docs page for extension authors, on a real pi: its children show at work, as they ended, after a Stop and after a restart. */
+  async contract(s) {
+    if (!extensions.includes("pi-extensions.md")) throw new NotRun("the lab is up without site/docs/guides/pi-extensions.md");
+    const ask = (seconds: number) =>
+      `Call your ask_helpers tool once, with exactly these two tasks: "Run the bash command sleep ${seconds}, then reply with only the word one." and "Run the bash command sleep ${seconds}, then reply with only the word two." Then reply with only the word finished.`;
+    const ended = await twoAtWork(s, ask(6));
+    const stopped = await twoAtWork(s, ask(60), () => s.stop());
+    const before = s.view();
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ live: ended.live, ended: children(ended.view), stopped: children(stopped.view), after: children(after) });
+    assert(children(ended.view).length === 2 && children(ended.view).every((c) => c.status === "done" && c.title.startsWith("Run the bash command")), JSON.stringify(ended.view));
+    assert(children(stopped.view).length === 2 && children(stopped.view).every((c) => c.status === "stopped" && !c.error), JSON.stringify(children(stopped.view)));
+    assert(ends(after) === ends(before), `before the restart ${ends(before)}, after it ${ends(after)}`);
+    return "two at work, then both done; two stopped; all the same after a restart";
+  },
+
+  /** pi's own example extension: two in parallel at work and done, one that fails, and two that a Stop ends. */
+  async example(s) {
+    if (!extensions.includes("examples/extensions/subagent")) throw new NotRun("the lab is up without pi's examples/extensions/subagent");
+    mkdirSync(join(lab!, "agent/agents"), { recursive: true });
+    writeFileSync(join(lab!, "agent/agents/scout.md"), "---\nname: scout\ndescription: Does a small job\ntools: read, bash\n---\nDo the task.\n");
+    const ask = (seconds: number) =>
+      `Call your subagent tool once, with exactly these arguments: tasks [{"agent":"scout","task":"Run the bash command sleep ${seconds}, then reply with only the word one."},{"agent":"scout","task":"Run the bash command sleep ${seconds}, then reply with only the word two."}]. Then reply with only the word finished.`;
+    const ended = await twoAtWork(s, ask(6));
+    await s.turn('Call your subagent tool once, with exactly these arguments: agent "nobody", task "Say hi". Do not try again when it fails. Then reply with only the word finished.');
+    const failed = children(s.view()).at(-1)!;
+    const stopped = await twoAtWork(s, ask(60), () => s.stop());
+    const before = s.view();
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ live: ended.live, ended: children(ended.view), failed, stopped: children(stopped.view), after: children(after) });
+    assert(children(ended.view).length === 2 && children(ended.view).every((c) => c.status === "done"), states(children(ended.view)));
+    assert(failed.status === "failed" && failed.error?.startsWith('Unknown agent: "nobody"'), JSON.stringify(failed));
+    assert(children(stopped.view).length === 2 && children(stopped.view).every((c) => c.status === "stopped"), states(children(stopped.view)));
+    assert(ends(after) === ends(before), `before the restart ${ends(before)}, after it ${ends(after)}`);
+    return `two at work, then both done; one failed: ${failed.error}; two stopped; all the same after a restart`;
+  },
+
   /** A background run that ends just before a Stop: the model still hears of it. */
   async notice(s) {
     needs("pi-subagents");
@@ -352,7 +406,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped"].includes(name)) session.keep();
+    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

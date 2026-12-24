@@ -60,6 +60,7 @@ nav = [
       { "Themes" = "guides/themes.md" },
       { "Plugins" = "guides/plugins.md" },
       { "Write a plugin" = "guides/write-a-plugin.md" },
+      { "Show a pi extension's subagents" = "guides/pi-extensions.md" },
       { "Layouts and mods" = "docs/mods.md" },
       { "Updates" = "guides/updates.md" },
     ] },
@@ -193,6 +194,7 @@ Reference pages, too large for llms-full.txt:
   { "guides/themes.md" = "Pick a dark and a light theme, use a shipped Neovim theme such as Gruvbox or Catppuccin, change one colour, or write a theme file of your own." },
   { "guides/plugins.md" = "Install, update, configure and switch plugins on each machine, from Settings or the ktrl command line." },
   { "guides/write-a-plugin.md" = "Make a plugin, add a workspace, a workflow, skills and commands, check it, and share it from git." },
+  { "guides/pi-extensions.md" = "Report the subagents of your own pi extension, so ktrlr shows each one in the conversation view." },
   { "guides/updates.md" = "How ktrlr updates itself, how to pick the Stable or Dev channel, where to read release notes and known issues, and how linked machines keep up." },
 ]
 # END llms.txt sections

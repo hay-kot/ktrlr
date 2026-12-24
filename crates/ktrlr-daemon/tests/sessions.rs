@@ -17750,15 +17750,39 @@ done
 
 #[cfg(unix)]
 fn children_pi(h: &Harness, name: &str) -> (String, std::path::PathBuf) {
+    pi_at_work(h, name, CHILDREN_PI)
+}
+
+/// A session whose pi is `script`, with a first message sent.
+#[cfg(unix)]
+fn pi_at_work(h: &Harness, name: &str, script: &str) -> (String, std::path::PathBuf) {
     let mut conn = h.conn();
     let folder = h.folder(name);
-    let pi = executable(&h.dir.path().join("bin/pi"), CHILDREN_PI);
+    let pi = executable(&h.dir.path().join("bin/pi"), script);
     let view = create(&mut conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "look into it"})).unwrap();
     (id, pi)
 }
+
+/// An extension of a tool nobody knows, that writes ktrlr's own shape: one report while it runs, one with its result.
+const CONTRACT_PI: &str = r#"#!/bin/bash
+reports() {
+  printf '{"content":[{"type":"text","text":"%s"}],"details":{"ktrlr":{"version":1,"subagents":%s}}}' "$1" "$2"
+}
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"ask_helpers","args":{"tasks":["Find the limiter","Map the tests"]}}'
+      printf '{"type":"tool_execution_update","toolCallId":"call_1","toolName":"ask_helpers","partialResult":%s}\n' "$(reports 'Working...' '[{"id":"a","title":"Find the limiter","status":"running"},{"id":"b","title":"Map the tests","status":"queued"}]')"
+      while [ ! -e "$0.go" ]; do sleep 0.05; done
+      printf '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"ask_helpers","result":%s,"isError":false}\n' "$(reports 'both back' '[{"id":"a","status":"done"},{"id":"b","status":"failed","error":"rate limited"}]')"
+      printf '%s\n' '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
 
 /// Each child of the view's subagent call: its title, status and why it failed.
 #[cfg(unix)]
@@ -17784,6 +17808,22 @@ fn a_pi_calls_subagents_show_while_they_run_across_a_restart_and_as_they_ended()
     std::fs::write(format!("{}.go", pi.display()), "").unwrap();
     let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     assert_eq!(children(&done), [row("Find the limiter", "done", ""), row("Map the tests", "failed", "rate limited")], "{done}");
+}
+
+/// Any extension's children show when it writes ktrlr's own shape, whatever its tool is called, and keep their ends over a restart.
+#[cfg(unix)]
+#[test]
+fn a_pi_extension_that_reports_its_subagents_to_ktrlr_shows_them_live_and_as_they_ended() {
+    let mut h = Harness::start();
+    let (id, pi) = pi_at_work(&h, "pi-contract", CONTRACT_PI);
+    let row = |title: &str, status: &str, error: &str| (title.to_owned(), status.to_owned(), error.to_owned());
+    conversation_until(&mut h.conn(), &id, |v| children(v) == [row("Find the limiter", "running", ""), row("Map the tests", "queued", "")]);
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    let ended = [row("Find the limiter", "done", ""), row("Map the tests", "failed", "rate limited")];
+    let done = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+    assert_eq!(children(&done), ended, "{done}");
+    h.restart();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v) == ended);
 }
 
 /// pi answers a call that a Stop ended with empty details, so nothing in it says that its children ended too.

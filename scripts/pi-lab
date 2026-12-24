@@ -4,6 +4,7 @@
 #   scripts/pi-lab up [extension]...   start it with these extensions:
 #                                        npm:<package>@<version>   installed into the lab, as git: and https:// sources are
 #                                        <file.ts> or <folder>     copied into the lab
+#                                        <page.md>                 the first ts block of a docs page
 #                                        own                       copies of your own pi's extensions and packages
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
 #   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
@@ -70,6 +71,10 @@ add() {
       [[ ! -d $own/extensions ]] || cp -RL "$own/extensions/." "$agent/extensions/"
       [[ ! -e $own/models.json ]] || cp -L "$own/models.json" "$agent/models.json"
       [[ ! -e $own/settings.json ]] || add_own_packages ;;
+    *.md)
+      local block=$agent/extensions/$(basename "$1" .md).ts
+      awk '/^```ts$/ { on = 1; next } /^```$/ && on { exit } on' "$1" >"$block"
+      [[ -s $block ]] || fail "no ts block in $1" ;;
     *)
       [[ -e $1 ]] || fail "no extension at $1"
       # Without the last slash: macOS cp would copy what is in the folder, not the folder.

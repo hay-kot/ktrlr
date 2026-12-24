@@ -1,0 +1,100 @@
+---
+title: Show a pi extension's subagents
+description: Report the subagents of your own pi extension, so ktrlr shows each one in the conversation view.
+---
+
+# Show a pi extension's subagents
+
+pi has no subagents of its own, so ktrlr knows only those that an extension reports. This page is for extension authors. Add one object to your tool's `details`, and each subagent shows in the [Conversation View](conversation-view.md#follow-subagents). In a terminal, pi looks the same as before.
+
+## Report subagents
+
+Put a `ktrlr` object in the `details` of your tool:
+
+```json
+{
+  "ktrlr": {
+    "version": 1,
+    "subagents": [
+      { "id": "0", "title": "Find the limiter", "kind": "scout", "status": "running", "last": "grep: rate_limit", "tokens": 1200 },
+      { "id": "1", "title": "Map the tests", "kind": "scout", "status": "failed", "error": "No API key" }
+    ]
+  }
+}
+```
+
+1. Send it with `onUpdate` each time a subagent starts, changes or ends.
+2. Send it again in the result that your tool returns.
+
+ktrlr reads the object, not the name of the tool. Other keys in `details` can stay as they are.
+
+## Fields of a subagent
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | string, required | Tells this subagent from the others of the same call. Keep it the same in every report. 1024 bytes at most. |
+| `status` | string, required | `queued`, `running`, `done`, `failed` or `stopped`. |
+| `title` | string | What the subagent does, in a few words. Without it the row says "Subagent". |
+| `kind` | string | The profile it runs, such as `scout`. |
+| `last` | string | Its last step, such as `bash: cargo test`. |
+| `error` | string | Why it failed. ktrlr shows the first line, and only with the status `failed`. |
+| `tokens` | whole number | The tokens it used until now. |
+| `model` | string | Its model as `provider/id`. ktrlr shows it when it is not the model of the conversation. |
+
+- A field that you leave out keeps its last value. A subagent that you leave out stays in the list as it was.
+- ktrlr ignores a field of the wrong type. It ignores a subagent without a usable `id` or `status`.
+- ktrlr shortens long text and shows 256 subagents of one call at most.
+- ktrlr ignores a `version` that it does not know. This page describes version 1.
+
+## Example
+
+This extension gives each task to a pi of its own and reports them all. Save it as `~/.pi/agent/extensions/ask-helpers.ts`:
+
+```ts
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "ask_helpers",
+    label: "Ask helpers",
+    description: "Give each task to a helper agent of its own. Returns their answers.",
+    parameters: Type.Object({ tasks: Type.Array(Type.String()) }),
+    async execute(_id, { tasks }, signal, onUpdate) {
+      const subagents = tasks.map((title, at) => ({ id: String(at), title, kind: "helper", status: "running", error: "" }));
+      const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ktrlr: { version: 1, subagents } } });
+      onUpdate?.(result("Working..."));
+      const answers = await Promise.all(tasks.map(async (task, at) => {
+        const run = await pi.exec("pi", ["--print", "--no-session", "--no-extensions", task], { signal });
+        subagents[at].status = signal?.aborted ? "stopped" : run.code === 0 ? "done" : "failed";
+        subagents[at].error = run.stderr;
+        onUpdate?.(result("Working..."));
+        return run.stdout;
+      }));
+      return result(answers.join("\n\n"));
+    },
+  });
+}
+```
+
+To try it, start a pi session in the conversation view and send "Ask two helpers: what is 2 + 2, and what is 3 + 3?".
+
+## When the call ends
+
+ktrlr ends every subagent that is still `queued` or `running` when the tool call ends:
+
+| The call | The subagent shows as |
+| --- | --- |
+| Stopped with **Stop** | Stopped |
+| Failed | Failed, with the first line of the tool's output |
+| Ended without an error | Stopped, because nothing told ktrlr how it ended |
+
+- pi drops the `details` of a tool that throws. To keep the last report, return a result with `isError: true`.
+- A subagent that goes on after its call has ended cannot report to ktrlr.
+- You cannot stop one subagent from ktrlr. **Stop** ends the turn, and your tool gets the `signal`.
+
+## Related
+
+- [Conversation View](conversation-view.md#pi-subagents)
+- [Agents](agents.md)
+- [Write a plugin](write-a-plugin.md)
