@@ -24,7 +24,7 @@ Put a `ktrlr` object in the `details` of your tool:
 ```
 
 1. Send it with `onUpdate` each time a subagent starts, changes or ends.
-2. Send it again in the result that your tool returns.
+2. Send it again in the result that your tool returns. List every subagent there, with every field that its row needs.
 
 ktrlr reads the object, not the name of the tool. Other keys in `details` can stay as they are.
 
@@ -41,7 +41,8 @@ ktrlr reads the object, not the name of the tool. Other keys in `details` can st
 | `tokens` | whole number | The tokens it used until now. |
 | `model` | string | Its model as `provider/id`. ktrlr shows it when it is not the model of the conversation. |
 
-- A field that you leave out keeps its last value. A subagent that you leave out stays in the list as it was.
+- In an update, a field that you leave out keeps its last value. A subagent that you leave out stays in the list as it was.
+- pi saves only the result. When ktrlr opens an old conversation, it shows only what the result has.
 - ktrlr ignores a field of the wrong type. It ignores a subagent without a usable `id` or `status`.
 - ktrlr shortens long text and shows 256 subagents of one call at most.
 - ktrlr ignores a `version` that it does not know. This page describes version 1.
@@ -65,7 +66,8 @@ export default function (pi: ExtensionAPI) {
       const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ktrlr: { version: 1, subagents } } });
       onUpdate?.(result("Working..."));
       const answers = await Promise.all(tasks.map(async (task, at) => {
-        const run = await pi.exec("pi", ["--print", "--no-session", "--no-extensions", task], { signal });
+        // Without "Task: ", pi reads a task that starts with - as an option, and one that starts with @ as a file.
+        const run = await pi.exec("pi", ["--print", "--no-session", "--no-extensions", `Task: ${task}`], { signal });
         subagents[at].status = signal?.aborted ? "stopped" : run.code === 0 ? "done" : "failed";
         subagents[at].error = run.stderr;
         onUpdate?.(result("Working..."));

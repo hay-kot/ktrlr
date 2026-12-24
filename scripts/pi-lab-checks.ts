@@ -109,19 +109,29 @@ const children = (view: View) => view.items.flatMap((i) => i.tool?.subagents ?? 
 const open = (child: Child) => ["queued", "running"].includes(child.status);
 /** What the model asked for decides whether a check of foreground children ran at all: pi-subagents starts them in the background unless told not to. */
 const foreground = (view: View) => calls(view).filter((tool) => tool.input?.async === false && !tool.input?.action);
+/** Those that asked for two children, as PARALLEL does. */
+const pairs = (view: View) => foreground(view).filter(({ input }) => (typeof input.args === "string" ? JSON.parse(input.args) : input.args)?.tasks?.length === 2);
 const PARALLEL = (first: string, second: string) =>
   `Call your subagent tool once, with exactly these arguments: workflow "parallel", async false, args {"tasks":[{"agent":"delegate","label":"First one","task":${JSON.stringify(first)}},{"agent":"delegate","label":"Second one","task":${JSON.stringify(second)}}]}. Then reply with only the word finished.`;
 const ends = (view: View) => JSON.stringify(children(view).map((c) => [c.id, c.status, c.started_at, c.ended_at]));
-/** Sends `text`, which starts two children, and answers them at work, then the view after the turn. */
-async function twoAtWork(s: Session, text: string, during?: () => void): Promise<{ live: Child[]; view: View }> {
-  const before = children(s.view()).length;
-  s.send(text);
-  const live = await until("two children at work", () => {
+/** Why a turn ended before a check saw two children at work. A call that asked for two and shows them wrong is a fail: only a model that did not make the call is a "not run". */
+function neverAtWork(view: View, asked: Item["tool"][]): Error {
+  return asked.length ? new Error(`the model asked for two subagents and the view never showed both at work: ${JSON.stringify(children(view))}`) : new NotRun("the model did not ask for two subagents");
+}
+/** Waits until two children of the calls that `asked` picks are at work. Those `before` do not count. */
+function twoOpen(s: Session, asked: (view: View) => Item["tool"][], before: View = { status: "", items: [] }): Promise<View> {
+  return until("two children at work", () => {
     const now = s.view();
-    const started = children(now).slice(before);
-    if (now.status === "idle") throw new NotRun("the model did not start two subagents");
-    return started.filter(open).length === 2 && started;
+    if (now.status === "idle") throw neverAtWork(now, asked(now).slice(asked(before).length));
+    return children(now).slice(children(before).length).filter(open).length === 2 && now;
   });
+}
+/** Sends `text`, which asks for two children, and answers them at work, then the call after the turn. */
+async function twoAtWork(s: Session, text: string, during?: () => void): Promise<{ live: Child[]; view: View }> {
+  const before = s.view();
+  const asked = (view: View) => view.items.filter((i) => i.tool?.input?.tasks?.length === 2).map((i) => i.tool!);
+  s.send(text);
+  const live = children(await twoOpen(s, asked, before)).slice(children(before).length);
   during?.();
   const view = await s.idle(180);
   return { live, view: { ...view, items: view.items.filter((i) => i.tool?.subagents?.length).slice(-1) } };
@@ -220,11 +230,7 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
   async halfway(s) {
     needs("pi-subagents");
     s.send(PARALLEL("Run the bash command sleep 60, then reply with only the word one.", "Run the bash command sleep 60, then reply with only the word two."));
-    await until("two children at work", () => {
-      const now = s.view();
-      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
-      return children(now).filter(open).length === 2;
-    });
+    await twoOpen(s, pairs);
     s.stop();
     const stopped = await s.idle(30);
     s.keep({ children: children(stopped) });
@@ -250,12 +256,16 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     s.send(PARALLEL("Run the bash command sleep 25, then reply with only the word one.", "Run the bash command sleep 25, then reply with only the word two."));
     const working = await until("two children at work", () => {
       const now = s.view();
-      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
+      if (now.status === "idle") throw neverAtWork(now, pairs(now));
       return children(now).filter((c) => c.status === "running" && c.started_at).length === 2 && now;
     });
     restartDaemon();
     const resumed = await until("children after the restart", () => { const now = s.view(); return children(now).length === 2 && now; }, 30);
-    if (!children(resumed).every(open)) throw new NotRun("the children ended before the restart was over");
+    const since = Math.min(...children(working).map((c) => c.started_at!));
+    if (!children(resumed).every(open)) {
+      const why = `after the restart: ${JSON.stringify(children(resumed))}`;
+      throw Date.now() - since < 25_000 ? new Error(why) : new NotRun(`the children ended before the restart was over, ${why}`);
+    }
     const ended = await s.idle(180);
     restartDaemon();
     const after = await s.idle(30);
@@ -270,11 +280,7 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
   async stopped(s) {
     needs("pi-subagents");
     s.send(PARALLEL("Run the bash command sleep 60, then reply with only the word one.", "Run the bash command sleep 60, then reply with only the word two."));
-    await until("two children at work", () => {
-      const now = s.view();
-      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
-      return children(now).filter(open).length === 2;
-    });
+    await twoOpen(s, pairs);
     s.stop();
     const before = await s.idle(30);
     restartDaemon();
@@ -291,15 +297,21 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const ask = (seconds: number) =>
       `Call your ask_helpers tool once, with exactly these two tasks: "Run the bash command sleep ${seconds}, then reply with only the word one." and "Run the bash command sleep ${seconds}, then reply with only the word two." Then reply with only the word finished.`;
     const ended = await twoAtWork(s, ask(6));
+    const flags = ["- reply with only the word three", "@README.md is a file name. Do not read it. Reply with only the word four"];
+    await s.turn(`Call your ask_helpers tool once, with tasks set to exactly this JSON list, every character of it: ${JSON.stringify(flags)}. Do not try again when it fails. Then reply with only the word finished.`);
+    const odd = s.view().items.filter((i) => i.tool?.name === "ask_helpers").at(-1)!.tool!;
+    s.keep({ odd });
+    if (JSON.stringify(odd.input?.tasks) !== JSON.stringify(flags)) throw new NotRun(`the model changed the tasks: ${JSON.stringify(odd.input)}`);
+    assert(odd.subagents?.length === 2 && odd.subagents.every((c) => c.status === "done") && /three/i.test(String(odd.output)) && /four/i.test(String(odd.output)), `tasks that start with - and @: ${JSON.stringify(odd)}`);
     const stopped = await twoAtWork(s, ask(60), () => s.stop());
     const before = s.view();
     restartDaemon();
     const after = await s.idle(30);
-    s.keep({ live: ended.live, ended: children(ended.view), stopped: children(stopped.view), after: children(after) });
+    s.keep({ live: ended.live, ended: children(ended.view), odd, stopped: children(stopped.view), after: children(after) });
     assert(children(ended.view).length === 2 && children(ended.view).every((c) => c.status === "done" && c.title.startsWith("Run the bash command")), JSON.stringify(ended.view));
     assert(children(stopped.view).length === 2 && children(stopped.view).every((c) => c.status === "stopped" && !c.error), JSON.stringify(children(stopped.view)));
     assert(ends(after) === ends(before), `before the restart ${ends(before)}, after it ${ends(after)}`);
-    return "two at work, then both done; two stopped; all the same after a restart";
+    return "two at work, then both done; tasks that start with - and @ answered; two stopped; all the same after a restart";
   },
 
   /** pi's own example extension: two in parallel at work and done, one that fails, and two that a Stop ends. */

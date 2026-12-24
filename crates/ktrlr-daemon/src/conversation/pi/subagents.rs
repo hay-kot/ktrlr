@@ -1,8 +1,9 @@
 //! The subagents that a pi extension reports in the `details` of its tool call.
 //!
 //! pi has no subagents of its own: each extension starts them its own way and says what it likes about them. A mapper here
-//! knows one package's shape, and a call goes to it by that shape and never by the tool's name, because several packages call
-//! their tool `subagent`. A shape nobody knows stays a plain tool call.
+//! knows one shape: the contract that any extension can write, or what one known package sends. A call goes to a mapper by that
+//! shape and never by the tool's name, because several packages call their tool `subagent`. A shape nobody knows stays a plain
+//! tool call.
 
 use super::THINKING_LEVELS;
 use crate::conversation::clip_words;
@@ -150,7 +151,7 @@ fn example_children(details: &Value, mut children: Children) {
 
 /// The newest tool call in a child's messages. Every update carries all of them, so the search starts at the end.
 fn last_call(messages: &Value) -> Option<String> {
-    let mut parts = rows(messages).rev().filter(|message| message["role"] == "assistant").flat_map(|message| rows(&message["content"]).rev());
+    let mut parts = rows(messages).rev().flat_map(|message| rows(&message["content"]).rev());
     let call = parts.find(|part| part["type"] == "toolCall")?;
     let name = text(&call["name"])?;
     let about = ["command", "path", "file_path", "pattern"].into_iter().find_map(|key| text(&call["arguments"][key]));
@@ -227,7 +228,7 @@ fn workflow_children(details: &Value, mut children: Children) {
 
 fn merge(child: &mut Subagent, report: Report) {
     child.status = report.status.unwrap_or(child.status);
-    child.error = report.error.filter(|_| child.status == SubagentStatus::Failed);
+    child.error = report.error.or_else(|| child.error.take()).filter(|_| child.status == SubagentStatus::Failed);
     child.title = report.title.unwrap_or_else(|| std::mem::take(&mut child.title));
     child.kind = report.kind.or_else(|| child.kind.take());
     child.last = report.last.or_else(|| child.last.take());
@@ -277,15 +278,15 @@ fn last_step(row: &Value) -> Option<String> {
     Some(one_line(&text(&row["currentToolArgs"]).map_or_else(|| tool.to_owned(), |args| format!("{tool}: {args}")), MAX_LINE))
 }
 
-/// The model as the conversation's own is written, without the thinking level that pi-subagents puts behind it.
+/// The model as the conversation's own is written, without a thinking level behind it (`provider/id:high`).
 fn model_of(row: &Value) -> Option<String> {
     let model = text(&row["model"])?;
     let model = model.rsplit_once(':').filter(|(_, level)| THINKING_LEVELS.contains(level)).map_or(model, |(model, _)| model);
     Some(one_line(model, MAX_TITLE))
 }
 
-/// What a child used, as pi-subagents counts it: input and output, without what came from the cache. The children of a parallel
-/// call report only their `usage`, and only at the end.
+/// What a child used: input and output, without what came from the cache. That is how pi-subagents counts, so every row does.
+/// The children of its parallel calls report only their `usage`, and only at the end. pi's example reports nothing else.
 fn tokens_of(progress: &Value, result: &Value) -> Option<u64> {
     let summed = || Some(result["usage"]["input"].as_u64()?.saturating_add(result["usage"]["output"].as_u64()?));
     let tokens = progress["tokens"].as_u64().or_else(|| result["progressSummary"]["tokens"].as_u64()).or_else(summed);
@@ -450,6 +451,15 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_child_keeps_its_reason_until_it_runs_again() {
+        let mut tool = after(&[contract(json!([{"id": "a", "status": "failed", "error": "No API key"}])), contract(json!([{"id": "a", "status": "failed"}]))]);
+        assert_eq!(tool.subagents[0].error.as_deref(), Some("No API key"));
+        report(&mut tool, &contract(json!([{"id": "a", "status": "running"}])));
+        report(&mut tool, &contract(json!([{"id": "a", "status": "failed"}])));
+        assert_eq!(tool.subagents[0].error, None, "the reason was that of the first try");
+    }
+
+    #[test]
     fn a_contract_row_with_wrong_types_loses_only_what_is_wrong() {
         let odd = json!({"id": "a", "status": "running", "title": 7, "kind": ["scout"], "last": {}, "tokens": -4, "model": false, "error": 1});
         let bad = [
@@ -484,6 +494,9 @@ mod tests {
         assert_eq!(rows(&after(&[both.clone()])), [("a", "Mine", SubagentStatus::Running)]);
         both["ktrlr"]["version"] = json!(2);
         assert_eq!(rows(&after(&[both])), [("0", "Find the limiter", SubagentStatus::Running)], "a version ktrlr cannot read hides nothing");
+        let mut copy = example_call("single", json!([example("running", json!({}))]));
+        copy["ktrlr"] = json!({"version": 1, "subagents": [{"id": "a", "title": "Mine", "status": "running"}]});
+        assert_eq!(rows(&after(&[copy])), [("a", "Mine", SubagentStatus::Running)], "a copy of pi's example that adds the contract");
     }
 
     /// A result of the example extension of pi 1.8.0, as it goes over the wire.
@@ -503,8 +516,15 @@ mod tests {
         let mut tool = after(&[example_call("single", json!([example("running", json!({}))]))]);
         let child = Subagent { id: "0".into(), title: "Find the limiter".into(), kind: Some("scout".into()), status: SubagentStatus::Running, model: Some("fake/fake".into()), ..Subagent::default() };
         assert_eq!(tool.subagents, [child.clone()]);
-        let call = |name: &str, arguments: Value| json!({"role": "assistant", "content": [{"type": "text", "text": "I look"}, {"type": "toolCall", "id": "t", "name": name, "arguments": arguments}]});
-        let messages = json!([{"role": "user", "content": []}, call("read", json!({"path": "a.rs"})), call("bash", json!({"command": "rg limiter\n src"})), {"role": "toolResult", "content": []}]);
+        let call = |name: &str, arguments: Value| json!({"type": "toolCall", "id": "t", "name": name, "arguments": arguments});
+        let said = |calls: &[Value]| {
+            let content = [&[json!({"type": "text", "text": "I look"})], calls].concat();
+            json!({"role": "assistant", "content": content})
+        };
+        let mut messages = vec![json!({"role": "user", "content": []}), said(&[call("read", json!({"path": "a.rs"}))])];
+        report(&mut tool, &example_call("single", json!([example("running", json!({"messages": messages}))])));
+        assert_eq!(tool.subagents[0].last.as_deref(), Some("read: a.rs"));
+        messages.extend([said(&[call("grep", json!({"pattern": "limit"})), call("bash", json!({"command": "rg limiter\n src"}))]), json!({"role": "toolResult", "content": []})]);
         let usage = json!({"input": 800, "output": 40, "cacheRead": 9_000});
         report(&mut tool, &example_call("single", json!([example("running", json!({"messages": messages, "usage": usage}))])));
         let working = Subagent { last: Some("bash: rg limiter src".into()), tokens: Some(840), ..child };
@@ -554,6 +574,10 @@ mod tests {
             ("another tool with modes and results", json!({"mode": "parallel", "isError": false, "results": [{"agent": "scout", "task": "Map it", "status": "completed"}]})),
             ("a result of the example beside one that is not", json!({"mode": "parallel", "isError": false, "results": [example("running", json!({})), {"agent": "scout"}]})),
             ("the example's shape with a status of its own", json!({"mode": "single", "isError": false, "results": [example("thinking", json!({}))]})),
+            ("the example's results under a mode it does not have", example_call("workflow", json!([example("running", json!({}))]))),
+            ("the example's results without its error mark", json!({"mode": "single", "results": [example("running", json!({}))]})),
+            ("the example's shape without an agent", example_call("single", json!([example("running", json!({"agent": null}))]))),
+            ("the example's shape without a task", example_call("single", json!([example("running", json!({"task": null}))]))),
             ("a refused call of the example", json!({"mode": "single", "isError": true, "results": []})),
             ("a contract of a later version", json!({"ktrlr": {"version": 2, "subagents": [{"id": "a", "status": "running"}]}})),
             ("a contract without a version", json!({"ktrlr": {"subagents": [{"id": "a", "status": "running"}]}})),
