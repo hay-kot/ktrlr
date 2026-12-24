@@ -346,7 +346,8 @@ impl StoredImage {
     }
 }
 
-/// Makes the images of `held` read as the store has them. Answers whether the row changed.
+/// Makes the images of `held` read as the store has them, and weighs the row again: a note counts in every row that shows it. Answers
+/// whether the row changed.
 fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
     let differs = |image: &ImageRef| match images.get(&image.id) {
         Some(StoredImage::Bytes { .. }) => !image.available,
@@ -366,6 +367,7 @@ fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
             None => {}
         }
     }
+    held.weight = weight(&held.item);
     true
 }
 
@@ -449,16 +451,16 @@ impl Transcript {
         if self.bytes + self.image_bytes > MAX_BYTES && matches!(self.images.get(&id), Some(StoredImage::Bytes { .. })) {
             self.store_image(&id, StoredImage::Missing(TOO_MUCH_IMAGE_DATA.to_owned()));
         }
-        if !self.images.contains_key(&id) {
-            return Vec::new();
-        }
         let mut changed = Vec::new();
-        for held in &mut self.rows {
+        for (at, held) in self.rows.iter_mut().enumerate() {
+            let before = held.weight;
             if held.item.images.iter().any(|image| image.id == id) && settle(&self.images, held) {
-                changed.push(held.item.clone());
+                self.bytes = self.bytes - before + held.weight;
+                changed.push((at, held.item.clone()));
             }
         }
-        changed
+        let gone = self.evict();
+        changed.into_iter().filter(|(at, _)| *at >= gone).map(|(_, item)| item).collect()
     }
 
     fn store_image(&mut self, id: &str, stored: StoredImage) {
@@ -1867,6 +1869,26 @@ mod tests {
         for n in 0..20 {
             assert_eq!(joined.apply(note_event("x", &format!("note {n}")), 6), Applied::Ignored);
         }
+    }
+
+    #[test]
+    fn a_note_weighs_in_every_row_that_shows_it_and_a_row_it_pushes_out_is_not_published() {
+        let ids: Vec<String> = (0..MAX_ROW_IMAGES).map(|n| format!("i{n}")).collect();
+        let images = |ids: &[String]| ids.iter().map(|id| RowImage { id: id.clone(), name: String::new(), media_type: String::new(), note: None }).collect();
+        let mut joined = welcomed();
+        joined.apply(snap((0..MAX_ROWS).map(|n| Row { images: images(&ids), ..row(&format!("r{n}"), "") }).collect(), false), 4);
+        for id in &ids {
+            let published = joined.apply(note_event(id, &"\u{1F5BC}".repeat(MAX_SHOWN_CHARS)), 5);
+            let transcript = &joined.transcript;
+            let real: usize = transcript.rows.iter().map(|held| weight(&held.item)).sum();
+            assert_eq!(transcript.bytes, real, "the count is what the rows take");
+            assert!(real + transcript.image_bytes <= MAX_BYTES, "{} over {MAX_BYTES}", real + transcript.image_bytes);
+            let Applied::Rows(published) = published else { panic!("the note shows") };
+            assert_eq!(published.iter().map(|item| &item.id).collect::<Vec<_>>(), transcript.rows.iter().map(|held| &held.item.id).collect::<Vec<_>>());
+        }
+        assert!(joined.transcript.rows.len() < MAX_ROWS, "the oldest rows made room");
+        joined.apply(snap(vec![row("a", "")], false), 6);
+        assert_eq!(joined.transcript.bytes, weight(&joined.transcript.rows[0].item));
     }
 
     #[test]
