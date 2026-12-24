@@ -440,6 +440,7 @@ impl Hosted {
             proposals: self.proposal_views(),
             ended: self.ended.map(|(reason, at)| ShareEnded { reason, at }),
             decisions: Vec::new(),
+            typing_host: self.host_typing.as_ref().is_some_and(|(until, _)| *until > now),
         }
     }
 
@@ -1640,6 +1641,19 @@ mod tests {
         assert!(typing_heard(&mut first).is_empty());
         hosted.typing_changed(2_500);
         assert_eq!(typing_heard(&mut first), [Vec::<String>::new()], "three changes inside one window go out as one frame");
+    }
+
+    #[test]
+    fn the_view_says_the_host_types_until_its_own_ping_runs_out() {
+        let (mut shares, _key, _queue) = shares_with_a_late_guest();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert!(!hosted.view(1_000).typing_host);
+        hosted.host_typing(1_000, true, "Priya");
+        assert!(hosted.view(1_000 + TYPING_MS - 1).typing_host, "the ping lasts five seconds");
+        assert!(!hosted.view(1_000 + TYPING_MS).typing_host, "and no longer, before the tick drops it");
+        hosted.host_typing(7_000, true, "Priya");
+        hosted.host_typing(7_100, false, "Priya");
+        assert!(!hosted.view(7_100).typing_host, "a stop clears it at once");
     }
 
     #[test]

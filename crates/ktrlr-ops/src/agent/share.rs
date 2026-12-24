@@ -526,6 +526,9 @@ pub struct ShareView {
     /// Every approve and reject of this share, newest first, from the daemon's durable log. Only `share.show` fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<ShareDecision>,
+    /// The host is typing a message: its own `share.typing` ping is less than five seconds old.
+    #[serde(default)]
+    pub typing_host: bool,
 }
 
 pub struct ShareCreate;

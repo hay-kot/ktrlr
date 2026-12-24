@@ -73159,6 +73159,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -73842,6 +73847,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -74529,6 +74539,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -75399,6 +75414,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -76016,6 +76036,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -76666,6 +76691,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -80751,6 +80781,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareState"
+              },
+              "typing_host": {
+                "default": false,
+                "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -82488,6 +82523,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -83113,6 +83153,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -83765,6 +83810,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -84473,6 +84523,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -85090,6 +85145,11 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "typing_host": {
+            "default": false,
+            "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
+            "type": "boolean"
           }
         },
         "required": [

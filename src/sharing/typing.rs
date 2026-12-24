@@ -38,15 +38,14 @@ impl Pinger {
     }
 }
 
-/// "Alex is typing", "Alex and Sam are typing", "3 guests are typing". `crowd` names the many ("guests" on the host's chip, "people" for
-/// a guest). None when nobody types.
-pub fn typing_words(names: &[String], crowd: &str) -> Option<String> {
+/// "Alex is typing", "Alex and Sam are typing", "3 people are typing", for the guest's composer footer. None when nobody types.
+pub fn typing_words(names: &[String]) -> Option<String> {
     let names: Vec<String> = names.iter().map(|name| shown_name(&clean_text(name))).collect();
     match names.as_slice() {
         [] => None,
         [one] => Some(format!("{one} is typing")),
         [a, b] => Some(format!("{a} and {b} are typing")),
-        many => Some(format!("{} {crowd} are typing", many.len())),
+        many => Some(format!("{} people are typing", many.len())),
     }
 }
 
@@ -95,14 +94,13 @@ mod tests {
     #[test]
     fn the_words_name_one_two_or_count_many() {
         let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        assert_eq!(typing_words(&[], "guests"), None);
-        assert_eq!(typing_words(&names(&["Alex"]), "guests").as_deref(), Some("Alex is typing"));
-        assert_eq!(typing_words(&names(&["Alex", "Sam"]), "guests").as_deref(), Some("Alex and Sam are typing"));
-        assert_eq!(typing_words(&names(&["A", "B", "C"]), "guests").as_deref(), Some("3 guests are typing"));
-        assert_eq!(typing_words(&names(&["A", "B", "C"]), "people").as_deref(), Some("3 people are typing"));
+        assert_eq!(typing_words(&[]), None);
+        assert_eq!(typing_words(&names(&["Alex"])).as_deref(), Some("Alex is typing"));
+        assert_eq!(typing_words(&names(&["Alex", "Sam"])).as_deref(), Some("Alex and Sam are typing"));
+        assert_eq!(typing_words(&names(&["A", "B", "C"])).as_deref(), Some("3 people are typing"));
         assert_eq!(typing_names(&[]), None);
         assert_eq!(typing_names(&names(&["Alex", "Sam"])).as_deref(), Some("Alex and Sam are typing"));
         assert_eq!(typing_names(&names(&["Alex", "Sam", "Jo"])).as_deref(), Some("Alex, Sam and Jo are typing"), "a label names everyone");
-        assert_eq!(typing_words(&names(&["\u{202e}"]), "people").as_deref(), Some("A guest is typing"), "a name with nothing visible reads as a guest");
+        assert_eq!(typing_words(&names(&["\u{202e}"])).as_deref(), Some("A guest is typing"), "a name with nothing visible reads as a guest");
     }
 }

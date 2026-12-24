@@ -293,7 +293,7 @@ impl GuestView {
 
 /// The footer's first item: who types while anyone does, else whose agent this is.
 fn lead_words(view: &JoinedView) -> String {
-    typing_words(&view.typing, "people").unwrap_or_else(|| format!("{}'s agent {}", view.host_name(), view.agent_name()))
+    typing_words(&view.typing).unwrap_or_else(|| format!("{}'s agent {}", view.host_name(), view.agent_name()))
 }
 
 /// What the footer says about who decides on a guest's messages.
