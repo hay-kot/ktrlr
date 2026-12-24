@@ -24,8 +24,7 @@ use std::fmt;
 use std::os::raw;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::{Arc, Mutex, OnceLock};
 
 bitflags::bitflags! {
   #[repr(C)]
@@ -65,7 +64,7 @@ pub struct FsEventWatcher {
     latency: cf::CFTimeInterval,
     flags: fs::FSEventStreamCreateFlags,
     event_handler: Arc<Mutex<dyn EventHandler>>,
-    runloop: Option<(cf::CFRunLoopRef, thread::JoinHandle<()>)>,
+    stream: Option<QueuedStream>,
     recursive_info: HashMap<PathBuf, bool>,
 }
 
@@ -77,7 +76,7 @@ impl fmt::Debug for FsEventWatcher {
             .field("latency", &self.latency)
             .field("flags", &self.flags)
             .field("event_handler", &Arc::as_ptr(&self.event_handler))
-            .field("runloop", &self.runloop)
+            .field("stream", &self.stream)
             .field("recursive_info", &self.recursive_info)
             .finish()
     }
@@ -260,9 +259,63 @@ extern "C" fn release_context(info: *const libc::c_void) {
     }
 }
 
+#[allow(non_camel_case_types)]
+type dispatch_queue_t = *mut raw::c_void;
+
 extern "C" {
-    /// Indicates whether the run loop is waiting for an event.
-    fn CFRunLoopIsWaiting(runloop: cf::CFRunLoopRef) -> cf::Boolean;
+    fn dispatch_queue_create(label: *const raw::c_char, attr: *const raw::c_void) -> dispatch_queue_t;
+    fn dispatch_async_f(queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
+    fn FSEventStreamSetDispatchQueue(stream: fs::FSEventStreamRef, queue: dispatch_queue_t);
+}
+
+/// HERDR: the serial queue of every stream in the process, in place of a run loop thread per stream.
+///
+/// When fseventsd goes away, FSEvents registers each stream with the new one and waits for its answer. For a run loop's
+/// stream, CoreFoundation runs that on the main queue, whichever thread's run loop has the stream. That froze an app's window
+/// until fseventsd answered, and in a process whose main thread runs no loop the watches never came back.
+///
+/// One queue, not one per stream: each registration frees and looks up the process's one port to fseventsd, so two at a time
+/// break each other, and a stream whose registration fails stays silent for good.
+fn queue() -> dispatch_queue_t {
+    static QUEUE: OnceLock<usize> = OnceLock::new();
+    let label = b"notify-rs fsevents\0";
+    *QUEUE.get_or_init(|| unsafe { dispatch_queue_create(label.as_ptr() as *const raw::c_char, ptr::null()) as usize }) as dispatch_queue_t
+}
+
+#[derive(Debug)]
+struct QueuedStream(fs::FSEventStreamRef);
+
+impl QueuedStream {
+    /// Starts `stream`, which must not be scheduled yet. It waits for fseventsd here and not on the queue, so starts from
+    /// several threads run together and hold up no other stream's events.
+    fn start(stream: fs::FSEventStreamRef) -> Result<Self> {
+        if stream.is_null() {
+            return Err(Error::generic("FSEventStreamCreate failed"));
+        }
+        unsafe { FSEventStreamSetDispatchQueue(stream, queue()) };
+        let queued = QueuedStream(stream);
+        if unsafe { fs::FSEventStreamStart(stream) } == 0 {
+            return Err(Error::generic("FSEventStreamStart failed"));
+        }
+        Ok(queued)
+    }
+}
+
+impl Drop for QueuedStream {
+    /// Ends the stream on the queue, where no event or registration of it can run meanwhile, and does not wait for that: the
+    /// queue can be waiting for fseventsd, or for a lock in another watcher's handler. So the handler can still get an event
+    /// just after this.
+    fn drop(&mut self) {
+        extern "C" fn end(stream: *mut raw::c_void) {
+            let stream = stream as fs::FSEventStreamRef;
+            unsafe {
+                fs::FSEventStreamStop(stream);
+                fs::FSEventStreamInvalidate(stream);
+                fs::FSEventStreamRelease(stream);
+            }
+        }
+        unsafe { dispatch_async_f(queue(), self.0 as *mut raw::c_void, end) };
+    }
 }
 
 impl FsEventWatcher {
@@ -275,7 +328,7 @@ impl FsEventWatcher {
             latency: 0.0,
             flags: fs::kFSEventStreamCreateFlagFileEvents | fs::kFSEventStreamCreateFlagNoDefer,
             event_handler,
-            runloop: None,
+            stream: None,
             recursive_info: HashMap::new(),
         })
     }
@@ -298,28 +351,11 @@ impl FsEventWatcher {
 
     #[inline]
     fn is_running(&self) -> bool {
-        self.runloop.is_some()
+        self.stream.is_some()
     }
 
     fn stop(&mut self) {
-        if !self.is_running() {
-            return;
-        }
-
-        if let Some((runloop, thread_handle)) = self.runloop.take() {
-            unsafe {
-                let runloop = runloop as *mut raw::c_void;
-
-                while CFRunLoopIsWaiting(runloop) == 0 {
-                    thread::yield_now();
-                }
-
-                cf::CFRunLoopStop(runloop);
-            }
-
-            // Wait for the thread to shut down.
-            thread_handle.join().expect("thread to shut down");
-        }
+        self.stream = None;
     }
 
     fn remove_path(&mut self, path: &Path) -> Result<()> {
@@ -418,56 +454,11 @@ impl FsEventWatcher {
             )
         };
 
-        // Wrapper to help send CFRef types across threads.
-        struct CFSendWrapper(cf::CFRef);
-
-        // Safety:
-        // - According to the Apple documentation, it's safe to move `CFRef`s across threads.
-        //   https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/ThreadSafetySummary/ThreadSafetySummary.html
-        unsafe impl Send for CFSendWrapper {}
-
-        // move into thread
-        let stream = CFSendWrapper(stream);
-
-        // channel to pass runloop around
-        let (rl_tx, rl_rx) = unbounded();
-
-        let thread_handle = thread::Builder::new()
-            .name("notify-rs fsevents loop".to_string())
-            .spawn(move || {
-                let _ = &stream;
-                let stream = stream.0;
-
-                unsafe {
-                    let cur_runloop = cf::CFRunLoopGetCurrent();
-
-                    fs::FSEventStreamScheduleWithRunLoop(
-                        stream,
-                        cur_runloop,
-                        cf::kCFRunLoopDefaultMode,
-                    );
-                    fs::FSEventStreamStart(stream);
-
-                    // the calling to CFRunLoopRun will be terminated by CFRunLoopStop call in drop()
-                    rl_tx
-                        .send(CFSendWrapper(cur_runloop))
-                        .expect("Unable to send runloop to watcher");
-
-                    cf::CFRunLoopRun();
-                    fs::FSEventStreamStop(stream);
-                    // There are edge-cases, when many events are pending,
-                    // despite the stream being stopped, that the stream's
-                    // associated callback will be invoked. Purging events
-                    // is intended to prevent this.
-                    let event_id = fs::FSEventsGetCurrentEventId();
-                    let device = fs::FSEventStreamGetDeviceBeingWatched(stream);
-                    fs::FSEventsPurgeEventsForDeviceUpToEventId(device, event_id);
-                    fs::FSEventStreamInvalidate(stream);
-                    fs::FSEventStreamRelease(stream);
-                }
-            })?;
-        // block until runloop has been sent
-        self.runloop = Some((rl_rx.recv().unwrap().0, thread_handle));
+        let started = QueuedStream::start(stream);
+        if let Err(e) = &started {
+            log::warn!("no file events for this watch: {}", e);
+        }
+        self.stream = Some(started?);
 
         Ok(())
     }
@@ -588,7 +579,7 @@ impl Drop for FsEventWatcher {
 #[test]
 fn test_fsevent_watcher_drop() {
     use super::*;
-    use std::time::Duration;
+    use std::{thread, time::Duration};
 
     let dir = tempfile::tempdir().unwrap();
 

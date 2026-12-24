@@ -28,6 +28,12 @@
 - `/new` and `/reset` clear a claude chat also right after a `!command`. Before, claude got them as plain words behind the command's output.
 - The `/` list of a claude chat follows the commands and skills you add or remove while claude runs.
 
+### Platforms
+
+#### Fixes
+
+- On a Mac, the window no longer freezes when the system's file watching service (`fseventsd`) restarts. File watches also come back after such a restart. Before, the daemon's never did, so it saw changes only through its slower regular checks.
+
 ## [0.1.338] - 2026-12-23
 
 ### Machines

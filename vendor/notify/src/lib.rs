@@ -162,6 +162,8 @@
 //! ```
 
 #![deny(missing_docs)]
+// HERDR: cargo hides these for a crates.io crate, not for a path one.
+#![allow(dead_code)]
 
 pub use config::{Config, RecursiveMode};
 pub use error::{Error, ErrorKind, Result};
