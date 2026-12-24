@@ -5850,7 +5850,8 @@ use as a release.
   the plugin stays picked; the dialog closes when every call went through. Esc goes back from step two and
   closes from step one; Enter and Cmd+Enter (Ctrl+Enter off macOS) run the primary. Review... on a source
   that waits for trust (an agent's install) opens step two with its waiting plugins, Trust and install
-  (`plugin_source.trust`) and Dismiss (`plugin_source.untrust`) beside it.
+  (`plugin_source.trust`; just Install when the machine trusts the source by now) and Dismiss
+  (`plugin_source.dismiss`, which leaves the trust as it is) beside it.
   Each problem on the page links to its section, and Needs you's Open or Show goes
   there. `ktrl plugin install` does the same from the shell. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
@@ -5902,13 +5903,14 @@ use as a release.
   `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
   their node types, schedules, MCP servers, mods, skills, bin, and the plugins it
   `requires`) and keeps a pending row. `plugin install --trust` (`trust: true`)
-  trusts the source and installs in the same call, so nothing waits; any other installs
-  that waited on that source run too.
+  trusts the source and installs in the same call. Other installs that wait on that
+  source keep waiting, since nobody read them.
   `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
-  pending installs, each at the commit its request shows (`failed` lists any that did not
-  go through, and they stay pending). When the source no longer has what a request shows,
+  pending installs, also on a source that is trusted by now, each at the commit its
+  request shows (`failed` lists any that did not go through, and they stay pending). When the source no longer has what a request shows,
   nothing is trusted or installed and the request shows what is there now: read it, then
-  trust again. An `http://` or `git://` URL is a source of its own, apart from the https
+  trust again. `ktrl plugin source dismiss <source> [--plugin <id>] [--machine box]` drops
+  the pending installs, or only the ones named, and leaves the trust as it is. An `http://` or `git://` URL is a source of its own, apart from the https
   and ssh URLs of the same repository. A plugin with a symlink that leads out of its
   folder is refused.
   Either way the machine records who trusted it, the person or the agent session, as

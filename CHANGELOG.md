@@ -14,12 +14,14 @@
 #### Improvements
 
 - The trust request for a plugin shows the commit it was read from.
+- Trusting a plugin source with an install (Add plugin... or `ktrl plugin install --trust`) installs only the plugins you picked. Other installs that waited on that source used to run too. They now keep waiting, and Needs you lists them also when the source is trusted.
+- Dismiss on a waiting plugin drops only the request, and the source stays trusted or untrusted as it was. `ktrl plugin source dismiss <source>` does the same.
 
 #### Fixes
 
 - Trusting a plugin source installs the version the request showed, also when something newer was pushed since. If the source no longer has that version, nothing is installed and the request shows what it would add now.
 - The trust request lists mods, skills and workspaces that a plugin links to inside its own folder. A plugin with a link that leads out of its folder no longer installs or updates. Copies you already installed keep working.
-- A plugin source with an `http://` or `git://` URL asks for trust on its own, separate from the https and ssh URLs of the same repository. If you trusted the https URL, a plugin installed over `http://` or `git://` keeps running and asks once before its next update.
+- A plugin source with an `http://` or `git://` URL asks for trust on its own, separate from the https and ssh URLs of the same repository. If you trusted the https URL, a plugin installed over `http://` or `git://` keeps running, but its next update fails until you run `ktrl plugin source trust <url>` once. Settings has no button for that yet.
 - A plugin source URL with a malformed user part is refused. Users and tokens in a URL work as before.
 
 ## [0.1.339] - 2026-12-24

@@ -16,9 +16,10 @@ A plugin can add workspaces and their commands, workflows with exec and chat nod
 
 Each machine trusts sources for itself.
 The first install from a source that machine does not trust installs nothing: the answer lists what the plugin would add, and the install waits.
-It shows under Settings → Plugins with Trust and Dismiss, and `plugin_source.trust` or `plugin_source.untrust` does the same from `ktrl`.
+It shows under Settings → Plugins with Trust and Dismiss, and `plugin_source.trust` or `plugin_source.dismiss` does the same from `ktrl`.
 Trusting it installs the commit the request was read from, not one pushed since.
 If the source no longer has it, nothing is trusted or installed, and the request shows what is there now.
+`plugin.install` with `trust: true` trusts the source and installs only the plugin it names: other requests of that source keep waiting for an answer of their own.
 Trust is recorded once per repository, whichever of the https and ssh URL forms named it.
 A `http://` or `git://` source asks for trust on its own, because anyone on the network path can change what it sends.
 A plugin with a symlink that leads out of its folder is refused, since the request cannot say what it would add.

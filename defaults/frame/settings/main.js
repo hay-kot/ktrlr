@@ -1819,8 +1819,9 @@ export default class Settings extends View {
         .text_color(t.code_foreground).font_family(mono()).text_size(TEXT.detail).line_height("17px").child(c.command))));
   }
 
+  // A trusted source too: an install of another plugin can have trusted it, and that answered for nothing else.
   waitingSources(data) {
-    return (data.sources ?? []).filter((s) => !s.trusted && (s.waiting?.length || s.pending?.length));
+    return (data.sources ?? []).filter((s) => s.waiting?.length || s.pending?.length);
   }
 
   // The name people read: the daemon's title for the id (this machine's row first), else the id itself.
@@ -2187,7 +2188,7 @@ export default class Settings extends View {
   }
 
   // Review... starts at the pick step with what the waiting source would add. Its installs wait as one unit on the daemon, so
-  // every one is listed with no switch and Trust and install takes them together.
+  // every one is listed with no switch and the primary takes them together.
   reviewSource(s, cx) {
     this.addToken++;
     this.addPlugin = this.freshAdd(s.machine, { step: "pick", source: s.source, ...this.reviewOf(s) });
@@ -2199,7 +2200,7 @@ export default class Settings extends View {
   reviewOf(s) {
     const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
     const plugins = waiting.map((w) => ({ name: w.plugin, spec: w.spec, adds: w.adds, commit: w.commit, digest: w.digest, description: "", version: null, installed: null }));
-    return { review: s, chosen: new Set(plugins.map((p) => p.name)), catalog: { source: s.source, name: s.name || s.key, trusted: false, commit: null, plugins } };
+    return { review: s, chosen: new Set(plugins.map((p) => p.name)), catalog: { source: s.source, name: s.name || s.key, trusted: Boolean(s.trusted), commit: null, plugins } };
   }
 
   closeAddPlugin() {
@@ -2290,13 +2291,13 @@ export default class Settings extends View {
     if (d.step === "source") {
       return { label: d.loading ? "Reading..." : "Read", disabled: d.loading || gone || !this.addSourceField.value().trim(), run: (cx) => this.readCatalog(cx) };
     }
+    const verb = d.catalog.trusted ? "Install" : "Trust and install";
     if (d.review) {
       const n = d.catalog.plugins.length;
-      return { label: d.busy ? "Installing..." : `Trust and install ${n}`, disabled: d.busy || gone || n === 0, run: (cx) => this.trustReview(cx) };
+      return { label: d.busy ? "Installing..." : `${verb} ${n}`, disabled: d.busy || gone || n === 0, run: (cx) => this.trustReview(cx) };
     }
     if (d.follow) return { label: d.busy ? "Adding..." : "Add folder", disabled: d.busy || gone, run: (cx) => this.followFolder(cx) };
     const n = d.chosen.size;
-    const verb = d.catalog.trusted ? "Install" : "Trust and install";
     return { label: d.busy ? "Installing..." : `${verb} ${n}`, disabled: d.busy || gone || n === 0, run: (cx) => this.installChosen(cx) };
   }
 
@@ -2396,8 +2397,8 @@ export default class Settings extends View {
         const now = (this.pluginData?.sources ?? []).find((row) => row.machine === s.machine && row.key === s.key);
         if (now?.waiting?.length) this.addPlugin = { ...this.addPlugin, ...this.reviewOf(now) };
         const failed = answer.ok ? answer.result?.failed ?? [] : [];
-        if (!answer.ok) this.addPlugin = { ...this.addPlugin, busy: false, error: `Couldn't trust the source: ${this.addErrorText(answer.error)}` };
-        else if (failed.length) this.addPlugin = { ...this.addPlugin, busy: false, error: failed.map((f) => `Couldn't install ${f.plugin}: ${f.error}. It still waits; trust the source again to retry.`).join("\n") };
+        if (!answer.ok) this.addPlugin = { ...this.addPlugin, busy: false, error: `${s.trusted ? "Couldn't install" : "Couldn't trust the source"}: ${this.addErrorText(answer.error)}` };
+        else if (failed.length) this.addPlugin = { ...this.addPlugin, busy: false, error: failed.map((f) => `Couldn't install ${f.plugin}: ${f.error}. It still waits: try again or dismiss it.`).join("\n") };
         else this.closeAddPlugin();
       }
       cx.notify();
@@ -2412,7 +2413,7 @@ export default class Settings extends View {
     this.addPlugin = { ...d, busy: true, error: null };
     cx.notify();
     cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin_source.untrust", { machine: s.machine, source: s.key });
+      const answer = await daemonCall("plugin_source.dismiss", { machine: s.machine, source: s.key, plugins: d.catalog.plugins.map((p) => p.name) });
       await this.refreshPlugins();
       if (token === this.addToken && this.addPlugin) {
         if (answer.ok) this.closeAddPlugin();

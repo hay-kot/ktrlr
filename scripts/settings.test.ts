@@ -1929,7 +1929,7 @@ test("a source that waits for trust is one Needs-you line, and Review... opens t
     control(dialog(view), "st-add-primary")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
-    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't install graveyard: id taken by mine/graveyard. It still waits; trust the source again to retry."]);
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't install graveyard: id taken by mine/graveyard. It still waits: try again or dismiss it."]);
 
     daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["graveyard"], failed: [] } };
     control(dialog(view), "st-add-primary")!.click!(null, plainCx);
@@ -1937,15 +1937,48 @@ test("a source that waits for trust is one Needs-you line, and Review... opens t
     expect(view.addPlugin, "a trust with no failure closes the dialog").toBeNull();
 
     control(view.pluginsSection({}, plainCx), "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
-    daemonAnswers["plugin_source.untrust"] = { ok: false, error: { message: "the source did not answer" } };
+    daemonAnswers["plugin_source.dismiss"] = { ok: false, error: { message: "the source did not answer" } };
     control(dialog(view), "st-add-dismiss")!.click!(null, plainCx);
     await drain();
-    expect(daemonCalls).toContainEqual(["plugin_source.untrust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
+    expect(daemonCalls).toContainEqual(["plugin_source.dismiss", { machine: "box", source: "github.com/hay-kot/plugins", plugins: ["graveyard"] }]);
     expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't dismiss the request: the source did not answer. Nothing changed."]);
-    daemonAnswers["plugin_source.untrust"] = { ok: true, result: {} };
+    daemonAnswers["plugin_source.dismiss"] = { ok: true, result: {} };
     control(dialog(view), "st-add-dismiss")!.click!(null, plainCx);
     await drain();
     expect(view.addPlugin, "Dismiss closes the dialog").toBeNull();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a request that waits on a trusted source is a Needs-you line too: Install without the trust note, and Dismiss never untrusts", async () => {
+  const waiting = { ...hayKot, trusted: true, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@" + hayKot.source, digest: "d1", adds: labAdds }] };
+  record = true;
+  try {
+    const view = await addView();
+    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [waiting], machines: boxMachines } };
+    view.loadPlugins(plainCx);
+    await drain();
+    expect(texts(control(view.pluginsSection({}, plainCx), "st-pblock-needs")!)).toEqual(["Needs you", "1", "hay-kot wants to add a plugin on box.", "Review..."]);
+    const review = () => control(view.pluginsSection({}, plainCx), "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    review();
+    expect(texts(control(dialog(view), "st-add-footer")!)).toEqual(["Cancel", "Dismiss", "Install 1"]);
+    expect(control(dialog(view), "st-add-trust-note")).toBeUndefined();
+
+    daemonCalls.length = 0;
+    daemonAnswers["plugin_source.trust"] = { ok: false, error: { message: "the source did not answer" } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins", digests: ["d1"] }]);
+    expect(texts(control(dialog(view), "st-add-error")!)).toEqual(["Couldn't install: the source did not answer."]);
+
+    daemonAnswers["plugin_source.dismiss"] = { ok: true, result: {} };
+    control(dialog(view), "st-add-dismiss")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_source.dismiss", { machine: "box", source: "github.com/hay-kot/plugins", plugins: ["graveyard"] }]);
+    expect(daemonCalls.map(([m]) => m)).not.toContain("plugin_source.untrust");
+    expect(view.addPlugin).toBeNull();
   } finally {
     record = false;
     daemonAnswers = {};

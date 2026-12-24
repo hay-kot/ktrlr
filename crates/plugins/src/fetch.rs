@@ -165,23 +165,24 @@ pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
 }
 
 /// A git URL whose host git and `source_key` read the same. Trust goes by the key, so a user part that git's parser ends early
-/// (`https://evil.example?@github.com/o/r` connects to evil.example) must not reach it. A plain user or token stays.
+/// (`https://evil.example?@github.com/o/r` connects to evil.example) must not reach it, nor a path that names another host
+/// (git takes the host of an ssh URL from an `@[` anywhere in it). A plain user or token stays.
 fn git_location(url: String) -> Result<Location, String> {
-    let (scheme, authority) = match url.split_once("://") {
+    let (scheme, (authority, path)) = match url.split_once("://") {
         Some(("file", _)) => return Ok(Location::Git(url)),
-        Some((scheme, rest)) => (scheme, rest.split('/').next().unwrap_or_default()),
-        None => ("scp", url.split(':').next().unwrap_or_default()),
+        Some((scheme, rest)) => (scheme, rest.split_once('/').unwrap_or((rest, ""))),
+        None => ("scp", url.split_once(':').unwrap_or((&url, ""))),
     };
     let user = authority.rsplit_once('@').map_or("", |(user, _)| user);
-    let hides_host = |text: &str| text.contains(['/', '\\', '?', '#', '[', ']']) || text.contains(|c: char| c.is_whitespace() || c.is_control());
+    let hides_host = |text: &str| text.contains(['/', '?', '#', '[', ']']) || text.contains(|c: char| c.is_whitespace() || c.is_control());
     let refused = match scheme {
-        "http" | "https" => hides_host(user) || user.contains('@'),
+        "http" | "https" => hides_host(user) || user.contains(['@', '\\']),
         // git decodes an ssh:// or git:// URL before it looks for the host.
-        "ssh" | "git" => hides_host(user) || hides_host(&percent_decoded(user)),
-        _ => hides_host(user),
+        "ssh" | "git" => hides_host(user) || hides_host(&percent_decoded(user)) || percent_decoded(path).contains("@["),
+        _ => hides_host(user) || path.contains("@["),
     };
     if refused {
-        return Err("the part before the '@' hides which host git connects to: write https://host/owner/repo or git@host:owner/repo".to_owned());
+        return Err("an '@' in it hides which host git connects to: write https://host/owner/repo or git@host:owner/repo".to_owned());
     }
     Ok(Location::Git(url))
 }
@@ -401,10 +402,10 @@ fn index_of(location: &Location, names: &[String], home: &Path, read_own: impl F
 
 pub fn read_index(location: &Location, plugin: &str, want: &Want, scratch: &Path, home: &Path) -> Result<IndexAt, String> {
     match remote_url(location, want)? {
-        Some(url) => with_checkout(&url, plugin, want, None, scratch, |tmp, commit| {
+        Some(url) => Ok(with_checkout(&url, plugin, want, None, scratch, |tmp, commit| {
             let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
             Ok(IndexAt { index, text, commit: Some(commit.to_owned()), kind })
-        }),
+        })?),
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
             let (index, text, kind) = read_folder_index(location, dir, home)?;
@@ -420,7 +421,7 @@ pub fn with_offer<T>(location: &Location, want: &Want, scratch: &Path, home: &Pa
         return Err(format!("version {version} names one plugin's tag: read a source at its default branch or a ref"));
     }
     match remote_url(location, want)? {
-        Some(url) => with_checkout(&url, "", want, None, scratch, |tmp, commit| {
+        Some(url) => Ok(with_checkout(&url, "", want, None, scratch, |tmp, commit| {
             let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
             let mut specs: Vec<String> = index
                 .entries
@@ -438,8 +439,8 @@ pub fn with_offer<T>(location: &Location, want: &Want, scratch: &Path, home: &Pa
                 git(Some(tmp), &args, "limit the checkout to the plugin folders")?;
                 git(Some(tmp), &["-c", "advice.detachedHead=false", "-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folders")?;
             }
-            f(&IndexAt { index, text, commit: Some(commit.to_owned()), kind }, tmp)
-        }),
+            Ok(f(&IndexAt { index, text, commit: Some(commit.to_owned()), kind }, tmp)?)
+        })?),
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
             let (index, text, kind) = read_folder_index(location, dir, home)?;
@@ -472,16 +473,39 @@ pub struct Fetched {
     pub title: Option<String>,
 }
 
+/// Why a fetch brought no plugin.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unfetched {
+    /// The source could not be read, so nobody knows what it has now.
+    Failed(String),
+    /// The source answered, and what it has for the plugin cannot be installed.
+    Refused(String),
+}
+
+impl From<String> for Unfetched {
+    fn from(message: String) -> Self {
+        Unfetched::Failed(message)
+    }
+}
+
+impl From<Unfetched> for String {
+    fn from(why: Unfetched) -> Self {
+        match why {
+            Unfetched::Failed(message) | Unfetched::Refused(message) => message,
+        }
+    }
+}
+
 /// Fetches `spec_plugin` into `dest`, which must not exist. A failure leaves nothing at `dest`.
 pub fn fetch(location: &Location, spec_plugin: &str, want: &Want, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
-    fetch_at(location, spec_plugin, want, None, dest, scratch, home)
+    Ok(fetch_at(location, spec_plugin, want, None, dest, scratch, home)?)
 }
 
 /// [`fetch`] at `commit`, one that `want` named earlier. A source that no longer hands out that commit, and a folder, are read as they
 /// are now: compare `Fetched::digest` with the earlier one.
-pub fn fetch_at(location: &Location, spec_plugin: &str, want: &Want, commit: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
+pub fn fetch_at(location: &Location, spec_plugin: &str, want: &Want, commit: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, Unfetched> {
     if dest.exists() {
-        return Err(format!("{} already exists", dest.display()));
+        return Err(Unfetched::Failed(format!("{} already exists", dest.display())));
     }
     fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let result = fetch_into(location, spec_plugin, want, commit, dest, scratch, home);
@@ -491,7 +515,7 @@ pub fn fetch_at(location: &Location, spec_plugin: &str, want: &Want, commit: Opt
     result
 }
 
-fn fetch_into(location: &Location, plugin: &str, want: &Want, at: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
+fn fetch_into(location: &Location, plugin: &str, want: &Want, at: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, Unfetched> {
     let source = location.describe();
     let git_ref = match want {
         Want::Default => None,
@@ -501,35 +525,41 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, at: Option<&str>, 
     let (commit, (entry_folder, entry_version, description, title), collection) = match remote_url(location, want)? {
         Some(url) => with_checkout(&url, plugin, want, at, scratch, |tmp, commit| {
             let (index, _, _) = fetched_index(tmp, &url, location, home)?;
-            let picked = pick(&index, plugin, &url, want, git_ref.as_deref())?;
+            let picked = pick(&index, plugin, &url, want, git_ref.as_deref()).map_err(Unfetched::Refused)?;
             let folder = picked.0.clone();
             let spec = sparse_spec(&folder);
             git(Some(tmp), &["sparse-checkout", "set", "--no-cone", &spec], "limit the checkout to the plugin folder")?;
             git(Some(tmp), &["-c", "advice.detachedHead=false", "-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folder")?;
             let from = tmp.join(&folder);
             if !from.is_dir() {
-                return Err(format!("{url} has no folder {} for {plugin} at {}", folder_text(&folder), short(commit)));
+                return Err(Unfetched::Refused(format!("{url} has no folder {} for {plugin} at {}", folder_text(&folder), short(commit))));
             }
-            copy_tree(&from, dest).map_err(|e| format!("cannot copy {plugin} from {url}: {e}"))?;
+            copy_tree(&from, dest).map_err(|e| not_copied(&e, plugin, &url))?;
             Ok((Some(commit.to_owned()), picked, index.name.clone()))
         })?,
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
             let (index, _, _) = read_folder_index(location, dir, home)?;
-            let picked = pick(&index, plugin, &source, want, None)?;
+            let picked = pick(&index, plugin, &source, want, None).map_err(Unfetched::Refused)?;
             let from = dir.join(&picked.0);
             if !from.is_dir() {
-                return Err(format!("{source} has no folder {} for {plugin}", folder_text(&picked.0)));
+                return Err(Unfetched::Refused(format!("{source} has no folder {} for {plugin}", folder_text(&picked.0))));
             }
-            copy_tree(&from, dest).map_err(|e| format!("cannot copy {plugin} from {source}: {e}"))?;
+            copy_tree(&from, dest).map_err(|e| not_copied(&e, plugin, &source))?;
             (folder_commit(dir), picked, index.name.clone())
         }
     };
     if let Some(link) = link_out(dest).map_err(|e| format!("cannot read {} back: {e}", dest.display()))? {
-        return Err(format!("{plugin} in {source} has a link that leaves the plugin's folder: {link}"));
+        return Err(Unfetched::Refused(format!("{plugin} in {source} has a link that leaves the plugin's folder: {link}")));
     }
     let digest = tree_digest(dest).map_err(|e| format!("cannot read {} back: {e}", dest.display()))?;
     Ok(Fetched { commit, version: entry_version, git_ref, folder: folder_text(&entry_folder), digest, collection, description, title })
+}
+
+/// A platform that cannot copy the plugin's links refuses the plugin; any other error says nothing about it.
+fn not_copied(error: &io::Error, plugin: &str, source: &str) -> Unfetched {
+    let message = format!("cannot copy {plugin} from {source}: {error}");
+    if error.kind() == io::ErrorKind::Unsupported { Unfetched::Refused(message) } else { Unfetched::Failed(message) }
 }
 
 fn short(commit: &str) -> &str {
@@ -619,7 +649,7 @@ impl Drop for Scratch {
 
 /// Fetches the wanted ref, or the commit `at` while the source still hands it out, into a fresh repo under `scratch` and hands `f` its
 /// path and the commit.
-fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scratch: &Path, f: impl FnOnce(&Path, &str) -> Result<T, String>) -> Result<T, String> {
+fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scratch: &Path, f: impl FnOnce(&Path, &str) -> Result<T, Unfetched>) -> Result<T, Unfetched> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = scratch.join(format!("fetch-{}-{nanos}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
@@ -642,8 +672,8 @@ fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scra
         && let Err(second) = git(Some(tmp), &plain, &purpose)
     {
         return Err(match want {
-            Want::Version(version) if second.contains("couldn't find remote ref") => format!("no tag {} in {url}: ktrl plugin versions lists them", tag_name(plugin, version)),
-            _ => second,
+            Want::Version(version) if second.contains("couldn't find remote ref") => Unfetched::Refused(format!("no tag {} in {url}: ktrl plugin versions lists them", tag_name(plugin, version))),
+            _ => Unfetched::Failed(second),
         });
     }
     let commit = git(Some(tmp), &["rev-parse", "FETCH_HEAD^{commit}"], "read the fetched commit")?.trim().to_owned();
@@ -710,8 +740,9 @@ fn copy_symlink(from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, format!("{} is a symlink, which this platform cannot install", from.display())))
 }
 
-/// The first symlink under `dir`, by path, that leads out of it: what it points at is not part of the plugin, so nobody can say what it
-/// adds. `.hive` is left alone: it is a workspace's Drive link, always points outside, and no loader reads it.
+/// The first path under `dir` that leads out of it through a symlink: what is there is not part of the plugin, so nobody can say what it
+/// adds. The Drive link of the plugin (`.hive`) or of a workspace (`workspaces/<name>/.hive`) is left alone: it always points outside. No
+/// loader looks for a piece there, but a `bin` entry can name a file behind it, so those are followed too.
 pub fn link_out(dir: &Path) -> io::Result<Option<String>> {
     fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> io::Result<()> {
         for entry in fs::read_dir(root.join(at))? {
@@ -719,7 +750,7 @@ pub fn link_out(dir: &Path) -> io::Result<Option<String>> {
             let path = at.join(entry.file_name());
             let kind = entry.file_type()?;
             if kind.is_symlink() {
-                if entry.file_name() != ".hive" && leaves(root, &path) {
+                if !is_drive_link(&path) && leaves(root, &path) {
                     out.push(folder_text(&path));
                 }
             } else if kind.is_dir() && entry.file_name() != ".git" {
@@ -730,7 +761,19 @@ pub fn link_out(dir: &Path) -> io::Result<Option<String>> {
     }
     let mut out = Vec::new();
     walk(dir, Path::new(""), &mut out)?;
+    let manifest = crate::manifest::read(dir).ok().flatten().map(|manifest| manifest.document).unwrap_or_default();
+    let bin = manifest.get("bin").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str);
+    out.extend(bin.filter(|entry| leaves(dir, Path::new(entry))).map(str::to_owned));
     Ok(out.into_iter().min())
+}
+
+fn is_drive_link(path: &Path) -> bool {
+    let parts: Vec<_> = path.iter().collect();
+    match parts.as_slice() {
+        [name] => *name == ".hive",
+        [workspaces, _, name] => *workspaces == "workspaces" && *name == ".hive",
+        _ => false,
+    }
 }
 
 /// Whether `path`, relative to `root`, leads out of `root`, followed link by link as the system does. `canonicalize` fails on a link
@@ -974,6 +1017,9 @@ mod tests {
             "ssh://evil.example%2Fx@github.com/o/r",
             "ssh://[evil.example]@github.com/o/r",
             "[evil.example]@github.com:o/r.git",
+            "git@github.com:o/r@[evil.example]:x",
+            "ssh://git@github.com/o/r@[evil.example]/x",
+            "ssh://git@github.com/o/r%40%5Bevil.example%5D/x",
         ] {
             let error = locate(url, &home()).map(|location| source_key(&location)).unwrap_err();
             assert!(error.contains("hides which host"), "{url}: {error}");
@@ -987,10 +1033,18 @@ mod tests {
     #[test]
     fn a_url_with_a_user_or_a_token_still_works() {
         let key = |source: &str| source_key(&locate(source, &home()).unwrap());
-        for url in ["https://me:tok3n@github.com/o/r", "https://me:p%40ss%2Fword@github.com/o/r", "ssh://me%40corp@github.com/o/r", "ssh://git@github.com/o/r"] {
+        for url in [
+            "https://me:tok3n@github.com/o/r",
+            "https://me:p%40ss%2Fword@github.com/o/r",
+            "ssh://me%40corp@github.com/o/r",
+            "ssh://git@github.com/o/r",
+            r"CORP\me@github.com:o/r",
+            r"ssh://CORP\me@github.com/o/r",
+        ] {
             assert_eq!(key(url), "github.com/o/r", "{url}");
         }
         assert_eq!(key("https://host/git.cgi?repo=x"), "host/git.cgi?repo=x");
+        assert_eq!(key("ssh://git@[::1]/o/r"), "[::1]/o/r");
     }
 
     #[test]
@@ -1145,6 +1199,34 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_link_is_allowed_only_where_nothing_of_the_plugin_loads_through_it() {
+        use std::os::unix::fs::symlink;
+        let f = fixture();
+        let loc = Location::Folder(f.repo.clone());
+        let plugin = f.repo.join("graveyard");
+        let into = |name: &str| f.dest.with_file_name(name);
+        let fetched = |name: &str| fetch_at(&loc, "graveyard", &Want::Default, None, &into(name), &f.scratch, &f.home);
+        fs::create_dir_all(plugin.join("workspaces/sweeper")).unwrap();
+        symlink("/somewhere/drive", plugin.join(".hive")).unwrap();
+        symlink("/somewhere/drive", plugin.join("workspaces/sweeper/.hive")).unwrap();
+        fetched("allowed").unwrap();
+
+        for place in ["mods", "skills", "workspaces", "workspaces/sweeper/notes"] {
+            fs::create_dir_all(plugin.join(place)).unwrap();
+            let link = plugin.join(place).join(".hive");
+            symlink("/somewhere/else", &link).unwrap();
+            let Err(Unfetched::Refused(why)) = fetched("refused") else { panic!("{place}/.hive was accepted") };
+            assert!(why.contains(&format!("leaves the plugin's folder: {place}/.hive")), "{why}");
+            fs::remove_file(link).unwrap();
+        }
+
+        fs::write(plugin.join("plugin.yaml"), "schema: 1\nbin: [bin/ok, .hive/tool]\n").unwrap();
+        let Err(Unfetched::Refused(why)) = fetched("refused") else { panic!("a command behind the Drive link was accepted") };
+        assert!(why.contains("leaves the plugin's folder: .hive/tool"), "{why}");
+    }
+
     #[test]
     fn git_source_failures_leave_nothing() {
         let f = fixture();
@@ -1152,6 +1234,9 @@ mod tests {
 
         let e = fetch(&loc, "graveyard", &Want::Version("0.3.0".into()), &f.dest, &f.scratch, &f.home).unwrap_err();
         assert!(e.contains("graveyard-v0.3.0"), "{e}");
+        assert!(matches!(fetch_at(&loc, "missing", &Want::Default, None, &f.dest, &f.scratch, &f.home), Err(Unfetched::Refused(_))), "the source answered");
+        let nowhere = Location::Git(format!("file://{}", f.repo.with_file_name("nowhere").display()));
+        assert!(matches!(fetch_at(&nowhere, "graveyard", &Want::Default, None, &f.dest, &f.scratch, &f.home), Err(Unfetched::Failed(_))), "nobody answered");
         let e = fetch(&loc, "missing", &Want::Default, &f.dest, &f.scratch, &f.home).unwrap_err();
         assert!(e.contains("graveyard") && e.contains("other"), "{e}");
         assert!(!f.dest.exists());

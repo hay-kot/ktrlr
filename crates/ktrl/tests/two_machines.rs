@@ -7296,6 +7296,19 @@ fn two_machines_plugin_source_list() {
 }
 
 #[test]
+fn two_machines_plugin_source_dismiss() {
+    let g = Graveyard::new();
+    let local = &g.f.machines.local;
+    local.json(&["plugin", "install", &format!("graveyard@{}", g.url), "--machine", REMOTE]);
+    local.json(&["plugin", "install", &format!("graveyard@{}", g.url)]);
+    let row = local.json(&["plugin", "source", "dismiss", &g.url, "--plugin", "graveyard", "--machine", REMOTE]);
+    assert_eq!((row["machine"].as_str(), row["pending"].clone()), (Some(REMOTE), json!([])), "{row}");
+    let sources = local.json(&["plugin", "source", "list"]);
+    let rows: Vec<(&str, Value)> = sources["sources"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["pending"].clone())).collect();
+    assert_eq!(rows, [("local", json!(["graveyard"]))], "this computer's request still waits: {sources}");
+}
+
+#[test]
 fn two_machines_plugin_source_untrust() {
     let g = Graveyard::new();
     g.on_box("0.1.0");

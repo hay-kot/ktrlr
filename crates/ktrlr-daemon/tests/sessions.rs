@@ -15151,6 +15151,131 @@ fn a_source_that_changed_since_the_request_is_not_trusted_until_it_is_read_again
     assert_eq!((trusted["installed"][0]["name"].as_str(), &trusted["failed"]), (Some("graveyard"), &json!([])), "{trusted}");
 }
 
+/// `graveyard_repo` with a second plugin, `lab`, that has the workflow `first`.
+fn graveyard_and_lab_repo(dir: &Path) -> PathBuf {
+    let repo = graveyard_repo(dir);
+    let index = "schema: 1\nname: hay-kot\nplugins:\n  - {name: graveyard, folder: graveyard, description: Sweeps., version: 0.2.0}\n  - {name: lab, folder: lab, description: Lab., version: 0.1.0}\n";
+    std::fs::write(repo.join("ktrlr-plugins.yaml"), index).unwrap();
+    std::fs::create_dir_all(repo.join("lab/workflows")).unwrap();
+    std::fs::write(repo.join("lab/plugin.yaml"), "schema: 1\n").unwrap();
+    std::fs::write(repo.join("lab/workflows/first.yaml"), LAB_WORKFLOW).unwrap();
+    test_support::git(&repo, &["add", "-A"]);
+    test_support::git(&repo, &["commit", "-q", "-m", "lab"]);
+    repo
+}
+
+const LAB_WORKFLOW: &str = "nodes:\n  - { id: a, type: exec, command: whoami }\n";
+
+fn only_source(conn: &mut Conn) -> Value {
+    let listed = conn.call("plugin_source.list", json!({})).unwrap();
+    assert_eq!(listed["sources"].as_array().unwrap().len(), 1, "{listed}");
+    listed["sources"][0].clone()
+}
+
+/// `lab` waits at a commit the source moved on from. The person reads the source as it is now and picks both plugins: each installs as
+/// it was shown, and the older request of `lab` is not what decides.
+#[test]
+fn an_install_with_trust_leaves_the_sources_other_requests_waiting() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+    conn.call("plugin.install", json!({"spec": format!("lab@{url}")})).unwrap();
+    std::fs::rename(repo.join("lab/workflows/first.yaml"), repo.join("lab/workflows/second.yaml")).unwrap();
+    test_support::git(&repo, &["add", "-A"]);
+    test_support::git(&repo, &["commit", "-q", "-m", "lab moved on"]);
+    let catalog = conn.call("plugin.catalog", json!({"source": url})).unwrap();
+    let pick = |name: &str| {
+        let row = catalog["plugins"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap();
+        json!({"spec": row["spec"], "trust": true, "digest": row["digest"]})
+    };
+
+    conn.call("plugin.install", pick("graveyard")).unwrap();
+    let source = only_source(&mut conn);
+    assert_eq!((&source["trusted"], &source["installed"], &source["pending"]), (&json!(true), &json!(["graveyard"]), &json!(["lab"])), "{source}");
+    let copy = h.paths.data_home.join("plugins/hay-kot/lab");
+    assert!(!copy.exists(), "nobody answered for lab");
+
+    conn.call("plugin.install", pick("lab")).unwrap();
+    assert!(copy.join("workflows/second.yaml").is_file() && !copy.join("workflows/first.yaml").exists(), "lab is what the catalog showed");
+    assert_eq!(only_source(&mut conn)["pending"], json!([]), "the install answers the request");
+}
+
+#[test]
+fn a_request_on_a_trusted_source_installs_as_it_was_shown_or_goes_without_touching_the_trust() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    for id in ["lab", "lab-two"] {
+        conn.call("plugin.install", json!({"spec": format!("lab@{}", repo.display()), "as": id})).unwrap();
+    }
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{}", repo.display()), "trust": true})).unwrap();
+    let by = only_source(&mut conn)["trusted_by"].clone();
+
+    let left = conn.call("plugin_source.dismiss", json!({"source": repo, "plugins": ["lab-two", "gone"]})).unwrap();
+    assert_eq!((&left["trusted"], &left["pending"]), (&json!(true), &json!(["lab"])), "{left}");
+
+    std::fs::write(repo.join("lab/workflows/added.yaml"), LAB_WORKFLOW).unwrap();
+    let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "trust in the source does not cover files the request did not show: {refused}");
+    let waiting = only_source(&mut conn)["waiting"][0].clone();
+    assert!(waiting["adds"]["workflows"].to_string().contains("added"), "{waiting}");
+    let done = conn.call("plugin_source.trust", json!({"source": repo, "digests": [waiting["digest"]]})).unwrap();
+    assert_eq!((&done["installed"][0]["name"], &done["source"]["trusted_by"]), (&json!("lab"), &by), "{done}");
+}
+
+#[test]
+fn dismissing_every_request_of_a_source_does_not_trust_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    for name in ["graveyard", "lab"] {
+        conn.call("plugin.install", json!({"spec": format!("{name}@{}", repo.display())})).unwrap();
+    }
+    let left = conn.call("plugin_source.dismiss", json!({"source": repo})).unwrap();
+    assert_eq!((&left["trusted"], &left["pending"]), (&json!(false), &json!([])), "{left}");
+    let asked = conn.call("plugin.install", json!({"spec": format!("lab@{}", repo.display())})).unwrap();
+    assert!(asked["needs_trust"].is_object(), "{asked}");
+}
+
+#[test]
+fn one_request_that_changed_holds_up_the_trust_and_the_other_requests() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    for name in ["graveyard", "lab"] {
+        conn.call("plugin.install", json!({"spec": format!("{name}@{}", repo.display())})).unwrap();
+    }
+    std::fs::write(repo.join("lab/workflows/added.yaml"), LAB_WORKFLOW).unwrap();
+    let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("lab changed in the source"), "{refused}");
+    let source = only_source(&mut conn);
+    assert_eq!((&source["trusted"], &source["installed"], &source["pending"]), (&json!(false), &json!([]), &json!(["graveyard", "lab"])), "{source}");
+}
+
+/// What the source has now cannot be installed, so it is not what the request showed.
+#[cfg(unix)]
+#[test]
+fn a_plugin_that_links_out_is_offered_with_the_reason_only_and_its_source_is_not_trusted() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    conn.call("plugin.install", json!({"spec": format!("lab@{}", repo.display())})).unwrap();
+    let outside = h.dir.path().join("outside");
+    std::fs::create_dir_all(outside.join("board")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("lab/mods")).unwrap();
+
+    let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+    assert!(kind(&refused) == "conflict" && refused["message"].as_str().unwrap().contains("leaves the plugin's folder: mods"), "{refused}");
+    let source = only_source(&mut conn);
+    assert_eq!((&source["trusted"], &source["pending"]), (&json!(false), &json!(["lab"])), "{source}");
+
+    let catalog = conn.call("plugin.catalog", json!({"source": repo})).unwrap();
+    let row = catalog["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "lab").unwrap();
+    assert!(row["problem"].as_str().unwrap().contains("leaves the plugin's folder: mods"), "{row}");
+    assert_eq!((&row["adds"], &row["digest"]), (&Value::Null, &Value::Null), "nothing behind the link is read: {row}");
+}
+
 #[test]
 fn an_install_with_the_catalogs_digest_refuses_a_source_that_changed_since_it_was_read() {
     let h = Harness::start();

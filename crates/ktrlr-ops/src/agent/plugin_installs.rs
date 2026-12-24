@@ -165,7 +165,7 @@ impl Op for PluginInstall {
                    A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. \
                    Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. \
                    A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. \
-                   With `trust: true` (`--trust`) the machine trusts the source and installs in the same call, never waiting; the trust is recorded with who called (plugin_source.list shows trusted_by). \
+                   With `trust: true` (`--trust`) the machine trusts the source and installs in the same call, never waiting; the trust is recorded with who called (plugin_source.list shows trusted_by). Other installs that wait on the source keep waiting: plugin_source.trust installs them, plugin_source.dismiss drops them. \
                    Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
     };
     type In = InstallIn;
@@ -184,7 +184,8 @@ pub struct SourceRow {
     #[serde(default)]
     pub name: Option<String>,
     pub trusted: bool,
-    /// Ids waiting for the person to trust the source on the machine.
+    /// Ids whose install waits for the person's answer on the machine. A trusted source has some when it was trusted by an install of
+    /// another plugin.
     pub pending: Vec<String>,
     /// The same installs with what each adds, for the person to read before they trust the source.
     #[serde(default)]
@@ -250,7 +251,7 @@ impl Op for PluginSourceList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List the plugin sources each machine trusts or has installs waiting on",
-        guidance: "Each machine trusts sources for itself. A row is a source the machine trusts, installed from, or has an install waiting on: pending names the ids that wait for the person to trust it there. \
+        guidance: "Each machine trusts sources for itself. A row is a source the machine trusts, installed from, or has an install waiting on: pending names the ids that wait for the person's answer there (plugin_source.trust or plugin_source.dismiss), also on a source that is trusted by now. \
                    The list merges every linked machine; machine narrows it.",
     };
     type In = SourceListIn;
@@ -324,11 +325,48 @@ impl Op for PluginSourceTrust {
         toolset: TOOLSET,
         summary: "Trust a plugin source on a machine and run the installs that waited for it",
         guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there, at the commit its request was read from. An install that fails stays pending and shows in failed. \
-                   When a source no longer has what a request showed (a rewritten branch, an edited folder), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. \
+                   A source that is trusted already keeps who trusted it, and its waiting installs run. \
+                   When a source no longer has what a request showed (a rewritten branch, an edited folder, or files that cannot be installed), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. \
                    Later installs and updates from the source run without asking.",
     };
     type In = TrustIn;
     type Out = TrustOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DismissIn {
+    /// The machine whose requests go. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.
+    #[arg(index = 1)]
+    pub source: String,
+    /// Only the requests of these ids; an id that no longer waits is skipped. Default: every request of the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "plugin")]
+    pub plugins: Vec<String>,
+}
+
+impl Validate for DismissIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "source", &self.source)
+    }
+}
+
+pub struct PluginSourceDismiss;
+
+impl Op for PluginSourceDismiss {
+    const SPEC: Spec = Spec {
+        name: "plugin_source.dismiss",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Drop the installs that wait on a plugin source on a machine",
+        guidance: "Drops the requests plugin_source.list shows in waiting, all of the source or only the plugins named, and installs nothing. The source stays trusted or untrusted as it was; plugin_source.untrust drops the trust too.",
+    };
+    type In = DismissIn;
+    type Out = SourceRow;
 }
 
 pub struct PluginSourceUntrust;

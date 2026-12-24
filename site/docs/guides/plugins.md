@@ -35,7 +35,7 @@ A collection is a folder with a `ktrlr-plugins.yaml` that lists its plugins. Eac
 
 Open **Settings > Plugins**. With more than one machine, a picker in the header sets the machine the switches speak for. **Add plugin...** opens the Add plugin dialog.
 
-- **Needs you**: problems, sources that wait for trust, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** opens the Add plugin dialog with the source's waiting plugins. The list is gone when nothing waits.
+- **Needs you**: problems, plugins that wait for your answer, and new plugins and jobs that stay off. Each item has one button: **Open** or **Show** goes to its plugin's page on that machine, and **Review...** opens the Add plugin dialog with the source's waiting plugins. The list is gone when nothing waits.
 - **Installed**: every plugin, in bands by where it lives, each with a switch for the picked machine. **Folder** has one band per collection: edits apply at once, and you run `git pull` in the folder yourself. Each band names its folder, shows the path and has **Open folder** on this computer. **Git** holds installed copies: its head names the sources and has **Check for updates** or **Update all**. **Built-in** has no actions. A plugin that machine lacks stays in its band, faded. The gear opens its page, where the chip says Folder or Git.
 
 The CLI and the files still say `mine`, `collection` and `installed`.
@@ -86,6 +86,12 @@ ktrl plugin source trust github.com/acme/plugins
 ```
 
 This installs the commit the request was read from. If the source no longer has it, nothing is trusted or installed, and the request shows what it would add now. Read it and trust the source again.
+
+`ktrl plugin install <plugin>@<source> --trust` trusts the source and installs that one plugin. Other plugins that wait on the source keep waiting, in **Needs you** too. To drop a request and leave the trust as it is, use **Dismiss** in the dialog or run:
+
+```sh
+ktrl plugin source dismiss github.com/acme/plugins --plugin acme-release-notes
+```
 
 Trust is per machine and per source. The https and ssh URLs of a repository are one source. An `http://` or `git://` URL asks on its own. `ktrl plugin catalog <source> [--ref <ref>]` lists what a source offers and what each plugin adds. Update and remove use the URL and ref that the install recorded.
 

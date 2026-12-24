@@ -414,6 +414,7 @@ impl Catalog {
                 info::<agent::plugin_installs::PluginCheckUpdates>(),
                 info::<agent::plugin_installs::PluginSourceList>(),
                 info::<agent::plugin_installs::PluginSourceTrust>(),
+                info::<agent::plugin_installs::PluginSourceDismiss>(),
                 info::<agent::plugin_installs::PluginSourceUntrust>(),
                 info::<agent::cloud::CloudLogin>(),
                 info::<agent::cloud::CloudLogout>(),

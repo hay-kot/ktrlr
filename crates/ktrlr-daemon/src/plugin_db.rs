@@ -557,7 +557,16 @@ mod tests {
         for (source, key) in [("http://h/both", "h/both"), ("https://h/tls", "h/tls"), ("git://h/alone", "h/alone")] {
             conn.execute("INSERT INTO trusted_sources VALUES ('local', ?1, ?2, 'c', 1, 'person', 'hay')", params![key, source]).unwrap();
         }
+        for (id, source, key) in [("asks", "http://h/new", "h/new"), ("asks-tls", "https://h/new", "h/new")] {
+            conn.execute(
+                "INSERT INTO pending_installs (machine, id, spec, source, source_key, collection, adds, requested_at) VALUES ('local', ?1, 'p', ?2, ?3, 'c', '{}', 1)",
+                params![id, source, key],
+            )
+            .unwrap();
+        }
         let db = PluginDb::configure(conn).unwrap();
+        let waiting: Vec<(String, String)> = db.pending().unwrap().into_iter().map(|p| (p.id, p.source_key)).collect();
+        assert_eq!(waiting, [("asks", "http://h/new"), ("asks-tls", "h/new")].map(|(id, key)| (id.to_owned(), key.to_owned())));
         let trusted: Vec<(String, String)> = db.trusted().unwrap().into_iter().map(|t| (t.source_key, t.source)).collect();
         let expected = [("git://h/alone", "git://h/alone"), ("h/both", "https://h/both"), ("h/tls", "https://h/tls"), ("http://h/both", "http://h/both")];
         assert_eq!(trusted, expected.map(|(key, source)| (key.to_owned(), source.to_owned())));
