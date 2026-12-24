@@ -179,12 +179,32 @@ impl SessionStore {
         purge_sent(&self.conn, now)
     }
 
-    /// Deletes every row of the session's agent `agent`, or of every agent of the session when it is None.
+    /// Whether the conversation's queue waits because the person stopped the turn.
+    pub fn queue_stopped(&self, session: &str, agent: &str) -> Result<bool, SessionError> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM conversation_queue_stops WHERE session = ? AND agent = ?)", params![session, agent], |r| r.get(0))?)
+    }
+
+    /// Keeps that the conversation's queue is stopped, or that it goes on again. A session the store does not have keeps nothing.
+    pub fn queue_set_stopped(&mut self, session: &str, agent: &str, stopped: bool) -> Result<(), SessionError> {
+        if stopped {
+            self.conn.execute("INSERT OR IGNORE INTO conversation_queue_stops (machine, session, agent) SELECT machine, id, ? FROM sessions WHERE id = ?", params![agent, session])?;
+        } else {
+            self.conn.execute("DELETE FROM conversation_queue_stops WHERE session = ? AND agent = ?", params![session, agent])?;
+        }
+        Ok(())
+    }
+
+    /// Deletes every row of the session's agent `agent`, or of every agent of the session when it is None, and forgets that the queue
+    /// was stopped.
     pub fn queue_forget(&mut self, session: &str, agent: Option<&str>) -> Result<(), SessionError> {
-        match agent {
-            Some(agent) => self.conn.execute("DELETE FROM conversation_inbox WHERE session = ? AND agent = ?", params![session, agent])?,
-            None => self.conn.execute("DELETE FROM conversation_inbox WHERE session = ?", params![session])?,
-        };
+        let tx = self.conn.transaction()?;
+        for table in ["conversation_inbox", "conversation_queue_stops"] {
+            match agent {
+                Some(agent) => tx.execute(&format!("DELETE FROM {table} WHERE session = ? AND agent = ?"), params![session, agent])?,
+                None => tx.execute(&format!("DELETE FROM {table} WHERE session = ?"), params![session])?,
+            };
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -377,6 +397,34 @@ mod tests {
         assert_eq!(ids(&store, "s-a", "claude"), ["q3", "q1", "q2"]);
         assert_eq!(store.queue_drop_written().unwrap(), 1);
         assert_eq!(ids(&store, "s-a", "claude"), ["q1", "q2"]);
+    }
+
+    #[test]
+    fn a_stopped_queue_stays_stopped_for_its_own_agent_until_it_goes_on_or_its_session_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let session = |id: &str| crate::new_session(id.into(), id.into(), format!("/tmp/{id}"), String::new(), false, Default::default(), Timestamp(1));
+        {
+            let mut store = SessionStore::open(&path).unwrap();
+            store.save(&session("s-a")).unwrap();
+            store.queue_set_stopped("s-a", "claude", true).unwrap();
+            store.queue_set_stopped("s-a", "claude", true).unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert!(store.queue_stopped("s-a", "claude").unwrap() && !store.queue_stopped("s-a", "pi").unwrap());
+        store.queue_set_stopped("s-a", "claude", false).unwrap();
+        assert!(!store.queue_stopped("s-a", "claude").unwrap());
+
+        let stop = |store: &mut SessionStore| store.queue_set_stopped("s-a", "claude", true).unwrap();
+        stop(&mut store);
+        store.queue_forget("s-a", Some("claude")).unwrap();
+        assert!(!store.queue_stopped("s-a", "claude").unwrap(), "forget");
+        stop(&mut store);
+        store.replace("s-a", &session("s-b")).unwrap();
+        assert!(!store.queue_stopped("s-a", "claude").unwrap(), "replace");
+        store.queue_set_stopped("s-b", "claude", true).unwrap();
+        store.delete("s-b").unwrap();
+        assert!(!store.queue_stopped("s-b", "claude").unwrap(), "delete");
     }
 
     #[test]

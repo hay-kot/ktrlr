@@ -298,3 +298,8 @@ CREATE INDEX share_decisions_by_session ON share_decisions (machine, session, id
 
 -- ktrlr migration 29
 ALTER TABLE share_decisions ADD COLUMN guest_role TEXT;
+-- ktrlr migration 30
+
+CREATE TABLE conversation_queue_stops (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, PRIMARY KEY (session, agent));
+

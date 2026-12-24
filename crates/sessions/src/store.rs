@@ -325,6 +325,12 @@ CREATE INDEX share_decisions_by_session ON share_decisions (machine, session, id
 ",
     // The role the guest held when the host decided. NULL is a row from before roles.
     "ALTER TABLE share_decisions ADD COLUMN guest_role TEXT;",
+    // The conversations whose queue waits because the person stopped the turn (`conversation.interrupt`). A daemon that starts sees an idle agent
+    // either way, and only this tells it whether the queue may go on.
+    "
+CREATE TABLE conversation_queue_stops (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, PRIMARY KEY (session, agent));
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -400,6 +406,7 @@ impl SessionStore {
         tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![old_id])?;
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![old_id])?;
+        tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         insert_session(&tx, "INSERT", next)?;
         write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
@@ -420,6 +427,7 @@ impl SessionStore {
         tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![id])?;
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![id])?;
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![id])?;
+        tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![id])?;
         tx.commit()?;
         Ok(())
     }

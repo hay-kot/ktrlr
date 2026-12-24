@@ -2215,6 +2215,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
             conversation.unread.push(Unread { id: id.clone(), draft: draft.clone(), runs: runs.clone(), verbatim, text });
         }
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
+        if began {
+            queue::set_stopped(&mut state, &slot.key, false);
+        }
         // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
         if leaves {
             crate::share::conversation_closed(&mut state, Some(&slot.key));
@@ -2553,6 +2556,7 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
             .name("conversation-stop".into())
             .spawn(move || end_unless_stopped(&inner, &key, generation, stop, taken))
             .map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+        queue::set_stopped(&mut state, &slot.key, true);
         publish_changed(&mut state, &slot.key);
     }
     view_of(&state, &slot.key, agent.as_str(), false)
@@ -3260,10 +3264,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
     let mut queue_ready = false;
+    let mut stopped_late = false;
     match signal {
         Signal::TurnDone { error } => {
             // The run a stop was for can end before the agent gets the abort. The abort then ends the next run, and `stopping` is gone.
             queue_ready = conversation.stopping.is_none() && !stopped;
+            stopped_late = stopped && !conversation.replaying;
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
                 stamp(item, wall);
@@ -3369,7 +3375,11 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         turn_changes::settle(inner, &mut state, key);
     }
     if began_unsent {
+        queue::set_stopped(&mut state, key, false);
         turn_changes::begin_unsent(inner, &state, key, wall);
+    }
+    if stopped_late {
+        queue::set_stopped(&mut state, key, true);
     }
     let stale = adopted.filter(|id| agent_rows::row(&state, session_id, &key.agent).is_ok_and(|row| row.conversation.as_deref() != Some(id.as_str())));
     committed();

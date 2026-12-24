@@ -137,11 +137,11 @@ Queued messages wait in a strip above the box, one row each, oldest first. The s
 
 To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, then press <kbd>Option</kbd>+<kbd>Up</kbd> or <kbd>Option</kbd>+<kbd>Down</kbd>. On Linux and Windows, use <kbd>Alt</kbd>. On a focused row, <kbd>Enter</kbd> edits the message and <kbd>Delete</kbd> removes it.
 
-Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once, so press **Send now** to send it.
+Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once. The queue goes on when the next turn ends by itself, or press **Send now** to send a message.
 
-With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi then also drops the notices its extensions had waiting, such as one about a finished subagent. **Stop** leaves those notices alone when none of your messages wait. Pi does not get your message until you send it again, the next turn ends, or pi or the daemon starts again. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent.
+With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi then also drops the notices its extensions had waiting, such as one about a finished subagent. **Stop** leaves those notices alone when none of your messages wait. Pi does not get your message until you send it again or the next turn ends by itself. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent.
 
-The queue stays on the session's machine and survives a restart of Ktrlr. When the daemon restarts, for example after an update, it sends the first queued message to an agent that runs and is idle. It also does this after **Stop**. To keep a message from the agent, remove it from the queue.
+The queue stays on the session's machine and survives a restart of Ktrlr. A queue you stopped stays stopped after the restart, for example after an update. A queue you did not stop goes on.
 
 ### From an agent or a script
 

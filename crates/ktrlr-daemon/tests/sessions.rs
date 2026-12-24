@@ -17326,8 +17326,10 @@ fn a_message_pi_hands_back_while_no_daemon_runs_is_queued_by_the_next_one() {
         wait_until("pi to end the turn", || logs("out").contains("agent_settled"));
     });
     let mut conn = h.conn();
-    let after = conversation_until(&mut conn, &id, |v| user_rows(v) == ["one", "two"] && read_prompts(&pi) == ["one", "two", "two"]);
-    assert!(unsent(&after).is_empty(), "the queue goes on after a restart, as it does for every queued prompt: {after}");
+    let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && waiting(v) == ["two"]);
+    assert!(user_rows(&after) == ["one"] && unsent(&after).is_empty(), "{after}");
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_for_prompts(&pi, &["one", "two", "three"]);
 }
 
 /// Runs `act` in the middle of a replay, right after it reached what pi handed back at a Stop. With `queued_before` the daemon before
@@ -17577,7 +17579,7 @@ done
 #[cfg(unix)]
 #[test]
 fn a_run_that_ends_under_a_held_stop_does_not_start_the_queue() {
-    let h = Harness::start();
+    let mut h = Harness::start();
     let mut conn = h.conn();
     let pi = executable(&h.dir.path().join("bin/pi"), SETTLES_UNDER_STOP_PI);
     let id = create_id(&mut conn, json!({"name": "settles", "path": h.folder("settles"), "agent": pi.to_string_lossy()}));
@@ -17592,6 +17594,10 @@ fn a_run_that_ends_under_a_held_stop_does_not_start_the_queue() {
     conn.call("conversation.interrupt", json!({"session": id})).unwrap();
     let after = conversation_until(&mut conn, &id, |v| has(v, "after"));
     assert_eq!(waiting(&after), ["two"], "the stopped message went out by itself: {:?} {after}", read_prompts(&pi));
+    h.restart_after(|paths| {
+        let store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+        assert!(store.queue_stopped(bare(&id), "pi").unwrap(), "the next daemon would start the queue");
+    });
 }
 
 /// A guest's approved message that waited in pi over a daemon restart keeps its mark when a Stop takes it back: it goes out as plain words.
@@ -17706,6 +17712,104 @@ fn a_stop_ends_the_turn_of_a_pi_without_clear_queue() {
     assert!(done["error"].is_null() && queued(&done).is_empty() && user_rows(&done) == ["one", "two"], "{done}");
     assert!(sent_clear_queue(&h), "the stop never asked");
     assert_eq!(std::fs::read_to_string(format!("{}.args", pi.display())).unwrap().lines().count(), 1, "the same pi goes on");
+}
+
+/// A Stop holds the queue over a restart, for every agent: the daemon that starts finds the agent idle, and that alone does not start it.
+#[cfg(unix)]
+#[test]
+fn a_stopped_queue_stays_stopped_across_a_daemon_restart() {
+    for (name, agent) in [("stop-pi", queue_pi as fn(&Harness, &str) -> (String, PathBuf)), ("stop-acp", queue_acp)] {
+        let mut h = Harness::start();
+        let (id, stub) = agent(&h, name);
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        wait_for_prompts(&stub, &["one"]);
+        queue_up(&mut conn, &id, "q-a", "aye");
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+
+        h.restart();
+        let mut conn = h.conn();
+        let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        assert_eq!(queued(&after), ["q-a"], "{name}: {after}");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        wait_for_prompts(&stub, &["one", "two"]);
+        end_turn(&stub, 2);
+        wait_for_prompts(&stub, &["one", "two", "aye"]);
+        end_turn(&stub, 3);
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty());
+    }
+}
+
+/// A turn that ends by itself while no daemon runs starts the queue at the next one, also when an earlier turn was stopped.
+#[cfg(unix)]
+#[test]
+fn a_queue_that_was_not_stopped_goes_on_after_a_daemon_restart() {
+    for (name, agent, ended) in [("goes-pi", queue_pi as fn(&Harness, &str) -> (String, PathBuf), "agent_settled"), ("goes-acp", queue_acp, "stopReason")] {
+        let mut h = Harness::start();
+        let (id, stub) = agent(&h, name);
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        wait_for_prompts(&stub, &["one"]);
+        queue_up(&mut conn, &id, "q-a", "aye");
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        wait_for_prompts(&stub, &["one", "two"]);
+
+        let hosts = h.paths.data_home.join("conversation-hosts");
+        h.restart_after(|_| {
+            end_turn(&stub, 2);
+            wait_until("the second turn to end", || {
+                let said: String = std::fs::read_dir(&hosts).unwrap().filter_map(|host| std::fs::read_to_string(host.unwrap().path().join("out")).ok()).collect();
+                said.matches(ended).count() == 2
+            });
+        });
+        wait_for_prompts(&stub, &["one", "two", "aye"]);
+        end_turn(&stub, 3);
+        conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && queued(v).is_empty());
+    }
+}
+
+/// A prompt the person queues after the Stop is a wish for the queue to go on.
+#[cfg(unix)]
+#[test]
+fn a_prompt_queued_after_a_stop_starts_the_queue() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "stop-queue");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "aye");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    queue_up(&mut conn, &id, "q-b", "bee");
+    wait_for_prompts(&pi, &["one", "aye"]);
+    end_turn(&pi, 2);
+    wait_for_prompts(&pi, &["one", "aye", "bee"]);
+}
+
+/// A new process of the agent is idle too, and does not start a queue the person stopped.
+#[cfg(unix)]
+#[test]
+fn a_stopped_queue_stays_stopped_when_the_agent_starts_again() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "stop-start");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    queue_up(&mut conn, &id, "q-a", "aye");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    let again = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(queued(&again), ["q-a"], "{again}");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_for_prompts(&pi, &["one", "two"]);
+    end_turn(&pi, 1);
+    wait_for_prompts(&pi, &["one", "two", "aye"]);
 }
 
 /// The queue is on disk: a daemon that restarts mid-turn still has it, in its order, and writes it when the turn ends. A
@@ -17886,15 +17990,19 @@ while true; do
       log "$line" >> "$0.prompts"
       n=$((n + 1))
       prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      reason=end_turn
       while [ ! -e "$0.go$n" ]; do
         if IFS= read -r -t 1 more; then
-          case "$more" in *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;; esac
+          case "$more" in
+            *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;;
+            *'"method":"session/cancel"'*) reason=cancelled; break ;;
+          esac
         fi
       done
       while IFS= read -r -t 0.3 more; do
         case "$more" in *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;; esac
       done
-      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"$reason\"}}" ;;
   esac
 done
 "#;

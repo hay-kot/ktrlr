@@ -62,6 +62,10 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
     {
         let mut state = inner.state();
         state.sessions.queue_add(&new).map_err(store_error)?;
+        // A prompt the person adds after the stop asks the queue to go on. One added while a turn runs waits for that turn's end.
+        if !state.conversations.by_key.get(&key).is_some_and(|c| super::in_turn(c.status)) {
+            set_stopped(&mut state, &key, false);
+        }
         publish_changed(&mut state, &key);
     }
     deliver_next(inner, &key);
@@ -221,14 +225,29 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
     view_of(&state, &key, agent_word(&state, &key), false)
 }
 
-/// Writes the first waiting prompt when the conversation is idle and its process runs. One prompt goes per idle: the
-/// conversation counts as busy from the take until the write ends, so two calls at once cannot send two.
+/// Keeps that the person stopped the turn, so the queue waits also after a restart of the daemon or the agent, or that it goes on again.
+pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool) {
+    if let Err(e) = state.sessions.queue_set_stopped(&key.session, &key.agent, stopped) {
+        tracing::warn!(conversation = %key.address(), stopped, "cannot keep whether the queue is stopped: {e}");
+    }
+}
+
+/// Writes the first waiting prompt when the conversation is idle, its process runs and the person did not stop the queue. One
+/// prompt goes per idle: the conversation counts as busy from the take until the write ends, so two calls at once cannot send two.
 pub(super) fn deliver_next(inner: &Arc<Inner>, key: &ConvKey) {
     let prompt = {
         let mut state = inner.state();
         let ready = state.conversations.by_key.get(key).is_some_and(|c| c.status == ConversationStatus::Idle && c.process.is_some() && !c.replaying && !c.queue_writing);
         if !ready {
             return;
+        }
+        match state.sessions.queue_stopped(&key.session, &key.agent) {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(e) => {
+                tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
+                return;
+            }
         }
         let prompt = match state.sessions.queue_take_head(&key.session, &key.agent) {
             Ok(Some(prompt)) => prompt,
