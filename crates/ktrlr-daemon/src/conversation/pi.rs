@@ -23,6 +23,7 @@ use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
+pub(super) use subagents::background;
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -324,6 +325,7 @@ fn load_entries(entries: Vec<Value>) -> Transcript {
         match entry["type"].as_str() {
             Some("message") => drop(message_end(&mut items, &entry["message"], true, false)),
             Some("compaction") => drop(compacted(&mut items, entry)),
+            Some("custom_message") => drop(background::notice(&mut items, entry)),
             _ => {}
         }
     }
@@ -431,15 +433,17 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
             subagents::report(tool, &message["details"]);
             tool.output = clip(&text_of(&message["content"]), MAX_OUTPUT);
             tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
-            subagents::end(tool, aborted);
+            let adopted = background::call_ended(items, id, &message["details"], aborted);
             let images = images_of(items, &message["content"]);
             if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
                 item.images = images;
             }
             let mut changed = vec![id.to_owned()];
+            changed.extend(adopted);
             changed.extend(nested_calls(items, id, &message["nestedCalls"]));
             changed
         }
+        "custom" => background::notice(items, message),
         _ => Vec::new(),
     }
 }
@@ -710,7 +714,8 @@ impl FoldApi for Fold {
                 self.running = false;
                 self.streaming = None;
                 self.doing = None;
-                let closed = self.close_cancelled(items);
+                let mut closed = self.close_cancelled(items);
+                closed.extend(background::adopt(items));
                 replies.push(session_stats());
                 let error = self.error.take().filter(|_| record["aborted"] != true);
                 (closed, Signal::TurnDone { error })
@@ -756,6 +761,10 @@ impl FoldApi for Fold {
                     }
                     None => (Vec::new(), Signal::None),
                 },
+                (Some("setWidget"), _) => {
+                    self.news.extension_ui.extend(ui::shown(record));
+                    (background::widget(items, record), Signal::None)
+                }
                 // `set_editor_text` would overwrite what the person writes, and `setTitle` names a terminal's window.
                 _ => {
                     self.news.extension_ui.extend(ui::shown(record));
@@ -1096,7 +1105,9 @@ impl AgentAdapter for Adapter {
         {
             let (entries, dropped) = super::store::json_lines(&text);
             super::store::log_dropped(&session.id, self.name(), &file, dropped);
-            return Ok(load_entries(entries));
+            let mut items = load_entries(entries);
+            background::look_up(&mut items);
+            return Ok(items);
         }
         Ok(Transcript::default())
     }
@@ -1119,7 +1130,9 @@ impl AgentAdapter for Adapter {
         let Some(file) = store.file(&session.path, id) else { return Ok(Transcript::default()) };
         let (entries, dropped) = super::store::json_lines(&super::store::read_prefix(&file, len)?);
         super::store::log_dropped(&session.id, self.name(), &file, dropped);
-        Ok(load_entries(entries))
+        let mut items = load_entries(entries);
+        background::look_up(&mut items);
+        Ok(items)
     }
 
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
@@ -1193,29 +1206,44 @@ fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<
     if let Some(caller) = record["parentToolCallId"].as_str() {
         tool.nested_in = Some(caller.to_owned());
     }
+    let mut changed = vec![id.to_owned()];
     match record["type"].as_str().unwrap_or_default() {
         "tool_execution_update" => {
-            subagents::report(tool, &record["partialResult"]["details"]);
+            let details = &record["partialResult"]["details"];
+            subagents::report(tool, details);
             let partial = text_of(&record["partialResult"]["content"]);
             if !partial.is_empty() {
                 tool.output = clip(&partial, MAX_OUTPUT);
             }
+            background::call_reports(items, id, details);
         }
         "tool_execution_end" => {
             subagents::report(tool, &record["result"]["details"]);
             tool.output = clip(&text_of(&record["result"]["content"]), MAX_OUTPUT);
             tool.status = if record["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
-            subagents::end(tool, aborted);
+            changed.extend(background::call_ended(items, id, &record["result"]["details"], aborted));
         }
         _ => tool.status = ToolStatus::Running,
     }
-    vec![id.to_owned()]
+    changed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::SubagentStatus;
+
+    /// pi's session file has a background run's start in the call's result, and its end in a message of its own.
+    #[test]
+    fn a_background_run_read_from_the_session_file_ended_as_its_message_says() {
+        let details = |run: &str| json!({"mode": "single", "runId": run, "asyncId": run, "asyncDir": "/nowhere/async-subagent-runs/r", "results": []});
+        let call = |id: &str, parent: Value, run: &str| json!({"type": "message", "id": id, "parentId": parent, "message": {"role": "toolResult", "toolCallId": id, "toolName": "subagent", "content": [], "details": details(run), "isError": false, "timestamp": 1}});
+        let notice = json!({"type": "custom_message", "id": "n", "parentId": "c2", "customType": "subagent-notify", "display": false, "timestamp": "1970-01-01T00:00:00.070Z",
+            "details": {"runs": [{"agent": "worker", "status": "completed", "runId": "r1"}]}});
+        let items = load_entries(vec![call("c1", Value::Null, "r1"), call("c2", json!("c1"), "r2"), notice]);
+        let children: Vec<_> = items.items.iter().flat_map(|item| &item.tool.as_ref().unwrap().subagents).map(|child| (child.status, child.ended_at)).collect();
+        assert_eq!(children, [(SubagentStatus::Done, Some(70)), (SubagentStatus::Lost, None)]);
+    }
 
     #[test]
     fn a_pi_session_is_titled_by_its_name_else_the_first_message() {

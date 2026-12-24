@@ -76,8 +76,20 @@ pub(crate) fn peer_pid(stream: &Stream) -> Option<u32> {
     }
 }
 
+/// The user the daemon runs as, by the number programs put in the names of their temp folders.
+pub(crate) fn user_id() -> Option<u32> {
+    // SAFETY: geteuid has no failure mode.
+    Some(unsafe { libc::geteuid() })
+}
+
+/// Whether the file or folder of `meta` belongs to the user the daemon runs as.
+pub(crate) fn is_own(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.uid()) == user_id()
+}
+
 /// A process that exited and is not yet reaped by its parent still answers signal 0, so it counts as gone.
-pub(super) fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: signal 0 only checks that the process exists.
     let exists = unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);

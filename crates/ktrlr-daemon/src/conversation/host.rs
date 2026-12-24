@@ -67,6 +67,9 @@ pub(super) struct Kept {
     /// The times of the tool calls, by item id: the agent's transcript has none.
     #[serde(default)]
     pub times: BTreeMap<String, RunTimes>,
+    /// The calls and rows of background subagents (`pi::background::kept`).
+    #[serde(default)]
+    pub background: Vec<ktrlr_ops::agent::conversation::Item>,
 }
 
 /// When a tool call and each of its subagents started and ended.

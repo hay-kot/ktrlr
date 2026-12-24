@@ -5,6 +5,8 @@
 //! shape and never by the tool's name, because several packages call their tool `subagent`. A shape nobody knows stays a plain
 //! tool call.
 
+pub(in crate::conversation) mod background;
+
 use super::THINKING_LEVELS;
 use crate::conversation::clip_words;
 use ktrlr_ops::agent::conversation::{Subagent, SubagentStatus, ToolCall, ToolStatus};
@@ -17,11 +19,14 @@ const MAX_LINE: usize = 200;
 /// starts 64 children at most, with short ids.
 const MAX_CHILDREN: usize = 256;
 const MAX_ID: usize = 1024;
+/// The title of a child until something names it.
+const UNTITLED: &str = "Subagent";
 /// What `site/docs/guides/pi-extensions.md` tells extension authors to write. A change that breaks their extensions takes a new
 /// version, read beside this one.
 const CONTRACT_VERSION: u64 = 1;
 
 /// What one report says about one child. Whatever it leaves out keeps its last value.
+#[derive(Default, Clone)]
 struct Report {
     title: Option<String>,
     kind: Option<String>,
@@ -69,7 +74,7 @@ impl Children<'_> {
             return None;
         }
         self.at.insert(id.to_owned(), self.rows.len());
-        self.rows.push(Subagent { id: id.to_owned(), title: "Subagent".to_owned(), ..Subagent::default() });
+        self.rows.push(Subagent { id: id.to_owned(), title: UNTITLED.to_owned(), ..Subagent::default() });
         self.rows.last_mut()
     }
 }
@@ -227,7 +232,12 @@ fn workflow_children(details: &Value, mut children: Children) {
 }
 
 fn merge(child: &mut Subagent, report: Report) {
-    child.status = report.status.unwrap_or(child.status);
+    let status = report.status.unwrap_or(child.status);
+    // The end the daemon gave a child it lost, or one that went on, was not its own.
+    if status.open() || child.status == SubagentStatus::Lost && status != SubagentStatus::Lost {
+        child.ended_at = None;
+    }
+    child.status = status;
     child.error = report.error.or_else(|| child.error.take()).filter(|_| child.status == SubagentStatus::Failed);
     child.title = report.title.unwrap_or_else(|| std::mem::take(&mut child.title));
     child.kind = report.kind.or_else(|| child.kind.take());
@@ -239,7 +249,7 @@ fn merge(child: &mut Subagent, report: Report) {
 /// None for a word this version of the mapper does not know.
 fn status_of(word: &str) -> Option<SubagentStatus> {
     Some(match word {
-        "pending" => SubagentStatus::Queued,
+        "pending" | "queued" => SubagentStatus::Queued,
         "running" => SubagentStatus::Running,
         "complete" | "completed" => SubagentStatus::Done,
         "failed" | "partial" | "rejected" => SubagentStatus::Failed,

@@ -32,9 +32,19 @@ pub(super) fn make_socket_private(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Windows has no such number.
+pub(crate) fn user_id() -> Option<u32> {
+    None
+}
+
+/// Windows keeps a user's temp folder in their own profile, whose ACL keeps others out.
+pub(crate) fn is_own(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// Whether `pid` still runs. A process that has exited signals its handle, so
 /// one that is gone but still held open by someone counts as gone.
-pub(super) fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     // SAFETY: OpenProcess returns a handle or null; the handle is closed below.
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {

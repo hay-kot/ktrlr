@@ -393,6 +393,7 @@ impl Harness {
         options.releases = Arc::new(ReleaseFolder(paths.data_home.join("releases")));
         options.local_bin = paths.data_home.join("local-bin");
         options.pr_poll = Duration::from_millis(200);
+        options.background_run_poll = Duration::from_millis(100);
         // A test of the replay after a moved start drops this marker in `prepare`.
         if paths.data_home.join("compact-at-once").exists() {
             options.conversation_compact_after = 1;
@@ -18319,6 +18320,309 @@ fn a_subagent_that_ended_without_a_daemon_ran_until_pi_last_wrote() {
     assert_eq!((ended[1].1, ended[1].2), (Some(started), u64::try_from(wrote.as_millis()).ok()), "{ended:?}");
     h.restart();
     assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, done)), ended);
+}
+
+/// A pi that answers each prompt and prints the files `$0.1`, `$0.2` and so on as they appear (`PiScript`). It ends when `$0.exit` exists.
+#[cfg(unix)]
+const SCRIPTED_PI: &str = r#"#!/bin/bash
+(
+  n=1
+  while :; do
+    while [ ! -e "$0.$n" ]; do
+      if [ -e "$0.exit" ]; then kill $$; exit; fi
+      sleep 0.05
+    done
+    cat "$0.$n"
+    n=$((n + 1))
+  done
+) &
+trap "kill $! 2>/dev/null" EXIT
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*) printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}' ;;
+  esac
+done
+"#;
+
+/// What a test makes `SCRIPTED_PI` say, with the records of pi-subagents 0.90.0 (trimmed).
+#[cfg(unix)]
+struct PiScript {
+    pi: PathBuf,
+    said: usize,
+    /// Where the package keeps a folder for each background run.
+    runs: PathBuf,
+}
+
+#[cfg(unix)]
+impl PiScript {
+    fn start(h: &Harness, name: &str) -> (String, PiScript) {
+        let (id, pi) = pi_at_work(h, name, SCRIPTED_PI);
+        prompted(h, &id, 1);
+        let runs = h.dir.path().join("pi-subagents-uid-1/async-subagent-runs");
+        (id, PiScript { pi, said: 0, runs })
+    }
+
+    fn say(&mut self, records: &[Value]) {
+        self.said += 1;
+        write_whole(&PathBuf::from(format!("{}.{}", self.pi.display(), self.said)), &records.iter().map(|r| format!("{r}\n")).collect::<String>());
+    }
+
+    fn exit(&self) {
+        std::fs::write(format!("{}.exit", self.pi.display()), "").unwrap();
+    }
+
+    /// The records of call `call`, which starts `run` in the background and answers at once.
+    fn launch(&self, call: &str, run: &str, task: &str) -> [Value; 2] {
+        self.launch_in(call, run, task, &self.runs.join(run))
+    }
+
+    fn launch_in(&self, call: &str, run: &str, task: &str, folder: &Path) -> [Value; 2] {
+        let details = json!({"mode": "single", "runId": run, "toolCallId": call, "results": [], "asyncId": run, "asyncDir": folder});
+        [
+            json!({"type": "tool_execution_start", "toolCallId": call, "toolName": "subagent", "args": {"agent": "worker", "task": task}}),
+            json!({"type": "tool_execution_end", "toolCallId": call, "toolName": "subagent", "result": {"content": [{"type": "text", "text": "Async started"}], "details": details}, "isError": false}),
+        ]
+    }
+
+    /// Writes `run`'s own status file, as its runner `pid` does.
+    fn status(&self, run: &str, state: &str, pid: u32, step: Value) {
+        write_status(&self.runs.join(run), run, state, pid, step);
+    }
+}
+
+/// Waits until pi has answered `count` prompts, so that what it says next belongs to the last one's turn.
+#[cfg(unix)]
+fn prompted(h: &Harness, id: &str, count: usize) {
+    wait_until("pi's answer to the prompt", || {
+        let hosts = conversation_hosts(h, bare(id));
+        let said = hosts.first().and_then(|host| std::fs::read_to_string(host.0.join("out")).ok()).unwrap_or_default();
+        said.matches(r#"{"type":"agent_start"}"#).count() == count
+    });
+}
+
+/// Writes a file in one move, so that nobody reads half of it.
+#[cfg(unix)]
+fn write_whole(path: &Path, text: &str) {
+    let part = path.with_extension("part");
+    std::fs::write(&part, text).unwrap();
+    std::fs::rename(part, path).unwrap();
+}
+
+#[cfg(unix)]
+fn write_status(folder: &Path, run: &str, state: &str, pid: u32, step: Value) {
+    let mut only = json!({"agent": "worker", "sessionName": "worker: Find it", "status": state});
+    only.as_object_mut().unwrap().extend(step.as_object().unwrap().clone());
+    std::fs::create_dir_all(folder).unwrap();
+    write_whole(&folder.join("status.json"), &json!({"runId": run, "mode": "single", "state": state, "pid": pid, "startedAt": 1_000, "steps": [only]}).to_string());
+}
+
+#[cfg(unix)]
+fn settled() -> Value {
+    json!({"type": "agent_settled", "aborted": false})
+}
+
+/// The widget in which pi-subagents lists its background runs, once a second.
+#[cfg(unix)]
+fn async_widget(runs: Value) -> Value {
+    let snapshot = json!({"kind": "pi-subagents.async-status-snapshot", "version": 1, "generatedAt": 1, "omitted": {"runs": 0, "children": 0, "byteLimitExceeded": false}, "runs": runs});
+    json!({"type": "extension_ui_request", "id": "w", "method": "setWidget", "widgetKey": "subagent-async", "widgetLines": [format!("PI_SUBAGENT_ASYNC_JSON:{snapshot}")]})
+}
+
+/// The message pi-subagents sends its parent when `run` has ended.
+#[cfg(unix)]
+fn run_notice(run: &str, status: &str) -> Value {
+    json!({"type": "message_end", "message": {"role": "custom", "customType": "subagent-notify", "content": "Background task", "display": false, "timestamp": 9_000,
+        "details": {"runs": [{"agent": "worker", "status": status, "runId": run, "durationMs": 10}]}}})
+}
+
+/// A process to stand in for a run's runner. It lives until the test drops it.
+#[cfg(unix)]
+struct Runner(std::process::Child);
+
+#[cfg(unix)]
+impl Runner {
+    fn start() -> Runner {
+        Runner(std::process::Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap())
+    }
+
+    fn end(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+#[cfg(unix)]
+fn child_row(title: &str, status: &str) -> (String, String, String) {
+    (title.to_owned(), status.to_owned(), String::new())
+}
+
+/// What each subagent of the view did last.
+#[cfg(unix)]
+fn last_steps(view: &Value) -> Vec<Value> {
+    let tools = view["items"].as_array().unwrap().iter().flat_map(|i| i["tool"]["subagents"].as_array().cloned().unwrap_or_default());
+    tools.map(|s| s["last"].clone()).collect()
+}
+
+/// A run in the background outlives its call, its turn and the daemon. Its end updates the call that started it, and adds no row.
+#[cfg(unix)]
+#[test]
+fn a_background_run_of_pi_goes_on_past_its_turn_and_a_restart_and_ends_on_its_launch_call() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-background");
+    let queued = async_widget(json!([{"id": "r1", "kind": "subagent", "label": "worker", "state": "queued", "startedAt": 1_000}]));
+    let [start, end] = script.launch("call_1", "r1", "Find the limiter");
+    script.say(&[start, queued, end, settled()]);
+    let count = |v: &Value| v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count();
+    let live = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v) == [child_row("Find the limiter", "queued")]);
+    assert_eq!((count(&live), &live["items"][1]["tool"]["status"]), (1, &json!("done")), "the call itself is over: {live}");
+    let step = json!({"id": "step:0", "kind": "step", "label": "worker", "state": "queued", "agent": "worker", "activity": {"currentTool": "bash"}});
+    script.say(&[async_widget(json!([{"id": "r1", "kind": "subagent", "label": "worker", "state": "running", "startedAt": 1_000, "children": [step]}]))]);
+    let working = |v: &Value| children(v) == [child_row("Find the limiter", "running")] && last_steps(v) == [json!("bash")];
+    conversation_until(&mut h.conn(), &id, working);
+    h.restart();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && working(v));
+    script.say(&[json!({"type": "agent_start"}), run_notice("r1", "completed"), settled()]);
+    let done = |v: &Value| v["status"] == "idle" && children(v) == [child_row("Find the limiter", "done")];
+    assert_eq!(count(&conversation_until(&mut h.conn(), &id, done)), 1);
+    h.restart();
+    let after = conversation_until(&mut h.conn(), &id, done);
+    assert_eq!((count(&after), &after["items"][1]["tool"]["subagents"][0]["ended_at"]), (1, &json!(9_000)), "{after}");
+}
+
+/// With the package's widget turned off, and once pi is gone, the run's own status file says how it goes: an end in it is the end,
+/// and until then its runner's process decides, however old the file is.
+#[cfg(unix)]
+#[test]
+fn a_background_run_without_a_widget_or_a_pi_is_followed_in_its_status_file() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-status-file");
+    let (runner, mut doomed) = (Runner::start(), Runner::start());
+    script.status("r1", "running", runner.0.id(), json!({"currentTool": "bash", "currentToolArgs": "sleep 9"}));
+    script.status("r2", "running", doomed.0.id(), json!({}));
+    let hour_old = std::time::SystemTime::now() - Duration::from_secs(3_600);
+    std::fs::File::options().write(true).open(script.runs.join("r1/status.json")).unwrap().set_modified(hour_old).unwrap();
+    let records = [&script.launch("call_1", "r1", "One")[..], &script.launch("call_2", "r2", "Two")[..], &[settled()]].concat();
+    script.say(&records);
+    let mut conn = h.conn();
+    let both = [child_row("One", "running"), child_row("Two", "running")];
+    conversation_until(&mut conn, &id, |v| children(v) == both && last_steps(v)[0] == "bash: sleep 9");
+    script.exit();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    script.status("r1", "running", runner.0.id(), json!({"currentTool": "read"}));
+    conversation_until(&mut conn, &id, |v| children(v) == both && last_steps(v)[0] == "read");
+    script.status("r1", "failed", runner.0.id(), json!({"error": "No API key", "tokens": {"input": 200, "output": 20, "total": 220}}));
+    doomed.end();
+    let ended = [("One".to_owned(), "failed".to_owned(), "No API key".to_owned()), child_row("Two", "lost")];
+    let view = conversation_until(&mut conn, &id, |v| children(v) == ended);
+    assert_eq!(view["items"][1]["tool"]["subagents"][0]["tokens"], 220, "{view}");
+    assert!(!view.to_string().contains("\"pid\""), "the runner's process stays in the daemon: {view}");
+}
+
+/// The path of a status file comes from an extension, so only a run's folder of the package is read, and only the file of that run.
+#[cfg(unix)]
+#[test]
+fn a_status_file_outside_the_packages_folders_or_of_another_run_is_not_read() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-status-elsewhere");
+    let runner = Runner::start();
+    let elsewhere = h.dir.path().join("elsewhere/r1");
+    write_status(&elsewhere, "r1", "complete", runner.0.id(), json!({}));
+    std::fs::create_dir_all(&script.runs).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, script.runs.join("r2")).unwrap();
+    write_status(&script.runs.join("r3"), "another", "complete", runner.0.id(), json!({}));
+    script.status("r4", "complete", runner.0.id(), json!({}));
+    let mut records = script.launch_in("call_1", "r1", "One", &elsewhere).to_vec();
+    for (call, run, task) in [("call_2", "r2", "Two"), ("call_3", "r3", "Three"), ("call_4", "r4", "Four")] {
+        records.extend(script.launch(call, run, task));
+    }
+    records.push(settled());
+    script.say(&records);
+    let mut conn = h.conn();
+    let states = |v: &Value| children(v).into_iter().map(|(_, status, _)| status).collect::<Vec<_>>();
+    conversation_until(&mut conn, &id, |v| states(v) == ["running", "running", "running", "done"]);
+    script.exit();
+    conversation_until(&mut conn, &id, |v| states(v) == ["lost", "lost", "lost", "done"]);
+}
+
+/// A slash command can start a run that no call of the conversation started: the daemon makes a row for it. A workflow's gate and the
+/// workflow itself are no agents.
+#[cfg(unix)]
+#[test]
+fn a_background_run_no_call_started_gets_a_row_and_a_workflow_counts_only_its_agents() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-background-slash");
+    let steps = |first: &str, second: &str| {
+        json!([{"id": "map", "kind": "step", "label": "Map it", "state": first, "agent": "scout"}, {"id": "fix", "kind": "step", "label": "Fix it", "state": second, "agent": "worker"},
+               {"id": "check", "kind": "host-step", "label": "Run the tests", "state": "running"}])
+    };
+    let run = |state: &str, steps: Value| async_widget(json!([{"id": "w1", "kind": "workflow", "label": "scout, worker", "state": state, "startedAt": 1_000, "children": steps}]));
+    script.say(&[settled(), run("running", steps("running", "queued"))]);
+    let live = [child_row("Map it", "running"), child_row("Fix it", "queued")];
+    conversation_until(&mut h.conn(), &id, |v| children(v) == live);
+    h.restart();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v) == live);
+    script.say(&[run("complete", steps("complete", "complete"))]);
+    let done = conversation_until(&mut h.conn(), &id, |v| children(v) == [child_row("Map it", "done"), child_row("Fix it", "done")]);
+    assert_eq!(done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count(), 1, "{done}");
+}
+
+/// Any extension can go on reporting its subagents after their call has ended. A replay must not start past a call whose subagents
+/// still run, and once they ended it can: what they came to is kept.
+#[cfg(unix)]
+#[test]
+fn a_background_subagent_holds_the_replay_start_and_its_end_outlives_a_moved_one() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let (id, mut script) = PiScript::start(&h, "pi-background-kept");
+    let mut conn = h.conn();
+    let folder = conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned();
+    let details = json!({"ktrlr": {"version": 1, "subagents": [{"id": "a", "title": "Find it", "status": "running"}]}});
+    let result = json!({"content": [{"type": "text", "text": "started"}], "details": details});
+    let widget = |status: &str| {
+        let report = json!({"version": 1, "call": "call_1", "subagents": [{"id": "a", "status": status}]});
+        json!({"type": "extension_ui_request", "id": "k", "method": "setWidget", "widgetKey": "ktrlr-subagents", "widgetLines": [format!("KTRLR_SUBAGENTS_JSON:{report}")]})
+    };
+    script.say(&[
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "ask_helpers", "args": {}}),
+        widget("running"),
+        json!({"type": "tool_execution_end", "toolCallId": "call_1", "toolName": "ask_helpers", "result": result, "isError": false}),
+        settled(),
+    ]);
+    let is = |status: &'static str| move |v: &Value| v["status"] == "idle" && children(v) == [child_row("Find it", status)];
+    conversation_until(&mut conn, &id, is("running"));
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let entries = [
+        json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
+        json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call_1", "name": "ask_helpers", "arguments": {}}], "stopReason": "toolUse", "timestamp": 2}}),
+        json!({"type": "message", "id": "e3", "parentId": "e2", "message": {"role": "toolResult", "toolCallId": "call_1", "toolName": "ask_helpers", "content": result["content"], "details": details, "isError": false, "timestamp": 3}}),
+    ];
+    let conversation = held_conversation(&mut conn, &id);
+    std::fs::write(sessions.join(format!("2026-12-24T10-00-00-000Z_{conversation}.jsonl")), entries.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+    let replay_from = |h: &Harness| {
+        let meta: Value = serde_json::from_slice(&std::fs::read(conversation_hosts(h, bare(&id))[0].0.join("meta.json")).unwrap()).unwrap();
+        meta["replay_from"].as_u64().unwrap()
+    };
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    prompted(&h, &id, 2);
+    script.say(&[settled()]);
+    conversation_until(&mut conn, &id, is("running"));
+    assert_eq!(replay_from(&h), 0, "the subagent still runs");
+    script.say(&[widget("done")]);
+    conversation_until(&mut conn, &id, is("done"));
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    prompted(&h, &id, 3);
+    script.say(&[settled()]);
+    conversation_until(&mut conn, &id, is("done"));
+    assert!(replay_from(&h) > 0, "the send moved the replay start");
+    h.restart();
+    conversation_until(&mut h.conn(), &id, is("done"));
 }
 
 /// A `pi --mode rpc` whose model answers late: the run's one bash call starts and ends when the file `$0.go` exists.

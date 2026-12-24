@@ -40,7 +40,7 @@ mod turn_changes;
 mod unsent;
 pub(crate) mod write;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -82,6 +82,8 @@ const STREAM_PUBLISH: Duration = Duration::from_millis(50);
 
 /// How long the thread that closes expired questions sleeps at most before it looks again.
 const EXPIRY_STEP_MS: u64 = 1000;
+/// How long the thread that follows background subagents sleeps at most before it looks again.
+const BACKGROUND_STEP: Duration = Duration::from_secs(1);
 /// How much of the process's stderr a failure keeps for its notice.
 const STDERR_TAIL: usize = 2048;
 
@@ -91,6 +93,8 @@ pub(crate) struct Transcript {
     pub(crate) items: Vec<Item>,
     index: HashMap<String, usize>,
     pub(crate) images: images::Images,
+    /// The subagents that go on after their call.
+    runs: pi::background::Runs,
     /// `restart` emptied it since the runtime last looked: clients must drop the items they hold.
     restarted: bool,
 }
@@ -479,6 +483,8 @@ struct Process {
 #[derive(Default)]
 struct Conversation {
     transcript: Transcript,
+    /// Whether a thread reads the status files of its background subagents (`watch_background_runs`).
+    background_watched: bool,
     /// The view opened the conversation: its earlier turns are in and its process was started.
     loaded: bool,
     /// The transcript holds the earlier turns read from the agent's own history. `session.read` reads them without
@@ -851,6 +857,7 @@ impl Conversation {
             stamp(item, now);
             changed = true;
         }
+        changed |= pi::background::agent_gone(&mut self.transcript);
         if in_turn(was) {
             let id = format!("cut-off-{now}");
             let event = HarnessEvent { kind: EventKind::Interrupted, summary: CUT_OFF.to_owned(), failed: false };
@@ -1837,6 +1844,8 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
         conversation.keep_unsent_images();
         conversation.history_read = true;
     }
+    drop(state);
+    watch_background_runs(inner, &slot.key);
 }
 
 /// The variables of every process the Conversation View starts for an agent (its turns, history reads and summaries):
@@ -3075,6 +3084,66 @@ fn watch_expiries(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
 }
 
+/// Follows the background subagents of a conversation in their status files, on a thread of its own that ends with the last of them. It
+/// outlives the agent's process, as they do.
+fn watch_background_runs(inner: &Arc<Inner>, key: &ConvKey) {
+    {
+        let mut state = inner.state();
+        let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+        if conversation.background_watched || !conversation.transcript.runs.to_watch() {
+            return;
+        }
+        conversation.background_watched = true;
+    }
+    let (watched, watched_key) = (Arc::clone(inner), key.clone());
+    let watch = move || {
+        while !watched.stopping.load(Ordering::SeqCst) && look_at_background_runs(&watched, &watched_key) {
+            std::thread::sleep(watched.options.background_run_poll.min(BACKGROUND_STEP));
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("conversation-background".into()).spawn(watch) {
+        tracing::warn!("cannot follow a conversation's background subagents: {e}");
+        if let Some(conversation) = inner.state().conversations.by_key.get_mut(key) {
+            conversation.background_watched = false;
+        }
+    }
+}
+
+/// Reads the status files that are due, without the state lock, and sends out what they changed. False when none is left to follow.
+fn look_at_background_runs(inner: &Arc<Inner>, key: &ConvKey) -> bool {
+    let looks = {
+        let mut state = inner.state();
+        let Some(conversation) = state.conversations.by_key.get_mut(key) else { return false };
+        conversation.background_watched = conversation.transcript.runs.to_watch();
+        if !conversation.background_watched {
+            return false;
+        }
+        if conversation.replaying { Vec::new() } else { conversation.transcript.runs.due(inner.options.background_run_poll) }
+    };
+    if looks.is_empty() {
+        return true;
+    }
+    let read: Vec<_> = looks.into_iter().map(|look| (look.read(), look)).collect();
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return false };
+    if conversation.replaying {
+        return true;
+    }
+    let gone = conversation.process.is_none();
+    let changed: BTreeSet<String> = read.iter().filter_map(|(found, look)| pi::background::found(&mut conversation.transcript, look, found, gone)).collect();
+    let mut items = Vec::new();
+    for id in &changed {
+        let Some(item) = conversation.transcript.get_mut(id) else { continue };
+        if let Some(agent) = conversation.agent {
+            adapter::set_tool_kind(agent.adapter(), item);
+        }
+        stamp(item, now_ms());
+        items.push(item.clone());
+    }
+    items.iter().for_each(|item| publish_item(&mut state, key, item));
+    true
+}
+
 /// Stops the agent's turn, as the host's own Stop does. A guest who is an Editor reaches it through the share's role worker.
 pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, reference, terminal)?;
@@ -3459,7 +3528,8 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
 /// turn's end: by now the agent has written the last turn to its transcript, which the reattach reads up to here. Not while
 /// the agent may be leaving its conversation: the replay would start after what says so.
 fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Conversation) {
-    let at_rest = conversation.status == ConversationStatus::Idle && !conversation.unsettled() && conversation.driver.as_ref().is_some_and(|d| d.at_rest());
+    let at_rest =
+        conversation.status == ConversationStatus::Idle && !conversation.unsettled() && conversation.driver.as_ref().is_some_and(|d| d.at_rest()) && !pi::background::at_work(&conversation.transcript);
     let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| at_rest) else { return };
     let kept = host::Kept {
         models: conversation.models.clone(),
@@ -3472,6 +3542,7 @@ fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Convers
         statuses: conversation.statuses.clone(),
         widgets: conversation.widgets.clone(),
         times: run_times(&conversation.transcript.items),
+        background: pi::background::kept(&conversation.transcript),
     };
     link.compact(history_mark(inner, slot, agent), &kept, inner.options.conversation_compact_after);
 }
@@ -3498,6 +3569,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let input = Arc::clone(&stdin);
     let mend = found.torn.then(|| stdin.mend());
     let mut times = BTreeMap::new();
+    let mut background = Vec::new();
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
@@ -3525,6 +3597,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             conversation.statuses = kept.statuses;
             conversation.widgets = kept.widgets;
             times = kept.times;
+            background = kept.background;
         }
     }
     let mended = slot.key.clone();
@@ -3540,6 +3613,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
                 }),
                 _ => Transcript::default(),
             };
+            pi::background::restore(&mut transcript, background);
             for item in &mut transcript.items {
                 adapter::set_tool_kind(agent.adapter(), item);
                 restore_times(item, &times);
@@ -3790,6 +3864,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     if expiries {
         watch_expiries(inner, key, generation);
     }
+    watch_background_runs(inner, key);
     queue::deliver_next(inner, key);
 }
 
@@ -3944,6 +4019,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
     }
     let replaying = conversation.replaying;
+    let watch_runs = !replaying && !conversation.background_watched && conversation.transcript.runs.to_watch();
     if let Some(process) = conversation.process.as_ref().filter(|_| !replies.is_empty() && !replaying) {
         let held: Vec<String> = match conversation.driver.as_ref() {
             Some(driver) if !driver.holds_messages() => conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect(),
@@ -4033,6 +4109,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // After the commit: a replay must read the record that handed them back before it reads that they are gone.
     note_gone(&state, key, &gone);
     drop(state);
+    if watch_runs {
+        watch_background_runs(inner, key);
+    }
     if let Some(host) = host {
         host.note_time(wall);
     }

@@ -278,6 +278,8 @@ pub struct DaemonOptions {
     /// that start up to the send (claude and pi, `conversation::host`). The replay after a restart then reads only the
     /// log since. Tests shorten it.
     pub conversation_compact_after: u64,
+    /// How often the daemon reads the status file of a background subagent that pi does not report. Tests shorten it.
+    pub background_run_poll: Duration,
     /// How long the daemon waits for a conversation agent that does not read its input or does not stop. Tests shorten it.
     pub agent_patience: AgentPatience,
     /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
@@ -345,6 +347,7 @@ impl DaemonOptions {
             tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"),
             pr_poll: Duration::from_secs(60),
             conversation_compact_after: 8 * 1024 * 1024,
+            background_run_poll: Duration::from_secs(3),
             agent_patience: AgentPatience::default(),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
