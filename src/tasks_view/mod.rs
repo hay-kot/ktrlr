@@ -1386,6 +1386,33 @@ mod tests {
         }
     }
 
+    struct TaskDetail(gpui::Entity<super::TasksView>, Value);
+
+    impl gpui::Render for TaskDetail {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            self.0.update(cx, |v, cx| v.detail(&self.1, &BTreeMap::new(), &Default::default(), cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_task_belongs_to_the_tasks_machine(cx: &mut gpui::TestAppContext) {
+        use crate::links::click_tests::{Opened, PREVIEW, PREVIEW_HERE, click_body};
+        use gpui::AppContext as _;
+        cx.update(ktrlr_shell::init);
+        for (id, opened) in [("box/t-1", Opened::On("box".into(), 3000)), ("t-1", Opened::Here(PREVIEW_HERE.into()))] {
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| {
+                    let mut view = super::TasksView::new("page", window, cx);
+                    view.detail = Some(super::Detail { id: id.into(), rev: None, comments: vec![json!({ "id": "tc-1", "message": PREVIEW })], failed: false });
+                    view
+                });
+                TaskDetail(view, json!({ "id": id, "type": "task", "status": "open", "title": "Try it", "desc": PREVIEW }))
+            });
+            assert_eq!(click_body(cx, &format!("tasks-desc-{id}")), opened, "the description of {id}");
+            assert_eq!(click_body(cx, "tasks-comment-tc-1"), opened, "a comment on {id}");
+        }
+    }
+
     #[test]
     fn the_composer_placeholder_uses_the_word_of_its_label() {
         let task = json!({ "title": "Ship it", "type": "task" });

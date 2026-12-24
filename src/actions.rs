@@ -151,7 +151,7 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
 
 /// The page an `open` action's `action.run` answers with, when it is one the app opens: http, https or mailto. The daemon checks
 /// the same, but the answer may come from another machine's daemon, and a `file:` or app link must never open from it.
-pub fn page_to_open(reply: &Value) -> Option<&str> {
+fn page_to_open(reply: &Value) -> Option<&str> {
     let url = reply["url"].as_str()?.trim();
     (crate::links::is_page(url) && !url.contains(char::is_whitespace)).then_some(url)
 }
@@ -172,9 +172,17 @@ pub fn run_params(action: &str, subject: &Subject, inputs: Map<String, Value>, r
     params
 }
 
+/// Opens the page an `open` action answered with. A port in it is one of the machine whose `actions.yml` made the address.
+pub fn open_page(reply: &Value, subject: &Subject, cx: &mut gpui::App) {
+    if let Some(url) = page_to_open(reply) {
+        crate::links::open_url_from(url, Some(subject.machine()), cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Action, Subject, check_inputs, page_to_open, run_params};
+    use super::{Action, Subject, check_inputs, open_page, page_to_open, run_params};
+    use crate::links::click_tests::{Opened, PREVIEW_HERE, opened_by};
     use serde_json::json;
 
     fn action() -> Action {
@@ -217,6 +225,15 @@ mod tests {
         for refused in [json!({"run": {}}), json!({"url": "file:///etc/passwd"}), json!({"url": "ktrlr://x"}), json!({"url": "https://a b"}), json!({"url": 7})] {
             assert_eq!(page_to_open(&refused), None, "{refused}");
         }
+    }
+
+    #[gpui::test]
+    fn an_answered_page_opens_on_the_machine_whose_action_it_is(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut open = |url: &str, subject: Subject| opened_by(cx, |cx| cx.update(|_, cx| open_page(&json!({ "url": url }), &subject, cx)));
+        assert_eq!(open("http://127.1:3000/x", Subject::Session("box/s-1".into())), Opened::On("box".into(), 3000));
+        assert_eq!(open("http://127.1:3000/x", Subject::Item("box/i-1".into())), Opened::Here(PREVIEW_HERE.into()), "an item's action is this computer's");
+        assert_eq!(open("http://example.com\\@localhost/x", Subject::Session("s-1".into())), Opened::Here("http://example.com/@localhost/x".into()), "the address that was checked");
     }
 
     #[test]

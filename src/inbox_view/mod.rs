@@ -245,6 +245,11 @@ pub fn timeline(events: &[Value], now_secs: i64) -> Vec<Activity> {
 }
 
 impl Item {
+    /// The other machine whose inbox has it, `None` for this computer: its links name that machine's ports.
+    fn machine(&self) -> Option<String> {
+        crate::address::machine(&self.id).map(str::to_owned)
+    }
+
     pub(crate) fn from_row(row: &Value) -> Option<Item> {
         Some(Item {
             id: row["id"].as_str()?.to_owned(),
@@ -585,11 +590,11 @@ impl InboxView {
         match name {
             "inbox.next" | "inbox.prev" => Ok(json!({ "selected": self.step(if name == "inbox.next" { 1 } else { -1 }, cx) })),
             "inbox.open_url" => {
-                let url = self.selected_item().map(|i| i.url.clone()).ok_or("no item is selected")?;
+                let (url, machine) = self.selected_item().map(|i| (i.url.clone(), i.machine())).ok_or("no item is selected")?;
                 if !(url.starts_with("https://") || url.starts_with("http://")) {
                     return Err("this item has no link to open".to_owned());
                 }
-                cx.open_url(&url);
+                crate::links::open_url_from(&url, machine.as_deref(), cx);
                 Ok(json!({ "url": url }))
             }
             "inbox.search" => {
@@ -961,10 +966,15 @@ impl InboxView {
                         .flex_col()
                         .gap(z(6.0))
                         .child(ui::section_label("Description"))
-                        .child(crate::markdown::Body::new(id, body.clone()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Inbox))),
+                        .child(crate::markdown::Body::new(id, body.clone()).from_machine(item.machine()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Inbox))),
                 )
             })
-            .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))
+            .children(pull.map(|load| {
+                pull::sections(load, {
+                    let machine = item.machine();
+                    move |url, cx: &mut App| crate::links::open_url_from(&url, machine.as_deref(), cx)
+                })
+            }))
             .child(self.activity(&item.id))
             .into_any_element()
     }
@@ -1193,6 +1203,33 @@ mod tests {
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-open-url").is_some());
+    }
+
+    #[gpui::test]
+    fn every_link_of_an_item_belongs_to_the_items_machine(cx: &mut gpui::TestAppContext) {
+        use super::pull::{CheckRow, PullDetail};
+        use crate::links::click_tests::{Opened, PREVIEW, PREVIEW_HERE, click_body, opened_by};
+        cx.update(ktrlr_shell::init);
+        for (id, opened) in [("box/i-1", Opened::On("box".into(), 3000)), ("i-1", Opened::Here(PREVIEW_HERE.into()))] {
+            let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+            let url = "http://127.1:3000/x";
+            let item = Item::from_row(&json!({"id": id, "title": "Try it", "url": url, "kind": "pr", "state": "open", "last_event_at": 1, "payload": {"body": PREVIEW}})).unwrap();
+            let checks = vec![CheckRow { name: "build".into(), check: crate::status::Check::Failing, url: url.into() }];
+            view.update(visual, |v, cx| {
+                v.apply(Ok(Loaded { title: None, items: vec![item], actions: None }), cx);
+                v.select(id.into(), cx);
+                v.apply_pull(id.into(), Ok(PullDetail { reviewers: vec![], checks }), cx);
+            });
+            assert_eq!(click_body(visual, &format!("inbox-body-{id}-{}", PREVIEW.len())), opened, "the body of {id}");
+            for part in ["inbox-open-url", "inbox-check-0"] {
+                let bounds = visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+                assert_eq!(opened_by(visual, |cx| cx.simulate_click(bounds.center(), gpui::Modifiers::none())), opened, "{part} of {id}");
+            }
+            let by_key = opened_by(visual, |cx| {
+                act(&view, cx, "inbox.open_url", json!({})).unwrap();
+            });
+            assert_eq!(by_key, opened, "the o key on {id}");
+        }
     }
 
     #[gpui::test]

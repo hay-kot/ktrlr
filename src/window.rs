@@ -8839,7 +8839,8 @@ impl AppWindow {
 
     fn start_listed_action(&mut self, subject: crate::actions::Subject, action: crate::actions::Action, window: &mut Window, cx: &mut Context<Self>) {
         if !action.asks() {
-            return self.start_action(&action.label, crate::actions::run_params(&action.id, &subject, Default::default(), None), window, cx);
+            let params = crate::actions::run_params(&action.id, &subject, Default::default(), None);
+            return self.start_action(&action.label, subject, params, window, cx);
         }
         let machines = crate::daemon::with_machines(|m| m.list());
         let dialog = cx.new(|cx| crate::action_dialog::ActionDialog::new(action, subject, &machines, window, cx));
@@ -8847,7 +8848,8 @@ impl AppWindow {
             let (label, id, subject) = dialog.read_with(cx, |d, _| (d.action().label.clone(), d.action().id.clone(), d.subject().clone()));
             this.close_action_dialog(window, cx);
             if let crate::action_dialog::ActionDialogEvent::Run { inputs, run_on } = event {
-                this.start_action(&label, crate::actions::run_params(&id, &subject, inputs.clone(), run_on.as_deref()), window, cx);
+                let params = crate::actions::run_params(&id, &subject, inputs.clone(), run_on.as_deref());
+                this.start_action(&label, subject, params, window, cx);
             }
         });
         self.action_dialog = Some((dialog, subscription));
@@ -8856,16 +8858,13 @@ impl AppWindow {
 
     /// `action.run` answers with the run at once, and an `open` action with its page, which opens here, on the person's computer.
     /// A refusal or a failure to start raises one toast that names the action.
-    fn start_action(&mut self, label: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_action(&mut self, label: &str, subject: crate::actions::Subject, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Couldn't run {label}");
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::daemon::call("action.run", params) }).await;
             match result {
                 Ok(reply) => {
-                    if let Some(url) = crate::actions::page_to_open(&reply) {
-                        let url = url.to_owned();
-                        let _ = this.update(cx, |_, cx| cx.open_url(&url));
-                    }
+                    let _ = this.update(cx, |_, cx| crate::actions::open_page(&reply, &subject, cx));
                 }
                 Err(e) => {
                     tracing::warn!("action.run: {}", e.message);

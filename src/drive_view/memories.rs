@@ -1041,6 +1041,7 @@ impl DriveView {
                         d.child(
                             div().pt(z(8.0)).child(
                                 markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone())
+                                    .from_machine(Some(memory.machine.clone()))
                                     .long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)),
                             ),
                         )
@@ -1299,6 +1300,8 @@ mod tests {
         revisions: Mutex<Vec<Value>>,
         /// `mem-a` lives on box, and box cannot be reached for its uses.
         uses_unreachable: Mutex<bool>,
+        /// `mem-a`'s text when it is not the usual one.
+        body: Mutex<Option<String>>,
         /// The ids `memory.uses` was asked for.
         uses_asked: Mutex<Vec<String>>,
     }
@@ -1356,7 +1359,10 @@ mod tests {
             if stale {
                 memory["cites"] = json!([{ "path": "justfile", "quote": "cargo:" }]);
             }
-            if *self.uses_unreachable.lock().unwrap() {
+            if let Some(body) = &*self.body.lock().unwrap() {
+                memory["body"] = json!(body);
+            }
+            if *self.uses_unreachable.lock().unwrap() || id.starts_with("box/") {
                 memory["machine"] = json!("box");
             }
             Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale, "recalled_count": 2, "last_recalled_at": "2026-12-07T12:00:00Z" }))
@@ -1463,6 +1469,17 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_memory_belongs_to_the_memorys_machine(cx: &mut TestAppContext) {
+        use crate::links::click_tests::{Opened, PREVIEW, PREVIEW_HERE, click_body};
+        let (store, view, _, cx) = page(cx);
+        *store.body.lock().unwrap() = Some(PREVIEW.to_owned());
+        for (id, shown, opened) in [("box/mem-b", "box/mem-b", Opened::On("box".into(), 3000)), ("local/mem-c", "mem-c", Opened::Here(PREVIEW_HERE.into()))] {
+            view.update_in(cx, |v, window, cx| v.open_memories(Some(id.into()), window, cx));
+            assert_eq!(click_body(cx, &format!("drive-memory-body-{shown}")), opened, "{id}");
+        }
     }
 
     #[gpui::test]

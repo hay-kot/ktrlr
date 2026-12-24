@@ -522,6 +522,10 @@ fn not_opened(why: String) {
 /// the forward stays until closed. A failure says why in a toast.
 pub fn open_forwarded(loopback: Loopback, machine: String, session: Option<String>, cx: &mut gpui::App) {
     let port = loopback.port;
+    #[cfg(test)]
+    if cx.has_global::<click_tests::Forwards>() {
+        return cx.global_mut::<click_tests::Forwards>().0.push((machine, port));
+    }
     let on = machine.clone();
     let mut params = json!({ "machine": on, "port": port });
     if let Some(session) = session {
@@ -712,6 +716,53 @@ fn run_opener(command: &mut std::process::Command) {
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
         Err(e) => tracing::warn!("cannot run {:?}: {e}", command.get_program()),
     }
+}
+
+/// What a click on a link did, for the tests of the views that show one.
+#[cfg(test)]
+pub mod click_tests {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    /// The ports a click asked to forward, with their machine. While it is set, no forward reaches a daemon.
+    #[derive(Default)]
+    pub struct Forwards(pub Vec<(String, u16)>);
+
+    impl gpui::Global for Forwards {}
+
+    #[derive(Debug, PartialEq)]
+    pub enum Opened {
+        Here(String),
+        On(String, u16),
+        Nothing,
+    }
+
+    /// Runs `click` and says what it opened. `opened_url` never clears, so only the first `Here` of a test counts.
+    pub fn opened_by(cx: &mut VisualTestContext, click: impl FnOnce(&mut VisualTestContext)) -> Opened {
+        cx.update(|_, cx| cx.set_global(Forwards::default()));
+        click(cx);
+        cx.run_until_parked();
+        let forwarded = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Forwards>().0)).pop();
+        match (forwarded, cx.opened_url()) {
+            (Some((machine, port)), None) => Opened::On(machine, port),
+            (_, Some(url)) => Opened::Here(url),
+            (None, None) => Opened::Nothing,
+        }
+    }
+
+    /// Clicks the link that starts the Markdown body `id`.
+    pub fn click_body(cx: &mut VisualTestContext, id: &str) -> Opened {
+        // The Markdown parses in the background, then the next draw lays it out.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let bounds = cx.debug_bounds(format!("markdown-{id}").leak()).unwrap_or_else(|| panic!("the body {id} is drawn"));
+        opened_by(cx, |cx| cx.simulate_click(bounds.origin + point(px(20.0), px(10.0)), Modifiers::none()))
+    }
+
+    /// A body whose first words link to a port of the machine it came from.
+    pub const PREVIEW: &str = "[the preview that it starts](http://127.1:3000/x)";
+    pub const PREVIEW_HERE: &str = "http://127.0.0.1:3000/x";
 }
 
 #[cfg(test)]

@@ -25,8 +25,9 @@ fn markdown_size() -> f32 {
     crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Tasks).text_size
 }
 
-fn markdown(id: String, source: &str) -> crate::markdown::Body {
-    crate::markdown::Body::new(id, source)
+/// Markdown of the task `item`, whose links name ports of the task's machine.
+fn markdown(id: String, source: &str, item: &str) -> crate::markdown::Body {
+    crate::markdown::Body::new(id, source).from_machine(crate::address::machine(item).map(str::to_owned))
 }
 
 impl TasksView {
@@ -150,7 +151,7 @@ impl TasksView {
         let description = div().flex().flex_col().gap(z(8.0)).child(section("Description")).child(if desc.trim().is_empty() {
             div().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child("No description.").into_any_element()
         } else {
-            div().text_size(z(markdown_size())).line_height(relative(DESC_LINE_HEIGHT)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc)).into_any_element()
+            div().text_size(z(markdown_size())).line_height(relative(DESC_LINE_HEIGHT)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc, &id)).into_any_element()
         });
 
         let subtasks = (!children.is_empty()).then(|| {
@@ -227,7 +228,7 @@ impl TasksView {
                                     .bg(c("surface"))
                                     .text_size(z(markdown_size()))
                                     .line_height(relative(COMMENT_LINE_HEIGHT))
-                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), text(comment, "message")).hard_breaks(true)),
+                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), text(comment, "message"), &id).hard_breaks(true)),
                             ),
                     )
             }))

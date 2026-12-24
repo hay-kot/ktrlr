@@ -127,6 +127,7 @@ fn check_row(index: usize, row: &CheckRow, open_url: impl Fn(String, &mut App) +
     let can_open = url.starts_with("https://") || url.starts_with("http://");
     div()
         .id(("inbox-check", index))
+        .debug_selector(move || format!("inbox-check-{index}"))
         .flex()
         .items_center()
         .gap(z(8.0))

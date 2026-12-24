@@ -1053,8 +1053,9 @@ impl FlowView {
                     }))
                 }),
             );
+        let machine = crate::address::machine(&self.workflow).map(str::to_owned);
         let description = |id: &'static str, text: Option<&String>, hint: &'static str| match text {
-            Some(text) => div().child(crate::markdown::Body::new(id, text.clone())).into_any_element(),
+            Some(text) => div().child(crate::markdown::Body::new(id, text.clone()).from_machine(machine.clone())).into_any_element(),
             None => div().text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(hint).into_any_element(),
         };
         let section = |label: &'static str| div().flex().flex_col().gap(z(6.0)).child(ui::section_label(label));
@@ -1337,6 +1338,19 @@ mod tests {
             "ports": { "prs": { "inputs": 0, "outputs": 1 }, "mine": { "inputs": 1, "outputs": 0 } },
             "node_errors": {}
         })
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_description_belongs_to_the_workflows_machine(cx: &mut gpui::TestAppContext) {
+        use crate::links::click_tests::{Opened, PREVIEW, PREVIEW_HERE, click_body};
+        cx.update(ktrlr_shell::init);
+        for (machine, opened) in [("box", Opened::On("box".into(), 3000)), ("local", Opened::Here(PREVIEW_HERE.into()))] {
+            let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&serde_json::json!({ "workflow": format!("{machine}/wf-1") }), cx));
+            let mut reply = workflow(Some(PREVIEW));
+            reply["machine"] = machine.into();
+            view.update(visual, |v, cx| v.seed(&reply, cx));
+            assert_eq!(click_body(visual, "flow-workflow-description"), opened, "{machine}");
+        }
     }
 
     /// t-8a70u8yw: the descriptions panel hides so the graph takes its width, and the next workflow tab starts with it

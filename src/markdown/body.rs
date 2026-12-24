@@ -121,6 +121,7 @@ impl RenderOnce for Body {
             width
         });
         let column = width.read(cx).clone();
+        let id = self.id.clone();
         let measure = canvas(
             {
                 let column = column.clone();
@@ -185,6 +186,7 @@ impl RenderOnce for Body {
         });
         let view = super::code_header::with_headers(view).when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
         div()
+            .debug_selector(move || format!("markdown-{id}"))
             .relative()
             .w_full()
             .when_some(reader, |d, reader| d.max_w(crate::settings::z(reader.width)).text_size(crate::settings::z(reader.text_size)).line_height(relative(reader.line_spacing)))

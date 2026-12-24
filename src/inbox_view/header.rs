@@ -74,7 +74,7 @@ impl InboxView {
         let key = |what: &str| SharedString::from(format!("{prefix}-{what}-{}", item.id));
         let selector = |what: &'static str| move || format!("{prefix}-{what}");
         let open = {
-            let url = url.clone();
+            let (url, machine) = (url.clone(), item.machine());
             sidebar_icons::row_button(key("open"), Icon::ExternalLink)
                 .debug_selector(selector("open-url"))
                 .tooltip(tip("Open in browser (o)"))
@@ -82,7 +82,7 @@ impl InboxView {
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     if openable {
-                        cx.open_url(&url);
+                        crate::links::open_url_from(&url, machine.as_deref(), cx);
                     }
                 })
         };
