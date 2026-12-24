@@ -2,8 +2,7 @@
 //! It is bounded: a full queue stops the readers, so a machine that sends faster than this hub applies waits on its
 //! own pipe and does not fill the hub's memory.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -16,27 +15,44 @@ const MAX_BYTES: usize = 2 * ktrlr_proto::MAX_LINE;
 const MAX_LINES: usize = 4096;
 
 #[derive(Default)]
-struct Held {
-    bytes: Mutex<usize>,
-    freed: Condvar,
-    closed: AtomicBool,
+struct Room {
+    bytes: usize,
+    lines: usize,
+    /// How many sends have started, and how many of them have gone in. They go in in the order they came: a long call
+    /// reply would otherwise wait for as long as events that are shorter keep coming.
+    came: u64,
+    entered: u64,
+    closed: bool,
+}
+
+impl Room {
+    /// An empty queue takes any line: replacing invalid UTF-8 can make one longer than MAX_BYTES.
+    fn fits(&self, size: usize) -> bool {
+        self.lines == 0 || (self.lines < MAX_LINES && self.bytes + size <= MAX_BYTES)
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    room: Mutex<Room>,
+    changed: Condvar,
 }
 
 #[derive(Clone)]
 pub(super) struct Sink {
-    lines: SyncSender<Input>,
-    held: Arc<Held>,
+    lines: Sender<Input>,
+    shared: Arc<Shared>,
 }
 
 pub(super) struct Inbox {
     lines: Receiver<Input>,
-    held: Arc<Held>,
+    shared: Arc<Shared>,
 }
 
 pub(super) fn queue() -> (Sink, Inbox) {
-    let (tx, rx) = sync_channel(MAX_LINES);
-    let held = Arc::new(Held::default());
-    (Sink { lines: tx, held: Arc::clone(&held) }, Inbox { lines: rx, held })
+    let (tx, rx) = channel();
+    let shared = Arc::new(Shared::default());
+    (Sink { lines: tx, shared: Arc::clone(&shared) }, Inbox { lines: rx, shared })
 }
 
 fn size(input: &Input) -> usize {
@@ -47,16 +63,23 @@ fn size(input: &Input) -> usize {
 }
 
 impl Sink {
-    /// Waits until the queue has room. Fails once the inbox is gone, also when that happens during the wait.
+    /// Waits until the queue has room and every earlier send is in. Fails once the inbox is gone, also when that happens during the wait.
     pub(super) fn send(&self, input: Input) -> Result<(), SendError<Input>> {
         let size = size(&input);
-        let mut bytes = lock(&self.held.bytes);
-        // An empty queue takes any line: replacing invalid UTF-8 can make one longer than MAX_BYTES.
-        while *bytes > 0 && *bytes + size > MAX_BYTES && !self.held.closed.load(Ordering::SeqCst) {
-            bytes = self.held.freed.wait(bytes).unwrap_or_else(|e| e.into_inner());
+        let mut room = lock(&self.shared.room);
+        let turn = room.came;
+        room.came += 1;
+        while !room.closed && (room.entered != turn || !room.fits(size)) {
+            room = self.shared.changed.wait(room).unwrap_or_else(|e| e.into_inner());
         }
-        *bytes += size;
-        drop(bytes);
+        if room.closed {
+            return Err(SendError(input));
+        }
+        room.entered += 1;
+        room.bytes += size;
+        room.lines += 1;
+        self.shared.changed.notify_all();
+        // Under the lock, so the lines are in the channel in the order of their turns.
         self.lines.send(input)
     }
 }
@@ -64,18 +87,18 @@ impl Sink {
 impl Inbox {
     pub(super) fn recv_timeout(&self, timeout: Duration) -> Result<Input, RecvTimeoutError> {
         let input = self.lines.recv_timeout(timeout)?;
-        *lock(&self.held.bytes) -= size(&input);
-        self.held.freed.notify_all();
+        let mut room = lock(&self.shared.room);
+        room.bytes -= size(&input);
+        room.lines -= 1;
+        self.shared.changed.notify_all();
         Ok(input)
     }
 }
 
 impl Drop for Inbox {
     fn drop(&mut self) {
-        // Under the lock, or a sender between its check and its wait would miss the wake.
-        let _bytes = lock(&self.held.bytes);
-        self.held.closed.store(true, Ordering::SeqCst);
-        self.held.freed.notify_all();
+        lock(&self.shared.room).closed = true;
+        self.shared.changed.notify_all();
     }
 }
 
@@ -92,11 +115,14 @@ mod tests {
         Input { stream: Stream::Events, line: Line::Text("x".repeat(len)) }
     }
 
-    /// Sends `input` on a thread and returns the result when it comes.
+    /// Sends `input` on a thread, waits until that send has its place in the order, and returns the result when it comes.
     fn send_beside(sink: &Sink, input: Input) -> Receiver<bool> {
         let (done, sent) = channel();
-        let sink = sink.clone();
-        std::thread::spawn(move || done.send(sink.send(input).is_ok()));
+        let came = || lock(&sink.shared.room).came;
+        let before = came();
+        let sender = sink.clone();
+        std::thread::spawn(move || done.send(sender.send(input).is_ok()));
+        test_support::wait_for("the send to start", || came() > before);
         sent
     }
 
@@ -137,5 +163,37 @@ mod tests {
             drop(inbox);
             assert_eq!(sent.recv_timeout(PATIENCE), Ok(false));
         }
+    }
+
+    #[test]
+    fn both_streams_end_with_the_inbox_when_both_wait() {
+        let (sink, inbox) = queue();
+        sink.send(text(MAX_BYTES)).unwrap();
+        let waiting = [send_beside(&sink, text(1)), send_beside(&sink, text(1))];
+        assert!(waiting.iter().all(still_waits));
+        drop(inbox);
+        for sent in waiting {
+            assert_eq!(sent.recv_timeout(PATIENCE), Ok(false));
+        }
+    }
+
+    #[test]
+    fn a_long_reply_goes_in_before_the_events_that_came_after_it() {
+        let (sink, inbox) = queue();
+        let event = MAX_BYTES / 32;
+        for _ in 0..32 {
+            sink.send(text(event)).unwrap();
+        }
+        let reply = send_beside(&sink, Input { stream: Stream::Call, line: Line::Text("x".repeat(5 * event)) });
+        let later = send_beside(&sink, text(event));
+        for taken in 1..=4 {
+            assert!(inbox.recv_timeout(PATIENCE).is_ok());
+            assert!(still_waits(&reply), "{taken} events make no room for the reply");
+            assert!(still_waits(&later), "the event waits for its turn behind the reply");
+        }
+        assert!(inbox.recv_timeout(PATIENCE).is_ok());
+        assert_eq!(reply.recv_timeout(PATIENCE), Ok(true));
+        assert!(inbox.recv_timeout(PATIENCE).is_ok());
+        assert_eq!(later.recv_timeout(PATIENCE), Ok(true));
     }
 }
