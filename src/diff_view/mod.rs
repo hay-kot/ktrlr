@@ -1036,32 +1036,35 @@ impl DiffView {
         }
     }
 
-    /// Whether what the open comment box is about left the diff or the reviews while the person typed, so nothing in the body draws the box.
+    /// Whether nothing in the body draws the open comment box, since what it is about left the diff or the reviews, or folded, while the person typed.
     fn composer_adrift(&self) -> bool {
         let Some(composer) = &self.composer else { return false };
         if self.changes.as_ref().is_none_or(|c| c.unavailable.is_some() || c.files.is_empty()) {
             return true;
         }
         match &composer.purpose {
-            Purpose::Lines { path, .. } | Purpose::File { path, .. } => !self.files().iter().any(|f| &f.path == path),
+            Purpose::Lines { path, .. } | Purpose::File { path, .. } if self.overview => !self.files().iter().any(|f| &f.path == path),
+            // A file that was marked viewed elsewhere folds or hides, and the box with it.
+            Purpose::Lines { .. } | Purpose::File { .. } => !self.items.iter().any(|item| matches!(item, Item::Composer(_))),
             Purpose::Reply { parent } if self.overview => !self.reviews.iter().flat_map(|r| &r.open).any(|r| r.open_comments().any(|c| &c.id == parent)),
             Purpose::Reply { parent } => !self.cards.iter().any(|c| &c.comment.id == parent),
             Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| !self.overview && self.unplaced.contains(&ix)),
         }
     }
 
-    /// Whether the lines the open comment box points at are no longer in the diff.
+    /// Whether what the open comment box points at is no longer in the diff or the reviews.
     fn composer_outdated(&self) -> bool {
-        let line_gone = match self.composer.as_ref().map(|c| &c.purpose) {
+        match self.composer.as_ref().map(|c| &c.purpose) {
+            Some(Purpose::Lines { path, .. } | Purpose::File { path, .. }) if !self.files().iter().any(|f| &f.path == path) => true,
             Some(Purpose::Lines { path, side, end, .. }) => self.loaded.get(path).is_some_and(|d| {
                 !d.hunks.iter().flat_map(|h| &h.rows).any(|row| match side {
                     Side::Additions => row.new_line == *end,
                     Side::Deletions => row.old_line == *end,
                 })
             }),
-            _ => false,
-        };
-        line_gone || self.composer_adrift()
+            Some(Purpose::File { .. }) | None => false,
+            Some(Purpose::Reply { .. } | Purpose::Edit { .. }) => self.composer_adrift(),
+        }
     }
 
     /// Keeps the text of each review summary and comment on screen and drops the ones that left.
@@ -5913,5 +5916,20 @@ mod tests {
         });
         read_after_a_gap(&view, cx, Fake { changes: changed(0), ..Fake::default() });
         cx.read(|cx| assert_eq!(view.read(cx).note.as_ref().map(|n| n.input.read(cx).value().to_string()).as_deref(), Some("half a note")));
+    }
+
+    #[gpui::test]
+    fn a_comment_being_typed_shows_when_its_file_was_marked_viewed_elsewhere_in_a_gap(cx: &mut TestAppContext) {
+        for hide in [false, true] {
+            let (view, cx, _) = open_reviewed(cx, false);
+            of_gap_machine(&view, cx);
+            act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 5 }));
+            type_into_composer(&view, cx, "half a thought");
+            view.update(cx, |v, _| v.hide_viewed = hide);
+            let marks: super::data::ViewedMarks = [("src/f0000.rs".to_owned(), "v1".to_owned())].into_iter().collect();
+            read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), marks: Arc::new(Mutex::new(marks)), ..Fake::default() });
+            still_typing(&view, cx, "with its file folded or hidden");
+            cx.read(|cx| assert!(!view.read(cx).composer_outdated(), "its lines are still in the diff"));
+        }
     }
 }

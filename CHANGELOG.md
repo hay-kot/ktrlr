@@ -57,13 +57,13 @@
 
 #### Fixes
 
-- A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone. The box then says Outdated. Before, the box went away with your text in it.
+- A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone, or its file was marked viewed elsewhere. Before, the box went away with your text in it.
 
 ### Drive
 
 #### Fixes
 
-- A comment you are typing on a Drive document stays when the document's machine stops answering for a while, or when the document moves. If the document is deleted, it closes only after you close the comment. Before, your text was lost.
+- A comment you are typing on a Drive document stays when the document's machine stops answering for a while, or when the document moves. If the document is deleted, it closes only after you close the comment. An edit or a reply also stays when its comment was sent or deleted elsewhere. Before, your text was lost.
 
 ### Memory
 

@@ -837,6 +837,7 @@ impl DriveView {
             if let Some(open) = self.path.as_mut()
                 && let Some(to) = rewritten(open, mv)
             {
+                self.comments.follow(open, &to);
                 *open = to;
                 followed = true;
             }
@@ -844,7 +845,6 @@ impl DriveView {
         }
         if followed && let Some(path) = self.path.clone() {
             self.load_entries(window, cx);
-            self.comments.follow(&path);
             self.read(path, window, cx);
             self.fetch_comments(window, cx);
         }
@@ -6792,5 +6792,65 @@ mod tests {
         draw(cx);
         view.read_with(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/b.md")));
         still_typing(&view, "after the move", cx);
+    }
+
+    #[gpui::test]
+    fn an_edit_or_a_reply_being_typed_shows_when_its_comment_left_in_a_gap(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![remark("local/rc-1", "Alpha", false)], vec![]);
+        view.update_in(cx, |v, window, cx| {
+            let comment = v.comments.data.draft[0].clone();
+            v.open_composer(comment.quote.clone(), comment.lines, Some(&comment), window, cx);
+        });
+        type_comment(&view, "Half a thought", cx);
+        *shelf.comments.lock().unwrap() = Default::default();
+        view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+        draw(cx);
+        draw(cx);
+        still_typing(&view, "after the draft left", cx);
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-1", "Alpha", false)], ..Default::default() };
+        view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+        draw(cx);
+        draw(cx);
+        still_typing(&view, "after the draft came back", cx);
+        assert!(cx.debug_bounds("drive-comment-editor-0").is_none(), "the box is drawn once");
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        let saved = shelf.comment_calls.lock().unwrap().last().cloned().unwrap();
+        assert!(saved.contains("quote=\"Alpha\"") && saved.contains("id=None"), "it saves as a new comment on the same text: {saved}");
+
+        let (shelf, view, cx) = cloud_threads(cx);
+        view.update_in(cx, |v, window, cx| v.open_reply("th-1".into(), window, cx));
+        type_comment(&view, "Half a thought", cx);
+        *shelf.comments.lock().unwrap() = Default::default();
+        view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+        draw(cx);
+        draw(cx);
+        still_typing(&view, "after the thread left", cx);
+    }
+
+    #[gpui::test]
+    fn another_project_ends_the_hold_on_a_document(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = typing_a_comment(cx, "gap-held");
+        *shelf.read_error.lock().unwrap() = Some(ReadError::Other("gap-held is offline".into()));
+        read_after_a_gap(&view, "gap-held", cx);
+        view.update_in(cx, |v, window, cx| {
+            assert!(v.document_held);
+            v.open(Some("gap-other/drive/acme/app".into()), None, window, cx);
+            assert!(!v.document_held, "every news would list the project again");
+        });
+    }
+
+    #[gpui::test]
+    fn a_move_of_the_document_that_opens_next_does_not_take_the_comments_of_the_shown_one(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = typing_a_comment(cx, "gap-next");
+        view.update_in(cx, |v, window, cx| {
+            v.read("plans/other.md".into(), window, cx);
+            v.follow(&[the_move("plans/other.md", "plans/next.md")], window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.path.as_deref(), Some("plans/next.md"));
+            assert!(v.comments.composer.is_none(), "a comment on a.md would save on next.md");
+        });
     }
 }

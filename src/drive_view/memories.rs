@@ -611,6 +611,14 @@ impl DriveView {
         memories.edit.is_some() || memories.retire.is_some() || memories.relocate.is_some() || memories.feedback.as_ref().is_some_and(|(form, _)| form.read(cx).has_note(cx))
     }
 
+    /// A form that closes no longer keeps a memory that left the list.
+    fn leave_gone_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self.memories.selected.as_ref().is_some_and(|id| !self.memories.rows().iter().any(|r| r.id == *id));
+        if gone && !self.memory_unreachable() {
+            self.load_memories(window, cx);
+        }
+    }
+
     /// Whether the machine of the shown memory did not answer the last list.
     fn memory_unreachable(&self) -> bool {
         let (Some(memory), Some((_, Load::Ready(list)))) = (self.shown_memory(), &self.memories.list) else { return false };
@@ -672,6 +680,7 @@ impl DriveView {
         let subscription = cx.subscribe_in(&form, window, move |this, form, event: &MemoryFormEvent, window, cx| match event {
             MemoryFormEvent::Cancel => {
                 this.memories.edit = None;
+                this.leave_gone_memory(window, cx);
                 cx.notify();
             }
             MemoryFormEvent::Save(draft) => this.add_memory(form.clone(), draft, window, cx),
@@ -787,6 +796,7 @@ impl DriveView {
         let subscription = cx.subscribe_in(&form, window, move |this, form, event: &MemoryFormEvent, window, cx| match event {
             MemoryFormEvent::Cancel => {
                 this.memories.edit = None;
+                this.leave_gone_memory(window, cx);
                 cx.notify();
             }
             MemoryFormEvent::Save(draft) => this.save_memory(form.clone(), &memory, draft, window, cx),
@@ -834,6 +844,7 @@ impl DriveView {
         let subscription = cx.subscribe_in(&form, window, move |this, form, event: &RetireEvent, window, cx| match event {
             RetireEvent::Cancel => {
                 this.memories.retire = None;
+                this.leave_gone_memory(window, cx);
                 cx.notify();
             }
             RetireEvent::Retire(reason) => {
@@ -875,6 +886,7 @@ impl DriveView {
         let subscription = cx.subscribe_in(&form, window, move |this, form, event: &RelocateEvent, window, cx| match event {
             RelocateEvent::Cancel => {
                 this.memories.relocate = None;
+                this.leave_gone_memory(window, cx);
                 cx.notify();
             }
             RelocateEvent::Go(key) => {
@@ -1946,6 +1958,9 @@ mod tests {
             });
             assert!(cx.debug_bounds("drive-memory-form").is_some(), "the form is drawn {when}");
         });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.memories.edit.is_none() && v.selected_memory().is_none(), "the deleted memory leaves with the form"));
     }
 
     #[gpui::test]

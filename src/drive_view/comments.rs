@@ -275,10 +275,10 @@ impl Comments {
         self.dirty = true;
     }
 
-    /// The document the comments are about moved to `path`: they, and a comment being typed, go along.
-    pub(super) fn follow(&mut self, path: &str) {
-        if let Some((_, shown)) = &mut self.key {
-            path.clone_into(shown);
+    /// The open document moved: its comments, and one being typed, go along. The comments can still be those of the document shown before it.
+    pub(super) fn follow(&mut self, from: &str, to: &str) {
+        if let Some((_, shown)) = self.key.as_mut().filter(|(_, shown)| shown == from) {
+            to.clone_into(shown);
         }
     }
 
@@ -357,6 +357,7 @@ impl DriveView {
     }
 
     pub(super) fn forget_comments(&mut self, cx: &mut Context<Self>) {
+        self.document_held = false;
         self.comments.reset(None);
         self.paint_marks(cx);
     }
@@ -395,10 +396,40 @@ impl DriveView {
     }
 
     fn set_comments(&mut self, data: DocComments, cx: &mut Context<Self>) {
+        self.free_composer(&data);
         self.comments.data = data;
         self.comments.dirty = true;
         self.paint_marks(cx);
         cx.notify();
+    }
+
+    /// The card that holds the editor is not in `data`: the editor floats where the cards were, with what was typed. The edit of a draft comment
+    /// that was sent or deleted elsewhere becomes a new comment on the same text.
+    fn free_composer(&mut self, data: &DocComments) {
+        let Some(composer) = self.comments.composer.as_mut().filter(|c| c.float.is_none()) else { return };
+        if let Some(id) = composer.editing.clone() {
+            if data.draft.iter().any(|c| c.id == id) {
+                return;
+            }
+            if let Some(comment) = self.comments.data.draft.iter().find(|c| c.id == id) {
+                composer.quote.clone_from(&comment.quote);
+                composer.lines = comment.lines;
+                composer.region = comment.region;
+                composer.anchor.clone_from(&comment.anchor);
+            }
+            composer.editing = None;
+        } else if let Some(thread) = composer.reply.clone() {
+            if data.cloud.iter().any(|t| t.thread == thread) {
+                return;
+            }
+            if let Some(thread) = self.comments.data.cloud.iter().find(|t| t.thread == thread) {
+                composer.quote.clone_from(&thread.quote);
+            }
+        } else {
+            return;
+        }
+        let at = self.comments.scroll.bounds().origin;
+        self.float_composer(Some(at), false);
     }
 
     fn run_comment(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<DocComments, WriteError>, &mut Window, &mut Context<Self>) + 'static) {
@@ -1304,7 +1335,7 @@ impl DriveView {
             .bg(c("popover"))
             .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(16.0)), blur_radius: px(34.0), spread_radius: px(-12.0), inset: false }])
             .child(header)
-            .child(self.render_editor(composer, "Add comment", "save", cx))
+            .child(if composer.reply.is_some() { self.render_editor(composer, "Reply", "reply", cx) } else { self.render_editor(composer, "Add comment", "save", cx) })
             .when(float.held.is_some(), |d| d.child(Self::float_drag_listener(cx)));
         let gap = point(px(0.0), z(PICK_GAP));
         let placed = if float.above { anchored().anchor(Anchor::BottomLeft).position(float.at + float.offset - gap) } else { anchored().position(float.at + float.offset + gap) };
@@ -1614,7 +1645,7 @@ impl DriveView {
         let resolved = thread.resolved_by.is_some();
         let tip: Option<SharedString> = thread.resolved_by.as_ref().map(|who| format!("Resolved by {who}").into());
         let active = self.comments.active.as_deref() == Some(thread.thread.as_str());
-        let editor = self.comments.composer.as_ref().filter(|c| c.reply.as_deref() == Some(thread.thread.as_str()));
+        let editor = self.comments.composer.as_ref().filter(|c| c.float.is_none() && c.reply.as_deref() == Some(thread.thread.as_str()));
         let accent = c("accent");
         let (go, reply, resolve) = (thread.thread.clone(), thread.thread.clone(), thread.thread.clone());
         let card = div()
