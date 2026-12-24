@@ -901,10 +901,19 @@ impl DiffView {
         self.unplaced = unplaced;
         self.sync_markdown();
         self.thread_code = self.read_thread_code();
-        let extras = Extras { cards: placed, drafts: draft_places, composer: self.composer_place() };
+        let mut extras = Extras { cards: placed, drafts: draft_places, composer: self.composer_place() };
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
-        let items = stream::items_with(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split, &extras);
+        let stream_of =
+            |extras: &Extras| stream::items_with(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split, extras);
+        let mut items = stream_of(&extras);
+        // The rows the box was opened on can leave the diff while the person types: the box goes to the file's header, as an outdated comment does.
+        if let Some((file, At::Line(..))) = extras.composer
+            && !items.contains(&Item::Composer(file))
+        {
+            extras.composer = Some((file, At::Header));
+            items = stream_of(&extras);
+        }
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
             match items.iter().position(|i| i.file() == file && i.same_line(&item)) {
@@ -1025,6 +1034,34 @@ impl DiffView {
             Purpose::File { path, .. } => Some((files.iter().position(|f| &f.path == path)?, At::Header)),
             _ => None,
         }
+    }
+
+    /// Whether what the open comment box is about left the diff or the reviews while the person typed, so nothing in the body draws the box.
+    fn composer_adrift(&self) -> bool {
+        let Some(composer) = &self.composer else { return false };
+        if self.changes.as_ref().is_none_or(|c| c.unavailable.is_some() || c.files.is_empty()) {
+            return true;
+        }
+        match &composer.purpose {
+            Purpose::Lines { path, .. } | Purpose::File { path, .. } => !self.files().iter().any(|f| &f.path == path),
+            Purpose::Reply { parent } if self.overview => !self.reviews.iter().flat_map(|r| &r.open).any(|r| r.open_comments().any(|c| &c.id == parent)),
+            Purpose::Reply { parent } => !self.cards.iter().any(|c| &c.comment.id == parent),
+            Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| !self.overview && self.unplaced.contains(&ix)),
+        }
+    }
+
+    /// Whether the lines the open comment box points at are no longer in the diff.
+    fn composer_outdated(&self) -> bool {
+        let line_gone = match self.composer.as_ref().map(|c| &c.purpose) {
+            Some(Purpose::Lines { path, side, end, .. }) => self.loaded.get(path).is_some_and(|d| {
+                !d.hunks.iter().flat_map(|h| &h.rows).any(|row| match side {
+                    Side::Additions => row.new_line == *end,
+                    Side::Deletions => row.old_line == *end,
+                })
+            }),
+            _ => false,
+        };
+        line_gone || self.composer_adrift()
     }
 
     /// Keeps the text of each review summary and comment on screen and drops the ones that left.
@@ -2321,8 +2358,18 @@ impl DiffView {
 
     /// The box of a new lines, file or review comment, as a card.
     fn composer_card(&self, lines: impl Into<SharedString>, cx: &mut Context<Self>) -> Div {
-        let head = CardHead { id: "diff-composer".into(), author: "You".into(), mark: Self::you_mark(14.0), severity: None, lines: lines.into(), outdated: false, focused: true };
+        let head = CardHead { id: "diff-composer".into(), author: "You".into(), mark: Self::you_mark(14.0), severity: None, lines: lines.into(), outdated: self.composer_outdated(), focused: true };
         div().w_full().child(card::card(head, self.composer_body(cx), Vec::new()))
+    }
+
+    /// The label of a box whose place is gone: it stands above the body, so it names the file.
+    fn adrift_label(&self) -> SharedString {
+        match self.composer.as_ref().map(|c| &c.purpose) {
+            Some(Purpose::Lines { path, .. }) => format!("{path} {}", self.composer_label()).into(),
+            Some(Purpose::File { path, .. }) => path.clone().into(),
+            Some(Purpose::Reply { .. }) => "reply".into(),
+            _ => "comment".into(),
+        }
     }
 
     /// The label of the open lines or file box: where it points.
@@ -3530,6 +3577,12 @@ impl Render for DiffView {
         let shows_rail = !self.rail.hidden() && self.changes.as_ref().map_or(self.had_files && self.error.is_none(), |c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
+        let body = if self.composer_adrift() {
+            let above = div().flex_none().p(z(12.0)).child(self.composer_card(self.adrift_label(), cx));
+            div().flex_1().min_w_0().h_full().flex().flex_col().child(above).child(div().flex().flex_1().min_h_0().child(body)).into_any_element()
+        } else {
+            body
+        };
         let mut keys = KeyContext::default();
         keys.add("View");
         keys.set("view", VIEW);
@@ -5780,5 +5833,85 @@ mod tests {
         assert_eq!(posts.len(), 2, "{posts:?}");
         let approval = &posts[1];
         assert!(approval.comments.is_empty() && approval.event == PublishEvent::Approve && !approval.dry_run, "{approval:?}");
+    }
+
+    /// Reads the pane again as after a gap, with `fake` as what the daemon answers now.
+    fn read_after_a_gap(view: &Entity<DiffView>, cx: &mut VisualTestContext, fake: Fake) {
+        view.update(cx, |v, cx| {
+            v.source = Arc::new(fake);
+            crate::daemon::count_gap_for_test("gap-diff");
+            v.on_daemon_news(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[track_caller]
+    fn still_typing(view: &Entity<DiffView>, cx: &mut VisualTestContext, when: &str) {
+        cx.read(|cx| assert_eq!(view.read(cx).composer.as_ref().map(|c| c.input.read(cx).value().to_string()).as_deref(), Some("half a thought"), "{when}"));
+        assert!(cx.debug_bounds("diff-composer-input").is_some(), "the comment box is drawn {when}");
+    }
+
+    fn of_gap_machine(view: &Entity<DiffView>, cx: &mut VisualTestContext) {
+        view.update(cx, |v, cx| {
+            v.session = "gap-diff/session/s-1".into();
+            v.refresh(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_comment_being_typed_stays_and_shows_when_the_diff_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        for args in [json!({ "path": "src/f0000.rs", "line": 5 }), json!({ "path": "src/f0000.rs", "file": true })] {
+            let (view, cx, _) = open_reviewed(cx, false);
+            of_gap_machine(&view, cx);
+            if args["file"] == true {
+                act(&view, cx, "diff.note", json!({ "path": "src/f0000.rs" }))
+            } else {
+                act(&view, cx, "diff.comment", args)
+            };
+            type_into_composer(&view, cx, "half a thought");
+            let reviews = || Arc::new(Mutex::new(reviewed(false)));
+            read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: reviews(), ..Fake::default() });
+            still_typing(&view, cx, "with the same rows");
+            read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: reviews(), hunks: vec![("@@ -40 +40 @@", 40)], ..Fake::default() });
+            still_typing(&view, cx, "with its rows gone");
+            cx.read(|cx| {
+                let v = view.read(cx);
+                let on_lines = matches!(v.composer.as_ref().unwrap().purpose, super::Purpose::Lines { .. });
+                assert_eq!(v.composer_outdated(), on_lines, "a box on lines that left says so");
+            });
+            let mut without = changed(2);
+            without.files.retain(|f| f.path != "src/f0000.rs");
+            read_after_a_gap(&view, cx, Fake { changes: without, reviews: reviews(), ..Fake::default() });
+            still_typing(&view, cx, "with its file gone");
+            read_after_a_gap(&view, cx, Fake { changes: changed(0), reviews: reviews(), ..Fake::default() });
+            still_typing(&view, cx, "with no changes left");
+            let unavailable = Changes { unavailable: Some("The checkout is gone".into()), ..changed(0) };
+            read_after_a_gap(&view, cx, Fake { changes: unavailable, reviews: reviews(), ..Fake::default() });
+            still_typing(&view, cx, "with no checkout to compare");
+            read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: reviews(), ..Fake::default() });
+            still_typing(&view, cx, "with the file back");
+        }
+    }
+
+    #[gpui::test]
+    fn a_reply_and_a_note_being_typed_stay_when_the_reviews_read_again_after_a_gap(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        of_gap_machine(&view, cx);
+        view.update_in(cx, |v, window, cx| v.reply_to("rc-5", window, cx)).unwrap();
+        type_into_composer(&view, cx, "half a thought");
+        read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() });
+        still_typing(&view, cx, "with its comment still there");
+        read_after_a_gap(&view, cx, Fake { changes: changed(2), ..Fake::default() });
+        still_typing(&view, cx, "with the comment it answers gone");
+
+        view.update_in(cx, |v, window, cx| {
+            v.close_composer(window, cx);
+            v.open_note(window, cx);
+            v.note.as_ref().unwrap().input.update(cx, |s, cx| s.set_value("half a note", window, cx));
+        });
+        read_after_a_gap(&view, cx, Fake { changes: changed(0), ..Fake::default() });
+        cx.read(|cx| assert_eq!(view.read(cx).note.as_ref().map(|n| n.input.read(cx).value().to_string()).as_deref(), Some("half a note")));
     }
 }

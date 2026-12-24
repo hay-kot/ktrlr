@@ -1395,6 +1395,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_task_comment_being_typed_stays_when_the_task_reads_again(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(ktrlr_shell::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::TasksView::new("page", window, cx));
+            TaskDetail(view, json!({ "id": "gap-task/t-1", "type": "task", "status": "open", "title": "Try it", "desc": "" }))
+        });
+        let view = host.read_with(cx, |h, _| h.0.clone());
+        view.update_in(cx, |v, window, cx| {
+            v.new_comment.update(cx, |s, cx| s.set_value("half a thought", window, cx));
+            v.load_detail("gap-task/t-1".into(), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert!(v.detail.as_ref().is_some_and(|d| d.failed), "no daemon answers here, so the read failed and any news reads again");
+            v.changed(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| assert_eq!(v.new_comment.read(cx).value().to_string(), "half a thought"));
+    }
+
+    #[gpui::test]
     fn a_link_in_a_task_belongs_to_the_tasks_machine(cx: &mut gpui::TestAppContext) {
         use crate::links::click_tests::{Opened, PREVIEW, PREVIEW_HERE, click_body};
         use gpui::AppContext as _;

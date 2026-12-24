@@ -53,6 +53,24 @@
 - When several plugins of a source wait and one cannot be installed any more, the others install, and the error names the one that cannot.
 - You can dismiss a waiting plugin after its source folder is gone.
 
+### Sessions
+
+#### Fixes
+
+- A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone. The box then says Outdated. Before, the box went away with your text in it.
+
+### Drive
+
+#### Fixes
+
+- A comment you are typing on a Drive document stays when the document's machine stops answering for a while, or when the document moves. If the document is deleted, it closes only after you close the comment. Before, your text was lost.
+
+### Memory
+
+#### Fixes
+
+- A memory form, a retire reason or a feedback note you are typing stays when the memory's machine stops answering for a while, or when the memory is deleted elsewhere. Before, the page went back to "No memory selected".
+
 ### Cloud
 
 #### Features

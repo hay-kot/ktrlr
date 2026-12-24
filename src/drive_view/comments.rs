@@ -275,6 +275,13 @@ impl Comments {
         self.dirty = true;
     }
 
+    /// The document the comments are about moved to `path`: they, and a comment being typed, go along.
+    pub(super) fn follow(&mut self, path: &str) {
+        if let Some((_, shown)) = &mut self.key {
+            path.clone_into(shown);
+        }
+    }
+
     pub(super) fn mark_dirty(&mut self) {
         self.dirty = true;
     }
@@ -852,8 +859,18 @@ impl DriveView {
     pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.comments.composer.take().is_some() {
             window.focus(&self.focus, cx);
+            if self.document_held
+                && let Some(path) = self.path.clone()
+            {
+                self.read(path, window, cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Whether a comment on this document, which the reader shows, is being typed.
+    pub(super) fn typing_comment_on(&self, project: &str, path: &str) -> bool {
+        self.comments.composer.is_some() && matches!(self.document, Some(Load::Ready(_))) && self.comments.key.as_ref().is_some_and(|(p, d)| p == project && d == path)
     }
 
     pub(super) fn save_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {

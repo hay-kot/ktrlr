@@ -2043,4 +2043,29 @@ mod tests {
         assert_eq!(delete_detail("homelab", "This computer", false, 3), "homelab: its folder moves to the Trash on This computer and 3 chats are deleted.");
         assert_eq!(delete_detail("gtm", "box", true, 2), "gtm is only unregistered on box. Its folder and files stay where they are.");
     }
+
+    #[gpui::test]
+    fn a_schedule_being_edited_stays_when_the_workspace_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        let backend = Fake { specs: vec![spec("daily")], schedules: vec![schedule("gap-schedule/workspace/ops", "daily", "daily")], ..Fake::default() };
+        let (no_daemon, listed) = (backend.no_daemon.clone(), backend.listed.clone());
+        let (view, cx) = open(cx, backend, edit("gap-schedule/workspace/ops"));
+        view.update_in(cx, |v, window, cx| v.add_schedule(window, cx));
+        fill(cx, &view, 1, "Half a name", "0 9 * *", "Half a prompt");
+        view.update_in(cx, |v, window, cx| v.context.update(cx, |s, cx| s.set_value("Half the instructions", window, cx)));
+        for (when, down) in [("after a gap", false), ("while the machine does not answer", true), ("once the machine is back", false)] {
+            *no_daemon.lock().unwrap() = down;
+            let before = listed.lock().unwrap().len();
+            crate::daemon::count_gap_for_test("gap-schedule");
+            view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
+            cx.run_until_parked();
+            assert!(listed.lock().unwrap().len() > before, "the schedules were read again {when}");
+            cx.read(|cx| {
+                let v = view.read(cx);
+                let typed = &v.schedule_edits[1];
+                assert_eq!([&typed.name, &typed.cron].map(|f| f.read(cx).value().to_string()), ["Half a name".to_owned(), "0 9 * *".to_owned()], "{when}");
+                assert_eq!((typed.prompt.read(cx).value().to_string(), v.context.read(cx).value().to_string()), ("Half a prompt".to_owned(), "Half the instructions".to_owned()), "{when}");
+                assert!(v.editable(), "the fields still take typing {when}");
+            });
+        }
+    }
 }

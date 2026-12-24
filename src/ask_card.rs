@@ -206,6 +206,23 @@ mod tests {
         assert_eq!(shown("claude"), ["ask-y9ui-claude"]);
     }
 
+    /// The card holds the typed answer, so it must be the same card after the list was read again.
+    #[gpui::test]
+    fn an_ask_that_still_waits_keeps_its_card_when_the_asks_are_listed_again(cx: &mut gpui::TestAppContext) {
+        let session = "s-gap-ask";
+        let ask = |id: &str, status: &str| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": id, "machine": "local", "session": session, "agent": "claude", "question": "Which repo?", "options": [], "other": true, "status": status, "created_at": "2026-12-10T18:00:00Z"}}));
+        };
+        ask("ask-gap-1", "pending");
+        let owner = Owner { session: session.into(), agent: "claude".into() };
+        let cards = cx.update(|cx| gpui::AppContext::new(cx, |cx| super::AskCards::new(owner, super::Shape::Oldest, cx)));
+        let before = cards.update(cx, |c, cx| c.first_card(cx)).expect("the ask shows");
+        ask("ask-gap-2", "pending");
+        cards.update(cx, |c, cx| c.refresh(cx));
+        assert_eq!(cards.update(cx, |c, cx| c.first_card(cx)), Some(before), "the person's answer is still on it");
+    }
+
     #[test]
     fn a_one_answer_ask_sends_the_typed_text_over_a_pick_and_a_multi_ask_sends_both() {
         let with = |picked: &[&str], typed: &str| Answers {

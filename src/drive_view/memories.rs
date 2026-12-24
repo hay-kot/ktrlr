@@ -156,10 +156,12 @@ impl DriveView {
                 *load = Load::from_result(result.map_err(SharedString::from));
                 let ready = matches!(load, Load::Ready(_));
                 this.refresh_memory_filter(cx);
-                // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
+                // A memory that left the list (deleted, retired, moved to another scope) is not shown on, unless the
+                // person is typing in one of its forms. A list without its machine says nothing about it.
                 let selected = this.memories.selected.clone();
+                let keeps = this.typing_on_memory(cx) || this.memory_unreachable();
                 match selected {
-                    Some(id) if ready && !this.memories.rows().iter().any(|r| r.id == id) => {
+                    Some(id) if ready && !keeps && !this.memories.rows().iter().any(|r| r.id == id) => {
                         this.memories.selected = None;
                         this.memories.detail = None;
                     }
@@ -602,6 +604,17 @@ impl DriveView {
         self.memories.edit = None;
         self.memories.retire = None;
         self.memories.relocate = None;
+    }
+
+    fn typing_on_memory(&self, cx: &App) -> bool {
+        let memories = &self.memories;
+        memories.edit.is_some() || memories.retire.is_some() || memories.relocate.is_some() || memories.feedback.as_ref().is_some_and(|(form, _)| form.read(cx).has_note(cx))
+    }
+
+    /// Whether the machine of the shown memory did not answer the last list.
+    fn memory_unreachable(&self) -> bool {
+        let (Some(memory), Some((_, Load::Ready(list)))) = (self.shown_memory(), &self.memories.list) else { return false };
+        list.unreachable.iter().any(|(machine, _)| *machine == memory.machine)
     }
 
     fn shown_memory(&self) -> Option<&MemoryDetail> {
@@ -1304,6 +1317,10 @@ mod tests {
         body: Mutex<Option<String>>,
         /// The ids `memory.uses` was asked for.
         uses_asked: Mutex<Vec<String>>,
+        /// The memory's machine does not answer: the list has its error and none of its rows, and a memory does not load.
+        offline: Mutex<bool>,
+        /// The memory was deleted elsewhere.
+        deleted: Mutex<bool>,
     }
 
     impl Backend for Store {
@@ -1333,6 +1350,12 @@ mod tests {
             unreachable!()
         }
         fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
+            if *self.offline.lock().unwrap() {
+                return Ok(MemoryList::from_json(&json!({ "memories": [], "machines": [{ "name": "local", "state": "offline", "error": "connection refused" }] })));
+            }
+            if *self.deleted.lock().unwrap() {
+                return Ok(MemoryList::from_json(&json!({ "memories": [], "machines": [{ "name": "local", "state": "connected" }] })));
+            }
             let status = if self.retired.lock().unwrap().is_some() { "retired" } else { "active" };
             // Last returned long ago: `is:unused` finds it.
             let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z", "stale": *self.stale.lock().unwrap(), "last_recalled_at": "2026-01-01T00:00:00Z" });
@@ -1343,6 +1366,9 @@ mod tests {
             Ok(MemoryList::from_json(&json!({ "memories": rows, "machines": [{ "name": "local", "state": "connected" }] })))
         }
         fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
+            if *self.offline.lock().unwrap() || *self.deleted.lock().unwrap() {
+                return Err("connection refused".into());
+            }
             let scope = self.moved_to.lock().unwrap().clone().unwrap_or_else(|| "repo/acme/app".into());
             let mut memory = json!({ "id": id, "machine": "local", "scope": scope, "title": *self.title.lock().unwrap(), "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "tags": ["build"], "paths": [], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
             let feedback = self.feedback.lock().unwrap().clone();
@@ -1890,5 +1916,73 @@ mod tests {
         assert_eq!(writes(&store), [("memory.edit".to_owned(), json!({ "id": "mem-a", "cites": [{ "path": "justfile", "quote": "cargo *args:" }] }))]);
         assert!(cx.debug_bounds("drive-memory-stale").is_none(), "new cites that hold clear it");
         view.read_with(cx, |v, _| assert!(v.listed_memories().is_empty(), "and it leaves the is:stale list"));
+    }
+
+    /// Every way the page reads again after a gap: with the machine there, with it gone, with it back.
+    fn gaps(store: &Store, view: &Entity<DriveView>, cx: &mut VisualTestContext, mut check: impl FnMut(&str, &mut VisualTestContext)) {
+        for (when, offline, deleted) in
+            [("after a gap", false, false), ("while the machine does not answer", true, false), ("once the machine is back", false, false), ("after the memory was deleted elsewhere", false, true)]
+        {
+            *store.offline.lock().unwrap() = offline;
+            *store.deleted.lock().unwrap() = deleted;
+            crate::daemon::count_gap_for_test("gap-memory");
+            view.update_in(cx, |v, window, cx| v.memories_changed(window, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            check(when, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_memory_edit_stays_when_the_page_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        click(cx, "drive-memory-edit");
+        let form = view.read_with(cx, |v, _| v.memories.edit.as_ref().unwrap().0.clone());
+        form.update_in(cx, |f, window, cx| f.set_for_test("Half a title", "Half a body", window, cx));
+        gaps(&store, &view, cx, |when, cx| {
+            view.read_with(cx, |v, cx| {
+                let draft = v.memories.edit.as_ref().unwrap_or_else(|| panic!("the form closed {when}")).0.read(cx).draft(cx);
+                assert_eq!((draft.title.as_str(), draft.body.as_str()), ("Half a title", "Half a body"), "{when}");
+            });
+            assert!(cx.debug_bounds("drive-memory-form").is_some(), "the form is drawn {when}");
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_memory_stays_when_the_page_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = new_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_for_test("Half a title", "Half a body", window, cx));
+        gaps(&store, &view, cx, |when, cx| {
+            assert_eq!(form.read_with(cx, |f, cx| f.draft(cx).title), "Half a title", "{when}");
+            view.read_with(cx, |v, _| assert!(v.memories.edit.as_ref().is_some_and(|(shown, _)| *shown == form), "the form is open {when}"));
+            assert!(cx.debug_bounds("drive-memory-form").is_some(), "the form is drawn {when}");
+        });
+    }
+
+    #[gpui::test]
+    fn a_retire_reason_stays_when_the_page_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        click(cx, "drive-memory-retire-open");
+        let form = view.read_with(cx, |v, _| v.memories.retire.as_ref().unwrap().0.clone());
+        form.update_in(cx, |f, window, cx| f.set_reason_for_test("half a reason", window, cx));
+        gaps(&store, &view, cx, |when, cx| {
+            view.read_with(cx, |v, _| assert!(v.memories.retire.as_ref().is_some_and(|(shown, _)| *shown == form), "the form is open {when}"));
+            assert!(cx.debug_bounds("drive-memory-retire-confirm").is_some(), "the form is drawn {when}");
+        });
+        *store.deleted.lock().unwrap() = false;
+        click(cx, "drive-memory-retire-confirm");
+        assert_eq!(writes(&store), [("memory.retire".to_owned(), json!({ "id": "mem-a", "reason": "half a reason" }))]);
+    }
+
+    #[gpui::test]
+    fn a_feedback_note_stays_when_the_page_reads_again_after_a_gap(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = feedback_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_note("half a note", window, cx));
+        gaps(&store, &view, cx, |when, cx| {
+            assert_eq!(feedback_form(cx, &view).read_with(cx, |f, cx| f.note_for_test(cx)), "half a note", "{when}");
+            view.read_with(cx, |v, _| assert!(v.shown_memory().is_some(), "the memory with the note is shown {when}"));
+        });
     }
 }

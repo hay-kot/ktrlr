@@ -190,6 +190,8 @@ pub struct DriveView {
     seen: (u64, u64),
     /// `daemon::drive_document_changes` for the shown document when this view last read it.
     document_seen: u64,
+    /// The last read of the shown document failed or did not find it, and it still shows because a comment on it is being typed.
+    document_held: bool,
     /// How far into the daemon's log of moves this view has read, so each move reaches it once.
     moves_cursor: u64,
     /// `daemon::connects()` when this view last read everything: a reconnect reads it all again.
@@ -409,6 +411,7 @@ impl DriveView {
             by_keyboard: ByKeyboard::default(),
             seen: (0, 0),
             document_seen: 0,
+            document_held: false,
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
             daemon_starting: || crate::daemon::status().state == "starting",
@@ -636,6 +639,7 @@ impl DriveView {
         if self.path.as_deref() != Some(&path) || matches!(self.document, Some(Load::Failed(_))) {
             self.document = Some(Load::Loading);
         }
+        self.document_held = false;
         let opens = self.path.as_deref() != Some(&path);
         self.path = Some(path.clone());
         // Only a newly opened document unfolds the tree: a read again after a change leaves the person's folds alone.
@@ -663,6 +667,12 @@ impl DriveView {
                     return;
                 }
                 match result {
+                    // The comment box needs the document it is on: the text stays readable under it, and the read
+                    // that failed is made again on the next news and when the box closes.
+                    Err(_) if this.typing_comment_on(&asked_project, &asked_path) => {
+                        this.document_held = true;
+                        return cx.notify();
+                    }
                     Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
                     Ok(doc) => {
                         this.show_document(doc, window, cx);
@@ -834,7 +844,9 @@ impl DriveView {
         }
         if followed && let Some(path) = self.path.clone() {
             self.load_entries(window, cx);
+            self.comments.follow(&path);
             self.read(path, window, cx);
+            self.fetch_comments(window, cx);
         }
         cx.notify();
     }
@@ -1858,7 +1870,7 @@ impl DriveView {
         self.memories_changed(window, cx);
         let Some(project) = self.project.clone() else { return };
         // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
-        let document_failed = matches!(self.document, Some(Load::Failed(_)));
+        let document_failed = self.document_held || matches!(self.document, Some(Load::Failed(_)));
         let project_moved = crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved;
         if document_failed || matches!(self.entries, Load::Failed(_)) || project_moved {
             self.load_entries(window, cx);
@@ -6703,5 +6715,82 @@ mod tests {
         frames.sort_by(f64::total_cmp);
         let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
         println!("{name} ({count} entries): frame p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", at(0.5), at(0.99), at(1.0));
+    }
+
+    /// A reader on `plans/a.md` of a machine only this test names, with "Half a thought" typed in the open comment box.
+    fn typing_a_comment<'a>(cx: &'a mut gpui::TestAppContext, machine: &str) -> (Arc<Shelf>, gpui::Entity<DriveView>, Events, &'a mut gpui::VisualTestContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md"]);
+        *shelf.body.lock().unwrap() = Some("# Plan\n\nAlpha beta\n".to_owned());
+        view.update_in(cx, |v, window, cx| v.open(Some(format!("{machine}/drive/acme/app")), Some("plans/a.md".into()), window, cx));
+        draw(cx);
+        draw(cx);
+        select_all(&view, cx);
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        type_comment(&view, "Half a thought", cx);
+        (shelf, view, events, cx)
+    }
+
+    fn read_after_a_gap(view: &gpui::Entity<DriveView>, machine: &str, cx: &mut gpui::VisualTestContext) {
+        crate::daemon::count_gap_for_test(machine);
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        draw(cx);
+        draw(cx);
+    }
+
+    #[track_caller]
+    fn still_typing(view: &gpui::Entity<DriveView>, when: &str, cx: &mut gpui::VisualTestContext) {
+        let typed = view.read_with(cx, |v, cx| v.comments.composer.as_ref().map(|c| c.input.read(cx).value().to_string()));
+        assert_eq!(typed.as_deref(), Some("Half a thought"), "the comment box {when}");
+        assert!(cx.debug_bounds("drive-composer").is_some(), "the comment box is drawn {when}");
+    }
+
+    #[gpui::test]
+    fn a_comment_being_typed_stays_when_the_document_is_read_again_after_a_gap(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = typing_a_comment(cx, "gap-comment");
+        *shelf.body.lock().unwrap() = Some("# Plan\n\nAlpha beta gamma\n".to_owned());
+        read_after_a_gap(&view, "gap-comment", cx);
+        view.read_with(cx, |v, _| assert!(v.markdown_body().is_some_and(|b| b.contains("gamma")), "the document was read again"));
+        still_typing(&view, "after a gap", cx);
+
+        *shelf.read_error.lock().unwrap() = Some(ReadError::Other("gap-comment is offline".into()));
+        shelf.list_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        read_after_a_gap(&view, "gap-comment", cx);
+        still_typing(&view, "while the machine does not answer", cx);
+
+        *shelf.read_error.lock().unwrap() = None;
+        shelf.list_fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        *shelf.body.lock().unwrap() = Some("# Plan\n\nAlpha beta delta\n".to_owned());
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        draw(cx);
+        view.read_with(cx, |v, _| assert!(v.markdown_body().is_some_and(|b| b.contains("delta")), "the next news reads the document that failed"));
+        still_typing(&view, "once the machine is back", cx);
+
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none() && v.comments.data.draft.len() == 1, "it saves on the same document"));
+    }
+
+    #[gpui::test]
+    fn a_document_that_left_in_a_gap_closes_only_after_the_comment_being_typed(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = typing_a_comment(cx, "gap-gone");
+        shelf.entries.lock().unwrap().retain(|e| e.path != "plans/a.md");
+        *shelf.read_error.lock().unwrap() = Some(ReadError::NotFound("no plans/a.md".into()));
+        read_after_a_gap(&view, "gap-gone", cx);
+        still_typing(&view, "after the document left", cx);
+        assert!(gone(&events).is_empty(), "the reader keeps the document under the comment box");
+
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(gone(&events).len(), 1, "with the box closed the document closes too");
+    }
+
+    #[gpui::test]
+    fn a_comment_being_typed_follows_a_document_that_moves(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = typing_a_comment(cx, "gap-moved");
+        shelf.entries.lock().unwrap().iter_mut().filter(|e| e.path == "plans/a.md").for_each(|e| e.path = "plans/b.md".into());
+        view.update_in(cx, |v, window, cx| v.follow(&[the_move("plans/a.md", "plans/b.md")], window, cx));
+        draw(cx);
+        view.read_with(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/b.md")));
+        still_typing(&view, "after the move", cx);
     }
 }

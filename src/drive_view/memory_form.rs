@@ -511,6 +511,10 @@ impl FeedbackForm {
         self.note.update(cx, |s, cx| s.set_value(note.to_owned(), window, cx));
     }
 
+    pub fn has_note(&self, cx: &App) -> bool {
+        !self.note.read(cx).value().is_empty()
+    }
+
     /// `accurate` or `wrong` as the form names them, for `drive.memory_verdict`.
     pub fn verdict(word: &str) -> Option<&'static str> {
         VERDICTS.iter().map(|(verdict, ..)| *verdict).find(|v| *v == word)

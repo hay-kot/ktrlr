@@ -1803,6 +1803,12 @@ pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
     shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
 }
 
+/// Counts a gap in `machine`'s events without waking the watchers. Name a machine of the test's own: a gap on `local` reads other tests' views again.
+#[cfg(test)]
+pub fn count_gap_for_test(machine: &str) {
+    *shared().gaps.entry(machine.to_owned()).or_default() += 1;
+}
+
 /// Counts a `memory.*` event without waking the watchers.
 #[cfg(test)]
 pub fn count_memory_change_for_test() {
