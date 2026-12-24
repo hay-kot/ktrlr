@@ -304,12 +304,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn open_pages_alone_leave_half_the_connections_for_everyone_else() {
+        let (streams, connections) = (crate::live::STREAMS_TOTAL, MAX_CONNECTIONS);
+        assert!(streams <= connections / 2, "{streams} streams, {connections} connections");
+    }
+
     #[tokio::test]
     async fn a_connection_past_the_cap_waits_until_another_ends_and_a_full_server_still_stops() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));
-        let (_config_tx, config) = watch::channel(Arc::new(Config::default()));
+        // An idle connection must not end by itself while the test waits for the server to stop.
+        let timeouts = crate::config::Timeouts { headers: 3600, ..Default::default() };
+        let (_config_tx, config) = watch::channel(Arc::new(Config { timeouts, ..Config::default() }));
         let slots = Arc::new(Semaphore::new(2));
         let (drain, drained) = oneshot::channel();
         let serving = tokio::spawn(serve(listener, app, config, slots.clone(), drained));

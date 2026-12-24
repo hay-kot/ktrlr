@@ -201,8 +201,8 @@ fn marks_that_spend_the_known_tries_leave_a_known_browser_those_of_a_stranger_an
 fn a_browsers_mark_counts_for_its_email_only_until_it_is_too_old_or_changed() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let mark = env.auth.mark_browser("zoe@example.com").unwrap();
+    assert!(!mark.contains("example.com"), "the mark holds the address: {mark}");
     let browser = env.auth.known_browser(" ZOE@example.com ", &mark).expect("the browser that signed in");
-    assert!(!mark.contains("zoe"), "a mark is hex and digits, and this name is neither: {mark}");
     assert_ne!(env.auth.mark_browser("zoe@example.com").unwrap(), mark, "each browser has its own");
     assert_eq!(env.auth.known_browser("bob@example.com", &mark), None);
 

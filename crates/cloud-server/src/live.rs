@@ -9,8 +9,9 @@ use tokio::sync::{broadcast, watch};
 
 /// Streams one key (an account, or the client address of an anonymous reader) may hold open at once.
 pub const STREAMS_PER_KEY: usize = 16;
-/// Streams the whole server holds open at once.
-pub const STREAMS_TOTAL: usize = 2000;
+/// Streams the whole server holds open at once. Each one holds a connection, so this stays well under `server::MAX_CONNECTIONS`: the
+/// next stream answers 429, while a server with no connection left answers nobody.
+pub const STREAMS_TOTAL: usize = 512;
 
 /// What changed on a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

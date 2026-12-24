@@ -292,12 +292,15 @@ mod tests {
 
     use rustls::NamedGroup;
 
-    /// A cloud that answers every request with `page` of the request's number, until the client is gone.
+    /// Far above `MAX_PAGES`, so a client that never stops gets a refused connection and not a test that hangs.
+    const REQUESTS: usize = 2 * super::MAX_PAGES;
+
+    /// A cloud that answers its first `REQUESTS` requests with `page` of the request's number.
     fn cloud(page: impl Fn(usize) -> String + Send + 'static) -> super::Client {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            for (n, stream) in listener.incoming().enumerate() {
+            for (n, stream) in listener.incoming().take(REQUESTS).enumerate() {
                 let mut stream = stream.unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
@@ -315,8 +318,24 @@ mod tests {
         assert!(matches!(same.shares(), Err(super::CallError::Server(..))));
         let growing = cloud(|n| format!(r#"{{"documents": [], "shares": [], "next": "{n}"}}"#));
         assert!(matches!(growing.shares(), Err(super::CallError::Server(..))));
-        let two = cloud(|n| if n == 0 { r#"{"shares": [], "next": "a"}"#.into() } else { r#"{"shares": []}"#.into() });
-        assert_eq!(two.shares().ok().map(|shares| shares.len()), Some(0));
+        let threads = cloud(|_| r#"{"document_sha256": "", "viewer": {}, "threads": [], "next": "a"}"#.into());
+        assert!(matches!(threads.threads("d"), Err(super::CallError::Server(..))));
+    }
+
+    #[test]
+    fn every_page_of_a_list_is_in_the_answer() {
+        let document =
+            |n: usize| format!(r#"{{"id": "d{n}", "machine": "m", "project": "p", "path": "a.md", "kind": "markdown", "sha256": "", "size": 0, "version": 1, "created_at": "", "updated_at": ""}}"#);
+        let next = |n: usize| if n == 0 { r#", "next": "a""# } else { "" };
+        let documents = cloud(move |n| format!(r#"{{"documents": [{{"link": null, {}]{}}}"#, &document(n)[1..], next(n)));
+        assert_eq!(documents.document_ids().ok(), Some(["d0".to_owned(), "d1".to_owned()].into()));
+        let shares = cloud(move |n| format!(r#"{{"shares": [{{"id": "s{n}", "slug": "", "document": {}, "created_at": ""}}]{}}}"#, document(n), next(n)));
+        assert_eq!(shares.shares().ok().map(|all| all.into_iter().map(|share| share.id).collect::<Vec<_>>()), Some(vec!["s0".to_owned(), "s1".to_owned()]));
+        let threads =
+            cloud(move |n| format!(r#"{{"document_sha256": "v{n}", "viewer": {{}}, "threads": [{{"id": "t{n}", "author": {{"name": "Ada"}}, "created_at": "", "comments": []}}]{}}}"#, next(n)));
+        let list = threads.threads("d").ok().expect("both pages");
+        assert_eq!(list.threads.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(), ["t0", "t1"]);
+        assert_eq!(list.document_sha256, "v1", "the last page's");
     }
 
     #[test]

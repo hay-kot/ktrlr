@@ -106,7 +106,8 @@ fn mail_may_go_in_the_clear(url: &str) -> bool {
         None => host.split(':').next().unwrap_or(""),
     };
     let here = name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    !here && !query.split('&').any(|part| part == "tls=required")
+    // lettre reads the first `tls` only.
+    !here && query.split('&').find(|part| part.starts_with("tls=")) != Some("tls=required")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -517,7 +518,9 @@ mod tests {
     #[test]
     fn mail_that_may_go_in_the_clear_is_warned_about() {
         let warnings = |url: &str| Config { smtp: Some(Smtp { url: url.into(), from: "a@example.com".into(), password_file: None }), ..Config::default() }.warnings();
-        for clear in ["smtp://mail.example.com:25", "smtp://me@mail.example.com:587?tls=opportunistic", "smtp://localhost.example.com", "smtp://10.0.0.2"] {
+        for clear in
+            ["smtp://mail.example.com:25", "smtp://me@mail.example.com:587?tls=opportunistic", "smtp://localhost.example.com", "smtp://10.0.0.2", "smtp://10.0.0.2?tls=opportunistic&tls=required"]
+        {
             assert!(warnings(clear).iter().any(|w| w.contains("tls=required")), "{clear}");
         }
         for fine in ["smtps://me@mail.example.com:465", "smtp://me@mail.example.com:587?tls=required", "smtp://localhost:25", "smtp://127.0.0.1", "smtp://[::1]:25"] {
