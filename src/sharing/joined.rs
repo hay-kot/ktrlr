@@ -101,6 +101,12 @@ pub struct JoinedView {
     /// The names of the others typing now: never this guest's own.
     #[serde(default)]
     pub typing: Vec<String>,
+    /// The chat lines the host sent after this guest was let in, oldest first.
+    #[serde(default)]
+    pub chat: Vec<super::chat::ChatLine>,
+    /// This guest's place in the share, from the welcome: the chat line it sent has this `from`.
+    #[serde(default)]
+    pub you: Option<u8>,
     #[serde(default)]
     pub role_note: Option<String>,
     /// When the guest's daemon made the note, on its clock. The app times the note from when it saw it (`role_note_seen`), since that
@@ -131,6 +137,11 @@ impl JoinedView {
     /// Whether the guest's typing reaches the host. Only the list says so: no older host is assumed to take it.
     pub fn can_type(&self) -> bool {
         self.can.iter().any(|can| can == "typing")
+    }
+
+    /// Whether the guest may write chat. Only the list says so: an older host's guest cannot.
+    pub fn can_chat(&self) -> bool {
+        self.can.iter().any(|can| can == super::chat::CAN)
     }
 
     /// The words of the host's change of this guest's role, until `ROLE_NOTE_SHOWN` has passed at `now`.

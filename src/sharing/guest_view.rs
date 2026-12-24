@@ -12,6 +12,7 @@ use crate::conversation_view::ConversationViewEvent;
 use crate::conversation_view::{ConversationView, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
+use crate::sharing::chat;
 use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
 use crate::sharing::proposals::{MAX_BYTES, MAX_WAITING, own_waiting};
 use crate::sharing::propose::{Composer, ComposerEvent, Standing};
@@ -32,6 +33,8 @@ pub enum GuestViewEvent {
     Propose { joined: String, text: String },
     /// Withdraw on the guest's own waiting row: the window runs `share.withdraw`.
     Withdraw { joined: String, proposal: String },
+    /// Send on the composer with Chat on: the window runs `share.joined_chat` and answers with `propose_finished`.
+    Chat { joined: String, text: String },
     /// The guest started or stopped typing: the window runs `share.joined_typing` and says nothing if it fails.
     Typing { joined: String, on: bool },
     /// Stop on an Editor's bar: the window runs `share.joined_stop`.
@@ -139,6 +142,9 @@ impl GuestView {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
+        if self.composer.read(cx).chat_on() {
+            return self.send_chat(cx);
+        }
         let Some(view) = self.current().filter(|view| view.state == JoinedState::Live && view.can_propose()) else { return };
         let (text, sending) = self.composer.read_with(cx, |composer, cx| (composer.text(cx), composer.is_sending()));
         if text.is_empty() || sending || text.len() > MAX_BYTES || own_waiting(&view.proposals) >= MAX_WAITING {
@@ -149,10 +155,24 @@ impl GuestView {
         cx.emit(GuestViewEvent::Propose { joined: self.joined.clone(), text });
     }
 
+    /// Enter with Chat on: the words go to the people of the share, never through the host's approval.
+    fn send_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.current().is_some_and(|view| view.state == JoinedState::Live && view.can_chat()) {
+            return;
+        }
+        let (text, sending) = self.composer.read_with(cx, |composer, cx| (composer.text(cx), composer.is_sending()));
+        if text.is_empty() || sending || text.len() > chat::MAX_BYTES {
+            return;
+        }
+        self.stop_typing(cx);
+        self.composer.update(cx, |composer, cx| composer.begin_send(text.clone(), cx));
+        cx.emit(GuestViewEvent::Chat { joined: self.joined.clone(), text });
+    }
+
     /// The guest's words changed at `now`: tells the host's daemon they are typing when the role lists it, the first time and then at
     /// most every `REPEAT`, and that they stopped when the box is empty.
     fn edited_at(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let allowed = self.current().is_some_and(|view| view.state == JoinedState::Live && view.can_type());
+        let allowed = self.current().is_some_and(|view| view.state == JoinedState::Live && view.can_type()) && !self.composer.read(cx).chat_on();
         let empty = self.composer.read(cx).is_empty(cx);
         if let Some(on) = self.pinger.edited(now, empty, allowed) {
             cx.emit(GuestViewEvent::Typing { joined: self.joined.clone(), on });
@@ -353,7 +373,7 @@ impl Render for GuestView {
         let standing = standing_of(&view);
         let waiting = own_waiting(&view.proposals);
         let agent = view.agent_name();
-        let composer = self.composer.update(cx, |composer, cx| composer.render_box(&host, &agent, &standing, view.can_send(), waiting, window, cx));
+        let composer = self.composer.update(cx, |composer, cx| composer.render_box(&host, &agent, &standing, view.can_send(), waiting, view.can_chat(), window, cx));
         let lane = z(crate::markdown::reader::conversation_settings().width);
         let composer_area = div()
             .id("guest-composer-area")
@@ -1112,6 +1132,78 @@ mod tests {
         let all = events(&host, cx);
         let sent = all.iter().position(|event| matches!(event, GuestViewEvent::Propose { .. })).expect("the send went out");
         assert_eq!(all[sent - 1], GuestViewEvent::Typing { joined: id, on: false }, "a send stops the ping first");
+    }
+
+    const CAN_CHAT: &str = r#"{ "role": "participant", "can": ["propose", "typing", "chat"], "you": 1 }"#;
+
+    fn chatty(id: &str, chat: Value) -> String {
+        let mut extra: Value = serde_json::from_str(CAN_CHAT).unwrap();
+        extra["chat"] = chat;
+        hold(id, "live", extra, vec![message("m1", "user", "hi")])
+    }
+
+    fn chats(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<String> {
+        events(host, cx).into_iter().filter_map(|event| if let GuestViewEvent::Chat { text, .. } = event { Some(text) } else { None }).collect()
+    }
+
+    fn press_enter(host: &Entity<Host>, cx: &mut VisualTestContext) {
+        let view = view_of(host, cx);
+        let composer = cx.read(|cx| view.read(cx).composer.clone());
+        cx.update(|_, cx| crate::sharing::propose::Composer::enter_for_test(&composer, cx));
+        draw(cx);
+    }
+
+    fn switch_chat(cx: &mut VisualTestContext) {
+        draw(cx);
+        let bounds = cx.debug_bounds("guest-chat-switch").expect("the Chat switch is drawn");
+        cx.simulate_click(gpui::point(bounds.right() - px(8.0), bounds.center().y), Modifiers::none());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn a_chat_line_shows_inline_with_the_not_sent_mark_and_the_host_marker_follows_from_not_the_name(cx: &mut TestAppContext) {
+        let chat = json!([
+            { "id": "c1", "from": 0, "name": "Priya", "text": "wait", "at": 1 },
+            { "id": "c1", "from": 2, "name": "Priya", "text": "I am a guest with the host's name", "at": 2 },
+            { "id": "c2", "from": 1, "name": "Alex", "text": "mine", "at": 3 },
+        ]);
+        let id = chatty("sj-chat", chat);
+        let (_host, cx) = open(cx, &id);
+        for selector in [
+            "conversation-chat-local-sj-chat-0-c1",
+            "conversation-chat-mark-local-sj-chat-0-c1",
+            "conversation-chat-local-sj-chat-2-c1",
+            "conversation-chat-mark-local-sj-chat-2-c1",
+            "conversation-chat-local-sj-chat-1-c2",
+        ] {
+            assert!(drawn(cx, selector), "{selector} is drawn: the same id from two writers is two lines");
+        }
+        assert!(drawn(cx, "conversation-chat-host-local-sj-chat-0-c1"), "the host's line has the Host marker");
+        assert!(!drawn(cx, "conversation-chat-host-local-sj-chat-2-c1"), "a guest named like the host does not");
+        assert!(!drawn(cx, "conversation-chat-host-local-sj-chat-1-c2"));
+    }
+
+    #[gpui::test]
+    fn the_guest_chat_switch_is_faded_without_chat_in_can_and_sends_share_joined_chat_with_it(cx: &mut TestAppContext) {
+        let id = hold("sj-nochat", "live", json!({ "role": "viewer", "can": ["propose"], "you": 1 }), vec![]);
+        let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "guest-chat-switch"), "the switch keeps its place without chat");
+        switch_chat(cx);
+        let view = view_of(&host, cx);
+        assert!(!cx.read(|cx| view.read(cx).composer.read(cx).chat_on()), "a role without chat cannot turn it on");
+
+        let id = chatty("sj-withchat", json!([]));
+        let (host, cx) = open(cx, &id);
+        let (before, area) = (cx.debug_bounds("guest-composer"), cx.debug_bounds("guest-composer-area"));
+        type_in(&host, cx, "hello people");
+        switch_chat(cx);
+        let view = view_of(&host, cx);
+        assert!(cx.read(|cx| view.read(cx).composer.read(cx).chat_on()));
+        assert_eq!((cx.debug_bounds("guest-composer"), cx.debug_bounds("guest-composer-area")), (before, area), "the composer keeps its bounds with the switch on");
+        press_enter(&host, cx);
+        assert_eq!(chats(&host, cx), ["hello people"]);
+        assert!(events(&host, cx).iter().all(|event| !matches!(event, GuestViewEvent::Propose { .. })), "Chat is not a proposal");
+        assert!(events(&host, cx).contains(&GuestViewEvent::Chat { joined: id, text: "hello people".to_owned() }), "it names the joined share with its machine");
     }
 
     #[gpui::test]

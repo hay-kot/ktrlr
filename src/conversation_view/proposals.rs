@@ -58,12 +58,12 @@ enum Tail {
 
 impl ConversationView {
     /// The joined share this conversation shows, for a guest's view.
-    fn joined_share(&self) -> Option<String> {
+    pub(super) fn joined_share(&self) -> Option<String> {
         self.guest.as_ref()?;
         self.session.strip_prefix("joined:").map(str::to_owned)
     }
 
-    fn has_row(&self, id: &str) -> bool {
+    pub(super) fn has_row(&self, id: &str) -> bool {
         daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.iter().rev().any(|item| item["id"] == id)))
     }
 
@@ -527,7 +527,7 @@ fn marked_text(text: &str) -> StyledText {
 }
 
 /// A key as a selector or id part: no colon.
-fn slug(key: &str) -> String {
+pub(super) fn slug(key: &str) -> String {
     key.replace(':', "-")
 }
 

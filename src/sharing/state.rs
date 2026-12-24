@@ -283,7 +283,7 @@ pub fn clean_message(raw: &str) -> String {
     cleaned(raw, MESSAGE_LIMIT)
 }
 
-fn cleaned(raw: &str, limit: usize) -> String {
+pub(super) fn cleaned(raw: &str, limit: usize) -> String {
     let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(limit).collect();
     clean.trim().to_owned()
 }
@@ -381,6 +381,9 @@ pub struct Share {
     /// The invite link for several guests, while the share has had one.
     #[serde(default)]
     pub invite: Option<Invite>,
+    /// The chat of the share, oldest first, as the host keeps it.
+    #[serde(default)]
+    pub chat: Vec<super::chat::ChatLine>,
 }
 
 impl Share {

@@ -2561,6 +2561,7 @@ impl AppWindow {
                         }
                         this.proposal_call(op, params, window, cx)
                     }
+                    crate::conversation_view::ConversationViewEvent::Chat { share, text } => this.proposal_call("share.chat", json!({ "share": share, "text": text }), window, cx),
                     crate::conversation_view::ConversationViewEvent::Typing { share, on } => this.typing_call("share.typing", json!({ "share": share, "on": on }), cx),
                     crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
@@ -9220,6 +9221,7 @@ impl AppWindow {
                 crate::sharing::guest_view::GuestViewEvent::Leave(joined) => this.leave_joined(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Propose { joined, text } => this.proposal_call("share.propose", json!({ "joined": joined, "text": text }), window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Withdraw { joined, proposal } => this.proposal_call("share.withdraw", json!({ "joined": joined, "proposal": proposal }), window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Chat { joined, text } => this.proposal_call("share.joined_chat", json!({ "joined": joined, "text": text }), window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Typing { joined, on } => this.typing_call("share.joined_typing", json!({ "joined": joined, "on": on }), cx),
                 crate::sharing::guest_view::GuestViewEvent::Stop { joined } => this.joined_stop_call(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
@@ -9420,6 +9422,7 @@ impl AppWindow {
             "share.approve" => "Couldn't send the message to the agent",
             "share.reject" => "Couldn't reject the message",
             "share.propose" => "Couldn't suggest the message",
+            "share.chat" | "share.joined_chat" => "Couldn't send the chat line",
             _ => "Couldn't withdraw the message",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9445,11 +9448,16 @@ impl AppWindow {
                 view.update(cx, |view, cx| view.proposal_call_failed(share, proposal, cx));
             }
         }
+        if let (false, "share.chat", Some(share), Some(text)) = (ok, op, params["share"].as_str(), params["text"].as_str()) {
+            for (view, _) in self.conversation_views.values() {
+                view.update(cx, |view, cx| view.chat_failed(share, text, window, cx));
+            }
+        }
         let joined = params["joined"].as_str().unwrap_or_default();
         let showing: Vec<_> = self.guest_views.values().map(|(view, _)| view.clone()).filter(|view| view.read(cx).joined_id() == joined).collect();
         for view in showing {
             view.update(cx, |view, cx| match op {
-                "share.propose" => view.propose_finished(ok, window, cx),
+                "share.propose" | "share.joined_chat" => view.propose_finished(ok, window, cx),
                 "share.withdraw" if !ok => view.withdraw_failed(proposal, cx),
                 _ => {}
             });

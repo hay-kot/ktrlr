@@ -275,6 +275,9 @@ impl ConversationView {
 
     /// Cmd+Enter: queues the composer while a turn runs, else sends it.
     pub(super) fn queue_or_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_target().is_some() {
+            return self.send(window, cx);
+        }
         match route(true, self.turn_runs()) {
             Route::Queue => self.queue_composer(window, cx),
             Route::Send => self.send(window, cx),

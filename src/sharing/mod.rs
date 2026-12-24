@@ -2,6 +2,7 @@
 //! (`request`). The app holds no sharing logic of its own: it lists shares through `share.list` and `share.changed`, and every
 //! change goes through the `share.*` ops of the machine that hosts the conversation.
 
+pub mod chat;
 pub mod dialog;
 pub mod guest_view;
 pub mod join;
