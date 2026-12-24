@@ -246,6 +246,10 @@ pub struct Guest {
     /// Why this guest's messages still wait for the host, as the daemon words it ("approval on: codex is in Auto"). Only an Editor has one.
     #[serde(default)]
     pub approval_on: Option<String>,
+    /// What this guest would get as an Editor, worded by the daemon with the guest's name in it (the confirm before the host makes one shows it).
+    /// Empty from a daemon that does not say.
+    #[serde(default)]
+    pub editor_effect: String,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -320,6 +324,11 @@ impl Guest {
     /// The line that says why this Editor's messages still wait, cleaned for the screen.
     pub fn approval_line(&self) -> Option<String> {
         self.approval_on.as_deref().map(clean_message).filter(|line| !line.is_empty())
+    }
+
+    /// What an Editor gets, cleaned for the screen.
+    pub fn editor_effect_line(&self) -> String {
+        clean_message(&self.editor_effect)
     }
 
     /// The one or two letters of the guest's tile.
@@ -1013,6 +1022,7 @@ mod tests {
             role_by: None,
             typing: false,
             approval_on: None,
+            editor_effect: String::new(),
             lost_deadline: None,
         };
         assert_eq!(guest("Alex Kim").initials(), "AK");
@@ -1034,6 +1044,7 @@ mod tests {
             role_by: None,
             typing: false,
             approval_on: None,
+            editor_effect: String::new(),
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };

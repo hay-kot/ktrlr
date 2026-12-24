@@ -3488,6 +3488,7 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
     let who = guest_of(&raised, gid);
     assert_eq!((who["role"].as_str(), who["role_by"]["kind"].as_str()), (Some("editor"), Some("person")), "{raised}");
     assert_eq!(who["approval_on"], "approval on: Editor does not skip approval for claude yet", "the host sees why messages still wait: {raised}");
+    assert_eq!(who["editor_effect"], "claude has no mode where an Editor skips approval yet, so Alex Kim's messages still wait for your approval.", "{raised}");
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Editor, .. }));
     let Some(HostMsg::Role { can, .. }) = heard.last() else { unreachable!() };
     assert_eq!(*can, [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Typing], "claude is not a mode in which the agent asks, so Send stays off");
@@ -3732,6 +3733,13 @@ fn a_mode_switch_between_the_role_decision_and_the_write_leaves_the_message_unse
     let seen = s.proposal("p1", "approved");
     let reason = seen["not_sent"].as_str().unwrap_or_default();
     assert!(reason.contains("so the message was not sent"), "the host sees why: {seen}");
+    let heard = s.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.not_sent.is_some()));
+    let Some(HostMsg::Proposal { proposal }) = heard.last() else { unreachable!() };
+    assert_eq!(
+        (proposal.id.as_str(), proposal.state, proposal.not_sent.as_deref()),
+        ("p1", share::wire::ProposalState::Approved, Some("The agent did not get it")),
+        "the author hears it, without the host's reason"
+    );
     s.host_says("host marker");
     assert_eq!(s.reads_of("slipped past the brake"), 0, "codex never got the Editor's words: {}", s.codex_input());
     assert!(!s.host.paths.data_home.join("role-gap").exists(), "the switch ran in the gap");

@@ -28,6 +28,9 @@ pub(super) struct Proposed {
     settled: Option<u64>,
 }
 
+/// What the author of an approved message that never reached the agent reads. The host's own reason can name its computer, so it stays with the host.
+const NOT_DELIVERED: &str = "The agent did not get it";
+
 fn wire_state(state: ProposalState) -> Wire {
     match state {
         ProposalState::Waiting => Wire::Waiting,
@@ -51,6 +54,7 @@ fn wire_of(proposal: &ShareProposal, to: u8) -> HostMsg {
             at: proposal.at,
             state: wire_state(proposal.state),
             row: proposal.item.clone(),
+            not_sent: proposal.not_sent.as_ref().filter(|_| proposal.guest == to).map(|_| NOT_DELIVERED.to_owned()),
         },
     }
 }
@@ -383,6 +387,9 @@ impl Hosted {
             Err(error) => {
                 if let Some(proposal) = self.proposals.iter_mut().find(|p| p.view.id == id && p.view.state == ProposalState::Approved) {
                     proposal.view.not_sent = Some(error.message.clone());
+                }
+                if let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.not_sent.is_some()) {
+                    self.tell(&self.proposals[at]);
                 }
                 Err(RpcError::new(error.data.kind, format!("proposal {id} is approved, but sending it failed and it may not have reached the agent: {}", error.message))
                     .hint("it is not sent again; ask the guest to propose it again if the agent did not get it"))

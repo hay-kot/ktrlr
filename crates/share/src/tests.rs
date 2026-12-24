@@ -54,7 +54,7 @@ async fn serve(host: ShareEndpoint, rows: Vec<Row>) -> (ShareEndpoint, GuestMsg,
     let proposal: GuestMsg = link.recv().await.unwrap();
     proposal.validate().unwrap();
     let GuestMsg::Propose { id, text } = &proposal else { panic!("expected a proposal, got {proposal:?}") };
-    let waiting = Proposal { id: id.clone(), author: GuestId(1), author_name: "Alex Kim".into(), text: text.clone(), at: 1, state: ProposalState::Waiting, row: None };
+    let waiting = Proposal { id: id.clone(), author: GuestId(1), author_name: "Alex Kim".into(), text: text.clone(), at: 1, state: ProposalState::Waiting, row: None, not_sent: None };
     link.send(&HostMsg::Proposal { proposal: waiting }).await.unwrap();
     // A guest that leaves says so and waits: the host closes the connection, so the Leave frame is never cut off.
     let leave = link.recv::<GuestMsg>().await;

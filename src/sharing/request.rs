@@ -41,16 +41,13 @@ pub fn editor_note_toast(note: &EditorNote) -> Value {
     }
 }
 
-/// The question before a person makes a guest an Editor (R4): what an Editor's words do, and that they wait for approval at any other time.
-/// `waits_now` is the daemon's reason when another Editor of the share waits already, so the host reads that nothing skips approval yet.
-/// The words name no program: the agent comes from the share, and which modes ask is the daemon's to decide.
-pub fn editor_question(guest: &str, agent: &str, waits_now: Option<&str>) -> (String, String) {
-    let (guest, agent) = (shown_name(guest), shown_name(&crate::programs::name(agent)));
-    let mut detail = format!(
-        "What {guest} writes goes straight to {agent} on this computer, without your approval, but only while {agent} asks before it changes anything. \
-         Then {agent} can run commands and read any file on this computer without asking, and {guest} sees what it reads. It cannot change files or reach the network. \
-         At any other time, {guest}'s messages wait for your approval."
-    );
+/// The question before a person makes a guest an Editor (R4): what an Editor gets, in the words the daemon wrote for this guest (`effect`,
+/// `Guest::editor_effect_line`). `waits_now` is the daemon's reason when an Editor of the share waits already, so the host reads that nothing
+/// skips approval yet. The words name no program: the daemon says which modes ask.
+pub fn editor_question(guest: &str, effect: &str, waits_now: Option<&str>) -> (String, String) {
+    let guest = shown_name(guest);
+    let effect = clean_message(effect);
+    let mut detail = if effect.is_empty() { format!("This computer's daemon did not say what an Editor gets. {guest}'s messages may wait for your approval.") } else { effect };
     if let Some(why) = waits_now.map(clean_message).filter(|why| !why.is_empty()) {
         detail.push_str(&format!(" Right now they wait: {}.", why.trim_start_matches("approval on: ")));
     }
@@ -93,18 +90,16 @@ mod tests {
 
     #[test]
     fn the_editor_question_says_what_an_editors_words_do_and_names_no_program_of_its_own() {
-        let (title, detail) = editor_question("Sam Ortiz", "codex", None);
-        assert_eq!(title, "Make Sam Ortiz an Editor?");
-        assert!(detail.starts_with("What Sam Ortiz writes goes straight to Codex on this computer, without your approval, but only while Codex asks before it changes anything."), "{detail}");
-        assert!(
-            detail.contains("Codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network."),
-            "{detail}"
-        );
-        assert!(detail.ends_with("At any other time, Sam Ortiz's messages wait for your approval."), "{detail}");
-        let (_, waiting) = editor_question("Sam", "pi", Some("approval on: pi is in Auto"));
-        assert!(waiting.ends_with(" Right now they wait: pi is in Auto."), "another Editor's reason tells the host it would wait now: {waiting}");
-        let (_, hostile) = editor_question("Sam\u{202e}", "x", None);
-        assert!(!hostile.contains('\u{202e}'), "a guest's name is cleaned");
+        let effect =
+            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. In any other mode, Sam Ortiz's messages wait for your approval.";
+        let (title, detail) = editor_question("Sam Ortiz", effect, None);
+        assert_eq!((title.as_str(), detail.as_str()), ("Make Sam Ortiz an Editor?", effect), "the confirm shows the daemon's words as they are");
+        let (_, waiting) = editor_question("Sam", "pi has no mode where an Editor skips approval yet, so Sam's messages still wait for your approval.", Some("approval on: pi is in Auto"));
+        assert!(waiting.ends_with(" Right now they wait: pi is in Auto."), "the reason an Editor waits tells the host it would wait now: {waiting}");
+        let (_, hostile) = editor_question("Sam\u{202e}", "x\u{202e}y", None);
+        assert!(!hostile.contains('\u{202e}'), "a guest's name and the daemon's words are cleaned");
+        let (_, silent) = editor_question("Sam", "", None);
+        assert_eq!(silent, "This computer's daemon did not say what an Editor gets. Sam's messages may wait for your approval.");
     }
 
     #[test]

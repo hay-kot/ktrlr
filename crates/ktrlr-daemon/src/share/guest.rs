@@ -155,6 +155,8 @@ const TOO_MUCH_IMAGE_DATA: &str = "Image not shown: too much image data";
 
 /// The longest row id a guest takes from a host's proposal; a longer one is read as none.
 const MAX_ROW_ID_CHARS: usize = 256;
+/// The most characters of the host's reason that a guest keeps for a message that did not reach the agent.
+const MAX_REASON_CHARS: usize = 300;
 
 /// What the daemon says to the task of a joined share.
 pub(super) enum Command {
@@ -286,6 +288,11 @@ pub(super) fn item_of(row: Row) -> Item {
     Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
 }
 
+/// Words from the host that a guest shows: no control characters, at most `MAX_REASON_CHARS`.
+fn clean_reason(why: &str) -> String {
+    why.chars().filter(|c| !c.is_control()).take(MAX_REASON_CHARS).collect::<String>().trim().to_owned()
+}
+
 /// A proposal the host told of, as this guest keeps it, or none for one that is not well formed. A host cannot make a guest hold more than
 /// the limits allow: the text is cut at the limit and the name is cleaned. `mine` is set where the guest's own place is known.
 fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
@@ -307,7 +314,17 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
     }
     let item = proposal.row.filter(|row| !row.is_empty() && row.chars().count() <= MAX_ROW_ID_CHARS);
     let author_name = ::share::wire::clean_name(&proposal.author_name).unwrap_or_else(|| "a guest".to_owned());
-    Some(JoinedProposal { id: proposal.id, author: proposal.author.0, author_name, text: proposal.text[..end].to_owned(), at: proposal.at, state, mine: false, item })
+    Some(JoinedProposal {
+        id: proposal.id,
+        author: proposal.author.0,
+        author_name,
+        text: proposal.text[..end].to_owned(),
+        at: proposal.at,
+        state,
+        mine: false,
+        item,
+        not_sent: proposal.not_sent.map(|why| clean_reason(&why)).filter(|why| !why.is_empty()),
+    })
 }
 
 /// What a JSON value holds on the heap, rounded up. Small values take many times their text: an object of one entry is a few bytes of JSON
@@ -1091,7 +1108,7 @@ pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<Joine
     let proposal = ktrlr_kernel::random_id("pr-");
     joined.commands.send(Command::Send(GuestMsg::Propose { id: proposal.clone(), text: input.text.clone() })).map_err(|_| conflict("the link to the host is closed"))?;
     let author_name = joined.name.clone();
-    joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true, item: None });
+    joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true, item: None, not_sent: None });
     publish_changed(&mut state, &id);
     state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
 }
@@ -3039,7 +3056,7 @@ mod tests {
     }
 
     fn wire_proposal(id: &str, author: u8, text: &str, state: WireState) -> Proposal {
-        Proposal { id: id.into(), author: ::share::wire::GuestId(author), author_name: "Dana".into(), text: text.into(), at: 7, state, row: None }
+        Proposal { id: id.into(), author: ::share::wire::GuestId(author), author_name: "Dana".into(), text: text.into(), at: 7, state, row: None, not_sent: None }
     }
 
     fn told(joined: &mut Joined, proposal: Proposal) -> Applied {
@@ -3048,7 +3065,7 @@ mod tests {
     }
 
     fn own_waiting(id: &str) -> JoinedProposal {
-        JoinedProposal { id: id.into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true, item: None }
+        JoinedProposal { id: id.into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true, item: None, not_sent: None }
     }
 
     #[test]
@@ -3062,6 +3079,18 @@ mod tests {
         let view = joined.view(T0);
         let shown: Vec<_> = view.proposals.iter().map(|p| (p.author, p.mine, p.state)).collect();
         assert_eq!(shown, [(1, true, ProposalState::Waiting), (2, false, ProposalState::Approved)]);
+    }
+
+    #[test]
+    fn a_proposal_the_host_says_was_not_sent_shows_not_sent_cleaned_and_a_blank_one_shows_none() {
+        let mut joined = welcomed();
+        let sent = |why: &str| Proposal { not_sent: Some(why.into()), ..wire_proposal("p1", 1, "x", WireState::Approved) };
+        told(&mut joined, sent("The agent\u{7} did not get it "));
+        assert_eq!(joined.view(T0).proposals[0].not_sent.as_deref(), Some("The agent did not get it"));
+        told(&mut joined, sent("  "));
+        assert_eq!(joined.view(T0).proposals[0].not_sent, None);
+        let long = proposal_of(sent(&"x".repeat(1000))).unwrap();
+        assert_eq!(long.not_sent.map(|why| why.chars().count()), Some(MAX_REASON_CHARS));
     }
 
     #[test]
@@ -3105,7 +3134,17 @@ mod tests {
     #[test]
     fn a_proposal_that_never_left_is_dropped_and_what_waits_when_the_share_ends_is_dropped() {
         let mut joined = welcomed();
-        assert!(joined.keep_proposal(JoinedProposal { id: "mine".into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true, item: None }));
+        assert!(joined.keep_proposal(JoinedProposal {
+            id: "mine".into(),
+            author: 1,
+            author_name: "Alex".into(),
+            text: "hi".into(),
+            at: 1,
+            state: ProposalState::Waiting,
+            mine: true,
+            item: None,
+            not_sent: None
+        }));
         assert_eq!(joined.waiting_of_mine(), 1);
         assert_eq!(joined.apply(Event::Undelivered("mine".into()), 5), Applied::Changed);
         assert_eq!(joined.waiting_of_mine(), 0);
@@ -3164,7 +3203,8 @@ mod tests {
                 at: 1,
                 state: ProposalState::Waiting,
                 mine: true,
-                item: None
+                item: None,
+                not_sent: None
             }));
         }
         for n in 0..MAX_PROPOSALS * 2 {

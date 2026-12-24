@@ -429,6 +429,10 @@ pub struct ShareGuest {
     /// keep it from being checked. Absent for every other role, and while an editor's messages skip approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_on: Option<String>,
+    /// What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon
+    /// words it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub editor_effect: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1244,6 +1248,9 @@ pub struct JoinedProposal {
     /// message that waited behind a running turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<String>,
 }
 
 /// The path the link to the host takes.

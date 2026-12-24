@@ -449,6 +449,7 @@ impl Hosted {
                     role_by: g.role_by.clone(),
                     typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                     approval_on: self.approval_on(g),
+                    editor_effect: roles::editor_effect(&self.program, &g.name),
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -2106,6 +2107,26 @@ mod tests {
         let view = &hosted.proposals[0].view;
         assert_eq!((view.state, view.not_sent.as_deref(), view.item.as_deref()), (ProposalState::Approved, Some("codex is not running"), None));
         assert!(hosted.decline_by_role("p1", "x".into()) == false, "it is not turned back into a card");
+    }
+
+    #[test]
+    fn a_message_that_did_not_reach_the_agent_tells_its_author_and_no_one_else_without_the_hosts_reason() {
+        let (mut shares, _key, mut queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        while queue.frames.try_recv().is_ok() {}
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let by_rule = hosted.role_decider("p1").unwrap();
+        hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, by_rule).unwrap();
+        while queue.frames.try_recv().is_ok() {}
+        hosted.finish_approval("p1", Err(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, "codex is not running in /home/host"))).unwrap_err();
+        let mut told = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Proposal { proposal }) = frame {
+                told.push((proposal.id, proposal.state, proposal.not_sent));
+            }
+        }
+        assert_eq!(told, [("p1".to_owned(), ::share::wire::ProposalState::Approved, Some("The agent did not get it".to_owned()))]);
     }
 
     #[test]

@@ -336,6 +336,9 @@ pub struct Proposal {
     /// The id of the `Row` an approved proposal became, when the host knows it. A guest that sees the row can match it to the proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<String>,
+    /// Why an approved proposal never reached the agent, in words fit for the author's screen. Sent to the author only. An older guest ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

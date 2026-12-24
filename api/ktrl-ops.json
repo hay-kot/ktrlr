@@ -75563,6 +75563,10 @@
                   "null"
                 ]
               },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
+              },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
                 "format": "uint8",
@@ -76398,6 +76402,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -77288,6 +77296,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -78312,6 +78324,10 @@
                   "null"
                 ]
               },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
+              },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
                 "format": "uint8",
@@ -79076,6 +79092,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -79929,6 +79949,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -80875,6 +80899,13 @@
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
+              },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -81865,6 +81896,13 @@
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
+              },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"
@@ -82974,6 +83012,13 @@
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
               },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
@@ -84001,6 +84046,13 @@
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
               },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
@@ -84570,6 +84622,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -85796,6 +85852,13 @@
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
               },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/ProposalState"
               },
@@ -86688,6 +86751,10 @@
                   "null"
                 ]
               },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
+              },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
                 "format": "uint8",
@@ -87460,6 +87527,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -88260,6 +88331,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -89117,6 +89192,10 @@
                   "null"
                 ]
               },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
+              },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
                 "format": "uint8",
@@ -89881,6 +89960,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -90679,6 +90762,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "editor_effect": {
+                "description": "What this guest gets as an Editor, in the words the host reads before it makes the guest one, with the guest's name in them. The daemon\nwords it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.",
+                "type": "string"
               },
               "id": {
                 "description": "The guest's place in this share, from 1: `share.allow` and `share.deny` name the guest by it.",
@@ -91618,6 +91705,13 @@
               "mine": {
                 "description": "This guest proposed it, so only this guest can withdraw it.",
                 "type": "boolean"
+              },
+              "not_sent": {
+                "description": "Why an approved message of this guest never reached the agent. Only this guest's own proposals carry it. The proposal is not sent again.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/ProposalState"

@@ -9380,12 +9380,13 @@ impl AppWindow {
         }
         let facts = crate::daemon::with_shares(|shares| {
             shares.get(share).map(|found| {
-                let waits_now = found.guests.iter().filter(|g| g.role == crate::sharing::state::Role::Editor).find_map(|g| g.approval_line());
-                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.agent.clone(), waits_now)
+                let waits_now =
+                    found.guest(guest).and_then(|g| g.approval_line()).or_else(|| found.guests.iter().filter(|g| g.role == crate::sharing::state::Role::Editor).find_map(|g| g.approval_line()));
+                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now)
             })
         });
-        let Some((name, agent, waits_now)) = facts else { return self.guest_role_call(view, share, guest, role, window, cx) };
-        let (title, detail) = crate::sharing::request::editor_question(&name, &agent, waits_now.as_deref());
+        let Some((name, effect, waits_now)) = facts else { return self.guest_role_call(view, share, guest, role, window, cx) };
+        let (title, detail) = crate::sharing::request::editor_question(&name, &effect, waits_now.as_deref());
         let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Make Editor", false, cx));
         let share = share.to_owned();
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
@@ -20903,8 +20904,10 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let fake = FakeCalls::new();
         view.update(cx, |this, _| this.session_calls = fake.clone());
+        const MIA_EFFECT: &str =
+            "What Mia Lund writes goes straight to codex on this computer, without your approval, while codex is in Read only. In any other mode, Mia Lund's messages wait for your approval.";
         let share = |others: serde_json::Value| {
-            let mut guests = vec![json!({ "id": 1, "name": "Mia Lund", "state": "allowed", "words": ["a", "b"] })];
+            let mut guests = vec![json!({ "id": 1, "name": "Mia Lund", "state": "allowed", "words": ["a", "b"], "editor_effect": MIA_EFFECT })];
             guests.extend(others.as_array().cloned().unwrap_or_default());
             json!({ "id": "sh-9", "machine": "box", "session": "box/s-1", "agent": "codex", "state": "live", "guests": guests })
         };
@@ -20926,7 +20929,7 @@ mod tests {
         let question = view.update(cx, |this, _| this.question.as_ref().expect("a person's pick of Editor asks").0.clone());
         assert_eq!(question.read_with(cx, |q, _| (q.title().to_owned(), q.is_danger())), ("Make Mia Lund an Editor?".to_owned(), false));
         let detail = question.read_with(cx, |q, _| q.detail().to_owned());
-        assert!(detail.contains("goes straight to Codex on this computer, without your approval") && !detail.contains("Right now"), "{detail}");
+        assert_eq!(detail, MIA_EFFECT, "the confirm shows what the daemon says an Editor gets, with nothing about waiting now");
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
         cx.run_until_parked();
         assert_eq!(calls(&fake), 1, "Cancel changes nothing");

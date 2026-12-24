@@ -17,6 +17,39 @@ pub(crate) enum RoleWork {
     Stop { share: String, guest: u8 },
 }
 
+/// A mode in which an agent asks the host before it changes anything, with the words the host reads about what an Editor gets in it.
+struct AskingMode {
+    program: &'static str,
+    mode: &'static str,
+    /// The mode as its agent's own screen names it.
+    label: &'static str,
+    /// What the agent does without asking in this mode, as the host's confirm says it.
+    unasked: &'static str,
+}
+
+/// The modes that ask before they change anything. `asks_before_changes` and `editor_effect` both read this table, so the rule and the words the
+/// host reads before it makes an Editor change together.
+const ASKING_MODES: &[AskingMode] = &[AskingMode {
+    program: "codex",
+    mode: "read-only",
+    label: "Read only",
+    unasked: "can run commands and read any file on this computer without asking, and {guest} sees what it reads. It cannot change files or reach the network.",
+}];
+
+/// What the host reads before it makes `guest` an Editor of a share of `program`: what an Editor's words do, and when they wait. The guest's name is
+/// put in here so the app shows the text as it is.
+pub(crate) fn editor_effect(program: &str, guest: &str) -> String {
+    let guest = shown_name(guest);
+    let Some(asking) = ASKING_MODES.iter().find(|asking| asking.program == program) else {
+        return format!("{program} has no mode where an Editor skips approval yet, so {guest}'s messages still wait for your approval.");
+    };
+    let unasked = asking.unasked.replace("{guest}", &guest);
+    format!(
+        "What {guest} writes goes straight to {program} on this computer, without your approval, while {program} is in {label}. {program} {unasked} In any other mode, {guest}'s messages wait for your approval.",
+        label = asking.label,
+    )
+}
+
 /// Whether the agent `program` asks the host before it changes anything while in `mode`. Only then may an Editor's message skip the host's
 /// approval: what the agent does on a guest's word stays what the host's own approval would have let it do.
 ///
@@ -24,7 +57,7 @@ pub(crate) enum RoleWork {
 /// curl and a web fetch unasked in a probe, and Default follows the host's own allow rules, so neither asks for every change. It is false for
 /// every other mode, pi, ACP agents and any word this build does not know. It is a share fact, so `ModeInfo` and the locked API stay as they are.
 pub(crate) fn asks_before_changes(program: &str, mode: &str) -> bool {
-    matches!((program, mode), ("codex", "read-only"))
+    ASKING_MODES.iter().any(|asking| asking.program == program && asking.mode == mode)
 }
 
 /// What a guest of `role` may send or do. A viewer only reads. An Editor's `Send` stands only while `brake_holds`: the agent asks the host
@@ -209,6 +242,22 @@ mod tests {
     fn an_editor_can_send_only_while_the_agent_asks_and_can_always_stop() {
         assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Typing]);
         assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Typing]);
+    }
+
+    #[test]
+    fn the_editor_effect_says_what_an_editor_gets_from_the_same_table_that_decides_it() {
+        assert_eq!(
+            editor_effect("codex", "Sam Ortiz"),
+            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network. In any other mode, Sam Ortiz's messages wait for your approval."
+        );
+        for program in ["claude", "pi", "gemini", ""] {
+            assert_eq!(editor_effect(program, "Sam"), format!("{program} has no mode where an Editor skips approval yet, so Sam's messages still wait for your approval."));
+        }
+        assert!(editor_effect("claude", "Sam\u{202e}").contains("Sam's"), "a guest's name is cleaned like the host's card");
+        assert!(editor_effect("claude", " ").starts_with("claude has no mode where an Editor skips approval yet, so A guest's"));
+        for asking in ASKING_MODES {
+            assert!(asks_before_changes(asking.program, asking.mode) && editor_effect(asking.program, "G").contains(asking.label), "{}", asking.program);
+        }
     }
 
     #[test]
