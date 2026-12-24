@@ -105,6 +105,8 @@ pub(crate) enum Report {
     LinkEnded { share: String, guest: u8, broke: bool },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
     Resync { share: String, guest: u8 },
+    /// The writer's last frame was an end that did not go out: the link broke first.
+    EndUnheard { share: String, guest: u8 },
     /// A joined share's task reports: the guest side, applied by `guest::apply`.
     Guest { joined: String, event: super::guest::Event, flight: super::guest::Flight },
     /// Something ended: look whether the engine is still needed.
@@ -289,11 +291,10 @@ impl Outbox {
         }
     }
 
-    /// Sends `last` ahead of whatever is queued, then closes the connection. Nothing more goes out after it.
-    pub(crate) fn finish(&mut self, last: Option<HostMsg>) {
-        if let Some(sender) = self.last.take() {
-            let _ = sender.send(last);
-        }
+    /// Sends `last` ahead of whatever is queued, then closes the connection. Nothing more goes out after it. Answers whether the writer
+    /// took `last`: false once it ended on its own (the link broke), when nothing will send it.
+    pub(crate) fn finish(&mut self, last: Option<HostMsg>) -> bool {
+        self.last.take().is_some_and(|sender| sender.send(last).is_ok())
     }
 }
 
@@ -436,10 +437,15 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
             }
         }
     }
-    if let Some(Some(msg)) = finished
-        && send_frame(&mut writer, &msg, timing.finish_wait).await.is_ok()
-    {
-        let _ = timeout(timing.linger, handle.closed()).await;
+    // Closed before the look, so a last frame that comes after it is refused at `Outbox::finish` and the daemon knows it was never sent.
+    queue.last.close();
+    let finished = finished.or_else(|| queue.last.try_recv().ok());
+    if let Some(Some(msg)) = finished {
+        if send_frame(&mut writer, &msg, timing.finish_wait).await.is_ok() {
+            let _ = timeout(timing.linger, handle.closed()).await;
+        } else if matches!(msg, HostMsg::Ended { .. }) {
+            report(&reports, Report::EndUnheard { share, guest });
+        }
     }
     handle.close("done");
 }

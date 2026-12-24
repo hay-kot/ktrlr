@@ -465,6 +465,21 @@ impl Guest {
         }
     }
 
+    /// Dials again, says hello and sends `input`: every frame the host sends until it closes. None when the dial is refused.
+    fn redial_hears(&mut self, input: &[GuestMsg]) -> Option<Vec<HostMsg>> {
+        let rt = self.rt.clone();
+        let dialed = rt.block_on(async { tokio::time::timeout(test_support::PATIENCE, self.endpoint.dial(&self.host)).await }).expect("the dial ends");
+        let mut link = dialed.ok()?;
+        rt.block_on(async {
+            let _ = link.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
+            for msg in input {
+                let _ = link.send(msg).await;
+            }
+        });
+        self.link = Some(link);
+        Some(self.heard_to_the_end())
+    }
+
     /// Closes the link from the guest's side, so the host sees a connection that ended without a goodbye.
     fn drop_link(&mut self) {
         let link = self.link.take().expect("the guest has a link");
@@ -1393,6 +1408,114 @@ fn an_agent_that_leaves_its_conversation_by_itself_ends_the_share_before_the_fir
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words after the clear"})).unwrap();
     let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
     assert!(seen["rows"].as_array().unwrap().iter().all(|row| row["text"] != "words after the clear"), "{seen}");
+}
+
+/// t-u4xr9k66: a guest whose link was lost as the share ended never heard the end. The host had no link to send it on and turned each
+/// redial away at the handshake, so the guest showed a lost connection until its grace ran out.
+#[test]
+fn a_guest_whose_link_drops_as_the_share_ends_still_hears_why_it_ended() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    assert!(p.host.daemon.drop_share_guest_link(bare(&p.share), gid));
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");
+    assert_eq!(seen["ended"]["reason"], "stopped", "{seen}");
+}
+
+impl Host {
+    /// A share of a new chat with one guest let in, whose link the host lost: the guest missed whatever comes next.
+    fn share_with_lost_guest(&self, conn: &mut Conn) -> (String, Guest, u8) {
+        let shared = self.chat(conn, "Shared", "make a file");
+        let created = conn.call("share.create", json!({"session": shared})).unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let (mut guest, gid) = self.join(conn, &created, "Alex Kim");
+        conn.call("share.allow", json!({"share": id, "guest": gid})).unwrap();
+        guest.welcomed_and_snapshot();
+        assert!(self.daemon.drop_share_guest_link(bare(&id), gid));
+        share_until(conn, &id, |v| guest_of(v, gid)["state"] == "lost");
+        (id, guest, gid)
+    }
+}
+
+#[test]
+fn a_guest_that_missed_the_end_hears_only_the_end_with_its_reason_once_and_nothing_it_sends_is_taken() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (id, mut guest, _) = h.share_with_lost_guest(&mut conn);
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    assert!(h.daemon.share_engine_open(), "the engine waits for the guest that did not hear the end");
+
+    let input = [GuestMsg::Propose { id: "p1".into(), text: "rm -rf /".into() }, GuestMsg::Chat { id: "c1".into(), text: "hello?".into() }];
+    let heard = guest.redial_hears(&input).expect("the guest may dial once more");
+    assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::Stopped, .. }]), "{heard:?}");
+    let view = conn.call("share.show", json!({"share": id})).unwrap();
+    assert_eq!((view["proposals"].as_array().map_or(0, Vec::len), view["chat"].as_array().map_or(0, Vec::len)), (0, 0), "{view}");
+    assert!(guest.redial_is_refused(), "the guest is forgotten after its one answer");
+    h.wait_engine_closed();
+}
+
+#[test]
+fn a_removed_guest_and_one_that_never_said_hello_are_refused_after_the_end_though_they_missed_it() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (id, mut removed, gid) = h.share_with_lost_guest(&mut conn);
+    conn.call("share.remove", json!({"share": id, "guest": gid})).unwrap();
+    let other = h.chat(&mut conn, "Other", "make a file");
+    let second = conn.call("share.create", json!({"session": other})).unwrap();
+    let mut quiet = Guest::pair(&h.world, second["code"].as_str().unwrap(), "Quiet");
+    share_until(&mut conn, second["id"].as_str().unwrap(), |v| v["code"].is_null());
+    // A share that stays pending keeps the endpoint open, so a refused dial is the allow list's doing and not a closed endpoint's.
+    conn.call("share.create", json!({"session": other, "ends": "manual"})).unwrap();
+
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    conn.call("share.stop", json!({"share": second["id"]})).unwrap();
+    assert!(removed.redial_is_refused(), "a removed guest heard it was removed, not the end");
+    assert!(quiet.redial_is_refused(), "a guest that never said hello was never in the share");
+}
+
+#[test]
+fn a_guest_that_missed_the_end_may_hear_it_only_for_thirty_seconds_and_the_engine_closes_then() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (id, mut guest, _) = h.share_with_lost_guest(&mut conn);
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    h.set_clock(T0 + 29_999);
+    assert!(h.daemon.share_engine_open(), "the window is still open");
+    h.set_clock(T0 + 30_000);
+    h.wait_engine_closed();
+    assert!(guest.redial_is_refused());
+}
+
+#[test]
+fn turning_sharing_off_closes_the_engine_without_waiting_for_a_guest_that_missed_the_end() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (id, _stopped, _) = h.share_with_lost_guest(&mut conn);
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    assert!(h.daemon.share_engine_open(), "the stopped share's guest may still hear the end");
+    let other = h.chat(&mut conn, "Other", "make a file");
+    let live = conn.call("share.create", json!({"session": other})).unwrap();
+    let (mut lost, gid) = h.join(&mut conn, &live, "Sam");
+    conn.call("share.allow", json!({"share": live["id"], "guest": gid})).unwrap();
+    lost.welcomed_and_snapshot();
+    assert!(h.daemon.drop_share_guest_link(bare(live["id"].as_str().unwrap()), gid));
+    share_until(&mut conn, live["id"].as_str().unwrap(), |v| guest_of(v, gid)["state"] == "lost");
+
+    h.set_sharing(false);
+    h.wait_engine_closed();
+}
+
+#[test]
+fn a_daemon_that_stops_closes_the_engine_without_waiting_for_a_guest_that_missed_the_end() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let (id, _guest, _) = h.share_with_lost_guest(&mut conn);
+    conn.call("share.stop", json!({"share": id})).unwrap();
+    assert!(h.daemon.share_engine_open());
+    let closed = h.daemon.share_endpoints_closed();
+    h.daemon.stop();
+    assert!(!h.daemon.share_engine_open());
+    assert_eq!(h.daemon.share_endpoints_closed(), closed + 1, "the endpoint closed to the end");
 }
 
 #[test]
