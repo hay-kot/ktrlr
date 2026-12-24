@@ -396,7 +396,7 @@ impl DriveView {
     }
 
     fn set_comments(&mut self, data: DocComments, cx: &mut Context<Self>) {
-        self.free_composer(&data);
+        self.free_composer(&data, cx);
         self.comments.data = data;
         self.comments.dirty = true;
         self.paint_marks(cx);
@@ -404,14 +404,18 @@ impl DriveView {
     }
 
     /// The card that holds the editor is not in `data`: the editor floats where the cards were, with what was typed. The edit of a draft comment
-    /// that was sent or deleted elsewhere becomes a new comment on the same text.
-    fn free_composer(&mut self, data: &DocComments) {
+    /// that was sent or deleted becomes a new comment on the same text, or closes when nothing was changed in it.
+    fn free_composer(&mut self, data: &DocComments, cx: &App) {
         let Some(composer) = self.comments.composer.as_mut().filter(|c| c.float.is_none()) else { return };
         if let Some(id) = composer.editing.clone() {
             if data.draft.iter().any(|c| c.id == id) {
                 return;
             }
             if let Some(comment) = self.comments.data.draft.iter().find(|c| c.id == id) {
+                if composer.input.read(cx).value() == comment.text.as_str() {
+                    self.comments.composer = None;
+                    return;
+                }
                 composer.quote.clone_from(&comment.quote);
                 composer.lines = comment.lines;
                 composer.region = comment.region;

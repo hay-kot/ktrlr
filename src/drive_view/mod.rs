@@ -6818,6 +6818,16 @@ mod tests {
         let saved = shelf.comment_calls.lock().unwrap().last().cloned().unwrap();
         assert!(saved.contains("quote=\"Alpha\"") && saved.contains("id=None"), "it saves as a new comment on the same text: {saved}");
 
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![remark("local/rc-1", "Alpha", false)], vec![]);
+        view.update_in(cx, |v, window, cx| {
+            let comment = v.comments.data.draft[0].clone();
+            v.open_composer(comment.quote.clone(), comment.lines, Some(&comment), window, cx);
+        });
+        *shelf.comments.lock().unwrap() = Default::default();
+        view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none(), "an edit that changed nothing has no text to keep"));
+
         let (shelf, view, cx) = cloud_threads(cx);
         view.update_in(cx, |v, window, cx| v.open_reply("th-1".into(), window, cx));
         type_comment(&view, "Half a thought", cx);

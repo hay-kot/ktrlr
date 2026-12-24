@@ -1042,13 +1042,16 @@ impl DiffView {
         if self.changes.as_ref().is_none_or(|c| c.unavailable.is_some() || c.files.is_empty()) {
             return true;
         }
+        // A file that was marked viewed elsewhere folds or hides, and its cards and boxes with it.
+        let card_shown = |id: &String| self.cards.iter().position(|c| &c.comment.id == id).is_some_and(|ix| self.items.iter().any(|item| matches!(item, Item::Card(_, card) if *card == ix)));
         match &composer.purpose {
-            Purpose::Lines { path, .. } | Purpose::File { path, .. } if self.overview => !self.files().iter().any(|f| &f.path == path),
-            // A file that was marked viewed elsewhere folds or hides, and the box with it.
-            Purpose::Lines { .. } | Purpose::File { .. } => !self.items.iter().any(|item| matches!(item, Item::Composer(_))),
-            Purpose::Reply { parent } if self.overview => !self.reviews.iter().flat_map(|r| &r.open).any(|r| r.open_comments().any(|c| &c.id == parent)),
-            Purpose::Reply { parent } => !self.cards.iter().any(|c| &c.comment.id == parent),
-            Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| !self.overview && self.unplaced.contains(&ix)),
+            Purpose::Lines { .. } | Purpose::File { .. } => self.overview || !self.items.iter().any(|item| matches!(item, Item::Composer(_))),
+            Purpose::Reply { .. } | Purpose::Edit { .. } if self.overview => self.composer_outdated(),
+            Purpose::Reply { parent } => !card_shown(parent),
+            Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| match &self.drafts[ix].parent {
+                Some(parent) => !card_shown(parent),
+                None => !self.items.iter().any(|item| matches!(item, Item::Draft(_, draft) if *draft == ix)),
+            }),
         }
     }
 
@@ -1063,7 +1066,8 @@ impl DiffView {
                 })
             }),
             Some(Purpose::File { .. }) | None => false,
-            Some(Purpose::Reply { .. } | Purpose::Edit { .. }) => self.composer_adrift(),
+            Some(Purpose::Reply { parent }) => !self.reviews.iter().flat_map(|r| &r.open).any(|r| r.open_comments().any(|c| &c.id == parent)),
+            Some(Purpose::Edit { id }) => !self.drafts.iter().any(|c| &c.id == id),
         }
     }
 
@@ -5931,5 +5935,30 @@ mod tests {
             still_typing(&view, cx, "with its file folded or hidden");
             cx.read(|cx| assert!(!view.read(cx).composer_outdated(), "its lines are still in the diff"));
         }
+        let (view, cx, _) = open_reviewed(cx, false);
+        of_gap_machine(&view, cx);
+        view.update_in(cx, |v, window, cx| v.reply_to("rc-5", window, cx)).unwrap();
+        type_into_composer(&view, cx, "half a thought");
+        let marks: super::data::ViewedMarks = [("src/f0000.rs".to_owned(), "v1".to_owned())].into_iter().collect();
+        read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), marks: Arc::new(Mutex::new(marks)), ..Fake::default() });
+        still_typing(&view, cx, "with the card it answers folded");
+        cx.read(|cx| assert!(!view.read(cx).composer_outdated(), "the comment it answers is still there"));
+        view.update(cx, |v, cx| v.set_overview(true, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        still_typing(&view, cx, "in the overview, which draws the thread");
+
+        let draft = drafted(json!({ "base": "branch" }));
+        let (view, cx) = open(cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(draft.clone())), ..Fake::default() });
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        of_gap_machine(&view, cx);
+        view.update_in(cx, |v, window, cx| v.edit_draft("rc-d1", window, cx)).unwrap();
+        type_into_composer(&view, cx, "half a thought");
+        read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(draft)), ..Fake::default() });
+        cx.read(|cx| assert!(!view.read(cx).composer_adrift(), "the draft's own card has the box"));
+        still_typing(&view, cx, "on its card");
+        let marks: super::data::ViewedMarks = [("src/f0000.rs".to_owned(), "v1".to_owned())].into_iter().collect();
+        read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "branch" })))), marks: Arc::new(Mutex::new(marks)), ..Fake::default() });
+        still_typing(&view, cx, "with the edited draft folded");
     }
 }
