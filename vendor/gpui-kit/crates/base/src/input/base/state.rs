@@ -3410,10 +3410,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect()
     }
 
-    pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
         if self.selections.iter().all(|sel| sel.is_empty()) {
-            // HERDR (B21): empty selection in a focused input leaves Copy a no-op
-            // without propagating to window text selection (matching 1ccf011).
+            // HERDR (B21): with nothing selected in the input, Copy takes the
+            // window's text selection, which shows while the input keeps the
+            // keyboard (a drag begun beside the text, or focus handed back to
+            // the input). With none, the clipboard stays as it was. Copy never
+            // propagates from a focused input.
+            let shown = crate::TextSelection::selected_text(window, cx);
+            let shown = shown.trim();
+            if !shown.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(shown.to_owned()));
+            }
             return;
         }
         if !self.is_copyable() {

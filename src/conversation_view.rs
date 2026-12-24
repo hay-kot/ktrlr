@@ -5344,6 +5344,119 @@ mod tests {
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(super::markdown_to_plain(&long).as_str()), "Enter on the focused Plain text copies the reply as plain text");
     }
 
+    /// A pane with the window's text selection layer, which the app's mod roots paint: without one a drag selects nothing.
+    struct SelectingPane(gpui::Entity<super::ConversationView>);
+
+    impl gpui::Render for SelectingPane {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().w(gpui::px(720.0)).h(gpui::px(600.0)).child(gpui_base::TextSelectionLayer).child(self.0.clone())
+        }
+    }
+
+    /// A conversation with one reply, the keyboard on its composer and "untouched" on the clipboard.
+    fn reply_with_the_composer_focused<'a>(cx: &'a mut gpui::TestAppContext, session: &str) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        daemon::set_conversation(
+            session,
+            "claude",
+            json!({"view": "conversation", "agent": "claude", "status": "idle",
+                   "items": [{"id": "u1", "kind": "user", "text": "Is the 429 handled?"}, {"id": "a1", "kind": "assistant", "text": "The banner reads Retry-After now, and the form maps a 429 to its own message."}]}),
+        );
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "claude"}), window, cx));
+            SelectingPane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        cx.update(|window, cx| {
+            let composer = view.read(cx).focus_target(cx);
+            window.focus(&composer, cx);
+        });
+        redraw(cx);
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into())));
+        (view, cx)
+    }
+
+    fn drag(cx: &mut gpui::VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+        use gpui::{Modifiers, MouseButton};
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        redraw(cx);
+    }
+
+    fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
+    fn selected(cx: &mut gpui::VisualTestContext) -> String {
+        cx.update(|window, cx| gpui_base::TextSelection::selected_text(window, cx))
+    }
+
+    /// t-uh4t8vl6: a drag pressed beside a reply's text, not on it, selects the text it reaches but leaves the
+    /// keyboard on the composer. Cmd-C there copied nothing.
+    #[gpui::test]
+    fn a_selection_dragged_in_from_beside_a_reply_copies_with_the_composer_focused(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = reply_with_the_composer_focused(cx, "s-copy-beside-test");
+        let answer = cx.debug_bounds("conversation-answer-a1").expect("the reply drawn");
+        drag(cx, gpui::point(answer.left() - gpui::px(6.0), answer.top() + gpui::px(4.0)), gpui::point(answer.left() + gpui::px(240.0), answer.center().y));
+        let shown = selected(cx);
+        assert!(shown.contains("banner"), "the drag selected the reply: {shown:?}");
+        assert!(cx.update(|window, cx| view.read(cx).focus_target(cx).is_focused(window)), "the composer kept the keyboard");
+        crate::ui::switch::tests::press(cx, "cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
+    }
+
+    /// t-uh4t8vl6: a selection made on a reply's text, then the keyboard handed back to the composer, as the window
+    /// does when the focused reply leaves the frame (it scrolled out of the feed). The highlight stays; Cmd-C copies it.
+    #[gpui::test]
+    fn a_selection_still_shown_copies_after_the_keyboard_went_back_to_the_composer(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = reply_with_the_composer_focused(cx, "s-copy-refocus-test");
+        let answer = cx.debug_bounds("conversation-answer-a1").expect("the reply drawn");
+        drag(cx, answer.origin + gpui::point(gpui::px(2.0), gpui::px(4.0)), answer.bottom_right() - gpui::point(gpui::px(2.0), gpui::px(2.0)));
+        assert!(!cx.update(|window, cx| view.read(cx).focus_target(cx).is_focused(window)), "a drag on the text takes the keyboard");
+        cx.update(|window, cx| {
+            let composer = view.read(cx).focus_target(cx);
+            window.focus(&composer, cx);
+        });
+        redraw(cx);
+        let shown = selected(cx);
+        assert!(shown.contains("Retry-After"), "the selection still shows: {shown:?}");
+        crate::ui::switch::tests::press(cx, "cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
+    }
+
+    /// t-uh4t8vl6: with the keyboard on the window and no terminal to take Cmd-C, the key copies a reply's selection, and
+    /// leaves the clipboard as it was when nothing is selected.
+    #[gpui::test]
+    fn a_copy_key_no_control_took_copies_the_shown_selection(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = reply_with_the_composer_focused(cx, "s-copy-window-test");
+        assert!(!cx.update(|window, cx| crate::window::copy_text_selection(window, cx)), "nothing selected copies nothing");
+        assert_eq!(clipboard(cx).as_deref(), Some("untouched"));
+        let answer = cx.debug_bounds("conversation-answer-a1").expect("the reply drawn");
+        drag(cx, answer.origin + gpui::point(gpui::px(2.0), gpui::px(4.0)), gpui::point(answer.left() + gpui::px(240.0), answer.center().y));
+        cx.update(|window, cx| {
+            let plain = cx.focus_handle();
+            window.focus(&plain, cx);
+        });
+        let shown = selected(cx);
+        assert!(shown.contains("banner"), "{shown:?}");
+        assert!(cx.update(|window, cx| crate::window::copy_text_selection(window, cx)));
+        assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
+    }
+
+    /// t-uh4t8vl6: Cmd-C with nothing selected anywhere leaves the clipboard as it was.
+    #[gpui::test]
+    fn copy_with_nothing_selected_leaves_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = reply_with_the_composer_focused(cx, "s-copy-nothing-test");
+        crate::ui::switch::tests::press(cx, "cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("untouched"));
+    }
+
     fn open_card(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, id: &str, all: &str) {
         view.update(cx, |view, cx| {
             view.open.extend([super::run_key(id), id.to_owned(), all.to_owned()]);
