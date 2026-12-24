@@ -386,7 +386,7 @@ impl Inner {
             {
                 // A machine that is slow now does not list its asks, and they still wait.
                 let mut evidence = self.evidence.lock().unwrap();
-                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), asks_turns: evidence.asks_turns, asks_turn: evidence.asks_turn, ..Evidence::default() };
+                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), turns: evidence.turns, asks_turn: evidence.asks_turn, ..Evidence::default() };
             }
             self.ask_retry.send_replace(AskRetry::default());
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
@@ -507,8 +507,8 @@ impl Inner {
             return;
         }
         let mut evidence = self.evidence.lock().unwrap();
-        evidence.asks_turns += 1;
-        evidence.asks_turn = evidence.asks_turns;
+        evidence.turns += 1;
+        evidence.asks_turn = evidence.turns;
         evidence.asks.retain(|ask| data["id"] != ask.id.as_str());
         evidence.asks.extend(needs_you::decode_asks(&json!({"asks": [data]})));
     }
@@ -520,10 +520,10 @@ impl Inner {
         let call = |method: &'static str, params: Value| async move { timeout(patience, client.call(method, params)).await.ok() };
         let mut evidence = {
             let mut held = self.evidence.lock().unwrap();
-            held.asks_turns += 1;
+            held.turns += 1;
             held.clone()
         };
-        let turn = evidence.asks_turns;
+        let turn = evidence.turns;
         let mut listed = None;
         if dirty.requests {
             evidence.requests.clear();
@@ -549,9 +549,6 @@ impl Inner {
             _ if dirty.asks => self.ask_retry.send_modify(|retry| retry.listed(true)),
             _ => {}
         }
-        if let Some(Ok(reply)) = approvals {
-            evidence.approvals = needs_you::decode_approvals(&reply);
-        }
         needs_you::prune(snapshot, &mut evidence);
         for (address, key) in needs_you::screens_to_read(snapshot, &evidence) {
             if let Some(Ok(reply)) = call("terminal.read", json!({"terminal": address, "lines": 0})).await {
@@ -566,7 +563,7 @@ impl Inner {
                 _ => {}
             }
         }
-        // An event, or a list of another `complete`, can have changed the asks while this one read.
+        // An event, or a list of another `complete`, can have changed the asks and the approvals while this one read.
         let mut held = self.evidence.lock().unwrap();
         if let Some((silent, asks)) = listed.filter(|_| held.asks_turn < turn) {
             let silent: Vec<String> = silent;
@@ -574,8 +571,13 @@ impl Inner {
             held.asks.extend(asks);
             held.asks_turn = turn;
         }
+        if let Some(Ok(reply)) = approvals.filter(|_| held.approvals_turn < turn) {
+            held.approvals = needs_you::decode_approvals(&reply);
+            held.approvals_turn = turn;
+        }
         evidence.asks = std::mem::take(&mut held.asks);
-        (evidence.asks_turns, evidence.asks_turn) = (held.asks_turns, held.asks_turn);
+        evidence.approvals = std::mem::take(&mut held.approvals);
+        (evidence.turns, evidence.asks_turn, evidence.approvals_turn) = (held.turns, held.asks_turn, held.approvals_turn);
         snapshot.needs_you = needs_you::derive(snapshot, &evidence);
         *held = evidence;
     }

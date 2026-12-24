@@ -110,6 +110,7 @@
 - A linked machine's inbox notifications and questions reach you also when this computer fell behind that machine's changes or lost the connection for a while. Before, the ones from that time never came, and a question answered in the meantime stayed unread. Both machines need this version. Notifications that come while ktrl itself is stopped on this computer still do not show later.
 - The notification bell, the order you dragged sessions into, the tag groups of the task list, and open Inbox, Drive, diff, memory and workspace views come right on their own after the app fell behind the changes, or a linked machine did. Before, they could stay old until the next change of the same kind.
 - **Needs you** in the iPhone app keeps the `ktrl ask` questions of a linked machine that is slow to answer, also after the phone connects again. Before, they went away until something changed. The phone and the desktop app now also ask again by themselves when the list of questions could not be read.
+- **Needs you** in the iPhone app no longer brings back a plugin's approval that was read while the list refreshed.
 
 ### Platforms
 

@@ -133,6 +133,29 @@ impl Daemon {
         }
         seen
     }
+
+    /// Answers the six reads of a refresh except `held`, and returns the id of that one.
+    async fn reads_except(&mut self, replies: &Replies, held: &str) -> Value {
+        let mut id = None;
+        for _ in 0..6 {
+            let request = self.request().await;
+            let result = match request["method"].as_str().unwrap() {
+                method if method == held => {
+                    id = Some(request["id"].clone());
+                    continue;
+                }
+                "session.list" => replies.sessions.clone(),
+                "machine.list" => replies.machines.clone(),
+                "terminal.list" => replies.terminals.clone(),
+                "workspace.list" => replies.workspaces.clone().unwrap(),
+                "ask.list" => replies.asks.clone(),
+                "notification.list" => replies.notifications.clone(),
+                other => panic!("unexpected call {other}"),
+            };
+            self.send(reply(request["id"].clone(), Ok(result))).await;
+        }
+        id.expect("the refresh reads it")
+    }
 }
 
 /// The two connections of one link: calls and events.
@@ -865,23 +888,7 @@ async fn a_refresh_in_flight_does_not_bring_back_an_ask_that_an_event_settled() 
 
     let hub = rig.hub.clone();
     let refreshing = tokio::spawn(async move { hub.refresh().await });
-    let mut held = None;
-    for _ in 0..6 {
-        let request = daemon.calls.request().await;
-        let result = match request["method"].as_str().unwrap() {
-            "session.list" => first.sessions.clone(),
-            "machine.list" => first.machines.clone(),
-            "terminal.list" => first.terminals.clone(),
-            "workspace.list" => first.workspaces.clone().unwrap(),
-            "notification.list" => first.notifications.clone(),
-            "ask.list" => {
-                held = Some(request["id"].clone());
-                continue;
-            }
-            other => panic!("unexpected call {other}"),
-        };
-        daemon.calls.send(reply(request["id"].clone(), Ok(result))).await;
-    }
+    let held = daemon.calls.reads_except(&first, "ask.list").await;
 
     daemon.events.event("ask.changed", ask("answered")).await;
     let request = daemon.calls.request().await;
@@ -889,9 +896,65 @@ async fn a_refresh_in_flight_does_not_bring_back_an_ask_that_an_event_settled() 
     daemon.calls.send(reply(request["id"].clone(), Ok(slow.clone()))).await;
     rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
 
-    daemon.calls.send(reply(held.unwrap(), Ok(slow))).await;
+    daemon.calls.send(reply(held, Ok(slow))).await;
     refreshing.await.unwrap().unwrap();
     assert_eq!(rig.hub.snapshot().needs_you.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+fn approval() -> Value {
+    json!({"notifications": [{"id": 12, "machine": "local", "kind": "mod", "level": "needs", "title": "Approve deploy of api", "at": "2026-12-11T09:41:00Z", "source": "orchestration:approvals"}]})
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_an_approval_that_was_read() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![]);
+    first.notifications = approval();
+    daemon.handshake(&first).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+    rig.heard.connected().await;
+
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let held = daemon.calls.reads_except(&first, "notification.list").await;
+
+    daemon.events.event("notification", json!({"machine": "local", "op": "read", "ids": [12]})).await;
+    let request = daemon.calls.request().await;
+    assert_eq!(request["method"], "notification.list");
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"notifications": []})))).await;
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    daemon.calls.send(reply(held, Ok(approval()))).await;
+    refreshing.await.unwrap().unwrap();
+    assert_eq!(rig.hub.snapshot().needs_you.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_read_of_the_asks_alone_keeps_the_approvals_that_a_refresh_brought_meanwhile() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut now = replies(vec![]);
+    daemon.handshake(&now).await;
+    rig.heard.connected().await;
+
+    let ask = json!({"id": "local/ask-1", "machine": "local", "question": "Ship it?", "options": [{"label": "Yes"}], "status": "answered", "created_at": "2026-12-12T18:37:31Z"});
+    daemon.events.event("ask.changed", ask).await;
+    let asks = daemon.calls.request().await;
+    assert_eq!(asks["method"], "ask.list");
+
+    now.notifications = approval();
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    daemon.calls.handshake_reads(&now).await;
+    refreshing.await.unwrap().unwrap();
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+
+    daemon.calls.send(reply(asks["id"].clone(), Ok(json!({"asks": []})))).await;
+    let snapshot = rig.heard.snapshot(|_| true).await;
+    assert_eq!(snapshot.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["approval:local:12"]);
 }
 
 #[tokio::test(start_paused = true)]
