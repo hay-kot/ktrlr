@@ -139,7 +139,7 @@ To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, 
 
 Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once, so press **Send now** to send it.
 
-With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi does not get it until you send it again, the next turn ends or the daemon restarts. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent.
+With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi does not get it until you send it again, the next turn ends, or pi or the daemon starts again. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent. Pi then also drops the notices its extensions had waiting, such as one about a finished subagent. **Stop** leaves those notices alone when none of your messages wait.
 
 The queue stays on the session's machine and survives a restart of Ktrlr. When the daemon restarts, for example after an update, it sends the first queued message to an agent that runs and is idle. It also does this after **Stop**. To keep a message from the agent, remove it from the queue.
 

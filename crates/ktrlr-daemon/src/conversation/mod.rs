@@ -171,6 +171,8 @@ pub(crate) struct ModelNews {
     pub(crate) handed_back: Vec<String>,
     /// The texts of the messages the agent took, so it cannot hand them back any more.
     pub(crate) taken: Vec<String>,
+    /// The turn that ended was one Ktrlr stopped.
+    pub(crate) stopped: bool,
 }
 
 /// Why an agent left its conversation.
@@ -3238,6 +3240,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if conversation.replaying {
         conversation.handed_back.append(&mut handed_back);
     }
+    let stopped = news.stopped;
     status_moved |= keep_news(conversation, news);
     // A command sent as the person's own can turn out to be the agent's, when the person deletes theirs before it runs.
     let will_leave = !waited && conversation.waits_to_leave();
@@ -3246,7 +3249,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut queue_ready = false;
     match signal {
         Signal::TurnDone { error } => {
-            queue_ready = conversation.stopping.is_none();
+            // The run a stop was for can end before its abort goes out. The abort then ends the next run, and `stopping` is gone.
+            queue_ready = conversation.stopping.is_none() && !stopped;
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
                 stamp(item, wall);

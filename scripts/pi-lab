@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# A real pi with a real model, driven by this checkout's daemon: for what the stub pi in the tests cannot show.
+#
+#   scripts/pi-lab up [extension]...   start it with these extensions:
+#                                        npm:<package>@<version>   installed into the lab
+#                                        <file.ts> or <folder>     copied into the lab
+#                                        own                       copies of your own pi's extensions and packages
+#   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
+#   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
+#   scripts/pi-lab check [name]...     the checks of scripts/pi-lab-checks.ts, all by default
+#   scripts/pi-lab down                stop it all and delete the lab
+#
+# By hand only: never part of mise run test or CI. It uses your login, so each prompt counts on your account.
+#
+# Everything lives under /var/tmp/ktrlr-<id>/pi: a scratch home, a scratch ktrlr home and an agent dir of its own, so your
+# ~/.pi, your app and your daemon are not touched. There is no terminal core: sessions open in the conversation view.
+#
+# The login is a link to your auth.json, never a copy. pi trades a refresh token for a new one, so of two copies one
+# is logged out at the next refresh. Through the link both pis take one lock on one file, and the second reads what the
+# first renewed. As a second guard, up refuses a login that has less than an hour left, so a short run renews nothing.
+#
+# KTRLR_PI_MODEL picks the model (default openai-codex/gpt-6.2-sol), KTRLR_PI_THINKING the level (default low).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+checkout=$(cd "$here/.." && pwd -P)
+id=$(printf %s "$checkout" | shasum | cut -c1-8)
+root=/var/tmp/ktrlr-$id/pi
+agent=$root/agent
+own=$HOME/.pi/agent
+model=${KTRLR_PI_MODEL:-openai-codex/gpt-6.2-sol}
+
+say() { printf 'pi-lab: %s\n' "$*" >&2; }
+fail() { say "$*"; exit 1; }
+
+# A tool's real path: a mise shim would look for its config in the lab's empty home.
+tool() { mise which "$1" 2>/dev/null || command -v "$1" || fail "needs $1 on PATH"; }
+
+# A clean environment: an agent's terminal carries the token and socket of the real daemon.
+lab() {
+  env -i HOME="$root/home" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}" TERM=dumb TMPDIR="$root/tmp" SHELL=/bin/bash \
+    PATH="$checkout/target/debug:$(dirname "$(tool pi)"):$(dirname "$(tool node)"):/usr/bin:/bin:/usr/sbin:/sbin" \
+    KTRLR_APP_HOME="$root/ktrlr" KTRLR_HC=/usr/bin/false KTRLR_HC_SESSION="pi-lab-$id" PI_CODING_AGENT_DIR="$agent" "$@"
+}
+
+# The pids of everything that runs with the lab's agent dir: the daemon, its pis and what they started.
+pids() {
+  if [[ -r /proc/self/environ ]]; then
+    grep -lsF "PI_CODING_AGENT_DIR=$agent" /proc/[0-9]*/environ | cut -d/ -f3 || true
+  else
+    # The key is split, or awk would find itself.
+    ps -E -ww -axo pid=,command= | awk -v key="I_CODING_AGENT_DIR=$agent" 'index($0 " ", "P" key " ") { print $1 }'
+  fi
+}
+
+check_login() {
+  local provider=${model%%/*} left
+  left=$(jq -r --arg p "$provider" '.[$p] | if . == null then "none" elif .type == "oauth" then (.expires / 1000 - now | floor) else 999999 end' "$own/auth.json" 2>/dev/null) || left=none
+  [[ $left != none ]] || fail "your pi has no login for $provider: run pi, then /login"
+  ((left > 3600)) || fail "your $provider login has less than an hour left: send one message in your own pi, which renews it, then try again"
+}
+
+add() {
+  case "$1" in
+    npm:*)
+      # With your own home, so npm keeps your minimum release age.
+      PI_CODING_AGENT_DIR=$agent "$(tool pi)" install "$1" </dev/null >&2 ;;
+    own)
+      cp -RL "$own/extensions/." "$agent/extensions/"
+      [[ ! -e $own/models.json ]] || cp -L "$own/models.json" "$agent/models.json"
+      local package
+      while IFS= read -r package; do add "$package"; done < <(jq -r '.packages[]? | if type == "string" then . else .source end' "$own/settings.json") ;;
+    *)
+      [[ -e $1 ]] || fail "no extension at $1"
+      cp -RL "$1" "$agent/extensions/" ;;
+  esac
+}
+
+up() {
+  [[ -z $(pids) ]] || fail "it is up already: scripts/pi-lab down first"
+  check_login
+  "$here/cargo" build --locked -q -p ktrl
+  rm -rf "$root"
+  (umask 077 && mkdir -p "$root" "$root"/{home,tmp,repos,ktrlr} "$agent/extensions")
+  ln -s "$own/auth.json" "$agent/auth.json"
+  jq -n --arg model "$model" --arg level "${KTRLR_PI_THINKING:-low}" \
+    '{defaultProvider: ($model | split("/")[0]), defaultModel: ($model | split("/")[1:] | join("/")), defaultThinkingLevel: $level, enableInstallTelemetry: false, quietStartup: true}' >"$agent/settings.json"
+  # No shells: there is no core to run them.
+  echo '{"agents": {"open_in": {"pi": "conversation"}}, "rules": [{"pattern": "", "terminals": []}]}' >"$root/ktrlr/daemon.json"
+  local extension
+  for extension in "$@"; do add "$extension"; done
+  printf '%s\n' "$@" >"$root/extensions"
+  lab nohup "$checkout/target/debug/ktrl" daemon run </dev/null >"$root/daemon.out" 2>&1 &
+  local _
+  for _ in $(seq 100); do
+    [[ ! -S $root/ktrlr/data/run/daemon.sock ]] || { say "up, with: ${*:-no extensions}"; return 0; }
+    sleep 0.1
+  done
+  tail -5 "$root/daemon.out" >&2
+  fail "the daemon did not start"
+}
+
+session() {
+  local repo
+  repo=$root/repos/${1:-try-$(date +%H%M%S)}
+  git init -q "$repo"
+  git -C "$repo" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -q --allow-empty -m "start"
+  lab ktrl session create --path "$repo" --agent pi "$(basename "$repo")" | jq -r '.session.id // .id'
+}
+
+down() {
+  local left _
+  if [[ -S $root/ktrlr/data/run/daemon.sock ]]; then
+    lab ktrl session list 2>/dev/null | jq -r '.sessions[]?.id' | while IFS= read -r s; do lab ktrl session stop "$s" >/dev/null 2>&1 || true; done
+    lab ktrl daemon stop >/dev/null 2>&1 || true
+  fi
+  for _ in $(seq 50); do
+    left=$(pids)
+    [[ -n $left ]] || break
+    sleep 0.1
+  done
+  if [[ -n $left ]]; then
+    say "still running, ending: $(echo $left)"
+    kill $left 2>/dev/null || true
+    sleep 2
+    left=$(pids)
+    [[ -z $left ]] || kill -9 $left 2>/dev/null || true
+  fi
+  rm -rf "$root"
+  say "down"
+}
+
+case "${1:-}" in
+  up) shift; up "$@" ;;
+  ktrl) shift; lab ktrl "$@" ;;
+  session) shift; session "$@" ;;
+  check) shift; KTRLR_PI_LAB=$root bun "$here/pi-lab-checks.ts" "$@" ;;
+  down) down ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

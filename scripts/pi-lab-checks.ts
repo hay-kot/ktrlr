@@ -1,0 +1,217 @@
+// The checks of `scripts/pi-lab check`: a real pi with a real model behind this checkout's daemon.
+//
+//   scripts/pi-lab check                 all of them, one after the other
+//   scripts/pi-lab check stop subagents  only these
+//
+// Each check has a session of its own and prints pass, fail or "not run" with the reason. It keeps what the
+// conversation view showed under /var/tmp/ktrlr-<id>/pi-results/<check>.json, which `down` leaves in place, so a
+// later run can be compared with it. A model decides what it calls, so read the kept view before you call a fail a bug.
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+type Item = { id: string; kind: string; text?: string; not_sent?: unknown; tool?: { name: string; status: string; input?: any; output?: unknown } };
+type View = { status: string; error?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
+type Ask = { id: string; status: string; questions: { id: string }[] };
+
+const lab = process.env.KTRLR_PI_LAB;
+if (!lab || !existsSync(join(lab, "ktrlr/data/run/daemon.sock"))) {
+  console.error("pi-lab: not up: scripts/pi-lab up [extension]...");
+  process.exit(2);
+}
+const script = resolve(import.meta.dir, "pi-lab");
+const results = `${lab}-results`;
+const extensions = readFileSync(join(lab, "extensions"), "utf8");
+const BASH = (command: string) => `Run this one bash command, in the foreground, and nothing else: ${command}`;
+
+class NotRun extends Error {}
+
+function run(...args: string[]): string {
+  const out = Bun.spawnSync([script, ...args], { stderr: "pipe" });
+  if (out.exitCode !== 0) throw new Error(`pi-lab ${args.slice(0, 3).join(" ")}: ${(out.stdout.toString() + out.stderr.toString()).trim().slice(0, 400)}`);
+  return out.stdout.toString().trim();
+}
+const ktrl = (...args: string[]) => JSON.parse(run("ktrl", ...args));
+
+async function until<T>(what: string, find: () => T | undefined | false, seconds = 120): Promise<T> {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await Bun.sleep(300)) {
+    const found = find();
+    if (found) return found;
+  }
+  throw new Error(`no ${what} within ${seconds} s`);
+}
+
+class Session {
+  id: string;
+  constructor(readonly name: string) {
+    this.id = run("session", `${name}-${Date.now()}`);
+  }
+  view(): View {
+    return ktrl("conversation", "show", this.id);
+  }
+  send(text: string) {
+    ktrl("conversation", "send", this.id, text);
+  }
+  stop() {
+    ktrl("conversation", "interrupt", this.id);
+  }
+  idle(seconds?: number) {
+    return until("end of the turn", () => { const view = this.view(); return view.status === "idle" && view; }, seconds);
+  }
+  /** Sends `text` and waits for the turn to end. Answers what the agent said last. */
+  async turn(text: string): Promise<string> {
+    this.send(text);
+    const view = await this.idle();
+    if (view.error) throw new Error(view.error);
+    return view.items.filter((i) => i.kind === "assistant").at(-1)?.text ?? "";
+  }
+  /** Waits until a tool runs whose input holds `words`. */
+  tool(words: string) {
+    return until(`running tool with "${words}"`, () => this.view().items.find((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes(words)));
+  }
+  /** What pi wrote to the daemon (`out`) or on stderr (`err`). */
+  log(name: "out" | "err"): string {
+    const hosts = join(lab!, "ktrlr/data/conversation-hosts");
+    return readdirSync(hosts).filter((host) => host.startsWith(this.id.replace("local/", ""))).map((host) => readFileSync(join(hosts, host, name), "utf8")).join("");
+  }
+  /** pi's session file: what the model was given. */
+  model(): string {
+    const id = this.view().agent_session_id!;
+    const file = [...new Bun.Glob(`**/*_${id}.jsonl`).scanSync(join(lab!, "agent/sessions"))][0];
+    if (!file) throw new Error(`no session file for ${id}`);
+    return readFileSync(join(lab!, "agent/sessions", file), "utf8");
+  }
+  keep(note?: unknown) {
+    mkdirSync(results, { recursive: true });
+    writeFileSync(join(results, `${this.name}.json`), JSON.stringify({ extensions: extensions.trim().split("\n"), note, view: this.view() }, null, 2));
+  }
+}
+
+function assert(ok: unknown, what: string) {
+  if (!ok) throw new Error(what);
+}
+function needs(extension: string) {
+  if (!extensions.includes(extension) && !extensions.split("\n").includes("own")) throw new NotRun(`the lab is up without ${extension}`);
+}
+const users = (view: View) => view.items.filter((i) => i.kind === "user" && !i.not_sent).map((i) => i.text);
+const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
+
+const checks: Record<string, (s: Session) => Promise<string>> = {
+  /** A turn on the model. */
+  async turn(s) {
+    const said = await s.turn("Reply with only the word ready.");
+    assert(/ready/i.test(said), `the agent said ${JSON.stringify(said)}`);
+    return "one turn, one answer";
+  },
+
+  /** A message sent during a bash call comes back at a Stop, once, and the model never gets it. */
+  async stop(s) {
+    s.send(BASH("sleep 25"));
+    await s.tool("sleep 25");
+    s.send("Say the word mango.");
+    await until("queue_update with the message", () => s.log("out").includes('"steering":["Say the word mango."]'), 10);
+    s.stop();
+    const stopped = await s.idle(20);
+    assert((stopped.queue ?? []).map((q) => q.text).join("|") === "Say the word mango.", `the queue holds ${JSON.stringify(stopped.queue)}`);
+    assert(users(stopped).length === 1, `the feed holds ${JSON.stringify(users(stopped))}`);
+    ktrl("conversation", "queue_remove", s.id, stopped.queue![0].id);
+    const said = await s.turn("Reply with only the word done.");
+    assert(/done/i.test(said), `the agent said ${JSON.stringify(said)}`);
+    assert(!s.model().includes("mango"), "the model got the message");
+    return "back once, first in the queue, and not in what the model got";
+  },
+
+  /** The ask tool's question reaches ktrlr, its answer reaches pi, and a Stop ends a question that waits. */
+  async ask(s) {
+    needs("ask-user-question");
+    const question = "Use your ask_user_question tool to ask me one question: red or blue? Then reply with only my pick.";
+    s.send(question);
+    const ask = await until("question", () => asks(s)[0]);
+    ktrl("ask", "answer", ask.id, "blue");
+    const answered = await s.idle();
+    const said = answered.items.filter((i) => i.kind === "assistant").at(-1)?.text ?? "";
+    assert(/blue/i.test(said), `the agent said ${JSON.stringify(said)}`);
+    s.send(question);
+    await until("second question", () => asks(s)[0]);
+    s.stop();
+    const stopped = await s.idle(20);
+    assert(!stopped.error, `the stop left an error: ${stopped.error}`);
+    await until("end of the question", () => asks(s).length === 0, 10);
+    assert(!stopped.items.some((i) => i.tool && ["running", "asking"].includes(i.tool.status)), "a tool still runs after the stop");
+    assert(/ready/i.test(await s.turn("Reply with only the word ready.")), "no turn after the stop");
+    return "asked, answered, and stopped while it waited";
+  },
+
+  /** What the view shows for one foreground and one background subagent. The kept view is the point of this one. */
+  async subagents(s) {
+    needs("pi-subagents");
+    await s.turn("Call your subagent tool once, in the foreground: agent delegate, task 'Reply with only the word pong.' Then reply with only its answer.");
+    const front = s.view();
+    const call = front.items.find((i) => i.tool?.name === "subagent");
+    assert(call, "the model called no subagent");
+    s.send("Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep 8, then reply with only the word late.' Do not wait for it. Reply with only the word started.");
+    const launched = await s.idle();
+    await until("notice of the background run", () => s.model().includes('"custom_message"') && s.model().includes("late"), 120).catch(() => undefined);
+    const after = await s.idle();
+    s.keep({ foreground: front.items, background_at_launch: launched.items, background_after: after.items });
+    const shown = after.items.filter((i) => i.tool?.name === "subagent").map((i) => i.tool!.status);
+    return `the view shows ${shown.length} subagent calls (${shown.join(", ")})`;
+  },
+
+  /** A background run that ends just before a Stop: the model still hears of it. */
+  async notice(s) {
+    needs("pi-subagents");
+    s.send("Do two things. First call your subagent tool once with async true: agent delegate, task 'Reply with only the word papaya.' Then, without waiting for it, run this one bash command in the foreground: sleep 60");
+    await s.tool("sleep 60");
+    await until("end of the background run", () => /"setWidget","widgetKey":"subagent-async"\}\s*(?!.*"widgetLines")/s.test(s.log("out").split('"sleep 60').at(-1) ?? ""), 50).catch(() => undefined);
+    await Bun.sleep(1500);
+    s.stop();
+    await s.idle(20);
+    assert(!s.log("out").includes('"command":"clear_queue"'), "the stop cleared pi's queue though no message waited");
+    await s.turn("Reply with only the word next.");
+    await until("notice", () => /papaya/.test(s.model().split("sleep 60").at(-1) ?? ""), 60);
+    return "the notice reached the model after the stop";
+  },
+
+  /** Every extension the lab was started with loads, and none reports an error in a turn. */
+  async extensions(s) {
+    if (!extensions.trim()) throw new NotRun("the lab is up without extensions");
+    await s.turn(BASH("echo hi"));
+    const errors = [
+      ...s.log("err").split("\n").filter((line) => /failed to load|error/i.test(line)),
+      ...s.log("out").split("\n").filter((line) => line.startsWith('{"type":"extension_error"')),
+    ];
+    assert(!errors.length, errors.join("\n").slice(0, 1500));
+    const commands = (s.view() as any).commands.map((c: { name: string }) => c.name);
+    return `no error; commands: ${commands.join(" ")}`;
+  },
+};
+
+const picked = process.argv.slice(2);
+const unknown = picked.filter((name) => !(name in checks));
+if (unknown.length) {
+  console.error(`pi-lab: no check ${unknown.join(", ")}; there are: ${Object.keys(checks).join(", ")}`);
+  process.exit(2);
+}
+let failed = 0;
+for (const name of picked.length ? picked : Object.keys(checks)) {
+  let session: Session | undefined;
+  try {
+    session = new Session(name);
+    await until("pi", () => session!.view().status === "idle", 30);
+    const note = await checks[name](session);
+    if (name !== "subagents") session.keep();
+    console.log(`pass     ${name}: ${note}`);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof NotRun) console.log(`not run  ${name}: ${reason}`);
+    else {
+      failed++;
+      console.log(`fail     ${name}: ${reason}`);
+      try { session?.keep(reason); } catch {}
+    }
+  } finally {
+    if (session) try { ktrl("session", "stop", session.id); } catch {}
+  }
+}
+process.exit(failed ? 1 : 0);

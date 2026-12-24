@@ -16641,8 +16641,12 @@ answers() {
   if [ "$2" = queued ] && [ -e "$0.mute" ]; then return; fi
   printf '{"id":%s,"type":"response","command":"prompt","success":true,"data":{"disposition":"%s"}}\n' "$(printf '%s\n' "$1" | sed -E 's/.*"id":("prompt-[0-9]+").*/\1/')" "$2"
 }
+# What waits in pi: the person's messages, and texts an extension sent as the person would.
+waiting() { { words < "$0.backlog"; cat "$0.strays" 2>/dev/null; } | paste -sd , -; }
+held() { printf '{"type":"queue_update","steering":[%s],"followUp":[]}\n' "$1"; }
 queues() {
   printf '%s\n' "$1" >> "$0.backlog"
+  held "$(waiting)"
   answers "$1" queued
   if [ -e "$0.marks" ]; then printf '{"type":"tool_execution_start","toolCallId":"queued%s","toolName":"bash","args":{"command":"true"}}\n' "$(grep -c . "$0.backlog")"; fi
 }
@@ -16654,6 +16658,7 @@ while true; do
     line=$(head -n 1 "$0.backlog")
     tail -n +2 "$0.backlog" > "$0.backlog.next"
     mv "$0.backlog.next" "$0.backlog"
+    held "$(waiting)"
   else
     IFS= read -r line || break
     case "$line" in *'"type":"prompt"'*'}') log "$line"; answers "$line" started ;; esac
@@ -16663,6 +16668,7 @@ while true; do
       n=$((n + 1))
       aborted=false
       printf '{"type":"agent_start"}\n'
+      if [ -e "$0.strays" ]; then held "$(waiting)"; fi
       # A tool item the view shows only once the daemon applied agent_start before it, for a test that must wait on that.
       if [ -e "$0.marks" ]; then printf '{"type":"tool_execution_start","toolCallId":"mark%s","toolName":"bash","args":{"command":"true"}}\n' "$n"; fi
       shows "$(printf '%s\n' "$line" | words)"
@@ -16676,9 +16682,10 @@ while true; do
               if [ -e "$0.old" ]; then
                 printf '{"type":"response","command":"clear_queue","success":false,"error":"Unknown command: clear_queue"}\n'
               else
-                waiting=$({ words < "$0.backlog"; cat "$0.strays" 2>/dev/null; } | paste -sd , -)
+                back=$(waiting)
                 : > "$0.backlog"
-                printf '{"type":"response","command":"clear_queue","success":true,"data":{"steering":[%s],"followUp":[]}}\n' "$waiting"
+                held ""
+                printf '{"type":"response","command":"clear_queue","success":true,"data":{"steering":[%s],"followUp":[]}}\n' "$back"
               fi
               if [ -n "$late" ]; then queues "$late"; late=; fi ;;
             *'"type":"prompt"'*'}')
@@ -17097,8 +17104,9 @@ fn a_text_ktrlr_did_not_send_shows_as_not_sent_after_a_stop() {
     let (id, pi) = queue_pi(&h, "stray");
     let mut conn = h.conn();
     std::fs::write(format!("{}.strays", pi.display()), "\"from an extension\"\n").unwrap();
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
     conn.call("conversation.interrupt", json!({"session": id})).unwrap();
     let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     assert!(waiting(&stopped).is_empty(), "{stopped}");
@@ -17156,6 +17164,85 @@ fn a_message_that_cannot_be_queued_after_a_stop_shows_as_not_sent() {
     let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     assert!(waiting(&stopped).is_empty(), "{stopped}");
     assert_eq!(unsent(&stopped).into_iter().map(|(_, text, _)| text).collect::<Vec<_>>(), ["two"], "{stopped}");
+}
+
+/// A pi whose run ends by itself while the third message is still in preflight: it answers that one "started" and runs it.
+#[cfg(unix)]
+const SETTLES_UNDER_STOP_PI: &str = r#"#!/bin/bash
+printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
+ok() { printf '{"id":"%s","type":"response","command":"prompt","success":true,"data":{"disposition":"%s"}}\n' "$1" "$2"; }
+mark() { printf '{"type":"tool_execution_start","toolCallId":"%s","toolName":"bash","args":{"command":"true"}}\n' "$1"; }
+n=0
+late=
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" | sed -E 's/.*"message":"([^"]*)".*/\1/' >> "$0.prompts"
+      id=$(printf '%s\n' "$line" | sed -E 's/.*"id":"(prompt-[0-9]+)".*/\1/')
+      n=$((n + 1))
+      case $n in
+        1) ok "$id" started; printf '{"type":"agent_start"}\n'; mark running ;;
+        2) ok "$id" queued ;;
+        3) late=$id ;;
+        *) ok "$id" started; printf '{"type":"agent_start"}\n' ;;
+      esac ;;
+    *'"type":"clear_queue"'*)
+      if [ -n "$late" ]; then
+        printf '{"type":"response","command":"clear_queue","success":true,"data":{"steering":["two"],"followUp":[]}}\n'
+        printf '{"type":"agent_settled","aborted":false}\n'
+        ok "$late" started
+        late=
+        printf '{"type":"agent_start"}\n'
+      else
+        printf '{"type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":[]}}\n'
+      fi ;;
+    *'"type":"abort"'*) printf '{"type":"agent_settled","aborted":true}\n'; mark after ;;
+  esac
+done
+"#;
+
+/// The abort of a held Stop can end the next run instead of the one the person stopped. The queue still waits.
+#[cfg(unix)]
+#[test]
+fn a_run_that_ends_under_a_held_stop_does_not_start_the_queue() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), SETTLES_UNDER_STOP_PI);
+    let id = create_id(&mut conn, json!({"name": "settles", "path": h.folder("settles"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let has = |v: &Value, item: &str| v["items"].as_array().unwrap().iter().any(|i| i["id"] == item);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| has(v, "running"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_for_prompts(&pi, &["one", "two", "three"]);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let after = conversation_until(&mut conn, &id, |v| has(v, "after"));
+    assert_eq!(waiting(&after), ["two"], "the stopped message went out by itself: {:?} {after}", read_prompts(&pi));
+}
+
+/// A guest's approved message that waited in pi over a daemon restart keeps its mark when a Stop takes it back: it goes out as plain words.
+#[cfg(unix)]
+#[test]
+fn a_guests_message_stays_plain_when_a_stop_takes_it_back_after_a_restart() {
+    let mut h = Harness::start();
+    let (id, pi) = queue_pi(&h, "guest-back");
+    let mut conn = h.conn();
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    let guests = "\u{200B}/tidy";
+    conn.call("conversation.send", json!({"session": id, "text": guests})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && user_rows(v).len() == 2);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(waiting(&stopped), [guests], "{stopped}");
+    let store = sessions::SessionStore::open(&h.paths.data_home.join("sessions.db")).unwrap();
+    assert!(store.queue(id.trim_start_matches("local/"), "pi").unwrap()[0].verbatim, "{stopped}");
 }
 
 /// A forced switch to the terminal ends the pi that held the message, so a later stop must not take it for one the next pi returns.
