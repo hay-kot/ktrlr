@@ -240,15 +240,18 @@ function needsSteps() {
   if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
 }
 const dividers = (view: View) => view.items.filter((i) => i.event?.kind === "compacted").map((i) => i.text);
+/** Ends the conversation and opens it again. A new pi has no records yet, so the view comes from the session file. */
+async function reopened(s: Session): Promise<View> {
+  ktrl("conversation", "close", s.id, "--agent", "pi");
+  ktrl("session", "open", s.id, "agent");
+  ktrl("conversation", "switch", s.id, "conversation");
+  return until("conversation from its file", () => { const view = s.view(); return view.items.length > 0 && view; }, 30);
+}
 /** The `live` view has one divider, and so has the view after a restart and when a new pi starts on the session file. */
 async function oneDivider(s: Session, live: View) {
   restartDaemon();
   const after = await s.idle(30);
-  // A new pi has no records yet, so the view comes from the session file.
-  ktrl("conversation", "close", s.id, "--agent", "pi");
-  ktrl("session", "open", s.id, "agent");
-  ktrl("conversation", "switch", s.id, "conversation");
-  const loaded = await until("conversation from its file", () => { const view = s.view(); return view.items.length > 0 && view; }, 30);
+  const loaded = await reopened(s);
   s.keep({ live: dividers(live), after: dividers(after), loaded: dividers(loaded) });
   assert(dividers(live).length === 1 && dividers(live)[0], `live: ${JSON.stringify(dividers(live))}, from the file: ${JSON.stringify(dividers(loaded))}`);
   for (const [when, view] of [["after a restart", after], ["from the file", loaded]] as const) assert(JSON.stringify(dividers(view)) === JSON.stringify(dividers(live)), `${when}: ${JSON.stringify(dividers(view))}`);
@@ -381,8 +384,17 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     await until("first subagent done and the other at work", () => states(children(s.view())) === "First one: done, Second one: running", 90);
     restartDaemon();
     const ended = await allDone(s);
-    s.keep({ ended: children(ended) });
-    return "both went on without pi, over a restart too, and each ended done";
+    // The new pi takes the workflow up again under another id, so both runs speak for the same subagents.
+    const loaded = await reopened(s);
+    await until("end of the resumed workflow", () => /"customType":"subagent-notify"/.test(s.model()), 120);
+    await s.idle(60);
+    const after = await settled(s);
+    s.keep({ ended: children(ended), loaded: children(loaded), after: children(after), resumed: /Auto-resumed as/.test(s.model()) });
+    for (const view of [loaded, after]) {
+      oneRow(view);
+      assert(states(children(view)) === "First one: done, Second one: done", `read back: ${JSON.stringify(children(view))}`);
+    }
+    return "both went on without pi, over a restart too, and each ended done, also read back from pi's file";
   },
 
   /** A subagent that its workflow did not wait for stays on the call that started the workflow. */
@@ -416,6 +428,49 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const ended = await allDone(s);
     s.keep();
     return `one row, at work and then done: ${children(ended)[0].title}`;
+  },
+
+  /** With pi gone, a run that a slash command started still has its row after a restart: pi's session file names the run. */
+  async slashgone(s) {
+    needs("pi-subagents");
+    s.send("/run delegate Run the bash command sleep 30, then reply with only the word late. --bg");
+    await until("row at work", () => { const [child] = children(s.view()); return child?.status === "running" && child.last; }, 60);
+    process.kill(piOf(s), "SIGKILL");
+    await until("stopped conversation", () => s.view().status === "stopped", 20);
+    restartDaemon();
+    const loaded = await until("row from the session file", () => { const now = s.view(); return children(now).length && now; }, 20);
+    const ended = await allDone(s);
+    s.keep({ loaded: children(loaded), ended: children(ended) });
+    assert(open(children(loaded)[0]), `after the restart: ${JSON.stringify(children(loaded))}`);
+    return `one row at work without pi and after a restart, then done: ${children(ended)[0].title}`;
+  },
+
+  /** A subagent that a person detaches from its call stays at work on it. Its message ends it, and so does the end of pi, which it runs in. */
+  async detach(s) {
+    needs("pi-subagents");
+    const detached = async (seconds: number, at: number): Promise<View> => {
+      s.send(`Call your subagent tool once, with async false: agent delegate, task 'Run the bash command sleep ${seconds}, then reply with only the word late.' If it is detached, do not wait for it and do not ask for its status. Then reply with only the word started.`);
+      await until("subagent at its command", () => {
+        const now = s.view();
+        if (now.status === "idle" && foreground(now).length <= at) throw new NotRun("the model started no foreground subagent");
+        return children(now)[at]?.last?.includes("sleep");
+      }, 60);
+      s.send("/subagents-detach");
+      return s.idle(60);
+    };
+    const live = await detached(35, 0);
+    restartDaemon();
+    const resumed = await s.idle(30);
+    const ended = await until("end of the first", () => { const now = s.view(); return children(now).length === 1 && !children(now).some(open) && now.status === "idle" && now; }, 90);
+    const second = await detached(60, 1);
+    process.kill(piOf(s), "SIGKILL");
+    const gone = await until("stopped conversation", () => { const now = s.view(); return now.status === "stopped" && now; }, 20);
+    s.keep({ live: children(live), resumed: children(resumed), ended: children(ended), second: children(second), gone: children(gone) });
+    assert(foreground(live)[0].status === "done" && children(live)[0].status === "running", `after the detach: ${JSON.stringify(children(live))}`);
+    assert(children(resumed)[0]?.status === "running", `after the restart: ${JSON.stringify(children(resumed))}`);
+    assert(children(ended)[0].status === "done", `at its end: ${JSON.stringify(children(ended))}`);
+    assert(children(second)[1]?.status === "running" && children(gone)[1]?.status === "lost", `with pi gone: ${JSON.stringify(children(gone))}`);
+    return "at work on its ended call and over a restart, then done; a second one ended with pi";
   },
 
   /** An extension goes on reporting in ktrlr's own widget after its call has ended. One that it no longer reports has ended. */
@@ -751,7 +806,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "later", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
