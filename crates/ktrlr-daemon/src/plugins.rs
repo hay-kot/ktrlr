@@ -107,6 +107,8 @@ struct View {
     built_in_folder: String,
     /// The last update check's finds, by installed plugin id.
     updates: BTreeMap<String, crate::plugin_updates::Checked>,
+    /// The keys of the sources this machine trusts, so an installed plugin's row can say that its source lost the trust.
+    trusted_sources: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -563,6 +565,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
             pinned: install.pinned,
             live_chats: Vec::new(),
             update: view.updates.get(&install.id).and_then(|checked| checked.about(install)),
+            untrusted: !view.trusted_sources.contains(&install.source_key),
         }),
     }
 }
@@ -790,6 +793,7 @@ fn read_again(inner: &Arc<Inner>) {
         .into_iter()
         .map(|install| (install.id.clone(), install))
         .collect();
+    let trusted_sources = trusted_sources(&runtime.db);
     let mut registry = ::plugins::scan::scan_all(&sources, &installs.values().map(installed_copy).collect::<Vec<_>>());
     ::plugins::requires::check(&mut registry, env!("CARGO_PKG_VERSION"));
     let (switches, switches_error) = read_switches(&inner.options.paths.config_home, &previous_switches);
@@ -818,6 +822,7 @@ fn read_again(inner: &Arc<Inner>) {
         view.switches_error = switches_error;
         view.defaults = defaults;
         view.installs = installs;
+        view.trusted_sources = trusted_sources;
         view.built_in_folder = path_text(&crate::built_in::folder_in(&inner.options.paths.data_home));
         (note_view(&mut view), inputs_changed)
     };
@@ -868,6 +873,27 @@ fn note_view(view: &mut View) -> bool {
 /// Every plugin this machine installed, as `plugins.db` has them.
 pub(crate) fn installs(inner: &Inner) -> Vec<Install> {
     lock(&inner.plugins.view).installs.values().cloned().collect()
+}
+
+fn trusted_sources(db: &Mutex<PluginDb>) -> BTreeSet<String> {
+    let trusted = lock(db).trusted().unwrap_or_else(|e| {
+        tracing::error!(error = %e, "cannot read the trusted sources in plugins.db");
+        Vec::new()
+    });
+    trusted.into_iter().map(|t| t.source_key).collect()
+}
+
+/// Reads the trusted sources again after a trust or an untrust, and sends `plugin.changed` when the rows read differently.
+pub(crate) fn trust_changed(inner: &Inner) {
+    let trusted = trusted_sources(&inner.plugins.db);
+    let changed = {
+        let mut view = lock(&inner.plugins.view);
+        view.trusted_sources = trusted;
+        note_view(&mut view)
+    };
+    if changed {
+        inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+    }
 }
 
 /// Replaces the update check's finds, and sends `plugin.changed` when the rows read differently.

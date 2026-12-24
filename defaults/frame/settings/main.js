@@ -329,6 +329,7 @@ export default class Settings extends View {
     this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
     this.trustOpen = {}; // "machine/source key" -> its trust card shows the launch commands
     this.installConfirm = null; // { key, action } of the installed plugin whose row asks before it acts
+    this.retrust = {}; // "machine/plugin" -> { request, to, version } of an update that waits for its source's trust
     this.inputEdit = null; // { machine, plugin, key, type } of the input whose value is being typed
     this.inputBusy = {}; // "machine/plugin/key" or "machine/plugin/binding" -> true while its write runs
     this.inputField = InputState.new();
@@ -1371,10 +1372,18 @@ export default class Settings extends View {
   // An installed copy's source, and the question its Update or Remove asks before it acts.
   installedAbout(t, row) {
     const update = row.installed.update;
+    const key = `${row.machine}/${row.name}`;
+    const asked = this.retrust[key];
+    const line = (id, text, color) => div().id(id).text_size(TEXT.body).line_height("17px").text_color(color).child(text);
     return v_flex().gap(2)
       .child(div().id(`st-plugin-from-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.installedFrom(row.installed)))
       .when(Boolean(update), (el) => el.child(h_flex().pt(2).child(Chip.new(`st-plugin-avail-${row.machine}-${row.name}`, { label: this.updateText(update), tone: "accent" }))))
-      .when(Boolean(this.confirming(row)), (el) => el.child(div().id(`st-plugin-ask-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(this.confirmText(row))));
+      .when(Boolean(this.confirming(row)), (el) => el.child(div().id(`st-plugin-ask-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(this.confirmText(row))))
+      .when(Boolean(row.installed.untrusted) && !asked, (el) => el.child(line(`st-plugin-untrusted-${key}`, `${this.machineLabel(row.machine)} no longer trusts this source, so updates wait. Review the update to trust it again.`, t.muted)))
+      .when(Boolean(asked), (el) => el.child(v_flex().id(`st-plugin-retrust-${key}`).pt(4).gap(2)
+        .child(line(`st-plugin-retrust-head-${key}`, `Trusting ${row.installed.source} on ${this.machineInText(row.machine)} updates ${row.name}${asked.to ? ` to ${asked.to}` : ""}. It adds:`, t.foreground))
+        .children(this.trustLines(t, `st-plugin-retrust-adds-${key}`, asked.request.adds ?? {}))
+        .when(Boolean(asked.request.adds?.summary?.commands?.length), (el) => el.child(this.trustDetails(t, `retrust-${key}`, [{ plugin: row.name, adds: asked.request.adds }])))));
   }
 
   // Installed plugins ------------------------------------------------------
@@ -1430,7 +1439,9 @@ export default class Settings extends View {
   // `version` moves an installed plugin to that tag, older or newer, and pins it there.
   askInstalled(row, action, cx, version = null) {
     const live = row.installed?.live_chats?.length ?? 0;
-    if (action === "remove" || live) {
+    // An update from a source the machine no longer trusts only reads what it would add, so it stops nothing yet.
+    const reads = action === "update" && row.installed?.untrusted;
+    if (action === "remove" || (live && !reads)) {
       this.installConfirm = { key: `${row.machine}/${row.name}`, action, version };
       cx.notify();
       return;
@@ -1444,21 +1455,46 @@ export default class Settings extends View {
     this.installBusy[key] = action;
     this.installConfirm = null;
     cx.notify();
-    const stop = (row.installed?.live_chats?.length ?? 0) > 0;
+    const stop = !row.installed?.untrusted && (row.installed?.live_chats?.length ?? 0) > 0;
     cx.spawn(async (cx) => {
       const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop, ...(version ? { version } : {}) });
       await this.refreshPlugins();
       delete this.installBusy[key];
-      if (!answer.ok) {
-        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
-        notify({ title: action === "update" ? "Couldn't update the plugin" : "Couldn't remove the plugin", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
-      } else if (action === "update") {
-        const r = answer.result;
-        const where = row.machine === "local" ? "" : ` on ${row.machine}`;
-        notify(r.changed
-          ? { title: `Updated ${row.name}${where}`, body: r.from && r.to && r.from !== r.to ? `${r.from} to ${r.to}.` : "It has the source's newest files.", level: "success" }
-          : { title: `${row.name} is up to date${where}`, body: r.to ? `It stays at ${r.to}.` : "Nothing changed.", level: "info" });
-      }
+      if (!answer.ok) this.refusedToast(action, answer);
+      else if (answer.result?.needs_trust) this.retrust[key] = { request: answer.result.needs_trust, to: answer.result.to ?? null, version };
+      else if (action === "update") this.updatedToast(row, answer.result);
+      cx.notify();
+    });
+  }
+
+  refusedToast(action, answer) {
+    const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+    notify({ title: action === "update" ? "Couldn't update the plugin" : "Couldn't remove the plugin", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+  }
+
+  updatedToast(row, r) {
+    const where = row.machine === "local" ? "" : ` on ${row.machine}`;
+    notify(r.changed
+      ? { title: `Updated ${row.name}${where}`, body: r.from && r.to && r.from !== r.to ? `${r.from} to ${r.to}.` : "It has the source's newest files.", level: "success" }
+      : { title: `${row.name} is up to date${where}`, body: r.to ? `It stays at ${r.to}.` : "Nothing changed.", level: "info" });
+  }
+
+  // The person read what the update adds: trust the source and update to exactly that copy (the digest), stopping live chats as the
+  // button said. A source that changed since is refused, and the card goes so the next Review reads it again.
+  retrustAndUpdate(row, cx) {
+    const key = `${row.machine}/${row.name}`;
+    const asked = this.retrust[key];
+    if (!asked || key in this.installBusy) return;
+    this.installBusy[key] = "update";
+    cx.notify();
+    const stop = (row.installed?.live_chats?.length ?? 0) > 0;
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin.update", { machine: row.machine, plugin: row.name, stop, trust: true, digest: asked.request.digest, ...(asked.version ? { version: asked.version } : {}) });
+      delete this.retrust[key];
+      await this.refreshPlugins();
+      delete this.installBusy[key];
+      if (!answer.ok) this.refusedToast("update", answer);
+      else this.updatedToast(row, answer.result);
       cx.notify();
     });
   }
@@ -1467,6 +1503,13 @@ export default class Settings extends View {
     const key = `${row.machine}/${row.name}`;
     const busy = this.installBusy[key];
     const asking = this.confirming(row);
+    const asked = this.retrust[key];
+    if (asked) {
+      const live = row.installed?.live_chats?.length ?? 0;
+      return h_flex().flex_none().gap(8).items_center()
+        .child(this.button(t, `st-plugin-retrust-cancel-${key}`, "Cancel", (_e, cx) => { delete this.retrust[key]; cx.notify(); }, Boolean(busy)))
+        .child(this.button(t, `st-plugin-retrust-go-${key}`, busy ? "Updating..." : live ? "Trust, stop chats and update" : "Trust and update", (_e, cx) => this.retrustAndUpdate(row, cx), Boolean(busy), true));
+    }
     if (asking) {
       return h_flex().flex_none().gap(8).items_center()
         .child(this.button(t, `st-plugin-cancel-${key}`, "Cancel", (_e, cx) => { this.installConfirm = null; cx.notify(); }))
@@ -1475,7 +1518,7 @@ export default class Settings extends View {
     const off = down || Boolean(busy);
     return h_flex().flex_none().gap(8).items_center()
       .child(this.versionPicker(t, row, off))
-      .child(this.button(t, `st-plugin-update-${key}`, busy === "update" ? "Updating..." : "Update", (_e, cx) => this.askInstalled(row, "update", cx), off))
+      .child(this.button(t, `st-plugin-update-${key}`, busy === "update" ? (row.installed?.untrusted ? "Reading..." : "Updating...") : row.installed?.untrusted ? "Review update" : "Update", (_e, cx) => this.askInstalled(row, "update", cx), off))
       .child(this.button(t, `st-plugin-remove-${key}`, busy === "remove" ? "Removing..." : "Remove", (_e, cx) => this.askInstalled(row, "remove", cx), off))
       .when(withSwitch, (el) => el.child(this.pluginSwitch(t, row, down)));
   }
@@ -2022,7 +2065,8 @@ export default class Settings extends View {
     const title = h_flex().min_w(0).gap(8).items_center().flex_wrap()
       .child(div().text_size(TEXT.field).text_color(t.foreground).child(this.pluginName(t, entry.id)))
       .when(Boolean(shown.version), (el) => el.child(div().text_size(TEXT.body).text_color(t.dim).child(shown.version)))
-      .when(Boolean(update), (el) => el.child(Chip.new(`st-plugin-avail-${entry.id}`, { label: this.updateText(update), tone: "accent" })));
+      .when(Boolean(update), (el) => el.child(Chip.new(`st-plugin-avail-${entry.id}`, { label: this.updateText(update), tone: "accent" })))
+      .when(Boolean(row?.installed?.untrusted), (el) => el.child(Chip.new(`st-plugin-untrusted-${entry.id}`, { label: "Source not trusted", tone: "neutral" })));
     const gear = div().id(`st-plugin-gear-${entry.id}`).flex_none().size(28).flex().items_center().justify_center().rounded(RADIUS.control)
       .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${this.pluginLabel(entry.id)} settings`)
       .on_click((_e, cx) => this.openPluginOn(entry.id, row ? machine : shown.machine, cx))

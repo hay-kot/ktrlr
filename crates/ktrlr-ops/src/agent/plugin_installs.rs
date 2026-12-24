@@ -599,6 +599,15 @@ pub struct UpdateIn {
     #[serde(default)]
     #[arg(long)]
     pub stop: bool,
+    /// Trust the source on the machine again in the same call, then update. The machine records who called with the trust. Without it,
+    /// a source the machine no longer trusts changes nothing and the answer has needs_trust.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub trust: bool,
+    /// The `digest` of needs_trust: update only to what was read there. Refused when the source has changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub digest: Option<String>,
 }
 
 impl Validate for UpdateIn {
@@ -620,6 +629,10 @@ pub struct UpdateOut {
     /// The chats --stop ended.
     #[serde(default)]
     pub stopped: Vec<String>,
+    /// Set when the machine no longer trusts the source and the call did not trust it: nothing changed, and this says what the update
+    /// would add. `to` names what it would fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_trust: Option<TrustRequest>,
 }
 
 pub struct PluginUpdate;
@@ -633,7 +646,9 @@ impl Op for PluginUpdate {
         summary: "Update an installed plugin, or move it to another version",
         guidance: "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. \
                    Its switches, inputs, bindings, state and run folders stay, so ended chats still resume. \
-                   Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
+                   Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), and when the copy was edited by hand (the error names the files; force replaces them). \
+                   When the machine no longer trusts the source (plugin_source.untrust, or an http:// or git:// install whose trust came from the https URL), nothing changes: the answer has needs_trust with what the fetched copy adds and its digest. \
+                   Call again with `trust: true` and that digest to trust the source and update to exactly what was read; the trust is recorded with who called.",
     };
     type In = UpdateIn;
     type Out = UpdateOut;

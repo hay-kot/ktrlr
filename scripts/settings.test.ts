@@ -1271,7 +1271,7 @@ test("the Plugins page lists each plugin once with its switch, and its page show
     expect(needs, "a plugin with a problem is not also listed as new").not.toContain("standup is new on box: off until you turn it on.");
     expect(texts(tree), "an unreachable machine is the page's footer strip, not a block").not.toContain("Couldn't connect to box");
 
-    Object.assign(view, { handle: { focus: () => {} }, picking: null, installConfirm: null, inputEdit: null });
+    Object.assign(view, { handle: { focus: () => {} }, picking: null, installConfirm: null, retrust: {}, inputEdit: null });
     control(tree, "st-plugin-gear-standup")!.click!(null, plainCx);
     expect([view.section, view.pluginMachine.standup], "the gear opens the page on the picked machine").toEqual(["plugin:standup", "local"]);
     view.section = "plugins";
@@ -1570,7 +1570,7 @@ const texts = (tree: Rendered) => [...renderedItems(tree)].filter((item): item i
 const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
-    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, pluginsMachine: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
+    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, pluginsMachine: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null, retrust: {},
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {}, is_focused: () => true }, inputField: fakeField(), titleInput: fakeField(), titleEdit: null, pieces: {},
     addPlugin: null, addToken: 0, addAsk: false, addSourceField: fakeField(), addRefField: fakeField(),
   });
@@ -2140,6 +2140,63 @@ test("updates available show on the Installed row of the machine picked and on t
     control(onBox, "st-pinst-update-all")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin.update", { machine: "box", plugin: "graveyard" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an installed plugin whose source lost its trust reviews what the update adds, then trusts and updates to that copy", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const lost = installedRow({ installed: { ...installedRow().installed, untrusted: true, live_chats: ["local/s-1"] } });
+  pluginLists([lost], [], [{ name: "local", state: "connected" }]);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    expect(texts(control(view.pluginsSection({}, plainCx), "st-plugin-untrusted-graveyard")!)).toEqual(["Source not trusted"]);
+    let tree = pageOf(view.pluginPage({}, "graveyard", plainCx));
+    expect(texts(control(tree, "st-plugin-update-local/graveyard")!)).toEqual(["Review update"]);
+    expect(texts(tree).some((s) => s.includes("no longer trusts this source"))).toBe(true);
+
+    const adds = { workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], summary: { lines: ["1 workflow: sweep"], risks: ["Runs a chat on a schedule"] } };
+    const request = { source: "https://github.com/hay-kot/plugins", source_key: "github.com/hay-kot/plugins", collection: "hay-kot", adds, digest: "d-1" };
+    daemonAnswers["plugin.update"] = { ok: true, result: { changed: false, from: "0.1.0", to: "0.2.0", stopped: [], needs_trust: request } };
+    control(tree, "st-plugin-update-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.update"), "the review asks without trust and stops no chat").toEqual([["plugin.update", { machine: "local", plugin: "graveyard", stop: false }]]);
+    expect(disk.toasts, "a review is not an update").toEqual([]);
+    tree = pageOf(view.pluginPage({}, "graveyard", plainCx));
+    expect(texts(tree)).toContain("Trusting https://github.com/hay-kot/plugins on this computer updates graveyard to 0.2.0. It adds:");
+    expect(texts(tree)).toContain("1 workflow: sweep");
+    expect(texts(tree)).toContain("Runs a chat on a schedule");
+    expect(texts(control(tree, "st-plugin-retrust-go-local/graveyard")!)).toEqual(["Trust, stop chats and update"]);
+
+    control(tree, "st-plugin-retrust-cancel-local/graveyard")!.click!(null, plainCx);
+    tree = pageOf(view.pluginPage({}, "graveyard", plainCx));
+    expect(control(tree, "st-plugin-retrust-go-local/graveyard"), "Cancel trusts nothing").toBeUndefined();
+    expect(daemonCalls.filter(([, input]) => (input as { trust?: boolean })?.trust)).toEqual([]);
+
+    control(tree, "st-plugin-update-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    daemonCalls.length = 0;
+    daemonAnswers["plugin.update"] = { ok: true, result: { changed: true, from: "0.1.0", to: "0.2.0", stopped: ["s-1"] } };
+    control(pageOf(view.pluginPage({}, "graveyard", plainCx)), "st-plugin-retrust-go-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "local", plugin: "graveyard", stop: true, trust: true, digest: "d-1" }]);
+    expect(disk.toasts.at(-1)).toEqual({ title: "Updated graveyard", body: "0.1.0 to 0.2.0.", level: "success" });
+    expect(view.retrust).toEqual({});
+
+    daemonAnswers["plugin.update"] = { ok: true, result: { changed: false, from: "0.1.0", to: "0.2.0", stopped: [], needs_trust: request } };
+    control(pageOf(view.pluginPage({}, "graveyard", plainCx)), "st-plugin-update-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    daemonAnswers["plugin.update"] = { ok: false, error: { kind: "conflict", message: "graveyard changed in the source since it was read; nothing changed", hint: "read the update again, then trust it" } };
+    control(pageOf(view.pluginPage({}, "graveyard", plainCx)), "st-plugin-retrust-go-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(disk.toasts.at(-1)).toEqual({ title: "Couldn't update the plugin", body: "graveyard changed in the source since it was read; nothing changed. read the update again, then trust it.", level: "needs" });
+    expect(view.retrust, "a changed source is read again before it is trusted").toEqual({});
   } finally {
     record = false;
     daemonAnswers = {};

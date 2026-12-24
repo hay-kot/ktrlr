@@ -15378,6 +15378,117 @@ fn trusting_a_source_installs_the_commit_the_request_showed() {
     assert!(copy.join("workflows/pushed.yaml").is_file(), "an update follows the branch");
 }
 
+/// A source the machine no longer trusts asks again on update: the answer says what the update adds and changes nothing, and only an
+/// update that trusts it with the digest that was read moves the copy.
+#[test]
+fn an_update_from_an_untrusted_source_shows_what_it_adds_and_trusts_only_with_the_digest_it_showed() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": true})).unwrap();
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"].get("untrusted"), None, "a trusted source says nothing");
+
+    conn.call("plugin_source.untrust", json!({"source": url})).unwrap();
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["untrusted"], true, "the row says the trust is gone");
+    let copy = h.paths.data_home.join("plugins/hay-kot/graveyard");
+    let chat = conn.call("session.create", json!({"name": "Sweep", "workspace": "local/workspace/graveyard:graveyard"})).unwrap()["id"].as_str().unwrap().to_owned();
+    retrust_and_update(&mut conn, &copy, &chat);
+}
+
+/// The person's side of a lost trust: ask, read, trust with the digest, and see the copy and the source change.
+fn retrust_and_update(conn: &mut Conn, copy: &Path, chat: &str) {
+    let asked = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap();
+    let request = &asked["needs_trust"];
+    assert_eq!((asked["changed"].as_bool(), asked["from"].as_str(), asked["to"].as_str()), (Some(false), Some("0.1.0"), Some("0.2.0")), "{asked}");
+    assert_eq!(request["adds"]["workflows"], json!([{"name": "sweep", "nodes": ["chat", "cron"]}]), "{asked}");
+    assert!(request["digest"].as_str().is_some_and(|d| !d.is_empty()), "{asked}");
+    assert!(!std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"), "asking changes nothing");
+    assert_eq!(plugin_row(conn, "graveyard")["installed"]["live_chats"], json!([chat]), "asking stops no chat");
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    let source = sources["sources"].as_array().unwrap().iter().find(|s| s["key"] == request["source_key"]).unwrap_or_else(|| panic!("{sources}"));
+    assert_eq!(source["trusted"], false, "asking trusts nothing: {sources}");
+
+    let stale = conn.call("plugin.update", json!({"plugin": "graveyard", "trust": true, "stop": true, "digest": "not-what-was-read"})).unwrap_err();
+    assert_eq!(kind(&stale), "conflict", "{stale}");
+    assert_eq!(plugin_row(conn, "graveyard")["installed"]["untrusted"], true, "a refused update trusts nothing");
+
+    let updated = conn.call("plugin.update", json!({"plugin": "graveyard", "trust": true, "stop": true, "digest": request["digest"]})).unwrap();
+    assert_eq!((updated["changed"].as_bool(), updated["to"].as_str(), updated["needs_trust"].clone()), (Some(true), Some("0.2.0"), Value::Null), "{updated}");
+    assert!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"));
+    assert_eq!(updated["plugin"]["installed"].get("untrusted"), None, "{updated}");
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    let source = sources["sources"].as_array().unwrap().iter().find(|s| s["key"] == request["source_key"]).unwrap_or_else(|| panic!("{sources}"));
+    assert_eq!(source["trusted"], true, "{sources}");
+    assert!(source["trusted_by"]["by"].as_str().is_some_and(|by| !by.is_empty()), "the trust records who called: {sources}");
+}
+
+/// `git daemon` serving `dir` on a free local port, stopped on drop.
+struct GitDaemon(std::process::Child, u16);
+
+impl GitDaemon {
+    fn serve(dir: &Path) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let child = Command::new("git")
+            .args(["daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
+            .arg(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("git daemon");
+        let served = GitDaemon(child, port);
+        let probe = served.url("hay-kot-plugins");
+        wait_until("git daemon answers", || {
+            Command::new("git").args(["ls-remote", &probe]).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null()).output().is_ok_and(|out| out.status.success())
+        });
+        served
+    }
+
+    fn url(&self, repo: &str) -> String {
+        format!("git://127.0.0.1:{}/{repo}", self.1)
+    }
+}
+
+impl Drop for GitDaemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Before plugins.db migration 7, a git:// install shared its key with the https URL, so trust given to https covered it. The
+/// migration gives git:// its own key and the install loses that trust; the person gets it back from the update.
+#[test]
+fn a_git_install_that_lost_its_https_trust_in_the_migration_trusts_again_from_its_update() {
+    let mut h = Harness::start();
+    let repo = graveyard_repo(h.dir.path());
+    let served = GitDaemon::serve(repo.parent().unwrap());
+    let url = served.url("hay-kot-plugins");
+    let mut conn = h.conn();
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": true})).unwrap();
+    let key = conn.call("plugin_source.list", json!({})).unwrap()["sources"][0]["key"].as_str().unwrap().to_owned();
+    let shared = key.strip_prefix("git://").unwrap_or_else(|| panic!("a git:// source has a key of its own: {key}")).to_owned();
+    drop(conn);
+
+    h.restart_after(|paths| {
+        let db = rusqlite::Connection::open(paths.data_home.join("plugins.db")).unwrap();
+        db.execute_batch(&format!(
+            "UPDATE installs SET source_key = '{shared}';
+             UPDATE trusted_sources SET source_key = '{shared}', source = 'https://{shared}';
+             ALTER TABLE pending_installs DROP COLUMN commit_sha;
+             ALTER TABLE pending_installs DROP COLUMN digest;
+             PRAGMA user_version = 6;"
+        ))
+        .unwrap();
+    });
+    let mut conn = h.conn();
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["untrusted"], true, "the migration took the https trust away from git://");
+    let copy = h.paths.data_home.join("plugins/hay-kot/graveyard");
+    let chat = conn.call("session.create", json!({"name": "Sweep", "workspace": "local/workspace/graveyard:graveyard"})).unwrap()["id"].as_str().unwrap().to_owned();
+    retrust_and_update(&mut conn, &copy, &chat);
+}
+
 /// A folder has no commit to go back to, as a branch that was rewritten may not: the answer is refused and the request shows what is
 /// there now. A request from before the digest was kept is read again the same way.
 #[test]

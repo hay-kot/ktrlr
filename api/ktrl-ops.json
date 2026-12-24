@@ -42609,6 +42609,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -43458,6 +43462,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -43739,6 +43747,10 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
               },
               "update": {
                 "anyOf": [
@@ -44093,6 +44105,10 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
               },
               "update": {
                 "anyOf": [
@@ -44572,6 +44588,10 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
               },
               "update": {
                 "anyOf": [
@@ -45307,6 +45327,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -45712,6 +45736,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -46067,6 +46095,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -46349,6 +46381,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -46557,10 +46593,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
+      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), and when the copy was edited by hand (the error names the files; force replaces them). When the machine no longer trusts the source (plugin_source.untrust, or an http:// or git:// install whose trust came from the https URL), nothing changes: the answer has needs_trust with what the fetched copy adds and its digest. Call again with `trust: true` and that digest to trust the source and update to exactly what was read; the trust is recorded with who called.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "digest": {
+            "description": "The `digest` of needs_trust: update only to what was read there. Refused when the source has changed since.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "default": false,
             "description": "Replace a copy that was edited by hand. Without it the update is refused and names the edited files.",
@@ -46578,6 +46621,10 @@
           "stop": {
             "default": false,
             "description": "Stop the plugin's live chats first. Without it the update is refused while any runs, and names them.",
+            "type": "boolean"
+          },
+          "trust": {
+            "description": "Trust the source on the machine again in the same call, then update. The machine records who called with the trust. Without it,\na source the machine no longer trusts changes nothing and the answer has needs_trust.",
             "type": "boolean"
           },
           "version": {
@@ -46598,6 +46645,53 @@
       "name": "plugin.update",
       "output_schema": {
         "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, with what it lets and tells its agent.",
+            "properties": {
+              "args": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "The extra arguments it gives each agent, by driver name.",
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "permission": {
+                "default": "",
+                "description": "ask, auto or full; empty when the workspace leaves it to the agent's own setting.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
           "AvailableUpdate": {
             "description": "A newer copy of an installed plugin in its source.",
             "properties": {
@@ -46656,6 +46750,10 @@
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
               },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
+              },
               "update": {
                 "anyOf": [
                   {
@@ -46672,6 +46770,98 @@
               "source",
               "plugin",
               "pinned"
+            ],
+            "type": "object"
+          },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
             ],
             "type": "object"
           },
@@ -46848,6 +47038,77 @@
                 "type": "string"
               }
             ]
+          },
+          "TrustRequest": {
+            "description": "An install that waits for the person to trust its source on the machine.",
+            "properties": {
+              "adds": {
+                "$ref": "#/$defs/PluginAdds"
+              },
+              "collection": {
+                "description": "The source's collection name.",
+                "type": "string"
+              },
+              "commit": {
+                "description": "The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "default": "",
+                "description": "The digest of the files `adds` was read from, for plugin_source.trust.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source as resolved: a git URL or a folder on the machine.",
+                "type": "string"
+              },
+              "source_key": {
+                "description": "The key trust is recorded under.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "source_key",
+              "collection",
+              "adds"
+            ],
+            "type": "object"
+          },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "The arguments a workspace adds to an agent's command line, one entry per workspace and agent: `claude --settings hooks.json`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -46863,6 +47124,17 @@
               "string",
               "null"
             ]
+          },
+          "needs_trust": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TrustRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the machine no longer trusts the source and the call did not trust it: nothing changed, and this says what the update\nwould add. `to` names what it would fetch."
           },
           "plugin": {
             "$ref": "#/$defs/PluginRow"
@@ -49350,6 +49622,10 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "untrusted": {
+                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "type": "boolean"
               },
               "update": {
                 "anyOf": [

@@ -29,7 +29,7 @@ use crate::{Caller, Inner, Router, lock};
 
 pub fn handlers(router: &mut Router) {
     router.bind_free::<PluginInstall>(|inner, caller, input| install(inner, caller, &input));
-    router.bind_free::<PluginUpdate>(|inner, _, input| update(inner, &input));
+    router.bind_free::<PluginUpdate>(|inner, caller, input| update(inner, caller, &input));
     router.bind_free::<PluginPin>(|inner, _, input| pin(inner, &input));
     router.bind_free::<PluginRemove>(|inner, _, input| remove(inner, &input));
     router.bind_free::<PluginCatalog>(|inner, _, input| catalog(inner, &input));
@@ -363,6 +363,7 @@ fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &TrustIn) -> Result
     {
         with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
     }
+    crate::plugins::trust_changed(inner);
     Ok(TrustOut { source: source_row(inner, &resolved.key, &resolved.source)?, installed, failed })
 }
 
@@ -389,6 +390,7 @@ fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError>
         Ok(())
     })
     .map_err(db_error)?;
+    crate::plugins::trust_changed(inner);
     source_row(inner, &key, &source)
 }
 
@@ -581,6 +583,7 @@ fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Re
         let (kind, by) = truster(inner, caller);
         with_db(inner, |db| db.trust(&key, &source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
         tracing::info!(plugin = %id, source = %key, kind, by = %by, "plugin install trusted its source");
+        crate::plugins::trust_changed(inner);
     }
     Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None })
 }
@@ -837,15 +840,15 @@ fn hand_edits(inner: &Inner, install: &Install, copy: &Path) -> Result<Vec<Strin
     Ok(named.filter(|files| !files.is_empty()).unwrap_or_else(|| vec!["(the copy differs from what was installed)".to_owned()]))
 }
 
-fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
+fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     check_this_machine(&input.machine)?;
     let _one = lock(&inner.installing);
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();
     let location = fetch::locate(&install.source, &home()).map_err(invalid)?;
-    if !with_db(inner, |db| db.is_trusted(&install.source_key)).map_err(db_error)? {
-        return Err(invalid(format!("this machine no longer trusts {}", install.source)).hint(format!("ktrl plugin source trust {}", install.source)));
-    }
+    let trusted = with_db(inner, |db| db.is_trusted(&install.source_key)).map_err(db_error)?;
+    // Without trust the call only reads what the update would add, so live chats do not stand in its way.
+    let asks_trust = !trusted && !input.trust;
     let want = match input.version.as_deref().map(str::trim) {
         Some(version) if !valid_version(version) => return Err(invalid(format!("{version:?} is not a version: use MAJOR.MINOR.PATCH"))),
         Some(version) => Want::Version(version.to_owned()),
@@ -865,7 +868,7 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         }
     }
     let live = live_chats(inner, &id);
-    if !live.is_empty() && !input.stop {
+    if !live.is_empty() && !input.stop && !asks_trust {
         handle_live_chats(inner, &id, "update", false)?;
     }
     let trail = Trail { plugin: &id, source: &install.source, key: &install.source_key };
@@ -874,6 +877,18 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     if let Err(e) = too_new(&staging) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e.hint(format!("the installed copy stays as it is; update ktrlr, or pick an older version with ktrl plugin update {id} --version <version>")));
+    }
+    if input.digest.as_ref().is_some_and(|read| *read != fetched.digest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(RpcError::new(ErrorKind::Conflict, format!("{id} changed in the source since it was read; nothing changed")).hint("read the update again, then trust it"));
+    }
+    if asks_trust {
+        let adds = crate::plugin_trust::summarized(adds_of(&staging));
+        let _ = std::fs::remove_dir_all(&staging);
+        let to = fetched.version.clone().or_else(|| fetched.commit.as_deref().map(|commit| commit.chars().take(10).collect()));
+        let request = TrustRequest { source: install.source.clone(), source_key: install.source_key.clone(), collection: fetched.collection, adds, commit: fetched.commit, digest: fetched.digest };
+        tracing::info!(plugin = %id, source = %install.source_key, "plugin update waits for the person to trust its source again");
+        return Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to, changed: false, stopped: Vec::new(), needs_trust: Some(request) });
     }
     let changed = fetched.digest != install.digest || !copy.is_dir();
     let stopped = if changed { handle_live_chats(inner, &id, "update", input.stop)? } else { Vec::new() };
@@ -905,6 +920,12 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         }
         return trail.check("update", Err(db_error(e)));
     }
+    if !trusted {
+        let (kind, by) = truster(inner, caller);
+        with_db(inner, |db| db.trust(&install.source_key, &install.source, &install.collection, Truster { kind, by: &by })).map_err(db_error)?;
+        tracing::info!(plugin = %id, source = %install.source_key, kind, by = %by, "plugin update trusted its source again");
+        crate::plugins::trust_changed(inner);
+    }
     tracing::info!(plugin = %id, source = %install.source_key, from = label(&install).as_deref(), to = label(&updated).as_deref(), changed, stopped_chats = stopped.len(), "plugin updated");
     settle(inner);
     if let Some(retired) = &placed.retired {
@@ -912,7 +933,7 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         let _ = std::fs::remove_dir_all(retired);
     }
     crate::jobs::switch_on_jobs_of(inner, &id);
-    Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped })
+    Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped, needs_trust: None })
 }
 
 /// Written into a copy that an update left behind because something still held it. `sweep` deletes such a copy at the next start.

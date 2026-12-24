@@ -5980,7 +5980,11 @@ use as a release.
   It is refused while the plugin's chats are live (the error lists them; `--stop` stops
   them first) and when the copy was edited by hand (the error names the files; `--force`
   replaces them). Switches, inputs, bindings, state and run folders stay, so
-  ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
+  ended chats resume. When the machine no longer trusts the source (after
+  `plugin source untrust`, or an http:// or git:// install whose trust was given to the
+  https URL) the row has `installed.untrusted`, and an update changes nothing: it answers
+  `needs_trust` with what the fetched copy adds and its `digest`. Show that to the person;
+  `--trust --digest <digest>` then trusts the source and updates to exactly that copy. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
   or lets it follow the default branch again; nothing is fetched.
   `ktrl plugin check_updates [--machine box]` asks each installed plugin's source on that
   machine what an update would fetch (the newest tag when pinned, the default branch's

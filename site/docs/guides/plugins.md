@@ -117,6 +117,8 @@ ktrl plugin update acme-release-notes --version 0.1.0
 - The plugin has live chats. `--stop` stops them first.
 - Someone edited the installed copy. `--force` replaces the edited files.
 
+When the machine no longer trusts the plugin's source, an update changes nothing until you trust it again. That happens after `ktrl plugin source untrust`, or to a plugin installed over `http://` or `git://` when you trusted only the https URL. The plugin shows **Source not trusted**, and its page has **Review update** in place of **Update**. It shows what the update adds. **Trust and update** trusts the source and updates to that copy. On the command line, `ktrl plugin update <plugin>` answers `needs_trust` with the same request, and `--trust --digest <digest>` trusts and updates.
+
 `ktrl plugin pin <plugin> --on false` lets a pinned plugin follow its default branch again.
 
 **Remove** on the plugin's page deletes the installed copy, its switches and its inputs. Inboxes, items, runs and Drive folders stay. `ktrl plugin remove <plugin> --purge` also deletes the plugin's state folder.
