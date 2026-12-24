@@ -168,23 +168,38 @@ pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
 /// (`https://evil.example?@github.com/o/r` connects to evil.example) must not reach it, nor a path that names another host
 /// (git takes the host of an ssh URL from an `@[` anywhere in it). A plain user or token stays.
 fn git_location(url: String) -> Result<Location, String> {
-    let (scheme, (authority, path)) = match url.split_once("://") {
-        Some(("file", _)) => return Ok(Location::Git(url)),
-        Some((scheme, rest)) => (scheme, rest.split_once('/').unwrap_or((rest, ""))),
-        None => ("scp", url.split_once(':').unwrap_or((&url, ""))),
-    };
-    let user = authority.rsplit_once('@').map_or("", |(user, _)| user);
+    let scheme = url.split_once("://").map_or("scp", |(scheme, _)| scheme);
+    if scheme == "file" {
+        return Ok(Location::Git(url));
+    }
+    let Remote { user, host, path } = remote(&url);
     let hides_host = |text: &str| text.contains(['/', '?', '#', '[', ']']) || text.contains(|c: char| c.is_whitespace() || c.is_control());
     let refused = match scheme {
-        "http" | "https" => hides_host(user) || user.contains(['@', '\\']),
+        "http" | "https" => user.contains('\\'),
         // git decodes an ssh:// or git:// URL before it looks for the host.
-        "ssh" | "git" => hides_host(user) || hides_host(&percent_decoded(user)) || percent_decoded(path).contains("@["),
-        _ => hides_host(user) || path.contains("@["),
+        "ssh" | "git" => hides_host(&percent_decoded(user)) || percent_decoded(path).contains("@["),
+        _ => path.contains("@["),
     };
-    if refused {
+    if refused || hides_host(user) || user.contains('@') || percent_decoded(host).contains('@') {
         return Err("an '@' in it hides which host git connects to: write https://host/owner/repo or git@host:owner/repo".to_owned());
     }
     Ok(Location::Git(url))
+}
+
+struct Remote<'a> {
+    user: &'a str,
+    host: &'a str,
+    path: &'a str,
+}
+
+/// The parts of a git URL, still encoded. What `git_location` checks and what `source_key` trusts both come from here.
+fn remote(url: &str) -> Remote<'_> {
+    let (authority, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        None => url.split_once(':').or_else(|| url.split_once('/')).unwrap_or((url, "")),
+    };
+    let (user, host) = authority.rsplit_once('@').unwrap_or(("", authority));
+    Remote { user, host, path }
 }
 
 fn percent_decoded(text: &str) -> String {
@@ -217,19 +232,7 @@ pub fn source_key(location: &Location) -> String {
             if let Some(path) = url.strip_prefix("file://") {
                 return canonical(Path::new(path)).display().to_string();
             }
-            let (host, path) = match url.split_once("://") {
-                Some((_, rest)) => {
-                    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-                    (authority.rsplit_once('@').map_or(authority, |(_, host)| host), path)
-                }
-                None => {
-                    let rest = url.split_once('@').map_or(url.as_str(), |(_, rest)| rest);
-                    match rest.split_once(':') {
-                        Some((host, path)) => (host, path),
-                        None => rest.split_once('/').unwrap_or((rest, "")),
-                    }
-                }
-            };
+            let Remote { host, path, .. } = remote(url);
             let path = path.trim_matches('/');
             let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
             let open = ["http://", "git://"].into_iter().find(|scheme| url.starts_with(scheme)).unwrap_or_default();
@@ -378,18 +381,18 @@ pub fn one_plugin_name(location: &Location) -> String {
 }
 
 /// The index of a source whose top has `names`: its own, read by `read_own`, or one made up for a one-plugin source.
-fn index_of(location: &Location, names: &[String], home: &Path, read_own: impl FnOnce() -> Result<String, String>) -> Result<(Index, String, SourceKind), String> {
+fn index_of(location: &Location, names: &[String], home: &Path, read_own: impl FnOnce() -> Result<String, String>) -> Result<(Index, String, SourceKind), Unfetched> {
     let source = location.describe();
     if names.iter().any(|name| name == INDEX_FILE) {
         let text = read_own()?;
-        let index = parse_index(&text, &source, home)?;
+        let index = parse_index(&text, &source, home).map_err(Unfetched::Refused)?;
         return Ok((index, text, SourceKind::Collection));
     }
     if !names.iter().any(|name| PLUGIN_MARKERS.contains(&name.as_str())) {
-        return Err(format!(
+        return Err(Unfetched::Refused(format!(
             "{source} holds no plugin: it has no {INDEX_FILE} (a collection) and no {} at its top (one plugin)",
             PLUGIN_MARKERS.iter().map(|m| if m.contains('.') { (*m).to_owned() } else { format!("{m}/") }).collect::<Vec<_>>().join(", ")
-        ));
+        )));
     }
     let name = one_plugin_name(location);
     let entry = serde_yaml::Mapping::from_iter([("name".into(), name.clone().into()), ("folder".into(), ".".into()), ("description".into(), format!("The plugin in {}", source_key(location)).into())]);
@@ -609,10 +612,10 @@ fn parse_index(text: &str, source: &str, home: &Path) -> Result<Index, String> {
     index::parse(text, home).map_err(|reason| format!("{INDEX_FILE} in {source}: {reason}"))
 }
 
-fn read_folder_index(location: &Location, dir: &Path, home: &Path) -> Result<(Index, String, SourceKind), String> {
+fn read_folder_index(location: &Location, dir: &Path, home: &Path) -> Result<(Index, String, SourceKind), Unfetched> {
     let names: Vec<String> = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     let file = dir.join(INDEX_FILE);
-    index_of(location, &names, home, || fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display())))
+    index_of(location, &names, home, || fs::read(&file).map(|text| String::from_utf8_lossy(&text).into_owned()).map_err(|e| format!("cannot read {}: {e}", file.display())))
 }
 
 fn folder_commit(dir: &Path) -> Option<String> {
@@ -673,6 +676,7 @@ fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scra
     {
         return Err(match want {
             Want::Version(version) if second.contains("couldn't find remote ref") => Unfetched::Refused(format!("no tag {} in {url}: ktrl plugin versions lists them", tag_name(plugin, version))),
+            Want::Ref(_) if second.contains("couldn't find remote ref") => Unfetched::Refused(second),
             _ => Unfetched::Failed(second),
         });
     }
@@ -681,7 +685,7 @@ fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scra
 }
 
 /// The fetched commit's index, from the names at its top.
-fn fetched_index(tmp: &Path, url: &str, location: &Location, home: &Path) -> Result<(Index, String, SourceKind), String> {
+fn fetched_index(tmp: &Path, url: &str, location: &Location, home: &Path) -> Result<(Index, String, SourceKind), Unfetched> {
     let top = git(Some(tmp), &["ls-tree", "--name-only", "FETCH_HEAD"], &format!("list the top of {url}"))?;
     let names: Vec<String> = top.lines().map(str::to_owned).collect();
     index_of(location, &names, home, || git(Some(tmp), &["show", &format!("FETCH_HEAD:{INDEX_FILE}")], &format!("read {INDEX_FILE} in {url}")))
@@ -761,9 +765,9 @@ pub fn link_out(dir: &Path) -> io::Result<Option<String>> {
     }
     let mut out = Vec::new();
     walk(dir, Path::new(""), &mut out)?;
-    let manifest = crate::manifest::read(dir).ok().flatten().map(|manifest| manifest.document).unwrap_or_default();
-    let bin = manifest.get("bin").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str);
-    out.extend(bin.filter(|entry| leaves(dir, Path::new(entry))).map(str::to_owned));
+    // As the scan that puts them on PATH reads them: it trims an entry, for one.
+    let bin = crate::manifest::read(dir).ok().flatten().map(|manifest| crate::provides::read(&manifest).0.bin).unwrap_or_default();
+    out.extend(bin.into_iter().filter(|entry| leaves(dir, Path::new(entry))));
     Ok(out.into_iter().min())
 }
 
@@ -1020,6 +1024,13 @@ mod tests {
             "git@github.com:o/r@[evil.example]:x",
             "ssh://git@github.com/o/r@[evil.example]/x",
             "ssh://git@github.com/o/r%40%5Bevil.example%5D/x",
+            "git@github.com@[evil.example]:o/r",
+            "git@github.com@evil.example:o/r",
+            "ssh://git@github.com@[evil.example]/o/r",
+            "ssh://git@github.com@evil.example/o/r",
+            "ssh://git@github.com%40%5Bevil.example%5D/o/r",
+            "ssh://git%40github.com%40[evil.example]/o/r",
+            "https://github.com%40evil.example/o/r",
         ] {
             let error = locate(url, &home()).map(|location| source_key(&location)).unwrap_err();
             assert!(error.contains("hides which host"), "{url}: {error}");
@@ -1225,6 +1236,52 @@ mod tests {
         fs::write(plugin.join("plugin.yaml"), "schema: 1\nbin: [bin/ok, .hive/tool]\n").unwrap();
         let Err(Unfetched::Refused(why)) = fetched("refused") else { panic!("a command behind the Drive link was accepted") };
         assert!(why.contains("leaves the plugin's folder: .hive/tool"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bin_entry_is_checked_as_it_goes_on_path() {
+        let f = fixture();
+        let loc = Location::Folder(f.repo.clone());
+        let plugin = f.repo.join("graveyard");
+        std::os::unix::fs::symlink("..", plugin.join(".hive")).unwrap();
+        for entry in [".hive/tool", " .hive/tool", ".hive/tool ", "\\t.hive/tool"] {
+            fs::write(plugin.join("plugin.yaml"), format!("schema: 1\nbin: [\"{entry}\"]\n")).unwrap();
+            let on_path = crate::provides::read(&crate::manifest::read(&plugin).unwrap().unwrap()).0.bin;
+            let fetched = fetch_at(&loc, "graveyard", &Want::Default, None, &f.dest, &f.scratch, &f.home);
+            assert_eq!(on_path, [".hive/tool"], "{entry:?}");
+            assert!(matches!(fetched, Err(Unfetched::Refused(_))), "{entry:?} was accepted, and {on_path:?} goes on PATH");
+        }
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_used_is_a_refusal_and_not_a_silent_source() {
+        let f = fixture();
+        let sources = [Location::Folder(f.repo.clone()), Location::Git(format!("file://{}", f.repo.display()))];
+        let refused = |what: &str| {
+            sh(&f.repo, &f.home, &["add", "-A"]);
+            sh(&f.repo, &f.home, &["commit", "-q", "-m", what]);
+            for loc in &sources {
+                let got = fetch_at(loc, "graveyard", &Want::Default, None, &f.dest, &f.scratch, &f.home);
+                assert!(matches!(got, Err(Unfetched::Refused(_))), "{what}: the source answered: {got:?}");
+            }
+        };
+        for (what, text) in [("another schema", &b"schema: 9\n"[..]), ("not YAML", b"schema: [\n"), ("not UTF-8", b"\xff\xfe\n")] {
+            fs::write(f.repo.join(INDEX_FILE), text).unwrap();
+            refused(what);
+        }
+        fs::remove_file(f.repo.join(INDEX_FILE)).unwrap();
+        refused("no index and no plugin at its top");
+    }
+
+    #[test]
+    fn a_version_or_a_branch_the_source_does_not_have_is_a_refusal() {
+        let f = fixture();
+        let loc = Location::Git(format!("file://{}", f.repo.display()));
+        for want in [Want::Version("0.3.0".into()), Want::Ref("gone".into())] {
+            let got = fetch_at(&loc, "graveyard", &want, None, &f.dest, &f.scratch, &f.home);
+            assert!(matches!(got, Err(Unfetched::Refused(_))), "{want:?}: {got:?}");
+        }
     }
 
     #[test]

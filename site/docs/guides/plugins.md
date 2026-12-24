@@ -85,7 +85,7 @@ An untrusted source answers `needs_trust`. To trust it and run the waiting insta
 ktrl plugin source trust github.com/acme/plugins
 ```
 
-This installs the commit the request was read from. If the source no longer has it, nothing is trusted or installed, and the request shows what it would add now. Read it and trust the source again.
+This installs the commit the request was read from. If the source has other files by now, nothing is trusted or installed, and the request shows what it would add now. Read it and trust the source again. A plugin that cannot be installed any more does not hold up the others: it is named as failed and waits until you dismiss it.
 
 `ktrl plugin install <plugin>@<source> --trust` trusts the source and installs that one plugin. Other plugins that wait on the source keep waiting, in **Needs you** too. To drop a request and leave the trust as it is, use **Dismiss** in the dialog or run:
 

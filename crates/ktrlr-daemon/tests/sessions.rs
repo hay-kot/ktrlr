@@ -15276,6 +15276,104 @@ fn a_plugin_that_links_out_is_offered_with_the_reason_only_and_its_source_is_not
     assert_eq!((&row["adds"], &row["digest"]), (&Value::Null, &Value::Null), "nothing behind the link is read: {row}");
 }
 
+const NEEDS_A_NEWER_KTRLR: &str = "schema: 1\nrequires: { ktrlr: \">=99.0.0\" }\n";
+
+#[test]
+fn a_refused_request_is_named_and_does_not_hold_up_the_others() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_and_lab_repo(h.dir.path());
+    for name in ["graveyard", "lab"] {
+        conn.call("plugin.install", json!({"spec": format!("{name}@{}", repo.display())})).unwrap();
+    }
+    let shown = only_source(&mut conn)["waiting"][1].clone();
+    std::fs::write(repo.join("lab/plugin.yaml"), NEEDS_A_NEWER_KTRLR).unwrap();
+
+    let done = conn.call("plugin_source.trust", json!({"source": repo})).unwrap();
+    assert_eq!((&done["installed"][0]["name"], &done["failed"][0]["plugin"]), (&json!("graveyard"), &json!("lab")), "{done}");
+    assert!(done["failed"][0]["error"].as_str().unwrap().contains("needs ktrlr"), "{done}");
+    let source = only_source(&mut conn);
+    assert_eq!((&source["trusted"], &source["waiting"]), (&json!(true), &json!([shown])), "lab waits as it was: {source}");
+
+    let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("lab cannot be installed: needs ktrlr"), "{refused}");
+    let left = conn.call("plugin_source.dismiss", json!({"source": repo, "plugins": ["lab"]})).unwrap();
+    assert_eq!((&left["trusted"], &left["pending"]), (&json!(true), &json!([])), "{left}");
+}
+
+#[test]
+fn a_source_that_answers_with_nothing_to_install_is_not_trusted() {
+    for (file, text) in [("graveyard/plugin.yaml", NEEDS_A_NEWER_KTRLR), ("ktrlr-plugins.yaml", "schema: [\n")] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let repo = graveyard_repo(h.dir.path());
+        conn.call("plugin.install", json!({"spec": format!("graveyard@{}", repo.display())})).unwrap();
+        std::fs::write(repo.join(file), text).unwrap();
+        let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+        assert!(kind(&refused) == "conflict" && refused["message"].as_str().unwrap().contains("graveyard cannot be installed"), "{file}: {refused}");
+        let source = only_source(&mut conn);
+        assert_eq!((&source["trusted"], &source["pending"]), (&json!(false), &json!(["graveyard"])), "{file}: {source}");
+    }
+}
+
+#[test]
+fn a_source_that_does_not_answer_is_still_trusted() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    // The key of a folder that is gone is its path as given, so give the real one.
+    let repo = graveyard_repo(&h.dir.path().canonicalize().unwrap());
+    let url = format!("file://{}", repo.display());
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{url}")})).unwrap();
+    std::fs::rename(&repo, h.dir.path().join("gone")).unwrap();
+    let answer = conn.call("plugin_source.trust", json!({"source": url})).unwrap();
+    assert_eq!(answer["failed"][0]["plugin"], "graveyard", "{answer}");
+    let source = only_source(&mut conn);
+    assert_eq!((&source["trusted"], &source["pending"]), (&json!(true), &json!(["graveyard"])), "{source}");
+}
+
+#[test]
+fn dismissing_one_source_leaves_anothers_request_waiting() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let one = graveyard_repo(h.dir.path());
+    std::fs::create_dir_all(h.dir.path().join("b")).unwrap();
+    let two = graveyard_repo(&h.dir.path().join("b"));
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{}", one.display())})).unwrap();
+    conn.call("plugin.install", json!({"spec": format!("graveyard@{}", two.display()), "as": "other"})).unwrap();
+    conn.call("plugin_source.dismiss", json!({"source": one})).unwrap();
+    let listed = conn.call("plugin_source.list", json!({})).unwrap();
+    let waiting: Vec<Value> = listed["sources"].as_array().unwrap().iter().flat_map(|source| source["pending"].as_array().unwrap().clone()).collect();
+    assert_eq!(waiting, [json!("other")], "{listed}");
+}
+
+/// The app sends the row's key, a person types the folder, the URL or the name.
+#[test]
+fn a_request_whose_source_folder_is_gone_can_be_dismissed() {
+    for (scheme, trusted, given) in [("", true, "key"), ("", true, "source"), ("", true, "name"), ("", false, "key"), ("file://", true, "key"), ("file://", true, "source"), ("file://", false, "key")]
+    {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let repo = graveyard_and_lab_repo(h.dir.path());
+        let source = format!("{scheme}{}", repo.display());
+        conn.call("plugin.install", json!({"spec": format!("lab@{source}")})).unwrap();
+        if trusted {
+            conn.call("plugin.install", json!({"spec": format!("graveyard@{source}"), "trust": true})).unwrap();
+        }
+        let row = only_source(&mut conn);
+        assert_eq!((&row["trusted"], &row["pending"]), (&json!(trusted), &json!(["lab"])), "{row}");
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        let left = conn.call("plugin_source.dismiss", json!({"source": row[given], "plugins": ["lab"]})).unwrap();
+        assert_eq!((&left["key"], &left["trusted"], &left["pending"]), (&row["key"], &json!(trusted), &json!([])), "{scheme} by {given}: {left}");
+        let listed = conn.call("plugin_source.list", json!({})).unwrap();
+        assert!(listed["sources"].as_array().unwrap().iter().all(|s| s["pending"] == json!([])), "{scheme} by {given}: {listed}");
+        if trusted {
+            let left = conn.call("plugin_source.untrust", json!({"source": row[given]})).unwrap();
+            assert_eq!((&left["key"], &left["trusted"]), (&row["key"], &json!(false)), "{scheme} by {given}: {left}");
+        }
+    }
+}
+
 #[test]
 fn an_install_with_the_catalogs_digest_refuses_a_source_that_changed_since_it_was_read() {
     let h = Harness::start();

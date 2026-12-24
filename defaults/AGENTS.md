@@ -5907,9 +5907,10 @@ use as a release.
   source keep waiting, since nobody read them.
   `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
   pending installs, also on a source that is trusted by now, each at the commit its
-  request shows (`failed` lists any that did not go through, and they stay pending). When the source no longer has what a request shows,
+  request shows (`failed` lists any that did not go through, and they stay pending). When the source has other files than a request shows,
   nothing is trusted or installed and the request shows what is there now: read it, then
-  trust again. `ktrl plugin source dismiss <source> [--plugin <id>] [--machine box]` drops
+  trust again. A plugin that cannot be installed any more is in `failed` by name and waits as it was until
+  you dismiss it; when none can be installed, nothing is trusted. `ktrl plugin source dismiss <source> [--plugin <id>] [--machine box]` drops
   the pending installs, or only the ones named, and leaves the trust as it is. An `http://` or `git://` URL is a source of its own, apart from the https
   and ssh URLs of the same repository. A plugin with a symlink that leads out of its
   folder is refused.

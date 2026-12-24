@@ -326,7 +326,8 @@ impl Op for PluginSourceTrust {
         summary: "Trust a plugin source on a machine and run the installs that waited for it",
         guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there, at the commit its request was read from. An install that fails stays pending and shows in failed. \
                    A source that is trusted already keeps who trusted it, and its waiting installs run. \
-                   When a source no longer has what a request showed (a rewritten branch, an edited folder, or files that cannot be installed), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. \
+                   When a source has other files than a request showed (a rewritten branch, an edited folder), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. \
+                   A plugin that cannot be installed any more (a link out of its folder, a newer ktrlr needed, a broken index) shows in failed and keeps waiting as it was until plugin_source.dismiss drops it; the others install. When none of them can be installed, that is a conflict too and nothing is trusted. \
                    Later installs and updates from the source run without asking.",
     };
     type In = TrustIn;

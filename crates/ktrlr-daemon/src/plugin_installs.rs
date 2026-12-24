@@ -222,12 +222,29 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
     Ok(rows)
 }
 
-fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError> {
-    let found = source_rows(inner)?.into_iter().find(|row| row.key == resolved.key);
+/// The key and source of what `text` names, for an op that only changes records. A source this machine knows is found without looking
+/// at the disk: its folder can be gone, and the key of a gone folder can come out different.
+fn recorded(inner: &Inner, text: &str) -> Result<(String, String), RpcError> {
+    let text = text.trim();
+    let located = fetch::locate(text, &home()).map(|location| location.describe());
+    let known = known_sources(inner)?;
+    let found = known
+        .iter()
+        .find(|k| k.key == text)
+        .or_else(|| known.iter().find(|k| k.source == text || located.as_ref() == Ok(&k.source)))
+        .or_else(|| known.iter().find(|k| located.is_err() && !k.name.is_empty() && k.name == text));
+    match found {
+        Some(k) => Ok((k.key.clone(), k.source.clone())),
+        None => resolve(inner, text).map(|resolved| (resolved.key, resolved.source)),
+    }
+}
+
+fn source_row(inner: &Inner, key: &str, source: &str) -> Result<SourceRow, RpcError> {
+    let found = source_rows(inner)?.into_iter().find(|row| row.key == key);
     Ok(found.unwrap_or_else(|| SourceRow {
         machine: LOCAL.to_owned(),
-        source: resolved.source.clone(),
-        key: resolved.key.clone(),
+        source: source.to_owned(),
+        key: key.to_owned(),
         name: None,
         trusted: false,
         pending: Vec::new(),
@@ -259,7 +276,7 @@ fn truster(inner: &Inner, caller: Option<&Caller>) -> (&'static str, String) {
 
 /// Why a plugin was not staged.
 enum Unstaged {
-    /// The source answered, and what it has now is not what a request can have shown.
+    /// The source answered, and what it has now cannot be installed.
     Refused(RpcError),
     Failed(RpcError),
 }
@@ -290,16 +307,6 @@ fn stage_waiting(inner: &Inner, pending: &Pending) -> Result<Staged, Unstaged> {
     stage(inner, spec, &pending.id, resolved, pending.commit.as_deref())
 }
 
-/// Refuses a fetched copy that is not what the request showed, and shows what it is now in the request's place.
-fn as_shown(inner: &Inner, pending: &Pending, staged: Staged) -> Result<Staged, Unstaged> {
-    if staged.fetched.digest == pending.digest {
-        return Ok(staged);
-    }
-    let now = pending_of(&staged, pending.spec.clone(), &adds_of(&staged.folder.0));
-    with_db(inner, |db| db.put_pending(&now)).map_err(db_error)?;
-    Err(Unstaged::Refused(invalid(format!("{} changed in the source since the request was read", pending.id))))
-}
-
 fn waiting_on(inner: &Inner, key: &str) -> Result<Vec<Pending>, RpcError> {
     Ok(with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == key).collect())
 }
@@ -322,18 +329,25 @@ fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &TrustIn) -> Result
             return Err(changed("the waiting installs changed since they were read".to_owned()));
         }
     }
-    let (mut ready, mut failed, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut ready, mut failed, mut refused, mut moved) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for pending in &waiting {
-        match stage_waiting(inner, pending).and_then(|staged| as_shown(inner, pending, staged)) {
-            Ok(staged) => ready.push(staged),
-            Err(Unstaged::Refused(e)) => moved.push(e.message.trim_end_matches("; nothing changed").to_owned()),
+        match stage_waiting(inner, pending) {
+            Ok(staged) if staged.fetched.digest == pending.digest => ready.push(staged),
+            Ok(staged) => {
+                let now = pending_of(&staged, pending.spec.clone(), &adds_of(&staged.folder.0));
+                with_db(inner, |db| db.put_pending(&now)).map_err(db_error)?;
+                moved.push(format!("{} changed in the source since the request was read", pending.id));
+            }
+            Err(Unstaged::Refused(e)) => refused.push(FailedInstall { plugin: pending.id.clone(), error: e.message.trim_end_matches("; nothing changed").to_owned() }),
             Err(Unstaged::Failed(e)) => failed.push(FailedInstall { plugin: pending.id.clone(), error: e.message }),
         }
     }
-    if !moved.is_empty() {
+    if !moved.is_empty() || (ready.is_empty() && !refused.is_empty()) {
+        moved.extend(refused.iter().map(|f| format!("{} cannot be installed: {}", f.plugin, f.error)));
         return Err(changed(moved.join("; ")));
     }
-    let name = source_row(inner, &resolved)?.name.unwrap_or_default();
+    failed.append(&mut refused);
+    let name = source_row(inner, &resolved.key, &resolved.source)?.name.unwrap_or_default();
     let (kind, by) = truster(inner, caller);
     with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name, Truster { kind, by: &by })).map_err(db_error)?;
     let mut installed = Vec::new();
@@ -349,31 +363,33 @@ fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &TrustIn) -> Result
     {
         with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
     }
-    Ok(TrustOut { source: source_row(inner, &resolved)?, installed, failed })
+    Ok(TrustOut { source: source_row(inner, &resolved.key, &resolved.source)?, installed, failed })
 }
 
 fn dismiss(inner: &Arc<Inner>, input: &DismissIn) -> Result<SourceRow, RpcError> {
     check_this_machine(&input.machine)?;
-    let resolved = resolve(inner, &input.source)?;
+    let (key, source) = recorded(inner, &input.source)?;
+    // A trust that runs has read the requests already and would install what this drops.
+    let _one = lock(&inner.installing);
     let dropped = |pending: &Pending| input.plugins.is_empty() || input.plugins.contains(&pending.id);
-    for pending in waiting_on(inner, &resolved.key)?.into_iter().filter(dropped) {
+    for pending in waiting_on(inner, &key)?.into_iter().filter(dropped) {
         with_db(inner, |db| db.drop_pending(&pending.id)).map_err(db_error)?;
     }
-    source_row(inner, &resolved)
+    source_row(inner, &key, &source)
 }
 
 fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError> {
     check_this_machine(&input.machine)?;
-    let resolved = resolve(inner, &input.source)?;
+    let (key, source) = recorded(inner, &input.source)?;
     with_db(inner, |db| {
-        db.untrust(&resolved.key)?;
-        for pending in db.pending()?.into_iter().filter(|p| p.source_key == resolved.key) {
+        db.untrust(&key)?;
+        for pending in db.pending()?.into_iter().filter(|p| p.source_key == key) {
             db.drop_pending(&pending.id)?;
         }
         Ok(())
     })
     .map_err(db_error)?;
-    source_row(inner, &resolved)
+    source_row(inner, &key, &source)
 }
 
 /// A ref the person gave on its own, as a `Want`.
