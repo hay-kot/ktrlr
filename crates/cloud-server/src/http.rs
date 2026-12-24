@@ -71,16 +71,8 @@ const PUSH_BODY_BYTES: usize = 4 * 1024;
 /// the budget of one client for itself, inside one that all such browsers of the email share, and after that the strangers'
 /// (audit M13). A sign-in from a new browser can still have to wait during such an attack.
 pub struct Limits {
-    code_per_client_email: Limiter,
-    code_per_email: Limiter,
-    /// What all known browsers of an email share, apart from `code_per_email` so that strangers cannot spend it. Without it
-    /// a pile of marks could ask for code after code, and each new code starts the wrong tries again.
-    code_per_known_email: Limiter,
-    code_per_ip: Limiter,
-    verify_per_client_email: Limiter,
-    verify_per_email: Limiter,
-    verify_per_known_email: Limiter,
-    verify_per_ip: Limiter,
+    codes: SignInLimits,
+    checks: SignInLimits,
     writes_per_account: Limiter,
     /// A hub pushes a whole Drive folder at once, so pushes get their own, larger budget.
     pushes_per_account: Limiter,
@@ -100,14 +92,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            code_per_client_email: Limiter::new(3, HOUR_MS),
-            code_per_email: Limiter::new(10, HOUR_MS),
-            code_per_known_email: Limiter::new(10, HOUR_MS),
-            code_per_ip: Limiter::new(10, HOUR_MS),
-            verify_per_client_email: Limiter::new(10, 10 * 60 * 1000),
-            verify_per_email: Limiter::new(50, 10 * 60 * 1000),
-            verify_per_known_email: Limiter::new(50, 10 * 60 * 1000),
-            verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
+            codes: SignInLimits::codes(),
+            checks: SignInLimits::checks(),
             writes_per_account: Limiter::new(60, HOUR_MS),
             pushes_per_account: Limiter::new(600, HOUR_MS),
             comments_per_account: Limiter::new(30, 60 * 1000),
@@ -117,6 +103,46 @@ impl Default for Limits {
             push_sends_per_ip: Limiter::new(600, HOUR_MS),
             push_sends_per_device: Limiter::new(120, HOUR_MS),
         }
+    }
+}
+
+/// The budgets of one kind of sign-in request.
+struct SignInLimits {
+    per_ip: Limiter,
+    /// A client's requests for one email, and a known browser's.
+    per_client_email: Limiter,
+    per_email: Limiter,
+    /// What all known browsers of an email share, apart from `per_email` so that strangers cannot spend it. Without it a pile
+    /// of marks could ask for code after code, and each new code starts the wrong tries again.
+    per_known_email: Limiter,
+}
+
+impl SignInLimits {
+    fn codes() -> SignInLimits {
+        let per_hour = |count| Limiter::new(count, HOUR_MS);
+        SignInLimits { per_ip: per_hour(10), per_client_email: per_hour(3), per_email: per_hour(10), per_known_email: per_hour(10) }
+    }
+
+    fn checks() -> SignInLimits {
+        let per_ten_minutes = |count| Limiter::new(count, 10 * 60 * 1000);
+        SignInLimits { per_ip: per_ten_minutes(30), per_client_email: per_ten_minutes(10), per_email: per_ten_minutes(50), per_known_email: per_ten_minutes(50) }
+    }
+
+    /// Counts one request for `email` against the budgets that apply to who sent it, or answers the seconds to wait. A known
+    /// browser whose budgets are spent counts as a stranger, as it would without its mark: other marks must not shut a
+    /// person out.
+    fn allow(&self, client: &str, known: Option<&str>, email: &str, now: i64) -> Result<(), u64> {
+        self.per_ip.allow(client, now)?;
+        let as_known = known.map(|browser| {
+            // The browser's own limit first: what it is refused must not count against the other known browsers.
+            self.per_client_email.allow(&format!("browser {browser} {email}"), now)?;
+            self.per_known_email.allow(email, now)
+        });
+        if as_known == Some(Ok(())) {
+            return Ok(());
+        }
+        let as_stranger = self.per_client_email.allow(&format!("{client} {email}"), now).and_then(|()| self.per_email.allow(email, now));
+        as_stranger.map_err(|wait| as_known.and_then(Result::err).map_or(wait, |known_wait| wait.min(known_wait)))
     }
 }
 
@@ -436,20 +462,6 @@ impl AppState {
         self.auth.known_browser(email, &cookie_value(headers, self.known_cookie_name(headers))?)
     }
 
-    /// Counts one sign-in request for `email` against the budgets that apply to who sent it. A known browser whose budgets are
-    /// spent counts as a stranger, as it would without its mark: other marks must not shut a person out.
-    fn sign_in_limit(&self, [per_ip, per_client_email, per_email, per_known_email]: [&Limiter; 4], client: &str, known: Option<&str>, email: &str) -> ApiResult<()> {
-        self.limit(per_ip, client)?;
-        if let Some(browser) = known
-            && self.limit(per_client_email, &format!("browser {browser} {email}")).is_ok()
-            && self.limit(per_known_email, email).is_ok()
-        {
-            return Ok(());
-        }
-        self.limit(per_client_email, &format!("{client} {email}"))?;
-        self.limit(per_email, email)
-    }
-
     /// Who is asking. A bearer token beats a cookie, so an agent's call is never taken for the person's browser.
     async fn principal(&self, headers: &HeaderMap) -> ApiResult<Principal> {
         let auth = self.auth.clone();
@@ -509,8 +521,7 @@ async fn start_code(State(state): State<AppState>, ConnectInfo(peer): ConnectInf
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
     let known = state.known_browser(&headers, &email);
-    let limits = &state.limits;
-    state.sign_in_limit([&limits.code_per_ip, &limits.code_per_client_email, &limits.code_per_email, &limits.code_per_known_email], &client, known.as_deref(), &email)?;
+    state.limits.codes.allow(&client, known.as_deref(), &email, state.now()).map_err(ApiFail::limited)?;
     let auth = state.auth.clone();
     tokio::task::spawn_blocking(move || {
         if let Err(e) = auth.start_sign_in(&email) {
@@ -525,8 +536,7 @@ async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectIn
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
     let known = state.known_browser(&headers, &email);
-    let limits = &state.limits;
-    state.sign_in_limit([&limits.verify_per_ip, &limits.verify_per_client_email, &limits.verify_per_email, &limits.verify_per_known_email], &client, known.as_deref(), &email)?;
+    state.limits.checks.allow(&client, known.as_deref(), &email, state.now()).map_err(ApiFail::limited)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
         let value = match &known {
@@ -1134,7 +1144,31 @@ mod tests {
         assert_eq!(super::logged_path("/api/v1/public/k3Jq9xZ2/threads/t1"), "/api/v1/public/<slug>/threads/t1");
     }
 
-    use super::is_loopback_host;
+    use super::{SignInLimits, is_loopback_host};
+
+    const ADA: &str = "ada@example.com";
+    const MINUTE: i64 = 60 * 1000;
+
+    #[test]
+    fn any_number_of_marks_gets_the_known_budget_and_the_strangers_one_and_no_more() {
+        for (limits, each, both) in [(SignInLimits::codes(), 3, 20), (SignInLimits::checks(), 10, 100)] {
+            let asked = (0..40).flat_map(|mark| (0..each).map(move |_| mark));
+            let taken = asked.filter(|mark| limits.allow(&format!("6.6.6.{mark}"), Some(&format!("mark{mark}")), ADA, 0).is_ok()).count();
+            assert_eq!(taken, both);
+        }
+    }
+
+    #[test]
+    fn a_known_browser_that_is_refused_hears_the_shorter_of_its_two_waits() {
+        let codes = SignInLimits::codes();
+        let ask = |now| codes.allow("9.9.9.9", Some("laptop"), ADA, now);
+        for now in [0, 0, 0, 19 * MINUTE, 19 * MINUTE, 19 * MINUTE] {
+            assert_eq!(ask(now), Ok(()), "three codes of its own and three as a stranger");
+        }
+        let wait = ask(19 * MINUTE + MINUTE / 2).unwrap_err();
+        assert!(wait <= 31, "its own next code comes at minute 20, in 30 seconds: {wait}");
+        assert_eq!(ask(20 * MINUTE + 1000), Ok(()));
+    }
 
     #[test]
     fn loopback_hosts() {

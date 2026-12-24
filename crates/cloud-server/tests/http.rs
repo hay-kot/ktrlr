@@ -491,12 +491,11 @@ async fn strangers_who_spend_an_emails_sign_in_budget_do_not_lock_out_a_browser_
     for _ in 0..2 {
         assert_eq!(ask("ada@example.com", "9.9.9.6", &known).await.status, 202);
     }
-    assert_eq!(ask("ada@example.com", "9.9.9.7", &known).await.status, 429, "three codes an hour per known browser, whatever its address");
+    assert_eq!(ask("ada@example.com", "9.9.9.7", &known).await.status, 429, "its own three codes are spent, and so is the strangers' budget");
     server.stop().await;
 }
 
 const ADAS_CODE: &str = r#"{"email": "ada@example.com"}"#;
-const ADAS_WRONG_CHECK: &str = r#"{"email": "ada@example.com", "code": "00000000"}"#;
 
 /// A session makes a mark on every `/me` that brings none.
 async fn marks_of(client: &Client, session: &str, count: usize) -> Vec<String> {
@@ -505,33 +504,6 @@ async fn marks_of(client: &Client, session: &str, count: usize) -> Vec<String> {
         marks.push(known_browser(&client.get("/api/v1/me", &[("Cookie", session)]).await));
     }
     marks
-}
-
-/// Each new code starts the wrong tries again, so codes and checks need a limit that more marks do not raise.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pile_of_marks_gets_the_known_budget_and_the_strangers_one_and_no_more() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
-    let client = Client { addr: server.local_addr() };
-    let session = sign_in(&server, &client, "ada@example.com").await;
-    let marks = marks_of(&client, &session, 16).await;
-    let accepted = async |path: &str, body: &str, each: usize, answer: u16| {
-        let mut accepted = 0;
-        for (n, mark) in marks.iter().enumerate() {
-            for _ in 0..each {
-                let status = client.post(path, &[("X-Forwarded-For", &format!("6.6.6.{n}")), ("Cookie", mark)], body).await.status;
-                assert!(status == answer || status == 429, "{path}: {status}");
-                accepted += usize::from(status == answer);
-            }
-        }
-        accepted
-    };
-    let codes = accepted("/api/v1/auth/code", ADAS_CODE, 3, 202).await;
-    // The budgets fill up again with time, so a slow machine sees a few more. Without them all 48 and 160 are taken.
-    assert!((19..48).contains(&codes), "ten and ten codes, less the first sign-in's: {codes}");
-    let checks = accepted("/api/v1/auth/verify", ADAS_WRONG_CHECK, 10, 401).await;
-    assert!((99..160).contains(&checks), "50 and 50 checks, less the first sign-in's: {checks}");
-    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
