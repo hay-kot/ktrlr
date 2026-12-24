@@ -490,6 +490,23 @@ pub const MAX_WAITING_PER_GUEST: usize = 3;
 /// holds equal.
 pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
 
+/// The longest chat line, in bytes of UTF-8. The same limit as `share::wire::MAX_CHAT_BYTES`, which a test in the daemon holds equal.
+pub const MAX_CHAT_BYTES: usize = 1000;
+
+/// One line of chat between the people of a share, as the host kept it. The agent never sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChatLineView {
+    /// The line's id, unique in the share.
+    pub id: String,
+    /// The sender's place in the share: 0 is the host.
+    pub from: u8,
+    /// The sender's name as the host cleaned it.
+    pub name: String,
+    pub text: String,
+    /// When the host got the line. Milliseconds since the Unix epoch, by the host's clock.
+    pub at: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareDeciderKind {
@@ -667,6 +684,9 @@ pub struct ShareView {
     /// The invite link, while the share has one (also after it turned off: `off` says why). `link` above is the code's join link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<ShareLinkView>,
+    /// The chat of this share: the last 200 lines, oldest first. It lives in the host's memory and goes with the share.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat: Vec<ChatLineView>,
 }
 
 pub struct ShareCreate;
@@ -1312,6 +1332,9 @@ pub struct JoinedView {
     /// The names of the others who are typing a message now, as the host sent them: never this guest's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub typing: Vec<String>,
+    /// The chat lines the host sent after this guest was let in, oldest first, at most 200.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat: Vec<ChatLineView>,
     /// A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_note: Option<String>,
@@ -1558,6 +1581,91 @@ impl Op for ShareJoinedTyping {
     };
     type In = JoinedTypingIn;
     type Out = ShareTypingOut;
+}
+
+// `share.chat`: the host writes a line of chat.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareChatIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// The line, at most 1000 bytes.
+    #[arg(index = 2)]
+    pub text: String,
+}
+
+impl Validate for ShareChatIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        if self.text.trim().is_empty() {
+            return Err(invalid("text is empty"));
+        }
+        if self.text.len() > MAX_CHAT_BYTES {
+            return Err(invalid(format!("the line is over {MAX_CHAT_BYTES} bytes")));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareChat;
+
+impl Op for ShareChat {
+    const SPEC: Spec = Spec {
+        name: "share.chat",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Write a line of chat to the guests of a share",
+        guidance: "Adds a line from the host (from 0, named as share.typing names the host) to the share's chat and sends it to every allowed guest. Chat is for the people of the share: the agent never reads it, it is not in the conversation and it is not stored. \
+                   The share keeps the last 200 lines in memory, and they go when the share ends. Answers the share with the line in chat. A line is at most 1000 bytes and not blank: invalid otherwise. Fails with kind not_found for an unknown share and kind conflict for an ended one. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareChatIn;
+    type Out = ShareView;
+}
+
+// `share.joined_chat`: this guest writes a line of chat.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JoinedChatIn {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+    /// The line, at most 1000 bytes.
+    #[arg(index = 2)]
+    pub text: String,
+}
+
+impl Validate for JoinedChatIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        if self.text.trim().is_empty() {
+            return Err(invalid("text is empty"));
+        }
+        if self.text.len() > MAX_CHAT_BYTES {
+            return Err(invalid(format!("the line is over {MAX_CHAT_BYTES} bytes")));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareJoinedChat;
+
+impl Op for ShareJoinedChat {
+    const SPEC: Spec = Spec {
+        name: "share.joined_chat",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Write a line of chat to the host and guests of a joined share",
+        guidance: "Sends the line to the host, who sends it to every guest, this one included. The line shows in chat of share.joined when the host's copy arrives: nothing shows before. It fails with kind conflict when the host's last can for this guest does not list chat \
+                   (a Viewer, or an older host) or the share is not live, and with kind invalid for a blank line or one over 1000 bytes. The guest daemon makes the line's id. The agent of the host never reads chat. Sharing is off by default and not usable yet.",
+    };
+    type In = JoinedChatIn;
+    type Out = JoinedView;
 }
 
 pub struct ShareJoinedStop;

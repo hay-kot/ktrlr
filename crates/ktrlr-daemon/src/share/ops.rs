@@ -8,10 +8,10 @@ use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Invite, Mailbox, MailboxChannel, Nameplate, RelayUrl, RoomHost, ShareEndpoint, Task, WsChannel, WsListener, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedStop, ShareJoinedTyping, ShareLeave, ShareLink, ShareLinkIn, ShareLinkOut,
-    ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow,
-    ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
+    ProposalState, ShareAllow, ShareApprove, ShareChat, ShareChatIn, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut,
+    ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedChat, ShareJoinedImage, ShareJoinedStop, ShareJoinedTyping, ShareLeave,
+    ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings,
+    ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -77,11 +77,13 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareLink>(|ctx, input| link_text(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
+    router.bind::<ShareChat>(|ctx, input| chat(ctx.state, input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
     router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
     router.bind_free::<ShareReject>(|inner, caller, input| reject(inner, caller, &input));
     router.bind_free::<SharePropose>(|inner, _, input| guest::propose(inner, input));
+    router.bind_free::<ShareJoinedChat>(|inner, _, input| guest::joined_chat(inner, input));
     router.bind_free::<ShareJoinedTyping>(|inner, _, input| guest::joined_typing(inner, &input));
     router.bind_free::<ShareJoinedStop>(|inner, _, input| guest::joined_stop(inner, &input));
     router.bind_free::<ShareWithdraw>(|inner, _, input| guest::withdraw(inner, input));
@@ -303,6 +305,9 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             typing_seen: Vec::new(),
             typing_told: Vec::new(),
             typing_sent_at: None,
+            chat: std::collections::VecDeque::new(),
+            chat_rates: std::collections::HashMap::new(),
+            host_lines: 0,
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -696,6 +701,22 @@ fn typing(state: &mut State, input: &ShareTypingIn) -> Result<ShareTypingOut, Rp
         changed(state, vec![id]);
     }
     Ok(ShareTypingOut {})
+}
+
+/// `share.chat`: the host's own line. The agent never reads it: it goes to the guests and the share's memory only.
+fn chat(state: &mut State, input: ShareChatIn) -> Result<ShareView, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let now = state.shares.now();
+    let host = state.user.clone();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    if !hosted.host_chat(now, &host, input.text) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("the line is empty or over {} bytes", ::share::wire::MAX_CHAT_BYTES)));
+    }
+    changed(state, vec![id.clone()]);
+    state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
 /// `share.extend`: the end moves to an hour after the later of the old end and now, and the guests that are in hear it.

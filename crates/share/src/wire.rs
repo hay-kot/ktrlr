@@ -14,6 +14,9 @@ pub const MAX_SHARE_ID_CHARS: usize = 64;
 /// The longest proposed message, in bytes of UTF-8.
 pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
 
+/// The longest chat line, in bytes of UTF-8.
+pub const MAX_CHAT_BYTES: usize = 1000;
+
 /// The longest guest name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
@@ -55,6 +58,12 @@ pub enum GuestMsg {
     Typing {
         on: bool,
     },
+    /// A line of chat between the people of the share. `id` is the guest's own name for the line, as for a proposal; the host sends the line back to
+    /// every guest, the sender included. Only a guest whose `can` lists `Chat` sends it. The agent never reads it.
+    Chat {
+        id: String,
+        text: String,
+    },
     /// The guest asks the host's agent to stop. Only a guest whose `can` lists `Stop` sends it. The host ignores it from a guest that is no Editor
     /// when it arrives, and keeps the link.
     Stop,
@@ -69,6 +78,8 @@ pub enum WireError {
     ProposalId,
     #[error("the message is empty or over {MAX_PROPOSAL_BYTES} bytes")]
     Text,
+    #[error("the chat id is empty, over {MAX_PROPOSAL_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -, or the line is empty or over {MAX_CHAT_BYTES} bytes")]
+    Chat,
     #[error("the share id is empty or over {MAX_SHARE_ID_CHARS} characters")]
     ShareId,
 }
@@ -102,6 +113,7 @@ impl GuestMsg {
             GuestMsg::Hello { share: Some(share), .. } if !bounded(share, MAX_SHARE_ID_CHARS) => Err(WireError::ShareId),
             GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !valid_proposal_id(id) => Err(WireError::ProposalId),
             GuestMsg::Propose { text, .. } if is_blank(text) || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
+            GuestMsg::Chat { id, text } if !valid_proposal_id(id) || is_blank(text) || text.len() > MAX_CHAT_BYTES => Err(WireError::Chat),
             _ => Ok(()),
         }
     }
@@ -182,6 +194,21 @@ pub enum HostMsg {
     Typing {
         who: Vec<Typist>,
     },
+    /// A line of chat, sent to every allowed guest, the sender included. A guest sees only the lines sent after it was let in.
+    Chat {
+        line: ChatLine,
+    },
+}
+
+/// One line of chat as the host keeps and sends it. `from` is the sender's place in the share, and 0 is the host. `name` is the host's cleaned
+/// copy of the sender's name, and `at` is the host's clock in milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLine {
+    pub id: String,
+    pub from: u8,
+    pub name: String,
+    pub text: String,
+    pub at: u64,
 }
 
 /// One person who is typing. `id` is the guest's place in the share, and 0 is the host. `name` is the host's cleaned copy of the name.
@@ -229,7 +256,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 12] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing"];
+const HOST_MSG_TYPES: [&str; 13] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -545,6 +572,37 @@ mod tests {
         assert_eq!(frame, json!({"type": "stop"}));
         assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), GuestMsg::Stop);
         assert!(GuestMsg::Stop.validate().is_ok());
+    }
+
+    #[test]
+    fn chat_frames_round_trip_and_a_chat_frame_without_a_line_is_an_error() {
+        let line = ChatLine { id: "c-1".into(), from: 2, name: "Alex".into(), text: "hi".into(), at: 7 };
+        let host = HostMsg::Chat { line: line.clone() };
+        let frame = serde_json::to_value(&host).unwrap();
+        assert_eq!(frame, json!({"type": "chat", "line": {"id": "c-1", "from": 2, "name": "Alex", "text": "hi", "at": 7}}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(host));
+        assert!(HOST_MSG_TYPES.contains(&"chat"));
+        assert!(HostMsg::from_frame(json!({"type": "chat"})).is_err(), "a known type without its line is an error");
+
+        let guest = GuestMsg::Chat { id: "c-1".into(), text: "hi".into() };
+        let frame = serde_json::to_value(&guest).unwrap();
+        assert_eq!(frame, json!({"type": "chat", "id": "c-1", "text": "hi"}));
+        assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), guest);
+        assert!(guest.validate().is_ok());
+    }
+
+    #[test]
+    fn a_chat_frame_with_a_blank_or_long_text_or_a_bad_id_is_refused() {
+        let chat = |id: &str, text: &str| GuestMsg::Chat { id: id.into(), text: text.into() };
+        assert_eq!(chat("c1", "  \n").validate(), Err(WireError::Chat));
+        assert_eq!(chat("c1", "").validate(), Err(WireError::Chat));
+        assert!(chat("c1", &"x".repeat(MAX_CHAT_BYTES)).validate().is_ok());
+        assert_eq!(chat("c1", &"x".repeat(MAX_CHAT_BYTES + 1)).validate(), Err(WireError::Chat));
+        assert_eq!(chat("", "hi").validate(), Err(WireError::Chat));
+        assert_eq!(chat(&"i".repeat(MAX_PROPOSAL_ID_CHARS + 1), "hi").validate(), Err(WireError::Chat));
+        assert_eq!(chat("a b", "hi").validate(), Err(WireError::Chat));
+        assert_eq!(chat("a\u{202e}b", "hi").validate(), Err(WireError::Chat));
+        assert!(chat("A_z-9", "hi").validate().is_ok());
     }
 
     #[test]

@@ -5429,6 +5429,29 @@ fn two_machines_share_joined_typing() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_chat() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let said = c.f.machines.local.run(&["share", "chat", id, "hello"]);
+    assert!(said.status.success(), "the hub routed the call to the share's machine: {}", stderr(&said));
+    let nobody = c.f.machines.local.run(&["share", "chat", "box/sh-none", "hello"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "the remote answered that it has no such share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_chat() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let refused = c.f.machines.local.run(&["share", "joined_chat", id, "hello"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("not live"), "a share that is not live refuses a line and sends nothing: {}", stderr(&refused));
+    let nobody = c.f.machines.local.run(&["share", "joined_chat", "box/sj-none", "hello"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no joined share sj-none"), "the remote answered that it holds no such joined share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_joined_stop() {
     let (c, _server, started) = remote_joining();
     let id = started["id"].as_str().unwrap();

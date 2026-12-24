@@ -4,6 +4,7 @@
 //! while a hosted share is pending or live or a joined share is not over; its tasks report through a channel that the `share-apply`
 //! thread reads and applies under the state lock. No op and no state lock waits on the network.
 
+mod chat;
 mod gateway;
 mod guest;
 mod images;
@@ -13,7 +14,7 @@ mod proposals;
 mod roles;
 mod typing;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -336,6 +337,11 @@ struct Hosted {
     /// The ids the guests were last told type, and when that frame went out. A change inside `TYPING_FRAME_GAP_MS` waits for the tick.
     typing_told: Vec<u8>,
     typing_sent_at: Option<u64>,
+    /// The chat lines of this share, oldest first, at most `chat::KEPT_LINES`. Only memory: nothing writes them and the share's end drops them.
+    chat: VecDeque<::share::wire::ChatLine>,
+    chat_rates: HashMap<u8, chat::Rate>,
+    /// How many lines the host wrote, for the ids of its own lines.
+    host_lines: u64,
 }
 
 impl Hosted {
@@ -457,6 +463,7 @@ impl Hosted {
             decisions: Vec::new(),
             typing_host: self.host_typing.as_ref().is_some_and(|(until, _)| *until > now),
             invite: self.invite.as_ref().map(|link| link.view(now, self.link_peers(link.room()))),
+            chat: self.chat_views(),
         }
     }
 
@@ -677,6 +684,8 @@ impl Shares {
         let at = self.now();
         let Some(share) = self.hosted.get_mut(id).filter(|h| h.ended.is_none()) else { return Vec::new() };
         share.ended = Some((reason, at));
+        share.chat.clear();
+        share.chat_rates.clear();
         // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
         share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
         share.used_ids.clear();
@@ -911,6 +920,11 @@ impl Shares {
                 let now = self.now();
                 let moved = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.guest_typing(now, guest, on));
                 if moved { vec![share] } else { Vec::new() }
+            }
+            Report::Chat { share, guest, id, text } => {
+                let now = self.now();
+                let kept = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.guest_chat(now, guest, id, text));
+                if kept { vec![share] } else { Vec::new() }
             }
             Report::Stop { share, guest } => {
                 let may = self.hosted.get(&share).is_some_and(|hosted| hosted.may_stop(guest));
@@ -1399,6 +1413,9 @@ mod tests {
             typing_seen: Vec::new(),
             typing_told: Vec::new(),
             typing_sent_at: None,
+            chat: VecDeque::new(),
+            chat_rates: HashMap::new(),
+            host_lines: 0,
         }
     }
 
@@ -1742,6 +1759,143 @@ mod tests {
         assert!(proposed(&mut shares, "p1", "now I can"), "the same id works once the host raises the role: nothing was taken");
     }
 
+    /// The chat lines each chat frame in the queue carried, in order, as `from:text`.
+    fn chat_heard(queue: &mut gateway::Queue) -> Vec<String> {
+        let mut heard = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Chat { line }) = frame {
+                heard.push(format!("{}:{}", line.from, line.text));
+            }
+        }
+        heard
+    }
+
+    fn chat_report(guest: u8, id: &str, text: &str) -> Report {
+        Report::Chat { share: "sh-1".into(), guest, id: id.into(), text: text.into() }
+    }
+
+    #[test]
+    fn a_guest_sees_only_chat_sent_after_it_joined() {
+        let (mut shares, _key, mut first) = shares_with_a_late_guest();
+        assert_eq!(shares.apply(chat_report(1, "c1", "before")), vec!["sh-1".to_owned()]);
+        assert!(shares.hosted.get_mut("sh-1").unwrap().host_chat(10, "Priya", "from the host".into()));
+        assert_eq!(chat_heard(&mut first), ["1:before", "0:from the host"], "every allowed guest hears a line, the sender included");
+
+        let mut second = let_in_a_second_guest(&mut shares, false);
+        assert!(chat_heard(&mut second).is_empty(), "a guest let in later gets no replay of the lines before it");
+        assert_eq!(shares.hosted["sh-1"].chat.len(), 2, "the host still keeps them");
+
+        assert_eq!(shares.apply(chat_report(1, "c2", "after")), vec!["sh-1".to_owned()]);
+        assert_eq!(chat_heard(&mut second), ["1:after"]);
+        assert_eq!(chat_heard(&mut first), ["1:after"]);
+
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.guests[1].state = ShareGuestState::Lost;
+        assert!(hosted.host_chat(20, "Priya", "while away".into()));
+        hosted.guests[1].state = ShareGuestState::Allowed;
+        hosted.tell_all_to(2);
+        assert!(chat_heard(&mut second).is_empty(), "a guest that comes back gets no replay either");
+    }
+
+    #[test]
+    fn chat_from_a_viewer_is_ignored_and_keeps_the_link() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Viewer;
+        assert!(shares.apply(chat_report(1, "c1", "hello")).is_empty(), "a viewer's line changes nothing");
+        let hosted = &shares.hosted["sh-1"];
+        assert!(hosted.chat.is_empty() && hosted.guests[0].state == ShareGuestState::Allowed && hosted.guests[0].out.is_some(), "and its link stays");
+        assert!(chat_heard(&mut queue).is_empty());
+
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert!(hosted.host_chat(5, "Priya", "to a viewer".into()));
+        assert_eq!(chat_heard(&mut queue), ["0:to a viewer"], "a viewer still reads chat");
+
+        hosted.guests[0].role = ShareRole::Participant;
+        hosted.guests[0].state = ShareGuestState::Lost;
+        assert!(shares.apply(chat_report(1, "c2", "hi")).is_empty(), "a guest that is not allowed in has no say");
+        assert!(shares.apply(chat_report(9, "c3", "hi")).is_empty(), "nor has one the share does not know");
+    }
+
+    #[test]
+    fn chat_keeps_the_last_200_lines() {
+        let (mut shares, _key, _queue) = shares_with_a_late_guest();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        for n in 0..205u64 {
+            assert!(hosted.host_chat(n, "Priya", format!("line {n}")));
+        }
+        let kept = hosted.view(0).chat;
+        assert_eq!(kept.len(), 200);
+        assert_eq!((kept[0].text.as_str(), kept[199].text.as_str()), ("line 5", "line 204"), "the oldest go first");
+        let ids: HashSet<&str> = kept.iter().map(|line| line.id.as_str()).collect();
+        assert_eq!(ids.len(), 200, "the host's ids never repeat");
+        assert!(kept.iter().all(|line| ::share::wire::valid_proposal_id(&line.id)));
+    }
+
+    #[test]
+    fn a_guest_over_the_chat_rate_loses_the_line_and_keeps_the_link() {
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        let read = clock.clone();
+        shares.now = Arc::new(move || read.load(Ordering::SeqCst));
+        let mut heard = 0;
+        for n in 0..20 {
+            clock.store(10_000 + n * 100, Ordering::SeqCst);
+            assert_eq!(shares.apply(chat_report(1, &format!("c{n}"), "x")), vec!["sh-1".to_owned()], "line {n} is inside the rate");
+            heard += chat_heard(&mut queue).len();
+        }
+        clock.store(12_000, Ordering::SeqCst);
+        assert!(shares.apply(chat_report(1, "c20", "too many")).is_empty(), "the 21st line in ten seconds is dropped");
+        let hosted = &shares.hosted["sh-1"];
+        assert!(hosted.guests[0].state == ShareGuestState::Allowed && hosted.guests[0].out.is_some(), "and the link stays");
+        assert_eq!(hosted.chat.len(), 20);
+        assert_eq!((heard, chat_heard(&mut queue).len()), (20, 0), "nobody heard the dropped line");
+
+        clock.store(10_000 + 10_000, Ordering::SeqCst);
+        assert_eq!(shares.apply(chat_report(1, "c21", "later")), vec!["sh-1".to_owned()], "the window moves on");
+    }
+
+    #[test]
+    fn a_chat_id_the_same_guest_used_twice_is_kept_once() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        assert_eq!(shares.apply(chat_report(1, "c1", "once")), vec!["sh-1".to_owned()]);
+        assert!(shares.apply(chat_report(1, "c1", "twice")).is_empty());
+        assert!(shares.apply(chat_report(1, "bad id", "x")).is_empty() && shares.apply(chat_report(1, "c2", "  ")).is_empty());
+        assert_eq!(chat_heard(&mut queue), ["1:once"]);
+        assert_eq!(shares.hosted["sh-1"].chat.len(), 1);
+    }
+
+    #[test]
+    fn the_end_of_a_share_drops_its_chat() {
+        let (mut shares, _key, _queue) = shares_with_a_late_guest();
+        shares.apply(chat_report(1, "c1", "hi"));
+        assert_eq!(shares.hosted["sh-1"].view(0).chat.len(), 1);
+        shares.end("sh-1", ShareEndReason::Stopped);
+        assert!(shares.hosted["sh-1"].view(0).chat.is_empty() && shares.hosted["sh-1"].chat.is_empty());
+        assert!(shares.apply(chat_report(1, "c2", "late")).is_empty());
+    }
+
+    #[test]
+    fn the_chat_limit_of_the_ops_crate_is_the_wires() {
+        assert_eq!(ktrlr_ops::agent::share::MAX_CHAT_BYTES, ::share::wire::MAX_CHAT_BYTES);
+    }
+
+    #[test]
+    fn chat_never_reaches_the_agent() {
+        let chat = include_str!("chat.rs");
+        assert!(non_test_code(chat).find("conversation").is_none(), "chat.rs names no conversation function");
+        assert!(conversation_uses(chat).is_empty());
+        let ops = include_str!("ops.rs");
+        let start = ops.find("fn chat(state").expect("the host's chat handler");
+        let body = &ops[start..][..ops[start..].find("\n}\n").unwrap()];
+        for word in ["conversation", "send_approved", "plain_for_agent", "propose"] {
+            assert!(!body.contains(word), "share.chat touches {word}");
+        }
+        let guest = include_str!("guest.rs");
+        let start = guest.find("pub(super) fn joined_chat(").expect("the guest's chat handler");
+        let body = &guest[start..][..guest[start..].find("\n}\n").unwrap()];
+        assert!(!body.contains("conversation") && !body.contains("propos"), "share.joined_chat touches the conversation or proposals");
+    }
+
     /// The people each typing frame in the queue named, in order, as `id:name`.
     fn typing_heard(queue: &mut gateway::Queue) -> Vec<Vec<String>> {
         let mut heard = Vec::new();
@@ -1909,7 +2063,7 @@ mod tests {
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None, "while messages skip approval there is nothing to explain");
 
         assert_eq!(shares.brake(&key, Err("codex is in Auto".into()), "Priya"), ["sh-1"]);
-        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Typing], "Priya".to_owned())], "the guest hears at once, with no Send");
+        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())], "the guest hears at once, with no Send");
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on.as_deref(), Some("approval on: codex is in Auto"), "and the host reads why");
 
         assert_eq!(shares.brake(&key, Err("codex is in Full access".into()), "Priya"), ["sh-1"], "a new reason changes the host's view");
@@ -1917,7 +2071,7 @@ mod tests {
         assert!(shares.brake(&key, Err("codex is in Full access".into()), "Priya").is_empty(), "the same again changes nothing");
 
         assert_eq!(shares.brake(&key, Ok(()), "Priya"), ["sh-1"]);
-        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Typing], "Priya".to_owned())]);
+        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())]);
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None);
     }
 
@@ -3423,12 +3577,13 @@ mod tests {
             ("proposals.rs", include_str!("proposals.rs")),
             ("roles.rs", include_str!("roles.rs")),
             ("typing.rs", include_str!("typing.rs")),
+            ("chat.rs", include_str!("chat.rs")),
             ("mod.rs", include_str!("mod.rs")),
             ("ops.rs", include_str!("ops.rs")),
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
-                "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" => &[],
+                "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" | "chat.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
                 "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
                 _ => &[

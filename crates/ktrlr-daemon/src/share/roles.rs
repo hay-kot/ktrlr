@@ -65,9 +65,9 @@ pub(crate) fn asks_before_changes(program: &str, mode: &str) -> bool {
 pub(super) fn can_of(role: ShareRole, brake_holds: bool) -> Vec<Can> {
     match role {
         ShareRole::Viewer => Vec::new(),
-        ShareRole::Participant => vec![Can::Propose, Can::Typing],
-        ShareRole::Editor if brake_holds => vec![Can::Propose, Can::Send, Can::Stop, Can::Typing],
-        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Typing],
+        ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing],
+        ShareRole::Editor if brake_holds => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing],
+        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing],
     }
 }
 
@@ -234,14 +234,14 @@ mod tests {
     fn a_viewer_can_do_nothing_and_a_participant_can_propose_and_type() {
         for holds in [false, true] {
             assert!(can_of(ShareRole::Viewer, holds).is_empty());
-            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Typing]);
+            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Chat, Can::Typing]);
         }
     }
 
     #[test]
     fn an_editor_can_send_only_while_the_agent_asks_and_can_always_stop() {
-        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Typing]);
-        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Typing]);
+        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing]);
+        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing]);
     }
 
     #[test]

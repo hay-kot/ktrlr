@@ -7,7 +7,7 @@ use ktrlr_ops::agent::share::ShareGuestState;
 use super::{Hosted, TYPING_FRAME_GAP_MS, TYPING_MS, roles};
 
 /// The name the guests read for a host whose user name is not one they may show.
-const HOST_NAME: &str = "The host";
+pub(super) const HOST_NAME: &str = "The host";
 
 impl Hosted {
     /// The people who type now, the host first: a guest counts while it is allowed in and its ping has not run out.

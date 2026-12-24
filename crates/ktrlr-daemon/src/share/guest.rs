@@ -13,12 +13,12 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{Can, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
+use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
-    JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView, MAX_PROPOSAL_BYTES,
-    MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
+    ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView,
+    MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
@@ -29,7 +29,7 @@ use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, roles};
+use super::{Engine, ShareClock, Shares, chat, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -182,6 +182,8 @@ pub(crate) enum Event {
     },
     /// Who the host says is typing now, the host and the guests, this guest included.
     Typing(Vec<Typist>),
+    /// A line of chat the host sent after this guest was let in, the guest's own included.
+    Chat(ChatLine),
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -600,6 +602,10 @@ pub(super) struct Joined {
     /// Whether the last typing frame this guest sent said `on`, and when the last `on` went out on the share clock.
     typing_on: bool,
     typing_sent_at: Option<u64>,
+    /// The chat lines that arrived while this share was joined, oldest first, at most `chat::KEPT_LINES`. The host never replays earlier ones.
+    chat: Vec<ChatLineView>,
+    /// When this guest's own lines went out, so that a local caller cannot spend the link's frame budget on chat.
+    chat_rate: chat::Rate,
     /// The host's last role change as a line, with the time it arrived on the share clock. Views carry it for `ROLE_NOTE_KEPT_MS`.
     role_note: Option<(String, u64)>,
     task: Option<Task>,
@@ -619,6 +625,16 @@ pub(super) enum Applied {
     Row(Arc<Item>),
     /// Rows whose image arrived.
     Rows(Vec<Arc<Item>>),
+}
+
+/// A chat line as this guest shows it: the host's frame read with the limits a guest holds it to. A line with a blank or oversize text or an id a
+/// guest could not have made is skipped, and a name the host did not clean shows as `Someone`.
+fn clean_chat_line(line: ChatLine) -> Option<ChatLine> {
+    if !chat::valid_text(&line.text) || !::share::wire::valid_proposal_id(&line.id) {
+        return None;
+    }
+    let name = ::share::wire::clean_name(&line.name).unwrap_or_else(|| "Someone".to_owned());
+    Some(ChatLine { name: shown(name), ..line })
 }
 
 fn shown(text: String) -> String {
@@ -650,6 +666,8 @@ impl Joined {
             typing: Vec::new(),
             typing_on: false,
             typing_sent_at: None,
+            chat: Vec::new(),
+            chat_rate: chat::Rate::default(),
             role_note: None,
             task,
             commands,
@@ -683,6 +701,7 @@ impl Joined {
             role: self.role,
             can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
             typing: self.typing.clone(),
+            chat: self.chat.clone(),
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
@@ -771,6 +790,15 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 self.typing = names;
+            }
+            Event::Chat(line) => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                self.chat.push(chat::view_of(&line));
+                if self.chat.len() > chat::KEPT_LINES {
+                    self.chat.remove(0);
+                }
             }
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
@@ -872,6 +900,24 @@ impl Joined {
         }
         self.typing_on = on;
         Some(GuestMsg::Typing { on })
+    }
+
+    /// The chat frame for `text`, or why there is none: the text is blank or too long, the share is not live, the host has not listed chat for this
+    /// guest (a Viewer, or a host older than chat), or the guest is over its rate. Nothing is sent for a refusal, and no line shows before the host's copy.
+    fn chat_frame(&mut self, text: String, now: u64) -> Result<GuestMsg, RpcError> {
+        if !chat::valid_text(&text) {
+            return Err(invalid(format!("the line is empty or over {} bytes", ::share::wire::MAX_CHAT_BYTES)));
+        }
+        if self.state != JoinedState::Live {
+            return Err(conflict("the share is not live, so a line cannot be sent now").hint("wait until the host lets you in, or until the link is back"));
+        }
+        if !self.can.contains(&Can::Chat) {
+            return Err(conflict("you cannot chat in this share").hint("the host sets what a guest may do: share.role; an older host has no chat"));
+        }
+        if !self.chat_rate.allow(now) {
+            return Err(conflict("you send chat lines too fast").hint("wait a few seconds"));
+        }
+        Ok(GuestMsg::Chat { id: ktrlr_kernel::random_id("ch-"), text })
     }
 
     /// The stop frame, or none: the host has not listed stop for this guest, or the share is not live.
@@ -1125,6 +1171,19 @@ pub(super) fn joined_typing(inner: &Arc<Inner>, input: &JoinedTypingIn) -> Resul
         let _ = joined.commands.send(Command::Send(frame));
     }
     Ok(ShareTypingOut {})
+}
+
+/// `share.joined_chat`: sends one line of chat to the host. The line shows in the share when the host's copy comes back, the guest's own
+/// included, so a line the host dropped never shows. A guest that may not chat, or sends faster than `chat::MAX_LINES_IN_WINDOW` lines in
+/// `chat::RATE_WINDOW_MS`, is refused here: the host would drop the line, and the link's frame budget stays for what the guest needs.
+pub(super) fn joined_chat(inner: &Arc<Inner>, input: JoinedChatIn) -> Result<JoinedView, RpcError> {
+    let id = own_id(&input.joined).to_owned();
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let joined = state.shares.joined.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    let frame = joined.chat_frame(input.text, now)?;
+    joined.commands.send(Command::Send(frame)).map_err(|_| conflict("the link to the host is closed"))?;
+    state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
 }
 
 /// `share.joined_stop`: asks the host's agent to stop. Best effort like typing: a call the guest may not make answers nothing and sends nothing.
@@ -1703,6 +1762,11 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             let who = shown;
             session.emit(Event::Typing(who)).await;
         }
+        HostMsg::Chat { line } if progress.welcomed => {
+            if let Some(line) = clean_chat_line(line) {
+                session.emit(Event::Chat(line)).await;
+            }
+        }
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
                 session.emit(Event::Ends(ends_at)).await;
@@ -1752,6 +1816,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Proposal { .. }
         | HostMsg::Ends { .. }
         | HostMsg::Typing { .. }
+        | HostMsg::Chat { .. }
         | HostMsg::Role { .. } => {}
     }
     None
@@ -2179,6 +2244,72 @@ mod tests {
         let call = item.tool.unwrap();
         assert_eq!((call.kind, call.status), (None, ToolStatus::Lost));
         assert_eq!(item.event.unwrap().kind, EventKind::Message);
+    }
+
+    fn chat_joined() -> Joined {
+        let mut joined = joined();
+        joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2, role: Some(ShareRole::Participant), can: vec![Can::Propose, Can::Chat] }, 3);
+        joined
+    }
+
+    fn line(id: &str, from: u8, text: &str) -> ChatLine {
+        ChatLine { id: id.into(), from, name: "Priya".into(), text: text.into(), at: 5 }
+    }
+
+    #[test]
+    fn a_chat_frame_goes_only_when_can_lists_chat_and_a_refusal_sends_and_shows_nothing() {
+        let mut old_host = welcomed();
+        let refused = old_host.chat_frame("hello".into(), 10_000).unwrap_err();
+        assert_eq!(refused.data.kind, ErrorKind::Conflict, "a host that does not list chat is never sent it: {refused}");
+        assert!(old_host.view(10_000).chat.is_empty(), "and no line shows");
+
+        let mut joined = chat_joined();
+        let Ok(GuestMsg::Chat { id, text }) = joined.chat_frame("hello".into(), 10_000) else { panic!("a chat frame") };
+        assert!(::share::wire::valid_proposal_id(&id) && text == "hello");
+        assert!(joined.view(10_000).chat.is_empty(), "no line shows until the host's copy arrives");
+        assert_eq!(joined.chat_frame("  ".into(), 10_000).unwrap_err().data.kind, ErrorKind::Invalid);
+        assert_eq!(joined.chat_frame("x".repeat(::share::wire::MAX_CHAT_BYTES + 1), 10_000).unwrap_err().data.kind, ErrorKind::Invalid);
+
+        joined.apply(Event::Role { role: Some(ShareRole::Viewer), can: Vec::new(), note: "x".into() }, 11_000);
+        assert_eq!(joined.chat_frame("hello".into(), 12_000).unwrap_err().data.kind, ErrorKind::Conflict, "a role that took chat away stops it");
+    }
+
+    #[test]
+    fn a_guest_sends_at_most_twenty_chat_lines_in_ten_seconds() {
+        let mut joined = chat_joined();
+        for n in 0..20 {
+            assert!(joined.chat_frame("x".into(), 10_000 + n).is_ok());
+        }
+        assert_eq!(joined.chat_frame("x".into(), 10_100).unwrap_err().data.kind, ErrorKind::Conflict);
+        assert!(joined.chat_frame("x".into(), 20_000).is_ok(), "the window moves on");
+    }
+
+    #[test]
+    fn chat_lines_show_in_order_after_the_welcome_are_capped_and_survive_the_end() {
+        let mut early = joined();
+        assert_eq!(early.apply(Event::Chat(line("a", 0, "too early")), 1), Applied::Ignored, "a line before the welcome changes nothing");
+
+        let mut joined = chat_joined();
+        for n in 0..205 {
+            assert_eq!(joined.apply(Event::Chat(line(&format!("c{n}"), 0, &format!("line {n}"))), 4), Applied::Changed);
+        }
+        let shown = joined.view(5).chat;
+        assert_eq!((shown.len(), shown[0].text.as_str(), shown[199].text.as_str()), (200, "line 5", "line 204"));
+        assert_eq!((shown[0].from, shown[0].name.as_str()), (0, "Priya"));
+        joined.apply(Event::Ended(JoinedEndReason::Stopped), 6);
+        assert_eq!(joined.view(7).chat.len(), 200, "what was said stays readable after the end");
+    }
+
+    #[test]
+    fn a_chat_frame_with_a_text_or_id_a_guest_would_not_hold_or_a_bad_name_is_cleaned_or_skipped() {
+        assert!(clean_chat_line(line("c1", 0, "ok")).is_some());
+        assert!(clean_chat_line(line("c1", 0, " ")).is_none());
+        assert!(clean_chat_line(line("c1", 0, &"x".repeat(::share::wire::MAX_CHAT_BYTES + 1))).is_none());
+        assert!(clean_chat_line(line("bad id", 0, "ok")).is_none());
+        let mut odd = line("c1", 0, "ok");
+        odd.name = "bad\u{202e}name".into();
+        assert_eq!(clean_chat_line(odd).unwrap().name, "Someone");
     }
 
     fn typing_joined() -> Joined {

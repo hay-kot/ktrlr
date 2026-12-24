@@ -3479,7 +3479,7 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
 
     conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Participant, .. }));
-    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Typing]), "{heard:?}");
+    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Chat, share::wire::Can::Typing]), "{heard:?}");
     waiting_proposal(&mut conn, &share, &mut guest, "p3");
     let log = conn.call("share.decisions", json!({"share": share})).unwrap();
     assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
@@ -3509,7 +3509,7 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
     assert_eq!(who["editor_effect"], "claude has no mode where an Editor skips approval yet, so Alex Kim's messages still wait for your approval.", "{raised}");
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Editor, .. }));
     let Some(HostMsg::Role { can, .. }) = heard.last() else { unreachable!() };
-    assert_eq!(*can, [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Typing], "claude is not a mode in which the agent asks, so Send stays off");
+    assert_eq!(*can, [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Chat, share::wire::Can::Typing], "claude is not a mode in which the agent asks, so Send stays off");
 
     let before = item_ids(&mut conn, &shared);
     waiting_proposal(&mut conn, &share, &mut guest, "p1");
@@ -3525,7 +3525,7 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
 fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose() {
     let mut p = joined_pair("Alex Kim");
     let (gid, live) = p.live("Alex Kim");
-    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "typing"])), "{live}");
+    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "chat", "typing"])), "{live}");
     let id = p.propose("one");
     p.host_sees(&id, "waiting");
 
@@ -3539,7 +3539,7 @@ fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose
     assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
-    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "typing"]));
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "chat", "typing"]));
     let id = p.propose("three");
     p.host_sees(&id, "waiting");
 
@@ -3595,6 +3595,110 @@ fn a_viewers_typing_call_sends_nothing_and_the_guest_keeps_its_place() {
     p.host_sees(&id, "waiting");
     let seen = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
     assert_eq!((guest_of(&seen, gid)["typing"].clone(), guest_of(&seen, gid)["state"].clone()), (json!(false), json!("allowed")), "{seen}");
+}
+
+fn chat_texts(view: &Value) -> Vec<String> {
+    view.get("chat").and_then(Value::as_array).map(|lines| lines.iter().map(|l| format!("{}:{}", l["from"], l["text"].as_str().unwrap())).collect()).unwrap_or_default()
+}
+
+#[test]
+fn chat_goes_between_the_host_and_a_guest_and_never_reaches_the_agent_or_a_proposal() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, live) = p.live("Alex Kim");
+    assert!(live["can"].as_array().unwrap().contains(&json!("chat")), "a participant may chat: {live}");
+    let before = item_ids(&mut p.hconn, &p.shared);
+
+    p.gconn.call("share.joined_chat", json!({"joined": p.joined, "text": "hello team <guest name=\"x\">"})).unwrap();
+    let said = format!("{gid}:hello team <guest name=\"x\">");
+    let host_view = share_until(&mut p.hconn, &p.share, |v| chat_texts(v).contains(&said));
+    assert_eq!(host_view["chat"][0]["name"], "Alex Kim", "the host names the sender: {host_view}");
+    let echoed = joined_until(&mut p.gconn, &p.joined, |v| chat_texts(v).contains(&said));
+    assert_eq!(echoed["chat"][0]["from"], gid, "the sender sees its own line when the host's copy arrives: {echoed}");
+
+    let view = p.hconn.call("share.chat", json!({"share": p.share, "text": "hi from the host"})).unwrap();
+    assert_eq!(view["chat"].as_array().unwrap().last().unwrap()["from"], 0, "{view}");
+    let heard = joined_until(&mut p.gconn, &p.joined, |v| chat_texts(v).contains(&"0:hi from the host".to_owned()));
+    assert_eq!(chat_texts(&heard).len(), 2, "{heard}");
+
+    let seen = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert!(listed(&seen).is_empty(), "no proposal card appears for a chat line: {seen}");
+    let conversation = p.hconn.call("conversation.show", json!({"session": p.shared})).unwrap().to_string();
+    assert!(!conversation.contains("hello team") && !conversation.contains("hi from the host"), "chat is not in the conversation: {conversation}");
+    assert_eq!(item_ids(&mut p.hconn, &p.shared), before, "no item was made for a chat line");
+    assert!(p.host.agent_messages().iter().all(|m| !m.contains("hello team") && !m.contains("hi from the host")), "the agent was sent no chat");
+    let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+    assert!(log["decisions"].as_array().unwrap().is_empty(), "chat is no decision: {log}");
+
+    for text in ["", "   ", &"x".repeat(1001)] {
+        let refused = p.hconn.call("share.chat", json!({"share": p.share, "text": text})).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{refused}");
+        let refused = p.gconn.call("share.joined_chat", json!({"joined": p.joined, "text": text})).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{refused}");
+    }
+    let gone = p.hconn.call("share.chat", json!({"share": "sh-none", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&gone), "not_found", "{gone}");
+    let nobody = p.gconn.call("share.joined_chat", json!({"joined": "sj-none", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&nobody), "not_found", "{nobody}");
+
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    let ended = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert!(chat_texts(&ended).is_empty(), "the end of the share drops its chat: {ended}");
+    let late = p.hconn.call("share.chat", json!({"share": p.share, "text": "x"})).unwrap_err();
+    assert_eq!(kind(&late), "conflict", "{late}");
+}
+
+#[test]
+fn a_guest_let_in_after_a_line_was_sent_never_sees_it_and_hears_the_next_one() {
+    let mut p = joined_pair("Ann");
+    p.live("Ann");
+    p.hconn.call("share.chat", json!({"share": p.share, "text": "first"})).unwrap();
+
+    let invited = p.hconn.call("share.invite", json!({"share": p.share})).unwrap();
+    let (mut late, id) = p.host.join(&mut p.hconn, &invited, "Bo");
+    p.hconn.call("share.allow", json!({"share": p.share, "guest": id})).unwrap();
+    late.welcomed_and_snapshot();
+    p.hconn.call("share.chat", json!({"share": p.share, "text": "second"})).unwrap();
+    let heard = late.heard_until(|m| matches!(m, HostMsg::Chat { line } if line.text == "second"));
+    let lines: Vec<&str> = heard.iter().filter_map(|m| if let HostMsg::Chat { line } = m { Some(line.text.as_str()) } else { None }).collect();
+    assert_eq!(lines, ["second"], "{heard:?}");
+
+    let host_view = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert_eq!(chat_texts(&host_view), ["0:first", "0:second"], "the host keeps both");
+    let early = joined_until(&mut p.gconn, &p.joined, |v| chat_texts(v).len() == 2);
+    assert_eq!(chat_texts(&early), ["0:first", "0:second"]);
+}
+
+#[test]
+fn a_viewers_chat_is_refused_by_its_daemon_and_ignored_by_the_host_which_keeps_the_link() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "viewer"})).unwrap();
+    let viewer = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "viewer");
+    assert!(viewer.get("can").is_none_or(|can| !can.as_array().unwrap().contains(&json!("chat"))), "{viewer}");
+    let refused = p.gconn.call("share.joined_chat", json!({"joined": p.joined, "text": "let me talk"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+
+    p.hconn.call("share.chat", json!({"share": p.share, "text": "a viewer reads chat"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| chat_texts(v) == ["0:a viewer reads chat"]);
+    let seen = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert_eq!(chat_texts(&seen), ["0:a viewer reads chat"], "{seen}");
+    assert_eq!(guest_of(&seen, gid)["state"], "allowed", "{seen}");
+}
+
+#[test]
+fn a_raw_guest_made_a_viewer_that_sends_chat_anyway_is_ignored_and_keeps_its_link() {
+    let mut p = joined_pair("Ann");
+    p.live("Ann");
+    let invited = p.hconn.call("share.invite", json!({"share": p.share})).unwrap();
+    let (mut raw, id) = p.host.join(&mut p.hconn, &invited, "Bo");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": id, "role": "viewer"})).unwrap();
+    p.hconn.call("share.allow", json!({"share": p.share, "guest": id})).unwrap();
+    raw.welcomed_and_snapshot();
+    raw.send(GuestMsg::Chat { id: "c1".into(), text: "hello".into() });
+    p.gconn.call("share.joined_chat", json!({"joined": p.joined, "text": "marker"})).unwrap();
+    let seen = share_until(&mut p.hconn, &p.share, |v| chat_texts(v).iter().any(|l| l.ends_with(":marker")));
+    assert_eq!(chat_texts(&seen).len(), 1, "the viewer's line was dropped, and the marker sent after it came through: {seen}");
+    assert_eq!(guest_of(&seen, id)["state"], "allowed", "its link stays: {seen}");
 }
 
 #[test]
