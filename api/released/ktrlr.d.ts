@@ -814,8 +814,10 @@ export function tint(color: string, level: "wash" | "fill" | "edge"): string;
 export function shell(): {
   bar: number;
   tab: { height: number; radius: number };
-  /** A page-bar icon button (BarButton draws it): its square size, corner radius and icon size. */
-  button: { size: number; radius: number; icon: number };
+  /** A page-bar icon button (BarButton draws it): its square size, corner radius and icon size; `gap`, the one gap
+   *  between two buttons at the bar's right end (the app puts it beside a slot mod with `slot_width`), and `edge`,
+   *  the room between the last button and the bar's end. */
+  button: { size: number; radius: number; icon: number; gap: number; edge: number };
   /** A bar button's count badge: `top` px down and `left` px in from the button's top-left, so it
    *  covers the icon's top-right corner and a wider count grows to the right. */
   badge: { height: number; text: number; top: number; left: number };
@@ -866,6 +868,8 @@ export function shell(): {
  *      badge over the icon's top-right corner (faded at 0, 99+ past 99). Every counted button in the page
  *      bar uses it, so they share one size and centre line. Wrap it in a div for the click.
  *      tone: "danger" draws the icon in the theme's red (something is wrong).
+ *      text: a short reading right of the icon ("42%"), in the icon's ink. The button is at least as wide as both and
+ *      is as wide as its parent, so in a slot it fills the mod.json `slot_width`: give the widest the reading gets.
  *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
@@ -883,7 +887,7 @@ export function shell(): {
  *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
  *      sessions, chats and tasks. `tags` is read once, when the field first shows; every change
  *      after that is the list in shared(`shared`). */
-export const BarButton: { new: (id: string, props: { icon: string; label: string; count?: number; enabled?: boolean; tone?: "plain" | "danger" }) => import("gpui-kit").NativeElement };
+export const BarButton: { new: (id: string, props: { icon: string; label: string; count?: number; enabled?: boolean; tone?: "plain" | "danger"; text?: string }) => import("gpui-kit").NativeElement };
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
 export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "warm" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
