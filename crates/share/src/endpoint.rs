@@ -43,6 +43,9 @@ const RECEIVE_WINDOW: u32 = 2 << 20;
 /// Direct addresses of a peer that a dial tries. A real host has a few interfaces.
 const MAX_DIRECT_ADDRS: usize = 8;
 
+/// Relays of a peer that a dial tries. An endpoint has one relay (`EndpointConfig`), so a real host names one.
+const MAX_RELAYS: usize = 1;
+
 /// Accepted links waiting for `accept`.
 const ACCEPTED_QUEUE: usize = 8;
 
@@ -341,8 +344,8 @@ fn is_loopback_or_link_local(addr: &SocketAddr) -> bool {
 
 /// The part of a peer's sealed address that this endpoint dials. The host chose the address, so a hostile one could aim this
 /// machine's HTTPS and QUIC at any host. A relay stays only when it is https on a public host; `local` (this endpoint's own relay or bind
-/// is local) also keeps an http or local relay and loopback addresses, which tests and local runs need. At most `MAX_DIRECT_ADDRS`
-/// direct addresses stay, and no custom ones.
+/// is local) also keeps an http or local relay and loopback addresses, which tests and local runs need. At most `MAX_RELAYS` relays and
+/// `MAX_DIRECT_ADDRS` direct addresses stay, and no custom ones.
 pub(crate) fn dialable(addr: &EndpointAddr, local: bool) -> EndpointAddr {
     let relay_ok = |relay: &RelayUrl| local || (relay.scheme() == "https" && is_public_host(host_of(relay)));
     let direct = addr.addrs.iter().filter_map(|a| match a {
@@ -350,7 +353,7 @@ pub(crate) fn dialable(addr: &EndpointAddr, local: bool) -> EndpointAddr {
         _ => None,
     });
     let relays = addr.addrs.iter().filter(|a| matches!(a, TransportAddr::Relay(relay) if relay_ok(relay))).cloned();
-    EndpointAddr::from_parts(addr.id, relays.chain(direct.take(MAX_DIRECT_ADDRS)))
+    EndpointAddr::from_parts(addr.id, relays.take(MAX_RELAYS).chain(direct.take(MAX_DIRECT_ADDRS)))
 }
 
 /// Who a handshake counts against: the address of a direct connection, the endpoint id the relay names for a relayed one.
@@ -486,6 +489,14 @@ mod slot_tests {
         let kept = dialable(&addr_with(addrs), false);
         assert_eq!(kept.ip_addrs().count(), MAX_DIRECT_ADDRS);
         assert!(kept.ip_addrs().all(|a| !is_loopback_or_link_local(a)));
+    }
+
+    #[test]
+    fn a_dial_tries_one_relay_however_many_the_peer_names() {
+        let named = (0..20).map(|n| relay(&format!("https://relay{n}.example.com")));
+        let kept = dialable(&addr_with([relay("https://localhost"), ip("192.168.0.2:1")].into_iter().chain(named)), false);
+        assert_eq!((kept.relay_urls().count(), kept.ip_addrs().count()), (1, 1));
+        assert!(kept.relay_urls().all(|relay| is_public_host(host_of(relay))), "a relay that may not be dialed does not use up the place");
     }
 
     #[test]
