@@ -85157,7 +85157,7 @@
               },
               {
                 "const": "lost",
-                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
                 "type": "string"
               }
             ]
