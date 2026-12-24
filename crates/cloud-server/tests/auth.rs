@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use ktrlr_cloud_server::auth::Auth;
-use ktrlr_cloud_server::auth::{AuthError, CODE_MAX_ATTEMPTS, CODE_MAX_TOTAL_ATTEMPTS, CODE_TTL_MS, Credential, SESSION_TTL_MS, Scope, Via, WRONG_CODE};
+use ktrlr_cloud_server::auth::{AuthError, CODE_MAX_ATTEMPTS, CODE_MAX_TOTAL_ATTEMPTS, CODE_TTL_MS, Credential, KNOWN_BROWSER_MS, SESSION_TTL_MS, Scope, Via, WRONG_CODE};
 use ktrlr_cloud_server::config::{Config, Policy};
 use ktrlr_cloud_server::store::Store;
 use tokio::sync::watch;
@@ -116,7 +116,7 @@ fn wrong_tries_from_one_client_do_not_burn_the_code_for_another() {
 }
 
 #[test]
-fn a_code_dies_after_the_total_attempt_limit_and_a_new_code_replaces_it() {
+fn a_code_closes_after_the_total_attempt_limit_and_a_new_code_replaces_it() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let code = env.code("ada@example.com");
     for n in 0..CODE_MAX_TOTAL_ATTEMPTS {
@@ -135,6 +135,52 @@ fn a_code_dies_after_the_total_attempt_limit_and_a_new_code_replaces_it() {
         unauthenticated(env.auth.verify("ada@example.com", &first, "1.1.1.1"));
     }
     env.auth.verify("ada@example.com", &second, "1.1.1.1").unwrap();
+}
+
+#[test]
+fn strangers_who_spend_the_tries_at_a_code_leave_it_to_a_known_browser_with_tries_of_its_own() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let spend = || {
+        for n in 0..CODE_MAX_TOTAL_ATTEMPTS + 5 {
+            unauthenticated(env.auth.verify("ada@example.com", "00000000", &format!("6.6.6.{}", n / CODE_MAX_ATTEMPTS)));
+        }
+    };
+    let code = env.code("ada@example.com");
+    spend();
+    unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
+    for _ in 1..CODE_MAX_ATTEMPTS {
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop"));
+    }
+    env.auth.verify_known("ada@example.com", &code, "laptop").unwrap();
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop"));
+
+    let code = env.code("ada@example.com");
+    for _ in 0..CODE_MAX_ATTEMPTS {
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop"));
+    }
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop"));
+    env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("a known browser's wrong tries are not everyone's");
+}
+
+#[test]
+fn a_browsers_mark_counts_for_its_email_only_until_it_is_too_old_or_changed() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let mark = env.auth.mark_browser("ada@example.com").unwrap();
+    let browser = env.auth.known_browser(" ADA@example.com ", &mark).expect("the browser that signed in");
+    assert!(!mark.contains("ada"), "{mark}");
+    assert_ne!(env.auth.mark_browser("ada@example.com").unwrap(), mark, "each browser has its own");
+    assert_eq!(env.auth.known_browser("bob@example.com", &mark), None);
+
+    let [id, at, mac] = mark.split('.').collect::<Vec<_>>()[..] else { panic!("{mark}") };
+    let later = at.parse::<i64>().unwrap() + 1;
+    for changed in [format!("other.{at}.{mac}"), format!("{id}.{later}.{mac}"), format!("{id}.{at}."), format!("{id}.{at}"), format!("{mark}.x"), String::new()] {
+        assert_eq!(env.auth.known_browser("ada@example.com", &changed), None, "{changed}");
+    }
+
+    env.advance(KNOWN_BROWSER_MS - 1);
+    assert_eq!(env.auth.known_browser("ada@example.com", &mark), Some(browser));
+    env.advance(1);
+    assert_eq!(env.auth.known_browser("ada@example.com", &mark), None);
 }
 
 #[test]

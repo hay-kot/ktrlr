@@ -41,6 +41,10 @@
 
 - A Ktrlr Cloud server with your Apple push key can pass notifications to an iPhone app you sign yourself. It stores nothing about a phone, and it cannot read what a notification says.
 
+#### Fixes
+
+- Strangers who keep asking for sign-in codes for your address, or guess at them, can no longer lock you out of Ktrlr Cloud in a browser you signed in with before. The server remembers that browser with a second cookie for 180 days.
+
 ### Notifications
 
 #### Features

@@ -21,13 +21,16 @@ pub const CODE_DIGITS: u32 = 8;
 pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 /// Wrong tries one client gets at one code; past them that client cannot use the code, and others still can.
 pub const CODE_MAX_ATTEMPTS: i64 = 5;
-/// Wrong tries every client together gets at one code before it is deleted. 25 guesses at 8 digits stay well under
-/// a one in a million chance.
+/// Wrong tries every client together gets at one code before it is closed to them. 25 guesses at 8 digits stay well under
+/// a one in a million chance. A browser that signed in before has its own `CODE_MAX_ATTEMPTS` apart from these, so a few
+/// addresses cannot take each new code away from the person it is for (audit M13).
 pub const CODE_MAX_TOTAL_ATTEMPTS: i64 = 25;
 /// How long a session lives past its last use.
 pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
 /// How long a session lives at most, used or not: a stolen cookie in daily use still ends (audit L5).
 pub const SESSION_MAX_MS: i64 = 90 * DAY_MS;
+/// How long a browser stays known to the account that signed in with it. Longer than a session, since it matters when the session is over.
+pub const KNOWN_BROWSER_MS: i64 = 180 * DAY_MS;
 /// Expiry and last-use writes happen at most this often, so a busy session or token is not a write per request.
 const TOUCH_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -244,6 +247,15 @@ impl Auth {
     /// `CODE_MAX_ATTEMPTS` wrong tries, and every client together after `CODE_MAX_TOTAL_ATTEMPTS`, so a guesser
     /// cannot burn a code someone else is about to enter (audit M2).
     pub fn verify(&self, email: &str, code: &str, client: &str) -> Result<String> {
+        self.trade_code(email, code, client, false)
+    }
+
+    /// `verify` for a browser that [`Auth::known_browser`] named. Its wrong tries count on their own.
+    pub fn verify_known(&self, email: &str, code: &str, browser: &str) -> Result<String> {
+        self.trade_code(email, code, &format!("browser {browser}"), true)
+    }
+
+    fn trade_code(&self, email: &str, code: &str, client: &str, known: bool) -> Result<String> {
         let email = normalize_email(email);
         let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
         let now = self.now();
@@ -264,22 +276,20 @@ impl Auth {
                     false
                 }
                 Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
+                Some((_, attempts, _)) if !known && attempts >= CODE_MAX_TOTAL_ATTEMPTS => false,
                 Some((hash, _, _)) if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) => {
                     forget(&tx)?;
                     true
                 }
-                Some((_, attempts, _)) => {
-                    let attempts = attempts + 1;
-                    if attempts >= CODE_MAX_TOTAL_ATTEMPTS {
-                        forget(&tx)?;
-                    } else {
-                        tx.execute("UPDATE sign_in_codes SET attempts = ?2 WHERE email = ?1", params![email, attempts])?;
-                        tx.execute(
-                            "INSERT INTO sign_in_attempts (email, client, attempts) VALUES (?1, ?2, 1)
-                             ON CONFLICT(email, client) DO UPDATE SET attempts = attempts + 1",
-                            params![email, client],
-                        )?;
+                Some(_) => {
+                    if !known {
+                        tx.execute("UPDATE sign_in_codes SET attempts = attempts + 1 WHERE email = ?1", [&email])?;
                     }
+                    tx.execute(
+                        "INSERT INTO sign_in_attempts (email, client, attempts) VALUES (?1, ?2, 1)
+                         ON CONFLICT(email, client) DO UPDATE SET attempts = attempts + 1",
+                        params![email, client],
+                    )?;
                     false
                 }
             };
@@ -499,6 +509,32 @@ impl Auth {
             c.execute("DELETE FROM mail_outbox WHERE created_at <= ?1", [now - CODE_TTL_MS])
         })?;
         Ok(())
+    }
+
+    /// A mark for the browser that just proved it can read `email`'s mail. It signs nobody in: it only gives that browser a sign-in
+    /// budget strangers cannot spend. It names the email only through the hash, so the browser's disk does not hold the address.
+    pub fn mark_browser(&self, email: &str) -> Result<String> {
+        let (browser, now) = (random_secret()?, self.now());
+        let mac = self.browser_mac(&normalize_email(email), &browser, now);
+        Ok(format!("{browser}.{now}.{mac}"))
+    }
+
+    /// The browser a mark names, when this server made it for `email` less than [`KNOWN_BROWSER_MS`] ago.
+    pub fn known_browser(&self, email: &str, mark: &str) -> Option<String> {
+        let mut parts = mark.split('.');
+        let (Some(browser), Some(marked_at), Some(mac), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return None;
+        };
+        let marked_at = marked_at.parse::<i64>().ok()?;
+        if !constant_time_eq(mac.as_bytes(), self.browser_mac(&normalize_email(email), browser, marked_at).as_bytes()) {
+            return None;
+        }
+        (self.now() - marked_at < KNOWN_BROWSER_MS).then(|| browser.to_owned())
+    }
+
+    /// The first field has no `@`, so no email's code hash (`code_hash`) can be a browser's mark.
+    fn browser_mac(&self, email: &str, browser: &str, marked_at: i64) -> String {
+        encode_hex(&crate::usercontent::hmac_sha256(&*self.code_key, format!("known browser\0{email}\0{browser}\0{marked_at}").as_bytes()))
     }
 
     /// Bound to the email, since two people can be sent the same eight digits, and keyed, since eight digits are

@@ -200,7 +200,9 @@ async fn on_https_the_cookie_is_host_only_and_secure() {
     let planted = format!("ktrlr_cloud_session={value}");
     assert_eq!(client.get("/api/v1/me", &[("Cookie", &planted)]).await.status, 401);
     let me = client.get("/api/v1/me", &[("Cookie", &cookie)]).await;
-    assert!(me.header("set-cookie").unwrap().contains("; Secure"));
+    let set: Vec<&str> = me.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str()).collect();
+    assert!(set.len() == 2 && set[1].starts_with("__Host-ktrlr_cloud_known="), "{set:?}");
+    assert!(set.iter().all(|cookie| cookie.contains("; Secure") && cookie.contains("; HttpOnly")), "{set:?}");
     assert_eq!(me.header("strict-transport-security"), Some("max-age=31536000"));
     server.stop().await;
 }
@@ -420,6 +422,76 @@ async fn sign_in_is_rate_limited_per_client_and_email_and_trusted_proxies_reload
     assert_eq!(verify("00000000", "5.6.7.8").await, 429, "ten checks per client and address");
     assert_eq!(verify(&code, "5.6.7.8").await, 429);
     assert_eq!(verify(&code, "9.9.9.9").await, 200);
+    server.stop().await;
+}
+
+/// The `name=value` of the cookie that marks a browser its person signed in with.
+fn known_browser(resp: &Resp) -> String {
+    let set = resp.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str());
+    set.filter_map(|v| v.split(';').next()).find(|v| v.starts_with("ktrlr_cloud_known=")).unwrap_or("ktrlr_cloud_known=missing").to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_who_spend_an_emails_sign_in_budget_do_not_lock_out_a_browser_that_signed_in_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
+    let client = Client { addr: server.local_addr() };
+    let ask = async |email: &str, from: &str, cookie: &str| client.post("/api/v1/auth/code", &[("X-Forwarded-For", from), ("Cookie", cookie)], &format!(r#"{{"email": "{email}"}}"#)).await;
+    let check = async |email: &str, code: &str, from: &str, cookie: &str| {
+        client.post("/api/v1/auth/verify", &[("X-Forwarded-For", from), ("Cookie", cookie)], &format!(r#"{{"email": "{email}", "code": "{code}"}}"#)).await
+    };
+    let sign_in = async |email: &str, from: &str| {
+        let before = mails_to(&server, email);
+        assert_eq!(ask(email, from, "").await.status, 202);
+        let verified = check(email, &mailed_code(&server, email, &before).await, from, "").await;
+        assert_eq!(verified.status, 200, "{}", verified.body);
+        verified
+    };
+    let first = sign_in("ada@example.com", "9.9.9.1").await;
+    let known = known_browser(&first);
+    let bobs = known_browser(&sign_in("bob@example.com", "9.9.9.2").await);
+
+    // A signed-in browser that has no mark yet gets one, and signing out does not take it away.
+    let session = first.cookie();
+    let from_me = known_browser(&client.get("/api/v1/me", &[("Cookie", &session)]).await);
+    let out = client.post("/api/v1/auth/sign-out", &[("Cookie", &format!("{session}; {known}"))], "").await;
+    assert_eq!(known_browser(&out), "ktrlr_cloud_known=missing", "sign-out leaves the mark alone");
+
+    let mut spent = 0;
+    for stranger in 0..4 {
+        for _ in 0..3 {
+            spent += u32::from(ask("ada@example.com", &format!("6.6.6.{stranger}"), "").await.status == 202);
+        }
+    }
+    assert_eq!(spent, 9, "ten codes an hour for one email, the first sign-in's included");
+    eventually("the strangers' codes", async || mails_to(&server, "ada@example.com").len() >= 9).await;
+
+    // Another address each time, as a phone has.
+    assert_eq!(ask("ada@example.com", "9.9.9.3", "").await.status, 429, "a browser nobody knows waits");
+    let edited = format!("{known}x");
+    for (what, cookie) in [("another person's mark", &bobs), ("an edited mark", &edited)] {
+        assert_eq!(ask("ada@example.com", "9.9.9.3", cookie).await.status, 429, "{what}");
+    }
+    let before = mails_to(&server, "ada@example.com");
+    assert_eq!(ask("ada@example.com", "9.9.9.4", &known).await.status, 202, "the known browser asks from its own budget");
+    let code = mailed_code(&server, "ada@example.com", &before).await;
+
+    let mut checked = 0;
+    for stranger in 0..6 {
+        for _ in 0..10 {
+            checked += u32::from(check("ada@example.com", "00000000", &format!("7.7.7.{stranger}"), "").await.status == 401);
+        }
+    }
+    assert!(checked >= 49, "the strangers spent the email's checks and the tries at the code: {checked}");
+    assert_eq!(check("ada@example.com", &code, "9.9.9.5", "").await.status, 429);
+    let back = check("ada@example.com", &code, "9.9.9.5", &known).await;
+    assert_eq!(back.status, 200, "{}", back.body);
+    assert_ne!(from_me, "ktrlr_cloud_known=missing");
+
+    for _ in 0..2 {
+        assert_eq!(ask("ada@example.com", "9.9.9.6", &known).await.status, 202);
+    }
+    assert_eq!(ask("ada@example.com", "9.9.9.7", &known).await.status, 429, "three codes an hour per known browser, whatever its address");
     server.stop().await;
 }
 

@@ -7,7 +7,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
@@ -19,7 +19,7 @@ use share_mailbox::MailboxServer;
 use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
 
-use crate::auth::{Auth, AuthError, Clock, Credential, Principal, SESSION_TTL_MS, Scope, Via};
+use crate::auth::{Auth, AuthError, Clock, Credential, KNOWN_BROWSER_MS, Principal, SESSION_TTL_MS, Scope, Via};
 use crate::codes::{self, CodesState};
 use crate::config::{Config, checked_email};
 use crate::documents::{self, SourceFilter};
@@ -37,6 +37,9 @@ use crate::usercontent::{self, FrameFor, FrameKey};
 pub const SESSION_COOKIE: &str = "__Host-ktrlr_cloud_session";
 /// The session cookie on plain-http loopback, where a Secure cookie would not stick in every browser.
 pub const LOOPBACK_SESSION_COOKIE: &str = "ktrlr_cloud_session";
+/// The mark of a browser that signed in before ([`Auth::mark_browser`]), named like the session cookie for the same reasons.
+pub const KNOWN_COOKIE: &str = "__Host-ktrlr_cloud_known";
+pub const LOOPBACK_KNOWN_COOKIE: &str = "ktrlr_cloud_known";
 
 /// `wasm-unsafe-eval` lets the reader compile Shiki's Oniguruma regex engine; it allows WebAssembly only, not `eval`.
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; \
@@ -63,6 +66,9 @@ const PUSH_BODY_BYTES: usize = 4 * 1024;
 /// Sign-in counts each (client, email) pair on its own, so one address cannot spend another's code requests or
 /// tries; the per-email budgets are higher ceilings that bound mail to one inbox and guesses at one code across
 /// many addresses (audit M2).
+///
+/// A few addresses can spend a per-email budget, so a browser that signed in to that email before does not count there: it has
+/// the budget of one client for itself (audit M13). A sign-in from a new browser can still have to wait during such an attack.
 pub struct Limits {
     code_per_client_email: Limiter,
     code_per_email: Limiter,
@@ -396,22 +402,43 @@ impl AppState {
         if self.secure_cookie(headers) { SESSION_COOKIE } else { LOOPBACK_SESSION_COOKIE }
     }
 
+    fn known_cookie_name(&self, headers: &HeaderMap) -> &'static str {
+        if self.secure_cookie(headers) { KNOWN_COOKIE } else { LOOPBACK_KNOWN_COOKIE }
+    }
+
     fn session_cookie(&self, headers: &HeaderMap, value: &str, max_age_secs: i64) -> HeaderValue {
+        self.cookie(headers, self.cookie_name(headers), value, max_age_secs)
+    }
+
+    fn known_cookie(&self, headers: &HeaderMap, email: &str) -> ApiResult<HeaderValue> {
+        Ok(self.cookie(headers, self.known_cookie_name(headers), &self.auth.mark_browser(email)?, KNOWN_BROWSER_MS / 1000))
+    }
+
+    fn cookie(&self, headers: &HeaderMap, name: &str, value: &str, max_age_secs: i64) -> HeaderValue {
         let secure = if self.secure_cookie(headers) { "; Secure" } else { "" };
-        let cookie = format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}", self.cookie_name(headers));
-        HeaderValue::from_str(&cookie).expect("session values are URL-safe base64")
+        let cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}");
+        HeaderValue::from_str(&cookie).expect("cookie values are URL-safe base64, digits and dots")
     }
 
     fn session_value(&self, headers: &HeaderMap) -> Option<String> {
-        let name = self.cookie_name(headers);
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .find(|(n, _)| *n == name)
-            .map(|(_, value)| value.to_owned())
+        cookie_value(headers, self.cookie_name(headers))
+    }
+
+    /// The browser behind the request, when it signed in to `email` before.
+    fn known_browser(&self, headers: &HeaderMap, email: &str) -> Option<String> {
+        self.auth.known_browser(email, &cookie_value(headers, self.known_cookie_name(headers))?)
+    }
+
+    /// Counts one sign-in request for `email` against the budgets that apply to who sent it.
+    fn sign_in_limit(&self, [per_ip, per_client_email, per_email]: [&Limiter; 3], client: &str, known: Option<&str>, email: &str) -> ApiResult<()> {
+        self.limit(per_ip, client)?;
+        match known {
+            Some(browser) => self.limit(per_client_email, &format!("browser {browser} {email}")),
+            None => {
+                self.limit(per_client_email, &format!("{client} {email}"))?;
+                self.limit(per_email, email)
+            }
+        }
     }
 
     /// Who is asking. A bearer token beats a cookie, so an agent's call is never taken for the person's browser.
@@ -446,6 +473,17 @@ pub(crate) fn client_addr(config: &Config, peer: SocketAddr, headers: &HeaderMap
     client_ip(peer.ip(), forwarded, &proxies)
 }
 
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(n, _)| *n == name)
+        .map(|(_, value)| value.to_owned())
+}
+
 fn is_loopback_host(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
@@ -461,9 +499,9 @@ async fn start_code(State(state): State<AppState>, ConnectInfo(peer): ConnectInf
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
-    state.limit(&state.limits.code_per_ip, &client)?;
-    state.limit(&state.limits.code_per_client_email, &format!("{client} {email}"))?;
-    state.limit(&state.limits.code_per_email, &email)?;
+    let known = state.known_browser(&headers, &email);
+    let limits = &state.limits;
+    state.sign_in_limit([&limits.code_per_ip, &limits.code_per_client_email, &limits.code_per_email], &client, known.as_deref(), &email)?;
     let auth = state.auth.clone();
     tokio::task::spawn_blocking(move || {
         if let Err(e) = auth.start_sign_in(&email) {
@@ -477,18 +515,22 @@ async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectIn
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
-    state.limit(&state.limits.verify_per_ip, &client)?;
-    state.limit(&state.limits.verify_per_client_email, &format!("{client} {email}"))?;
-    state.limit(&state.limits.verify_per_email, &email)?;
+    let known = state.known_browser(&headers, &email);
+    let limits = &state.limits;
+    state.sign_in_limit([&limits.verify_per_ip, &limits.verify_per_client_email, &limits.verify_per_email], &client, known.as_deref(), &email)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
-        let value = auth.verify(&email, &body.code, &client)?;
+        let value = match &known {
+            Some(browser) => auth.verify_known(&email, &body.code, browser)?,
+            None => auth.verify(&email, &body.code, &client)?,
+        };
         let principal = auth.resolve_session(&value)?;
         Ok((value, principal))
     })
     .await?;
-    let cookie = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
-    Ok(([(header::SET_COOKIE, cookie)], Json(principal.account)).into_response())
+    let session = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
+    let known = state.known_cookie(&headers, &principal.account.email)?;
+    Ok((AppendHeaders([(header::SET_COOKIE, session), (header::SET_COOKIE, known)]), Json(principal.account)).into_response())
 }
 
 /// A push body's rejection in fixed words: the parser's own can quote a token or a handle back.
@@ -574,12 +616,16 @@ async fn sign_out_others(State(state): State<AppState>, headers: HeaderMap) -> A
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
+    let email = principal.account.email.clone();
     let mut response = Json(principal.account).into_response();
     if principal.via == Via::Session
         && let Some(value) = state.session_value(&headers)
     {
         let cookie = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
-        response.headers_mut().insert(header::SET_COOKIE, cookie);
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+        if state.known_browser(&headers, &email).is_none() {
+            response.headers_mut().append(header::SET_COOKIE, state.known_cookie(&headers, &email)?);
+        }
     }
     Ok(response)
 }
