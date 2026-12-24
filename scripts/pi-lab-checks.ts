@@ -7,12 +7,12 @@
 // conversation view showed under /var/tmp/ktrlr-<id>/pi-results/<check>.json, which `down` leaves in place, so a
 // later run can be compared with it. A model decides what it calls, so read the kept view before you call a fail a bug.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 type Child = { id: string; title: string; status: string; error?: string; started_at?: number; ended_at?: number };
-type Item = { id: string; kind: string; text?: string; not_sent?: unknown; tool?: { name: string; status: string; kind?: string; input?: any; output?: unknown; subagents?: Child[] } };
-type View = { status: string; error?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
+type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
+type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
 type Ask = { id: string; status: string; questions: { id: string }[] };
 
 const lab = process.env.KTRLR_PI_LAB;
@@ -142,6 +142,17 @@ function restartDaemon() {
   run("daemon", "start");
 }
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
+
+/** A session whose pi has `settings` too: pi reads them when it starts. */
+async function sessionWith(name: string, settings: object): Promise<Session> {
+  if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
+  const file = join(lab!, "agent/settings.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...settings }, null, 2));
+  const session = new Session(name);
+  await until("pi", () => session.view().status === "idle", 30);
+  return session;
+}
+const dividers = (view: View) => view.items.filter((i) => i.event?.kind === "compacted").map((i) => i.text);
 
 const checks: Record<string, (s: Session) => Promise<string>> = {
   /** A turn on the model. */
@@ -336,6 +347,65 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return `two at work, then both done; one failed: ${failed.error}; two stopped; all the same after a restart`;
   },
 
+  /** A tool that calls nine others, one of which starts a subagent: each names its caller, live and after a restart. */
+  async steps() {
+    if (!extensions.includes("pi-extensions.md")) throw new NotRun("the lab is up without site/docs/guides/pi-extensions.md");
+    const s = await sessionWith("steps-tools", { defaultTools: ["+ls", "+find"] });
+    await s.turn("Call your look_around tool once. Then reply with only the word finished.");
+    const inside = (view: View) => {
+      const caller = view.items.find((i) => i.tool?.name === "look_around")?.id;
+      if (!caller) throw new NotRun("the model did not call look_around");
+      return view.items.filter((i) => i.tool?.nested_in === caller).map((i) => i.tool!);
+    };
+    const live = s.view();
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep();
+    const words = (view: View) => inside(view).map((t) => `${t.name} ${t.kind ?? "-"} ${t.status} ${t.subagents?.map((c) => c.status) ?? ""}`.trim()).join(", ");
+    const shell = Array(5).fill("bash shell done").join(", ");
+    assert(words(live) === `ls glob done, find glob done, read read failed, ${shell}, ask_helpers agent done done`, `the view shows ${words(live)}`);
+    assert(words(after) === words(live), `before the restart ${words(live)}, after it ${words(after)}`);
+    return "nine calls under the one that made them, one with its subagent; the same after a restart";
+  },
+
+  /** pi cannot reach the model at first: the live line counts its tries, and the turn ends without an error once it can. */
+  async retry(s) {
+    if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
+    const offline = join(lab!, "agent/offline");
+    writeFileSync(offline, "");
+    try {
+      s.send("Reply with only the word ready.");
+      const first = await until("retry on the live line", () => { const view = s.view(); return (view.activity?.startsWith("Retrying") || view.status === "idle") && view; }, 60);
+      assert(first.activity === "Retrying 1 of 3", `the live line says ${first.activity}, the error ${first.error}`);
+    } finally {
+      rmSync(offline);
+    }
+    const done = await s.idle();
+    assert(s.log("out").includes('"type":"auto_retry_end","success":true'), "pi did not say that a retry worked");
+    assert(!done.error && !done.activity && /ready/i.test(done.items.at(-1)?.text ?? ""), `after the retry: ${JSON.stringify(done)}`);
+    return "Retrying 1 of 3, then the answer and no error";
+  },
+
+  /** A compaction is one divider, live, after a restart and when pi starts again on its session file. */
+  async compact() {
+    const s = await sessionWith("compact-now", { compaction: { keepRecentTokens: 1 } });
+    await s.turn("Write four sentences about rivers.");
+    await s.turn("Write four sentences about lakes.");
+    s.send("/squash");
+    const live = await until("divider", () => dividers(s.view()).length > 0 && s.view(), 90);
+    restartDaemon();
+    const after = await s.idle(30);
+    // A new pi has no records yet, so the view comes from the session file.
+    ktrl("conversation", "close", s.id, "--agent", "pi");
+    ktrl("session", "open", s.id, "agent");
+    ktrl("conversation", "switch", s.id, "conversation");
+    const loaded = await until("conversation from its file", () => { const view = s.view(); return view.items.length > 0 && view; }, 30);
+    s.keep({ live: dividers(live), after: dividers(after), loaded: dividers(loaded) });
+    assert(dividers(live).length === 1 && dividers(live)[0], `live: ${JSON.stringify(dividers(live))}`);
+    for (const [when, view] of [["after a restart", after], ["from the file", loaded]] as const) assert(JSON.stringify(dividers(view)) === JSON.stringify(dividers(live)), `${when}: ${JSON.stringify(dividers(view))}`);
+    return "one divider with the summary, live, after a restart and from the session file";
+  },
+
   /** A background run that ends just before a Stop: the model still hears of it. */
   async notice(s) {
     needs("pi-subagents");
@@ -418,7 +488,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example"].includes(name)) session.keep();
+    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

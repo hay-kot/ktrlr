@@ -13,8 +13,8 @@ final class ChatTranscriptTests: XCTestCase {
             name: name, kind: kind, summary: summary, summaryIsCode: code, badge: badge, state: state, input: "", output: "", hiddenOutputLines: 0, diffs: [], plan: plan, inBackground: false, subagents: 0, openSubagents: 0)
     }
 
-    private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, notSent: NotSent? = nil, streaming: Bool = false) -> ChatTurn {
-        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, notSent: notSent, atMs: nil, endedMs: nil)
+    private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, notSent: NotSent? = nil, streaming: Bool = false, nestedIn: String? = nil) -> ChatTurn {
+        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, notSent: notSent, atMs: nil, endedMs: nil, nestedIn: nestedIn)
     }
 
     private func view(_ rows: [ChatRow], status: ChatStatus = .idle, activity: String? = nil) -> ChatView {
@@ -84,6 +84,21 @@ final class ChatTranscriptTests: XCTestCase {
             return draw(row.environment(\.theme, .hive), in: CGSize(width: 402, height: 800), folder: "CHAT_SNAPSHOTS", name: "state-\(state)").size.height
         }
         XCTAssertEqual(Set(heights).count, 1, "\(heights)")
+    }
+
+    func testACallThatAToolMadeShowsUnderItOnceItOpens() {
+        let read = tool("Read", "read", "a.rs")
+        let run = ChatRun(
+            id: "c", text: "", failed: 0, live: false, asks: false,
+            turns: [
+                turn("c", .tool, tool: tool("codemode", "", "")), turn("c/1", .tool, tool: tool("codemode", "", ""), nestedIn: "c"), turn("c/1/1", .tool, tool: read, nestedIn: "c/1"),
+                turn("c/2", .tool, tool: tool("Subagent", "agent", ""), nestedIn: "c"), turn("d", .tool, tool: read, nestedIn: "gone"),
+            ])
+        func rows(_ open: Set<String>) -> [String] { run.shown(open.contains).map { "\($0.turn.id) \($0.depth)" } }
+        XCTAssertEqual(rows([]), ["c 0", "c/2 0", "d 0"], "a call that started subagents always has a row")
+        XCTAssertEqual(rows(["c"]), ["c 0", "c/1 1", "c/2 1", "d 0"])
+        XCTAssertEqual(rows(["c", "c/1"]), ["c 0", "c/1 1", "c/1/1 2", "c/2 1", "d 0"])
+        XCTAssertEqual(rows(["c/1"]), ["c 0", "c/2 0", "d 0"], "its caller is closed")
     }
 
     func testARunStaysOpenWhenItsFirstCallCloses() {

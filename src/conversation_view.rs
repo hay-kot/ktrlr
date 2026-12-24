@@ -471,7 +471,7 @@ fn kind_by_name(name: &str) -> ToolKind {
         "write" => ToolKind::Write,
         "edit" | "multiedit" => ToolKind::Edit,
         "grep" => ToolKind::Grep,
-        "glob" => ToolKind::Glob,
+        "glob" | "find" | "ls" => ToolKind::Glob,
         "webfetch" | "websearch" => ToolKind::Web,
         "todowrite" => ToolKind::Todo,
         "task" | "agent" => ToolKind::Agent,
@@ -553,6 +553,7 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
             (format!("Edit  {}", path_of(input)), format!("+{added} -{removed}"))
         }
         ToolKind::Grep => (format!("Grep  {} in {}", s("pattern"), Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
+        ToolKind::Glob if name == "ls" => (format!("List  {}", Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
         ToolKind::Glob => (format!("Glob  {}", s("pattern")), String::new()),
         ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
@@ -642,6 +643,26 @@ fn is_run_item(item: &Value) -> bool {
 
 fn is_subagents(item: &Value) -> bool {
     item["parent"].is_string()
+}
+
+/// How many levels under its run the row `at` of an open `run` sits, or None while a call above it is closed. A subagent's
+/// record and a call that another call made show under that call. One that started subagents shows also while the call that
+/// made it is closed.
+fn depth_in_run(run: &[Value], at: usize, is_open: impl Fn(&str) -> bool) -> Option<usize> {
+    let item = &run[at];
+    if let Some(parent) = item["parent"].as_str() {
+        return is_open(parent).then_some(1);
+    }
+    let (mut depth, mut row) = (0, at);
+    while let Some(caller) = run[row]["tool"]["nested_in"].as_str() {
+        // A caller that is not in the run cannot be opened here, so the call stands on its own.
+        let Some(above) = run[..row].iter().rposition(|i| i["id"] == caller) else { break };
+        if !is_open(caller) {
+            return (tool_kind(&item["tool"]) == ToolKind::Agent).then_some(0);
+        }
+        (depth, row) = (depth + 1, above);
+    }
+    Some(depth)
 }
 
 /// The run's own items, without its subagents' records.
@@ -1320,44 +1341,38 @@ impl ConversationView {
     }
 
     fn render_item_at_shown(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((item, prev, run, line, open)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((item, prev, run, line, depth)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
             let prev = ix.checked_sub(1).and_then(|p| c.items[p]["kind"].as_str().map(str::to_owned));
             if !is_run_item(&item) {
-                return Some((item, prev, ix..ix + 1, None, false));
+                return Some((item, prev, ix..ix + 1, None, None));
             }
             let run = run_bounds(&c.items, ix);
             let open = self.open.contains(&run_key(c.items[run.start]["id"].as_str().unwrap_or_default())) || c.items[run.clone()].iter().any(is_asking);
-            let line = (ix == run.start).then(|| summarize_run(&c.items[run.clone()]));
-            Some((item, prev, run, line, open))
+            let line = (ix == run.start && !is_subagents(&item)).then(|| summarize_run(&c.items[run.clone()]));
+            let depth = depth_in_run(&c.items[run.clone()], ix - run.start, |id| self.open.contains(id)).filter(|_| open);
+            Some((item, prev, run, line, depth))
         }) else {
             return div().h(z(space::TURN)).into_any_element();
         };
         let in_run = is_run_item(&item);
-        if in_run && ix != run.start && !open {
-            // A folded run's other rows draw nothing, but the last one carries the turn's card under the run's line.
+        if in_run && line.is_none() && depth.is_none() {
+            // A row that is folded away draws nothing and takes no room, but the last one carries the turn's card under the run's line.
             let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
             return div().px(self.lane_padding()).children(card).into_any_element();
         }
         let kind = item["kind"].as_str().unwrap_or_default();
         let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);
-        let body = if in_run { self.render_run_row(line, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
+        let body = if in_run { self.render_run_row(line, &item, depth, window, cx) } else { self.render_item(&item, window, cx) };
         let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
         div().px(self.lane_padding()).pt(z(top)).child(body).children(card).into_any_element()
     }
 
-    /// A row of a run: the first row draws the run's `line`, every open row its card.
-    fn render_run_row(&mut self, line: Option<RunLine>, item: &Value, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(parent) = item["parent"].as_str() {
-            // A subagent's record shows only under its opened call, indented as that call's.
-            if !(open && self.open.contains(parent)) {
-                return div().into_any_element();
-            }
-            return div().pl(z(RUN_INSET * 2.0)).child(self.render_card(item, window, cx)).into_any_element();
-        }
-        let card = open.then(|| div().pl(z(RUN_INSET)).child(self.render_card(item, window, cx)));
-        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), open, window, cx));
+    /// A row of a run: the first row draws the run's `line`, a row that shows its card, `depth` levels under the run's.
+    fn render_run_row(&mut self, line: Option<RunLine>, item: &Value, depth: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let card = depth.map(|depth| div().pl(z(RUN_INSET * (depth + 1) as f32)).child(self.render_card(item, window, cx)));
+        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), depth.is_some(), window, cx));
         div().flex().flex_col().gap(z(space::TIGHT)).children(line).children(card).into_any_element()
     }
 
@@ -4388,7 +4403,7 @@ mod tests {
 
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,
+        ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, depth_in_run, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,
         is_titled_by_command, jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds,
         run_overview, shell_command, shell_hint_words, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
@@ -4661,6 +4676,54 @@ mod tests {
         json!({"id": "t", "kind": "tool", "tool": {"name": name, "input": input, "status": status}})
     }
 
+    /// A script's run: `c` called two tools, one of them a script of its own, and one that started a subagent.
+    fn nested_run() -> Vec<serde_json::Value> {
+        let call = |id: &str, name: &str, caller: serde_json::Value| json!({"id": id, "kind": "tool", "tool": {"name": name, "input": {}, "status": "done", "nested_in": caller}});
+        let mut agent = call("c/3", "ask_helpers", json!("c"));
+        agent["tool"]["kind"] = json!("agent");
+        agent["tool"]["subagents"] = json!([{"id": "a", "title": "Find it", "status": "done"}]);
+        vec![call("c", "codemode", json!(null)), call("c/1", "read", json!("c")), call("c/2", "codemode", json!("c")), call("c/2/1", "read", json!("c/2")), agent, call("d", "bash", json!(null))]
+    }
+
+    #[test]
+    fn a_nested_call_shows_under_its_open_caller_and_one_with_subagents_always() {
+        let run = nested_run();
+        let depths = |open: &[&str]| (0..run.len()).map(|at| depth_in_run(&run, at, |id| open.contains(&id))).collect::<Vec<_>>();
+        assert_eq!(depths(&[]), [Some(0), None, None, None, Some(0), Some(0)]);
+        assert_eq!(depths(&["c"]), [Some(0), Some(1), Some(1), None, Some(1), Some(0)]);
+        assert_eq!(depths(&["c", "c/2"]), [Some(0), Some(1), Some(1), Some(2), Some(1), Some(0)]);
+        assert_eq!(depths(&["c/2"])[3], None, "the caller itself is out of sight");
+        assert_eq!(depth_in_run(&run[1..], 0, |_| false), Some(0), "nothing here can open its caller");
+        assert_eq!(run_overview(&run), "Explored 2 files \u{b7} ran 1 command \u{b7} 1 subagent", "each one counts in the run's line");
+        assert_eq!(super::session_info::lineage(&run, false).len(), 1, "and its subagent in the chip");
+    }
+
+    /// A row that is folded away takes no room, or a script with a hundred calls would leave a hole under it.
+    #[gpui::test]
+    fn the_calls_of_a_closed_call_take_no_room(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-nested-test";
+        let mut items = vec![nested_run().remove(0)];
+        items.extend((0..1000).map(|n| json!({"id": format!("c/{n}"), "kind": "tool", "tool": {"name": "read", "input": {"path": "a.rs"}, "status": "done", "nested_in": "c"}})));
+        daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "idle", "items": items}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let past_the_pane = |cx: &mut gpui::VisualTestContext| {
+            redraw(cx);
+            view.read_with(cx, |v, _| f32::from(v.list.max_offset_for_scrollbar().y))
+        };
+        view.update(cx, |v, cx| v.toggle_run("c", cx));
+        assert_eq!(past_the_pane(cx), 0.0, "the script's own row fits");
+        view.update(cx, |v, cx| v.toggle("c", "c", cx));
+        assert!(past_the_pane(cx) > 1000.0, "its calls show once it is open");
+    }
+
     #[test]
     fn a_run_is_the_consecutive_tool_and_thinking_items() {
         let list = items(&["user", "thinking", "tool", "tool", "assistant", "tool", "user"]);
@@ -4713,6 +4776,8 @@ mod tests {
         assert_eq!(header("Grep", json!({"pattern": "rate", "path": "src"})).1, "Grep  rate in src");
         assert_eq!(header("Grep", json!({"pattern": "rate"})).1, "Grep  rate in .");
         assert_eq!(header("Glob", json!({"pattern": "*.rs"})).1, "Glob  *.rs");
+        assert_eq!(header("find", json!({"pattern": "*.rs"})), (ToolKind::Glob, "Glob  *.rs".into(), String::new()), "pi's");
+        assert_eq!((header("ls", json!({"path": "src"})).1, header("ls", json!({})).1), ("List  src".into(), "List  .".into()));
         assert_eq!(header("WebFetch", json!({"url": "https://x.dev"})).1, "WebFetch  https://x.dev");
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
         assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "db: query".into(), "select 1".into()));

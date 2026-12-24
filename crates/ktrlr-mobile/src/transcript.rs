@@ -211,6 +211,16 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_a_tool_made_names_it_and_counts_in_the_line() {
+        let mut inner = call("a/1", "ls", json!({"path": "src"}), "done");
+        inner["tool"]["nested_in"] = json!("a");
+        let run = run(&[call("a", "codemode", json!({}), "done"), inner]);
+        assert_eq!((run.text.as_str(), run.turns[0].nested_in.as_deref(), run.turns[1].nested_in.as_deref()), ("Explored 1 search", None, Some("a")));
+        let tool = run.turns[1].tool.as_ref().unwrap();
+        assert_eq!((tool.kind.as_str(), tool.name.as_str(), tool.summary.as_str()), ("glob", "List", "src"));
+    }
+
+    #[test]
     fn the_line_starts_with_what_the_run_did_and_ends_with_the_time() {
         let mut done = vec![
             call("a", "Bash", json!({"command": "bun test"}), "done"),

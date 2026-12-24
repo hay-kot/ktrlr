@@ -9,6 +9,13 @@
 - Subagents of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension show in a pi conversation, as Claude's do. A call that starts several has a row for each in the subagents list: its status, last step, tokens and time, why it failed, and its model where it is not the conversation's. Several in one call show no last step, and their tokens only at the end, because the extension does not report more. The iPhone app counts and names them too. This covers subagents pi waits for. One in the background still shows as an ordinary tool call.
 - Subagents of pi's own `subagent` example extension show in a pi conversation too, and so do those of any pi extension that reports them to ktrlr. An extension does that with one small object in its tool's `details`. [Show a pi extension's subagents](https://ktrlr.app/guides/pi-extensions/) has the fields and an example. Subagents of any other extension still show as ordinary tool calls.
 
+#### Improvements
+
+- Tools that a pi tool runs, such as those of a `codemode` script, show under that tool's card when you open it, on the desktop and on the iPhone. A run with many of them stays short. A call that started subagents always has its own card.
+- The live line says which try it is while pi tries a failed model call again, such as "Retrying 2 of 5".
+- A pi conversation shows a divider where pi compacted it, as Claude's does. Click it to read the summary.
+- pi's `find` and `ls` count as searches in a run's line, and `ls` shows the folder it listed.
+
 #### Fixes
 
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.
@@ -16,6 +23,8 @@
 - A message queue you stopped with **Stop** stays stopped when Ktrlr or the agent starts again, for example after an update. Before, the first queued message went to the agent at once. A queue you did not stop still goes on.
 - Tool calls in a pi or codex conversation keep how long they ran when Ktrlr restarts, for example after an update. Before, each of them read as if it had taken no time.
 - A pick in the subagents list goes to the subagent's card also while the conversation follows its end. Before, it opened the card but stayed at the end.
+- A pi turn no longer ends with an error when a retry or a compaction got past it.
+- A tool call that pi dropped because its message failed no longer shows as running.
 
 ### Plugins
 

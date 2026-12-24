@@ -125,6 +125,8 @@ pub struct ChatTurn {
     pub not_sent: Option<NotSent>,
     pub at_ms: Option<i64>,
     pub ended_ms: Option<i64>,
+    /// The id of the call that made this one: it shows under that call.
+    pub nested_in: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -244,6 +246,7 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
         not_sent: not_sent_of(item),
         at_ms: item["started_at"].as_i64(),
         ended_ms: item["ended_at"].as_i64(),
+        nested_in: item["tool"]["nested_in"].as_str().map(str::to_owned),
     };
     match item["kind"].as_str()? {
         "user" => Some(turn(ChatRole::User, text.trim(), None)),
@@ -318,7 +321,7 @@ fn kind_of(tool: &Value) -> Kind {
         "write" => Kind::Write,
         "edit" | "multiedit" => Kind::Edit,
         "grep" => Kind::Grep,
-        "glob" => Kind::Glob,
+        "glob" | "find" | "ls" => Kind::Glob,
         "webfetch" | "websearch" => Kind::Web,
         "todowrite" => Kind::Todo,
         "task" | "agent" => Kind::Agent,
@@ -396,6 +399,7 @@ pub fn tool_of(tool: &Value) -> ChatTool {
             ("Edit".to_owned(), short_home(&summary), format!("+{added} -{removed}"), String::new())
         }
         Kind::Grep => ("Grep".to_owned(), format!("{} in {}", s("pattern"), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or("."))), String::new(), String::new()),
+        Kind::Glob if raw_name == "ls" => ("List".to_owned(), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new(), String::new()),
         Kind::Glob => ("Glob".to_owned(), s("pattern").to_owned(), String::new(), String::new()),
         Kind::Web => {
             (if raw_name.is_empty() { "Web" } else { raw_name }.to_owned(), [s("url"), s("query")].into_iter().find(|v| !v.is_empty()).unwrap_or_default().to_owned(), String::new(), String::new())

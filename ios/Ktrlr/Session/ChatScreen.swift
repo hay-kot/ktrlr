@@ -134,6 +134,25 @@ extension ChatRow {
     }
 }
 
+extension ChatRun {
+    /// The turns an open run shows and how many levels each sits under it. A call that another call made shows under that call while
+    /// it is open. One that started subagents shows also while it is closed.
+    func shown(_ isOpen: (String) -> Bool) -> [(turn: ChatTurn, depth: Int)] {
+        let callers = Dictionary(turns.map { ($0.id, $0.nestedIn) }, uniquingKeysWith: { first, _ in first })
+        return turns.compactMap { turn in
+            var depth = 0
+            var caller = turn.nestedIn
+            // A caller that is not in the run cannot be opened here. No chain is longer than the run.
+            while let id = caller, let above = callers[id], depth < turns.count {
+                guard isOpen(id) else { return turn.tool?.kind == "agent" ? (turn, 0) : nil }
+                depth += 1
+                caller = above
+            }
+            return (turn, depth)
+        }
+    }
+}
+
 /// What the scroll tracks to follow the end: the turns, how much the last one has grown, and the live line under it.
 private struct Tail: Equatable {
     var count: Int
@@ -356,7 +375,9 @@ private struct Transcript: View {
                 // It stays open while a call in it asks.
                 if !run.asks { toggle(key) }
             } calls: {
-                ForEach(run.turns, id: \.id) { self.turn($0) }
+                ForEach(run.shown { expanded.contains($0) }, id: \.turn.id) { row in
+                    self.turn(row.turn).padding(.leading, CGFloat(row.depth) * 18)
+                }
             }
         }
     }

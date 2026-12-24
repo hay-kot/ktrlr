@@ -2424,6 +2424,15 @@ doesn't show.
   `last`, `error`, `tokens` and `model` are optional
   (https://ktrlr.app/guides/pi-extensions/). A background run and any other
   extension's subagents stay a plain tool call.
+- A call that a pi tool made (`codemode`, or any tool that runs other tools)
+  names that tool's call in `tool.nested_in`. It shows under that call's card
+  when the card is open and counts in the run line; one that started subagents
+  always has its card in the open run. Read back from pi's session file, such a
+  call has no output and no subagents, and a call keeps at most 256 of them.
+- While pi tries a failed model call again, the conversation's `activity` says
+  "Retrying 2 of 5"; while it compacts in a turn, "Compacting the
+  conversation". A compaction is an `event` item of kind `compacted` with the
+  summary in `text`, for pi as for claude.
 - A shell or monitor claude runs in the background (Bash with
   `run_in_background`, Monitor) ends its call at once, so its run stops
   spinning; the call's `tool.background` says how the shell stands
