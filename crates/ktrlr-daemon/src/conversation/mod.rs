@@ -701,6 +701,17 @@ impl Conversation {
         self.status == ConversationStatus::Blocked && self.turn_started_at.is_none()
     }
 
+    /// Whether a turn runs. A question that no turn asked waits without one, so nothing would be cut off.
+    fn turn_runs(&self) -> bool {
+        in_turn(self.status) && !self.asks_outside_turn()
+    }
+
+    /// The status once the turn is over: a question the agent still waits on stays open.
+    fn after_turn(&self) -> ConversationStatus {
+        let still_asks = !self.asking.is_empty() && self.driver.as_ref().is_some_and(|driver| driver.questions_outlive_turns());
+        if still_asks { ConversationStatus::Blocked } else { ConversationStatus::Idle }
+    }
+
     /// The status once nothing waits for an answer: the turn that asked goes on, and what asked outside a turn leaves none.
     fn unblocked(&self) -> ConversationStatus {
         if self.turn_started_at.is_some() { ConversationStatus::Working } else { ConversationStatus::Idle }
@@ -735,9 +746,10 @@ impl Conversation {
     /// Ends the turn and gives back the messages on their way, when the process is gone. Answers the status before, and
     /// whether the items changed.
     fn end_with_process(&mut self) -> (ConversationStatus, bool) {
+        let between_turns = self.asks_outside_turn();
         let was = std::mem::replace(&mut self.status, ConversationStatus::Stopped);
         let back = self.give_back(ENDED_UNREAD, |_| true);
-        let cut = self.end_cut_off_turn(if self.unbegun { ConversationStatus::Idle } else { was }, now_ms());
+        let cut = self.end_cut_off_turn(if self.unbegun || between_turns { ConversationStatus::Idle } else { was }, now_ms());
         self.end_turn();
         self.unread.clear();
         (was, back || cut)
@@ -1587,10 +1599,15 @@ fn agent_word(state: &State, key: &ConvKey) -> &'static str {
     state.conversations.by_key.get(key).and_then(|c| c.agent).map_or("", Agent::as_str)
 }
 
+/// The status a share's guests see. They cannot answer the host's question, so one that no turn waits for is none of theirs.
+fn share_status(status: ConversationStatus, turn_started_at: Option<u64>) -> ConversationStatus {
+    if status == ConversationStatus::Blocked && turn_started_at.is_none() { ConversationStatus::Idle } else { status }
+}
+
 /// The items and status of the conversation `key` as a guest of a share is first shown them; none for a conversation that is gone.
 pub(crate) fn items_and_status(state: &State, key: &ConvKey) -> Option<(Vec<Item>, ConversationStatus)> {
     let view = view_of(state, key, agent_word(state, key), true).ok()?;
-    Some((view.items, view.status))
+    Some((view.items, share_status(view.status, view.turn_started_at)))
 }
 
 /// Where the bytes of the images `items` name are, to hand to a share's guests. Looks nothing up on disk.
@@ -1670,7 +1687,7 @@ fn replay_view(conversation: &Conversation) -> ReplayView {
         }
     }
     let status = match conversation.status {
-        ConversationStatus::Blocked => ConversationStatus::Working,
+        ConversationStatus::Blocked => conversation.unblocked(),
         other => other,
     };
     ReplayView { status, activity: conversation.live_words(status, &items), items }
@@ -1694,7 +1711,7 @@ fn with_terminal_commands(mut commands: Vec<CommandChoice>, agent: Option<Agent>
 fn publish_changed(state: &mut State, key: &ConvKey) {
     let Ok(session) = state.sessions.get(&key.session) else { return };
     let Ok(view) = view_of(state, key, agent_word(state, key), false) else { return };
-    let status = view.status;
+    let status = share_status(view.status, view.turn_started_at);
     let mut data = serde_json::to_value(view).expect("a view is JSON");
     let fields = data.as_object_mut().expect("a view is an object");
     fields.remove("items");
@@ -1713,7 +1730,7 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
 fn publish_restarted(state: &mut State, key: &ConvKey) {
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
     let sources = image_sources(state, key, &view.items);
-    state.shares.restarted(key, &view.items, view.status, &sources);
+    state.shares.restarted(key, &view.items, share_status(view.status, view.turn_started_at), &sources);
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
@@ -1978,7 +1995,7 @@ fn first_prompt(items: &[Item]) -> Option<String> {
     })
 }
 
-/// Whether a turn runs, so stopping the process would cut it off. A starting process has no turn: the view starts one
+/// Whether `status` is one of a turn, or of a question that needs an answer or a Stop. `Conversation::turn_runs` tells the two apart. A starting process has no turn: the view starts one
 /// idle, and a send moves it to working at once.
 fn in_turn(status: ConversationStatus) -> bool {
     matches!(status, ConversationStatus::Working | ConversationStatus::Blocked)
@@ -2164,7 +2181,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &key, agent);
-        if !force && in_turn(conversation.status) {
+        if !force && conversation.turn_runs() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
         }
         if !force {
@@ -2754,7 +2771,7 @@ fn deliver_message(inner: &Arc<Inner>, key: &ConvKey, id: &str, stdin: &Input, t
             link.note_gone(id);
         }
         // The turn it joined can be over by now, and then an agent that reads nothing is as stuck as one it would have begun.
-        let in_the_way = began || !started || !in_turn(conversation.status);
+        let in_the_way = began || !started || !conversation.turn_runs();
         // A blocking pipe cannot take the record back, so the agent could still read it later (Windows).
         let ends = refused != Undelivered::Closed && (in_the_way || cfg!(not(unix)));
         let generation = process.generation;
@@ -3175,7 +3192,7 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), None)
         } else {
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
-            if in_turn(conversation.status) {
+            if conversation.turn_runs() {
                 return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
             }
             let process = conversation.take_process();
@@ -3234,7 +3251,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         check_choice(agent, &conversation.models, current, model, effort)?;
         // claude takes an effort only at launch, so a changed one needs a new process. The relaunch has the model too.
         let restart = agent.adapter().effort_needs_restart() && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
-        if restart && in_turn(conversation.status) {
+        if restart && conversation.turn_runs() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the effort when its turn ends"));
         }
         if restart {
@@ -3497,7 +3514,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
 /// the last daemon: then its process ends, unless a turn runs that could be lost.
 fn end_if_deaf(inner: &Arc<Inner>, key: &ConvKey, generation: u64, mend: &Ticket, input: &Input) {
     let deaf = mend.wait(input.limits()) == Err(Undelivered::Stalled);
-    let idle = || inner.state().conversations.by_key.get(key).is_some_and(|c| !in_turn(c.status));
+    let idle = || inner.state().conversations.by_key.get(key).is_some_and(|c| !c.turn_runs());
     if deaf && !inner.stopping.load(Ordering::SeqCst) && idle() {
         end_agent(inner, key, generation, "The agent stopped reading messages, so Ktrlr ended it. Your next message starts it where it left off.");
     }
@@ -3587,7 +3604,7 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
     }
     if let Some(draft) = draft {
         conversation.sent_to_leave(&item.id, &draft.text);
-        let began = !in_turn(conversation.status);
+        let began = !in_turn(conversation.status) || conversation.turn_started_at.is_none();
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
     conversation.transcript.entry(&item.id, || item.clone());
@@ -3637,7 +3654,7 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     conversation.unread.retain(|unread| unread.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
-        conversation.status = ConversationStatus::Idle;
+        conversation.status = conversation.after_turn();
         conversation.end_turn();
         turn_changes::drop_open(conversation);
         turn_changes::keep(inner, &state, key);
@@ -3703,7 +3720,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
         let began = conversation.pending.iter().any(|p| p.began && matches!(p.way, Way::Replayed));
         conversation.give_back(CUT_BY_RESTART, |p| matches!(p.way, Way::Replayed));
         if began && in_turn(conversation.status) {
-            conversation.status = ConversationStatus::Idle;
+            conversation.status = conversation.after_turn();
             conversation.end_turn();
             turn_changes::drop_open(conversation);
         }
@@ -3819,8 +3836,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             // A question its agent closed with the turn takes no answer any more.
             let Conversation { asking, transcript, .. } = conversation;
             asking.retain(|request, _| transcript.items.iter().any(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(request.as_str()))));
-            let still_asks = !asking.is_empty() && conversation.driver.as_ref().is_some_and(|driver| driver.questions_outlive_turns());
-            conversation.status = if still_asks { ConversationStatus::Blocked } else { ConversationStatus::Idle };
+            conversation.status = conversation.after_turn();
             conversation.error = error;
             status_moved = true;
         }
@@ -4205,7 +4221,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     if !input.force {
         let state = inner.state();
         let conversation = state.conversations.by_key.get(&slot.key);
-        if conversation.is_some_and(|c| in_turn(c.status)) || agent_terminal_working(&state, &session, &slot.key) {
+        if conversation.is_some_and(Conversation::turn_runs) || agent_terminal_working(&state, &session, &slot.key) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
         }
         if let Some(conversation) = conversation {
@@ -4896,7 +4912,7 @@ mod tests {
 
     #[test]
     fn a_replaying_conversation_shows_an_approval_it_has_not_reached_as_settled() {
-        let mut conversation = Conversation { replaying: true, status: ConversationStatus::Blocked, ..Conversation::default() };
+        let mut conversation = Conversation { replaying: true, status: ConversationStatus::Blocked, turn_started_at: Some(1), ..Conversation::default() };
         let asking = item(ItemKind::Tool, false, Some(ToolCall { request: Some("102".into()), ..tool("Shell", json!({"command": "touch 2"}), ToolStatus::Asking).unwrap() }));
         conversation.transcript.entry("x-2", || Item { id: "x-2".into(), ..asking });
         let view = replay_view(&conversation);
@@ -4904,6 +4920,41 @@ mod tests {
         let call = view.items[0].tool.as_ref().expect("the call");
         assert_eq!((call.status, call.request.clone()), (ToolStatus::Running, None), "the replay shows no open approval");
         assert_eq!(conversation.transcript.get("x-2").and_then(|i| i.tool.as_ref()).map(|t| t.status), Some(ToolStatus::Asking), "the transcript keeps the approval until the replay ends");
+        conversation.turn_started_at = None;
+        let view = replay_view(&conversation);
+        assert_eq!((view.status, view.activity), (ConversationStatus::Idle, None), "no turn waits for it");
+        assert!(!share_status(ConversationStatus::Blocked, None).session_status().is_some_and(|word| word != "idle"), "a guest sees no turn either");
+        assert_eq!(share_status(ConversationStatus::Blocked, Some(1)), ConversationStatus::Blocked);
+    }
+
+    /// A daemon that starts again replays a message sent under an open question, and gives it back when pi never got it.
+    #[test]
+    fn a_replayed_message_that_never_went_out_leaves_the_question_it_was_sent_under_open() {
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = crate::Daemon::open_for_test(dir.path());
+            let key = ConvKey::new("s-1", "pi");
+            {
+                let mut state = daemon.inner.state();
+                install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+                let conversation = state.conversations.by_key.get_mut(&key).unwrap();
+                conversation.agent = Some(Agent::Pi);
+                conversation.driver = Some(Box::new(pi::Fold::default()));
+                (conversation.status, conversation.replaying) = (ConversationStatus::Blocked, true);
+                conversation.asking.insert("d1".into(), json!({}));
+            }
+            let sent = Item { started_at: Some(7), text: "more".into(), ..adapter::item("m1", ItemKind::User) };
+            restore_item(&daemon.inner, &key, 1, &sent, Some(&Draft { text: "more".into(), ..Draft::default() }));
+            assert_eq!(daemon.inner.state().conversations.by_key[&key].status, ConversationStatus::Working);
+            if gone {
+                message_gone(&daemon.inner, &key, 1, "m1")
+            } else {
+                caught_up(&daemon.inner, &key, 1)
+            }
+            let state = daemon.inner.state();
+            let conversation = &state.conversations.by_key[&key];
+            assert_eq!((conversation.status, conversation.turn_started_at), (ConversationStatus::Blocked, None), "gone: {gone}");
+        }
     }
 
     fn cut_off_conversation() -> Conversation {

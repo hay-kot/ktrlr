@@ -17,7 +17,7 @@ use ktrlr_proto::Topic;
 use serde::{Deserialize, Serialize};
 use sessions::Kind;
 
-use super::{Agent, ConvKey, entry, in_turn, now_ms, view_of};
+use super::{Agent, ConvKey, entry, now_ms, view_of};
 use crate::{Inner, State};
 
 /// Turns kept for each conversation, the newest.
@@ -76,7 +76,7 @@ fn snapshot(dir: &Path) -> Option<String> {
 pub(super) fn before_send(inner: &Arc<Inner>, key: &ConvKey) -> Option<String> {
     let dir = {
         let state = inner.state();
-        if state.conversations.by_key.get(key).is_some_and(|c| in_turn(c.status)) {
+        if state.conversations.by_key.get(key).is_some_and(super::Conversation::turn_runs) {
             return None;
         }
         checkout(&state, &key.session)?
@@ -84,7 +84,7 @@ pub(super) fn before_send(inner: &Arc<Inner>, key: &ConvKey) -> Option<String> {
     let from = snapshot(&dir)?;
     let ended = {
         let mut state = inner.state();
-        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status)) else { return Some(from) };
+        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !c.turn_runs()) else { return Some(from) };
         let stale = conversation.turns.open.take().map(|open| Closing { open, ended_at: now_ms() });
         let mut ended = std::mem::take(&mut conversation.turns.closing);
         ended.extend(stale);
@@ -122,7 +122,7 @@ pub(super) fn begin_unsent(inner: &Arc<Inner>, state: &State, key: &ConvKey, at:
         let Some(from) = snapshot(&dir) else { return };
         let mut state = inner.state();
         let Some(conversation) = state.conversations.by_key.get_mut(&key) else { return };
-        if in_turn(conversation.status) && conversation.turn_started_at == Some(at) && conversation.turns.open.is_none() {
+        if conversation.turn_runs() && conversation.turn_started_at == Some(at) && conversation.turns.open.is_none() {
             conversation.turns.open = Some(Open { from, started_at: at });
             keep(&inner, &state, &key);
         }
@@ -136,7 +136,7 @@ pub(super) fn begin_unsent(inner: &Arc<Inner>, state: &State, key: &ConvKey, at:
 /// the card goes out when they are in.
 pub(super) fn settle(inner: &Arc<Inner>, state: &mut State, key: &ConvKey) {
     let Some(dir) = checkout(state, &key.session) else { return };
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !in_turn(c.status) || c.asks_outside_turn()) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| !c.turn_runs()) else { return };
     let Some(open) = conversation.turns.open.take() else { return };
     let started_at = open.started_at;
     conversation.turns.closing.push(Closing { open, ended_at: now_ms() });

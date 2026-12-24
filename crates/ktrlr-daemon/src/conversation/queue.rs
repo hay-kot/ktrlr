@@ -64,7 +64,7 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
         let (_, added) = state.sessions.queue_add(&new).map_err(store_error)?;
         // A prompt the person adds after the stop asks the queue to go on. One added while a turn runs waits for that turn's end,
         // and a repeated call asks for nothing new.
-        if added && !state.conversations.by_key.get(&key).is_some_and(|c| super::in_turn(c.status)) {
+        if added && !state.conversations.by_key.get(&key).is_some_and(super::Conversation::turn_runs) {
             set_stopped(&mut state, &key, false);
         }
         publish_changed(&mut state, &key);
@@ -75,7 +75,8 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
 }
 
 /// Whether the conversation's agent has no steer and a turn runs, or a queued prompt is being written and starts one: a
-/// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead.
+/// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead. A question that no
+/// turn asked holds it too: its answer sends the queue on, and a prompt would leave the question behind.
 pub(super) fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
     state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
 }

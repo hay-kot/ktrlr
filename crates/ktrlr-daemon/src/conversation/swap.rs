@@ -236,7 +236,7 @@ fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view
         AgentView::Terminal if agent_terminal_working(&state, session, &slot.key) => Err(working()),
         AgentView::Terminal => Ok(()),
         AgentView::Conversation => match state.conversations.by_key.get(&slot.key) {
-            Some(conversation) if in_turn(conversation.status) => Err(working()),
+            Some(conversation) if conversation.turn_runs() => Err(working()),
             Some(conversation) => stop_hook_conflict(conversation, &session.id, "switching the agent", "switch after the hook answers, or pass force to end it"),
             None => Ok(()),
         },

@@ -18998,3 +18998,96 @@ done
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts() == 2);
     conn.call("session.stop", json!({"session": id})).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_message_sent_under_a_settled_pi_dialog_lists_what_its_turn_changed() {
+    const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n'
+  if [ -e first.txt ]; then
+    echo b > second.txt
+  else
+    echo a > first.txt
+    printf '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n'
+  fi
+  printf '{"type":"agent_settled","aborted":false}\n'
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), AGENT);
+    let id = create_id(&mut conn, json!({"name": "late", "path": h.folder("late"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    let turns = |v: &Value, n: usize| v["turns"].as_array().is_some_and(|t| t.len() == n);
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && turns(v, 1));
+    conn.call("conversation.send", json!({"session": id, "text": "more"})).unwrap();
+    conversation_until(&mut conn, &id, |v| turns(v, 2));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+/// Nothing runs under a question that is left open, so nothing is cut off and nothing has to end first.
+#[cfg(unix)]
+#[test]
+fn a_question_left_open_after_a_run_does_not_count_as_a_turn() {
+    const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n'
+  printf '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n{"type":"agent_settled","aborted":false}\n'
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), AGENT);
+    let open = |conn: &mut Conn, name: &str| {
+        let id = create_id(conn, json!({"name": name, "path": h.folder(name), "agent": pi.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+        conversation_until(conn, &id, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+        id
+    };
+    let id = open(&mut conn, "stopped");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    let items = view["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["tool"]["status"] == "lost"), "the question ended with pi: {view}");
+    assert!(items.iter().all(|i| i["event"]["kind"] != "interrupted"), "the run was over: {view}");
+    let id = open(&mut conn, "anew");
+    conn.call("conversation.new", json!({"session": id})).expect("no turn runs that it could end");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_queued_under_a_question_after_a_stop_goes_out_once_it_is_answered() {
+    const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> "$0.prompts"
+      printf '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n'
+      if [ -e "$0.stopped" ]; then printf '{"type":"agent_settled","aborted":false}\n'; fi ;;
+    *'"type":"abort"'*)
+      : > "$0.stopped"
+      printf '{"type":"agent_settled","aborted":true}\n{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n' ;;
+  esac
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), AGENT);
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", pi.display())).unwrap_or_default().lines().count();
+    let id = create_id(&mut conn, json!({"name": "asks-after", "path": h.folder("asks-after"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && prompts() == 1);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    queue_up(&mut conn, &id, "q-1", "next");
+    conn.call("conversation.answer", json!({"session": id, "request": "d1", "answers": {"answer": ["Yes"]}})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts() == 2);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
