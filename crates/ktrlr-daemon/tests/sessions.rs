@@ -18533,7 +18533,9 @@ fn a_status_file_outside_the_packages_folders_or_of_another_run_is_not_read() {
     let elsewhere = h.dir.path().join("elsewhere/r1");
     write_status(&elsewhere, "r1", "complete", runner.0.id(), json!({}));
     std::fs::create_dir_all(&script.runs).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, script.runs.join("r2")).unwrap();
+    let linked = h.dir.path().join("elsewhere/r2");
+    write_status(&linked, "r2", "complete", runner.0.id(), json!({}));
+    std::os::unix::fs::symlink(&linked, script.runs.join("r2")).unwrap();
     write_status(&script.runs.join("r3"), "another", "complete", runner.0.id(), json!({}));
     script.status("r4", "complete", runner.0.id(), json!({}));
     let mut records = script.launch_in("call_1", "r1", "One", &elsewhere).to_vec();

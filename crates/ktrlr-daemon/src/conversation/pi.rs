@@ -325,7 +325,10 @@ fn load_entries(entries: Vec<Value>) -> Transcript {
         match entry["type"].as_str() {
             Some("message") => drop(message_end(&mut items, &entry["message"], true, false)),
             Some("compaction") => drop(compacted(&mut items, entry)),
-            Some("custom_message") => drop(background::notice(&mut items, entry)),
+            Some("custom_message") => {
+                background::slash_result(&mut items, entry);
+                background::notice(&mut items, entry);
+            }
             _ => {}
         }
     }
@@ -2013,5 +2016,31 @@ mod tests {
         assert_eq!(newest_session(sessions.path(), "/work/my.repo", std::time::UNIX_EPOCH, &[]).as_deref(), Some("c1"));
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         assert_eq!(newest_session(sessions.path(), "/work/my.repo", later, &[]), None, "a session from before ktrlr's is not its own");
+    }
+
+    #[test]
+    fn a_slash_run_still_has_its_row_when_read_from_the_session_file() {
+        let details = json!({"mode": "single", "runId": "r", "asyncId": "r", "asyncDir": "/nowhere/async-subagent-runs/r", "results": []});
+        let slash = json!({"type": "custom_message", "id": "s", "parentId": Value::Null, "customType": "subagent-slash-result", "display": false,
+            "timestamp": "1970-01-01T00:00:00.010Z", "details": {"requestId": "q", "result": {"content": [], "details": details}}});
+        let items = load_entries(vec![slash]);
+        let rows = items.items.iter().filter_map(|item| item.tool.as_ref()).flat_map(|tool| &tool.subagents).count();
+        assert_eq!(rows, 1, "the run that no call started is gone after a history read");
+    }
+
+    #[test]
+    fn a_slash_run_read_from_the_session_file_keeps_its_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("async-subagent-runs").join("w");
+        std::fs::create_dir_all(&folder).unwrap();
+        let status = json!({"runId": "w", "mode": "single", "state": "running", "pid": std::process::id(), "steps": [{"agent": "delegate", "status": "running"}]});
+        std::fs::write(folder.join("status.json"), status.to_string()).unwrap();
+        let details = json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": folder.to_str().unwrap(), "results": []});
+        let entry = json!({"type": "custom_message", "id": "a", "parentId": null, "customType": "subagent-slash-result", "content": "", "display": false,
+            "details": {"requestId": "q", "result": {"content": [], "details": details}}, "timestamp": "2026-12-24T00:00:00.000Z"});
+        let mut items = load_entries(vec![entry]);
+        background::look_up(&mut items);
+        let open = items.items.iter().filter_map(|item| item.tool.as_ref()).flat_map(|tool| &tool.subagents).filter(|child| child.status.open()).count();
+        assert_eq!(open, 1, "the slash run that still works has no row after a restart without pi");
     }
 }

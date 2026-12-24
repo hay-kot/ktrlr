@@ -79,14 +79,15 @@ impl Children<'_> {
     }
 }
 
-/// Ends the children that are still open when `tool` ends: nothing reports them after it. `aborted` says that a Stop ended it.
-pub(super) fn end(tool: &mut ToolCall, aborted: bool) {
+/// Ends the children that are still open when `tool` ends, but those that `goes_on` names: nothing reports the others after it.
+/// `aborted` says that a Stop ended it.
+pub(super) fn end(tool: &mut ToolCall, aborted: bool, goes_on: impl Fn(&str) -> bool) {
     let (status, error) = match tool.status {
         _ if aborted => (SubagentStatus::Stopped, None),
         ToolStatus::Failed => (SubagentStatus::Failed, first_line(&tool.output)),
         _ => (SubagentStatus::Lost, None),
     };
-    for child in tool.subagents.iter_mut().filter(|child| child.status.open()) {
+    for child in tool.subagents.iter_mut().filter(|child| child.status.open() && !goes_on(&child.id)) {
         child.status = status;
         child.error.clone_from(&error);
     }
@@ -250,12 +251,11 @@ fn merge(child: &mut Subagent, report: Report) {
 fn status_of(word: &str) -> Option<SubagentStatus> {
     Some(match word {
         "pending" | "queued" => SubagentStatus::Queued,
-        "running" => SubagentStatus::Running,
+        // A detached one goes on without its call, inside pi.
+        "running" | "detached" => SubagentStatus::Running,
         "complete" | "completed" => SubagentStatus::Done,
         "failed" | "partial" | "rejected" => SubagentStatus::Failed,
         "paused" | "stopped" | "aborted" => SubagentStatus::Stopped,
-        // It goes on without the call, and nothing in the call will say how it ends.
-        "detached" => SubagentStatus::Lost,
         _ => return None,
     })
 }
@@ -268,7 +268,7 @@ fn result_status(result: &Value) -> SubagentStatus {
     if was_stopped(result) {
         SubagentStatus::Stopped
     } else if result["detached"] == true {
-        SubagentStatus::Lost
+        SubagentStatus::Running
     } else if result["timedOut"] == true || result["exitCode"].as_i64().is_some_and(|code| code != 0) {
         SubagentStatus::Failed
     } else {
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(ended(json!({"exitCode": 0, "timedOut": true})), (SubagentStatus::Failed, None));
         assert_eq!(ended(json!({"stopped": true, "error": "stopped"})), (SubagentStatus::Stopped, None), "a stop is not a failure");
         assert_eq!(ended(json!({"interrupted": true})), (SubagentStatus::Stopped, None));
-        assert_eq!(ended(json!({"detached": true, "exitCode": 0})), (SubagentStatus::Lost, None), "nothing in this call will say how it ends");
+        assert_eq!(ended(json!({"detached": true, "exitCode": 0})), (SubagentStatus::Running, None), "it goes on without the call");
     }
 
     fn workflow(children: Value, results: Value, trace: Value) -> Value {
@@ -607,7 +607,7 @@ mod tests {
             tool.status = status;
             tool.output = output.to_owned();
             report(&mut tool, &json!({}));
-            end(&mut tool, aborted);
+            end(&mut tool, aborted, |_| false);
             (tool.subagents[0].status, tool.subagents[0].error.clone())
         };
         assert_eq!(ended(ToolStatus::Failed, "Operation aborted", true), (SubagentStatus::Stopped, None));
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(ended(ToolStatus::Done, "ok", false), (SubagentStatus::Lost, None), "nobody said how it did");
         let mut done = after(&[json!({"mode": "single", "runId": "r", "results": [{"index": 0, "agent": "worker", "exitCode": 0}]})]);
         done.status = ToolStatus::Failed;
-        end(&mut done, true);
+        end(&mut done, true, |_| false);
         assert_eq!(done.subagents[0].status, SubagentStatus::Done, "a child that ended keeps its end");
     }
 
