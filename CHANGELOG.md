@@ -89,6 +89,7 @@
 - A `localhost` link in a task, a memory, an inbox item or a workflow's description opens the port of the machine it came from. The same holds for an item's own link, its checks and the page that a session's action opens. Before, they opened that port on this computer.
 - A linked machine that sends changes faster than this computer takes them in waits, so the memory ktrl uses for it stays limited.
 - A linked machine's inbox notifications and questions reach you also when this computer fell behind that machine's changes or lost the connection for a while. Before, the ones from that time never came, and a question answered in the meantime stayed unread. Both machines need this version. Notifications that come while ktrl itself is stopped on this computer still do not show later.
+- The notification bell, the order you dragged sessions into, the tag groups of the task list, and open Inbox, Drive, diff, memory and workspace views come right on their own after the app fell behind the changes, or a linked machine did. Before, they could stay old until the next change of the same kind.
 
 ### Platforms
 

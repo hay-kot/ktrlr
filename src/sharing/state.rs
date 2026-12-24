@@ -519,6 +519,9 @@ pub struct InviteEnd {
 #[derive(Debug, Default)]
 pub struct Shares {
     items: BTreeMap<String, Share>,
+    /// How many `share.changed` events came, and the count at which each share last had one: a list asked for before it is older.
+    events: u64,
+    changed_at: BTreeMap<String, u64>,
     /// The guests who are asking and already raised a toast, so a repeat of the same request is not a second toast. A guest who
     /// stopped asking leaves it, and so does every guest of a share that ended or left the list: it never outgrows the open requests.
     announced: BTreeSet<(String, u8)>,
@@ -556,13 +559,25 @@ impl Shares {
         Self::note_role_changes(&mut self.role_changes, self.items.get(&id), &share);
         Self::note_editor_news(&mut self.editor_notes, self.items.get(&id), &share);
         Self::note_invite_ends(&mut self.invite_ends, self.items.get(&id), &share);
+        self.events += 1;
+        self.changed_at.insert(id.clone(), self.events);
         self.items.insert(id, share);
         self.changes += 1;
     }
 
+    /// What to pass `replace` for a list asked for now.
+    pub fn mark(&self) -> u64 {
+        self.events
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_now(&mut self, listed: &Value) {
+        self.replace(listed, self.mark());
+    }
+
     /// Takes the answer of `share.list`: the shares of every machine that answered replace what the app held of it, and the
-    /// shares of a machine that did not answer stay.
-    pub fn replace(&mut self, listed: &Value) {
+    /// shares of a machine that did not answer stay. So does a share with an event after `seen`, which is newer than the list.
+    pub fn replace(&mut self, listed: &Value, seen: u64) {
         let shares: Vec<Share> = listed["shares"].as_array().into_iter().flatten().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
         let mut answered: BTreeSet<String> = listed["machines"].as_array().into_iter().flatten().filter(|m| m["state"] == "connected").filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         answered.insert("local".to_owned());
@@ -580,7 +595,7 @@ impl Shares {
             .collect();
         let mut before = BTreeMap::new();
         for (id, share) in std::mem::take(&mut self.items) {
-            if answered.contains(machine_of(&share)) {
+            if answered.contains(machine_of(&share)) && !self.changed_after(&id, seen) {
                 before.insert(id, share);
             } else {
                 self.items.insert(id, share);
@@ -589,8 +604,11 @@ impl Shares {
         let arrived = Instant::now();
         for share in shares {
             let share = share.anchored(arrived);
-            self.note_requests(&share);
             let id = share.qualified_id();
+            if self.changed_after(&id, seen) {
+                continue;
+            }
+            self.note_requests(&share);
             Self::note_departures(&mut self.departures, before.get(&id), &share);
             Self::note_role_changes(&mut self.role_changes, before.get(&id), &share);
             Self::note_editor_news(&mut self.editor_notes, before.get(&id), &share);
@@ -598,8 +616,13 @@ impl Shares {
             self.items.insert(id, share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
+        self.changed_at.retain(|id, _| self.items.contains_key(id));
         self.loaded = true;
         self.changes += 1;
+    }
+
+    fn changed_after(&self, id: &str, seen: u64) -> bool {
+        self.changed_at.get(id).is_some_and(|at| *at > seen)
     }
 
     fn note_requests(&mut self, share: &Share) {
@@ -791,8 +814,24 @@ mod tests {
         let news = shares.take_requests();
         assert_eq!(news, [JoinRequest { share: "local/sh-1".into(), guest: 1, name: "Alex".into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into(), role: Role::Participant }]);
         assert!(shares.take_requests().is_empty());
-        shares.replace(&json!({ "shares": [view("sh-1", "local", "s-1", json!([requesting(1, "Alex")]))], "machines": [] }));
+        shares.replace_now(&json!({ "shares": [view("sh-1", "local", "s-1", json!([requesting(1, "Alex")]))], "machines": [] }));
         assert!(shares.take_requests().is_empty(), "a reconnect does not ask again");
+    }
+
+    #[test]
+    fn a_list_from_before_an_event_leaves_that_share_alone_and_takes_the_others() {
+        let mut shares = Shares::default();
+        shares.apply(&view("sh-1", "local", "s-1", json!([])));
+        shares.apply(&view("sh-gone", "local", "s-1", json!([])));
+        let seen = shares.mark();
+        shares.apply(&view("sh-1", "local", "s-1", json!([requesting(1, "Alex")])));
+        shares.apply(&view("sh-new", "local", "s-1", json!([])));
+        shares.replace(&json!({ "shares": [view("sh-1", "local", "s-1", json!([])), view("sh-2", "local", "s-1", json!([]))], "machines": [] }), seen);
+        assert!(shares.is_requesting("local/sh-1", 1), "the older list took a request away");
+        assert!(shares.get("local/sh-new").is_some(), "the older list took a new share away");
+        assert!(shares.get("local/sh-2").is_some() && shares.get("local/sh-gone").is_none());
+        shares.replace_now(&json!({ "shares": [view("sh-1", "local", "s-1", json!([]))], "machines": [] }));
+        assert!(!shares.is_requesting("local/sh-1", 1) && shares.get("local/sh-new").is_none(), "a list asked for after the events counts for all");
     }
 
     #[test]
@@ -823,7 +862,7 @@ mod tests {
         assert!(shares.announced.is_empty(), "an ended share and a guest who left hold nothing: {:?}", shares.announced.len());
         shares.apply(&view("box/sh-9", "box", "box/s-1", json!([requesting(1, "Alex")])));
         assert_eq!(shares.announced.len(), 1);
-        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
         assert!(shares.announced.is_empty(), "a share the list no longer has holds nothing");
     }
 
@@ -843,7 +882,7 @@ mod tests {
     #[test]
     fn a_request_that_waits_when_the_app_starts_is_news() {
         let mut shares = Shares::default();
-        shares.replace(&json!({ "shares": [view("box/sh-2", "box", "box/s-1", json!([requesting(2, "Sam")]))], "machines": [{ "name": "box", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [view("box/sh-2", "box", "box/s-1", json!([requesting(2, "Sam")]))], "machines": [{ "name": "box", "state": "connected" }] }));
         let news = shares.take_requests();
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].share, "box/sh-2");
@@ -855,7 +894,7 @@ mod tests {
         let mut shares = Shares::default();
         shares.apply(&view("box/sh-1", "box", "box/s-1", json!([])));
         shares.apply(&view("sh-1", "local", "s-1", json!([])));
-        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "unreachable" }] }));
+        shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "unreachable" }] }));
         assert!(shares.get("box/sh-1").is_some());
         assert!(shares.get("local/sh-1").is_none(), "this computer answered with none");
     }
@@ -909,9 +948,9 @@ mod tests {
     #[test]
     fn a_machine_that_did_not_answer_is_listed_with_its_reason_until_it_answers() {
         let mut shares = Shares::default();
-        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "connection refused" }, { "name": "pi", "state": "connecting" }, { "name": "ok", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "connection refused" }, { "name": "pi", "state": "connecting" }, { "name": "ok", "state": "connected" }] }));
         assert_eq!(shares.unreachable(), [Unreachable { machine: "box".into(), error: "connection refused".into() }, Unreachable { machine: "pi".into(), error: "the link is connecting".into() }]);
-        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }] }));
         assert!(shares.unreachable().is_empty());
     }
 
@@ -923,16 +962,16 @@ mod tests {
             v
         };
         let mut shares = Shares::default();
-        shares.replace(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
         let held = shares.get("box/sh-1").unwrap().clone();
         let (ends, lost) = (held.ends_deadline.unwrap(), held.guests[0].lost_deadline.unwrap());
 
-        shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "gone" }] }));
+        shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "offline", "error": "gone" }] }));
         let kept = shares.get("box/sh-1").expect("the machine did not answer: its share stays");
         assert_eq!((kept.ends_deadline, kept.guests[0].lost_deadline), (Some(ends), Some(lost)), "nothing is anchored again without an answer");
 
         std::thread::sleep(Duration::from_millis(5)); // timing: the new anchor must be later than the old one
-        shares.replace(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
+        shares.replace_now(&json!({ "shares": [machine_view()], "machines": [{ "name": "box", "state": "connected" }] }));
         let again = shares.get("box/sh-1").unwrap();
         assert!(again.ends_deadline.unwrap() > ends && again.guests[0].lost_deadline.unwrap() > lost, "the answer counts its deadlines from its arrival");
     }
@@ -1174,7 +1213,7 @@ mod tests {
     #[test]
     fn a_share_the_app_just_learned_of_queues_no_role_change() {
         let mut shares = Shares::default();
-        shares.replace(&json!({ "shares": [role_view("viewer", Some(("agent", "claude in x (s-1)")))], "machines": [] }));
+        shares.replace_now(&json!({ "shares": [role_view("viewer", Some(("agent", "claude in x (s-1)")))], "machines": [] }));
         assert!(shares.take_role_changes().is_empty());
     }
 
@@ -1231,7 +1270,7 @@ mod tests {
     fn a_reconnect_listing_and_an_ended_share_note_departures_the_same_way() {
         let mut shares = Shares::default();
         shares.apply(&with_guests("sh-1", "live", &[(1, "lost")]));
-        shares.replace(&json!({ "shares": [with_guests("sh-1", "live", &[(1, "left")])], "machines": [] }));
+        shares.replace_now(&json!({ "shares": [with_guests("sh-1", "live", &[(1, "left")])], "machines": [] }));
         assert_eq!(shares.take_departures().len(), 1, "a list that arrives after the grace ran out says so once");
         shares.apply(&with_guests("sh-2", "live", &[(1, "lost")]));
         shares.apply(&with_guests("sh-2", "ended", &[(1, "left")]));
@@ -1300,7 +1339,7 @@ mod tests {
     fn a_link_that_was_off_when_the_app_first_saw_the_share_is_no_news() {
         let mut shares = Shares::default();
         shares.apply(&with_invite(Some("expired")));
-        shares.replace(&json!({ "shares": [with_invite(Some("expired"))], "machines": [] }));
+        shares.replace_now(&json!({ "shares": [with_invite(Some("expired"))], "machines": [] }));
         assert!(shares.take_invite_ends().is_empty());
     }
 

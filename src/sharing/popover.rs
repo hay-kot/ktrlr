@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn the_model_lists_every_machines_shares_with_labels_tiles_and_counts_and_names_the_machines_that_did_not_answer() {
         let mut shares = Shares::default();
-        shares.replace(&listed());
+        shares.replace_now(&listed());
         let model = Model::build(&shares, &joined_shares(), |session| (session == "s-1").then(|| "the refactor".to_owned()));
 
         assert_eq!(model.waiting, 2, "an ask and a message; the ended share counts nothing");

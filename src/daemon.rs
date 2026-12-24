@@ -359,6 +359,9 @@ pub const SESSION_ORDER_NS: &str = "ktrlr.session_order";
 #[derive(Default)]
 pub struct GroupOrders {
     entries: HashMap<(String, String), Vec<String>>,
+    /// How many changes came, and the count at which each group last had one, a removal too: a list asked for before it is older.
+    changes: u64,
+    changed_at: HashMap<(String, String), u64>,
 }
 
 impl GroupOrders {
@@ -367,9 +370,16 @@ impl GroupOrders {
         self.entries.get(&(machine.unwrap_or(LOCAL_MACHINE).to_owned(), key.to_owned())).map(Vec::as_slice)
     }
 
-    fn replace_machine(&mut self, machine: &str, entries: impl IntoIterator<Item = (String, Vec<String>)>) {
-        self.entries.retain(|(name, _), _| name != machine);
-        self.entries.extend(entries.into_iter().map(|(key, ids)| ((machine.to_owned(), key), ids)));
+    /// What to pass `replace_machine` for a list asked for now.
+    fn mark(&self) -> u64 {
+        self.changes
+    }
+
+    /// Takes a machine's list. A group with a change after `seen` keeps it: that is newer than the list.
+    fn replace_machine(&mut self, machine: &str, entries: impl IntoIterator<Item = (String, Vec<String>)>, seen: u64) {
+        let newer = |slot: &(String, String)| self.changed_at.get(slot).is_some_and(|at| *at > seen);
+        self.entries.retain(|slot, _| slot.0 != machine || newer(slot));
+        self.entries.extend(entries.into_iter().map(|(key, ids)| ((machine.to_owned(), key), ids)).filter(|(slot, _)| !newer(slot)));
     }
 
     fn apply(&mut self, machine: &str, data: &Value) {
@@ -378,6 +388,8 @@ impl GroupOrders {
         }
         let Some(key) = data["key"].as_str() else { return };
         let slot = (machine.to_owned(), key.to_owned());
+        self.changes += 1;
+        self.changed_at.insert(slot.clone(), self.changes);
         match order_ids(&data["value"]) {
             Some(ids) => self.entries.insert(slot, ids),
             None => self.entries.remove(&slot),
@@ -904,6 +916,9 @@ struct Shared {
     reviews: ReviewSummaries,
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
+    /// How many times events of each machine may have been lost: this app connected, the machine linked, or either fell behind. A gap can hide
+    /// any change, so every count a view compares to read again (`inbox_changes`, `diff_changes`) includes the gaps of its machines.
+    gaps: HashMap<String, u64>,
     tasks: Tasks,
     task_groups: TaskGroups,
     /// What each linked machine's ktrl accepts, by the surface hash `machine.list` gives (`machine.surface`).
@@ -934,7 +949,7 @@ struct Shared {
     memory_changes: u64,
     /// How many times this machine's `daemon.json` changed: a view that shows its user (`user.show`) reads it again.
     daemon_config_changes: u64,
-    /// How many `plugin.changed` events came from any machine, plus one per connect: a page that lists plugins reads again when it moves.
+    /// How many `plugin.changed` events came from any machine: a page that lists plugins reads again when it moves.
     plugin_changes: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
@@ -1074,6 +1089,7 @@ impl Shared {
             joined: crate::sharing::Joined::default(),
             reviews: ReviewSummaries::default(),
             review_changes: HashMap::new(),
+            gaps: HashMap::new(),
             tasks: Tasks::default(),
             task_groups: TaskGroups::new(),
             surfaces: HashMap::new(),
@@ -1110,6 +1126,20 @@ impl Shared {
             conversation_heads: 0,
             watchers: Vec::new(),
         }
+    }
+
+    /// Events of the machine this snapshot names were lost before it.
+    fn apply_gap(&mut self, seq: u64, snapshot: Snapshot) {
+        *self.gaps.entry(snapshot.machine.clone()).or_default() += 1;
+        self.apply_snapshot(seq, snapshot);
+    }
+
+    fn gaps_of(&self, machine: &str) -> u64 {
+        self.gaps.get(machine).copied().unwrap_or_default()
+    }
+
+    fn all_gaps(&self) -> u64 {
+        self.gaps.values().sum()
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -1691,19 +1721,22 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// Reads the workspace state under the lock.
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
-    shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
+    let shared = shared();
+    let gaps = project.map_or_else(|| shared.all_gaps(), |project| shared.gaps_of(machine_of_id(project)));
+    shared.drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default() + gaps
 }
 
 /// How many `drive.changed` events named the document `path` of `project`, or the whole project.
 pub fn drive_document_changes(project: &str, path: &str) -> u64 {
     let shared = shared();
     let count = |path: &str| shared.drive_path_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default();
-    count(path) + count("*")
+    count(path) + count("*") + shared.gaps_of(machine_of_id(project))
 }
 
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
-    shared().drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default()
+    let shared = shared();
+    shared.drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(project))
 }
 
 /// Counts a `drive.comments_changed` without waking the watchers, which belong to views in other tests on other threads.
@@ -1714,7 +1747,8 @@ pub fn count_drive_comment_change_for_test(project: &str, path: &str) {
 
 /// How many `file.changed` events named the file at `path` on `machine`: a file view reads it again when it moves.
 pub fn file_changes(machine: &str, path: &str) -> u64 {
-    shared().file_changes.get(&(machine.to_owned(), path.to_owned())).copied().unwrap_or_default()
+    let shared = shared();
+    shared.file_changes.get(&(machine.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine)
 }
 
 /// Counts a `file.changed` without waking the watchers, which belong to views in other tests on other threads.
@@ -1725,12 +1759,14 @@ pub fn count_file_change_for_test(machine: &str, path: &str) {
 
 /// How many `diff.changed` events named `session`: a diff pane reads again when it moves.
 pub fn diff_changes(session: &str) -> u64 {
-    shared().diff_changes.get(session).copied().unwrap_or_default()
+    let shared = shared();
+    shared.diff_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session))
 }
 
 /// How many `review.changed` events named `session`: a diff pane reads its reviews again when it moves.
 pub fn review_changes(session: &str) -> u64 {
-    shared().review_changes.get(session).copied().unwrap_or_default()
+    let shared = shared();
+    shared.review_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session))
 }
 
 /// What waits in `session`'s reviews; the default when nothing does.
@@ -1795,7 +1831,8 @@ pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
 
 /// How many times a workspace's schedules changed (a pause, a resume, a fire) since the app started.
 pub fn schedule_changes(workspace: &str) -> u64 {
-    shared().schedule_changes.get(workspace).copied().unwrap_or(0)
+    let shared = shared();
+    shared.schedule_changes.get(workspace).copied().unwrap_or(0) + shared.gaps_of(machine_of_id(workspace))
 }
 
 static CONNECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2264,8 +2301,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         s.runs.forget_remote();
         s.tasks.forget_remote();
         s.workspaces.forget_remote();
-        s.apply_snapshot(reply.seq, reply.snapshot);
-        s.plugin_changes += 1;
+        s.apply_gap(reply.seq, reply.snapshot);
     });
     request_stale_refresh();
     request_group_kv();
@@ -2287,8 +2323,20 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
                     request_stale_refresh();
                 }
             }
-            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => {
-                change(|s| s.apply_snapshot(missed.seq, missed.snapshot));
+            Ok(Notice::Missed(missed)) => {
+                // The history is this daemon's own: a row that a linked machine's gap brings is an event of its own.
+                if missed.snapshot.machine == LOCAL_MACHINE {
+                    request_notification_fetch();
+                }
+                change(|s| s.apply_gap(missed.seq, missed.snapshot));
+                request_group_kv();
+                request_task_groups();
+                request_asks();
+                request_shares();
+            }
+            // A machine that links also sends `machine.updated`, which lists the rest.
+            Ok(Notice::Snapshot(linked)) => {
+                change(|s| s.apply_gap(linked.seq, linked.snapshot));
                 request_asks();
             }
             Ok(Notice::Heartbeat) => {}
@@ -2473,7 +2521,7 @@ fn request_shares() {
 /// keeps a slow machine from holding up `call`.
 fn share_loop() {
     while SHARE_REFRESH.1.recv_blocking().is_ok() {
-        let seen = shared().joined.mark();
+        let (seen, joined_seen) = with_sharing(|shares, joined| (shares.mark(), joined.mark()));
         let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("share.list", json!({})));
         match listed {
             Ok(mut reply) => {
@@ -2481,8 +2529,8 @@ fn share_loop() {
                 let machines = settings_machines(&reply);
                 let mut read = Vec::new();
                 change(|s| {
-                    s.shares.replace(&reply);
-                    read = s.joined.replace(&reply, seen);
+                    s.shares.replace(&reply, seen);
+                    read = s.joined.replace(&reply, joined_seen);
                 });
                 read.into_iter().for_each(request_joined_read);
                 // After the list is applied: a slow machine's settings must not hold the shares back.
@@ -2662,11 +2710,11 @@ pub fn share_changes() -> u64 {
     shared().shares.changes
 }
 
-/// What `sharing()` gives mods: it moves when a share changes, when this machine's daemon.json changes and on every connect, which are the
+/// What `sharing()` gives mods: it moves when a share changes, when this machine's daemon.json changes and on every connect or gap, which are the
 /// times `share.settings` may answer differently.
 pub fn sharing_changes() -> u64 {
     let s = shared();
-    s.shares.changes + s.joined.changes + s.daemon_config_changes + CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
+    s.shares.changes + s.joined.changes + s.daemon_config_changes + s.gaps_of(LOCAL_MACHINE)
 }
 
 /// What waits for the host across every machine: the page bar's Share button counts it, and mods read it as `sharing().waiting`.
@@ -2707,7 +2755,7 @@ pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
 /// A `share.list` answer, as the share loop applies it (without the joined shares).
 #[cfg(test)]
 pub fn replace_shares_for_test(listed: Value) {
-    change(|s| s.shares.replace(&listed));
+    change(|s| s.shares.replace_now(&listed));
 }
 
 #[cfg(test)]
@@ -2873,11 +2921,12 @@ fn group_kv_loop() {
         let mut names = vec![LOCAL_MACHINE.to_owned()];
         names.extend(with_machines(|m| m.items.iter().filter(|(_, row)| row["link"] == "connected").map(|(name, _)| name.clone()).collect::<Vec<_>>()));
         for name in names {
+            let seen = shared().session_orders.mark();
             match client.call("kv.list", json!({ "ns": SESSION_ORDER_NS, "machine": name })) {
                 Ok(reply) => {
                     let entries: Vec<(String, Vec<String>)> =
                         reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), order_ids(&e["value"])?))).collect();
-                    change(|s| s.session_orders.replace_machine(&name, entries));
+                    change(|s| s.session_orders.replace_machine(&name, entries, seen));
                 }
                 Err(e) => tracing::info!("kv.list of session orders on {name}: {}", e.message),
             }
@@ -2892,22 +2941,26 @@ const DAEMON_CONFIG_FILE: &str = "daemon.json";
 
 /// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed.
 pub fn inbox_changes() -> u64 {
-    shared().inbox_changes
+    let shared = shared();
+    shared.inbox_changes + shared.all_gaps()
 }
 
 /// How many `memory.*` events came, from any machine.
 pub fn memory_changes() -> u64 {
-    shared().memory_changes
+    let shared = shared();
+    shared.memory_changes + shared.all_gaps()
 }
 
-/// How many `plugin.changed` events came from any machine, and how many connects. It moves whenever `plugin.list` may answer differently.
+/// How many `plugin.changed` events came from any machine, and how many gaps (a connect is one). It moves whenever `plugin.list` may answer differently.
 pub fn plugin_changes() -> u64 {
-    shared().plugin_changes
+    let shared = shared();
+    shared.plugin_changes + shared.all_gaps()
 }
 
 /// How many times this machine's `daemon.json` changed (its `config.changed` and `config.invalid` events).
 pub fn daemon_config_changes() -> u64 {
-    shared().daemon_config_changes
+    let shared = shared();
+    shared.daemon_config_changes + shared.gaps_of(LOCAL_MACHINE)
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
@@ -3376,17 +3429,16 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const ASKS_GAP: &str = "KTRLR_TEST_ASKS_GAP";
+    const OWN_PROCESS: &str = "KTRLR_TEST_DAEMON_OWN_PROCESS";
 
+    /// Runs one test of this module alone: the daemon's threads and the app home belong to the whole process, which the other tests share.
     #[cfg(unix)]
-    #[test]
-    fn asks_that_came_and_ended_in_a_gap_show_and_leave_their_cards() {
-        // The asks thread and its app home belong to the whole process, which the tests beside this one share.
-        let home = crate::test_tmp().join(format!("ktrlr-asks-gap-{}", std::process::id()));
+    fn run_alone(test: &str) {
+        let home = crate::test_tmp().join(format!("ktrlr-{test}-{}", std::process::id()));
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "daemon::tests::asks_gap", "--nocapture"])
+            .args(["--exact", &format!("daemon::tests::{test}"), "--nocapture"])
             .env(crate::mods::TEST_APP_HOME, &home)
-            .env(ASKS_GAP, "1")
+            .env(OWN_PROCESS, "1")
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
@@ -3395,29 +3447,20 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn asks_gap() {
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// A daemon at the app home's socket that answers each call with `answer`. Gives the write side of each event stream the app opens.
+    #[cfg(unix)]
+    fn fake_daemon(answer: impl Fn(&Value) -> Value + Send + Sync + 'static) -> std::sync::mpsc::Receiver<std::os::unix::net::UnixStream> {
         use std::io::{BufRead as _, Write as _};
-        if std::env::var_os(ASKS_GAP).is_none() {
-            return;
-        }
-        const PATIENCE: Duration = Duration::from_secs(30);
         let paths = crate::mods::daemon_paths();
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
-        let waiting = Arc::new(Mutex::new(json!([])));
-        let answered = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }]);
-        let machines = Arc::new(Mutex::new(answered.clone()));
-        let (stream_tx, stream_rx) = std::sync::mpsc::channel();
-        let (listed_tx, listed) = std::sync::mpsc::channel();
-        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
-        let answer_rx = Arc::new(Mutex::new(answer_rx));
-        let (asks, statuses) = (Arc::clone(&waiting), Arc::clone(&machines));
+        let (stream_tx, streams) = std::sync::mpsc::channel();
+        let answer = Arc::new(answer);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let stream = stream.unwrap();
-                let statuses = Arc::clone(&statuses);
-                let (asks, stream_tx, listed_tx, answer_rx) = (Arc::clone(&asks), stream_tx.clone(), listed_tx.clone(), Arc::clone(&answer_rx));
+                let (stream, stream_tx, answer) = (stream.unwrap(), stream_tx.clone(), Arc::clone(&answer));
                 std::thread::spawn(move || {
                     let mut out = stream.try_clone().unwrap();
                     for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
@@ -3425,13 +3468,7 @@ mod tests {
                         let result = match request["method"].as_str().unwrap() {
                             "hello" => json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] }),
                             "events.subscribe" => json!({ "seq": 1, "snapshot": { "machine": "local" } }),
-                            "ask.list" => {
-                                let reply = json!({ "asks": asks.lock().unwrap().clone(), "machines": statuses.lock().unwrap().clone() });
-                                listed_tx.send(()).unwrap();
-                                answer_rx.lock().unwrap().recv().unwrap();
-                                reply
-                            }
-                            _ => json!({}),
+                            _ => answer(&request),
                         };
                         writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })).unwrap();
                         if request["method"] == "events.subscribe" {
@@ -3441,9 +3478,41 @@ mod tests {
                 });
             }
         });
+        streams
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_that_came_and_ended_in_a_gap_show_and_leave_their_cards() {
+        run_alone("asks_gap");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_gap() {
+        use std::io::Write as _;
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            return;
+        }
+        let waiting = Arc::new(Mutex::new(json!([])));
+        let answered = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }]);
+        let machines = Arc::new(Mutex::new(answered.clone()));
+        let (listed_tx, listed) = std::sync::mpsc::channel();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let answer_rx = Mutex::new(answer_rx);
+        let (asks, statuses) = (Arc::clone(&waiting), Arc::clone(&machines));
+        let streams = fake_daemon(move |request| {
+            if request["method"] != "ask.list" {
+                return json!({});
+            }
+            let reply = json!({ "asks": asks.lock().unwrap().clone(), "machines": statuses.lock().unwrap().clone() });
+            listed_tx.send(()).unwrap();
+            answer_rx.lock().unwrap().recv().unwrap();
+            reply
+        });
         std::thread::spawn(ask_loop);
-        std::thread::spawn(move || follow(&paths, None));
-        let mut stream = stream_rx.recv_timeout(PATIENCE).unwrap();
+        std::thread::spawn(|| follow(&crate::mods::daemon_paths(), None));
+        let mut stream = streams.recv_timeout(PATIENCE).unwrap();
         let mut send = |method: &str, params: Value| writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "method": method, "params": params })).unwrap();
         let list_asked = |when: &str| listed.recv_timeout(PATIENCE).unwrap_or_else(|_| panic!("the app did not list the asks {when}"));
         let cards = |session: &str| asks_of_agent(session, "claude").iter().map(|ask| ask["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -3514,6 +3583,152 @@ mod tests {
         list_asked("again when one was asked while the list was on its way");
         assert_eq!(cards("s-4"), ["ask-4"], "the older list took a new ask away");
         answer.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_session_order_removed_while_a_list_was_on_its_way_stays_removed() {
+        let mut orders = GroupOrders::default();
+        let set = |key: &str, value: Value| json!({ "ns": SESSION_ORDER_NS, "key": key, "value": value });
+        orders.apply("box", &set("a", json!(["s-1"])));
+        let seen = orders.mark();
+        orders.apply("box", &set("a", Value::Null));
+        orders.replace_machine("box", [("a".to_owned(), vec!["s-1".to_owned()]), ("b".to_owned(), vec!["s-2".to_owned()])], seen);
+        assert_eq!((orders.get(Some("box"), "a"), orders.get(Some("box"), "b")), (None, Some(["s-2".to_owned()].as_slice())));
+        let seen = orders.mark();
+        orders.replace_machine("box", [("a".to_owned(), vec!["s-1".to_owned()])], seen);
+        assert_eq!((orders.get(Some("box"), "a"), orders.get(Some("box"), "b")), (Some(["s-1".to_owned()].as_slice()), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_changed_in_a_gap_is_listed_again() {
+        run_alone("lists_gap");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_gap() {
+        use std::io::Write as _;
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            return;
+        }
+        // Every answer of the fake daemon carries this number, so what the app shows tells which list it came from.
+        let version = Arc::new(Mutex::new(1_u64));
+        let held = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (asked_tx, asked) = std::sync::mpsc::channel();
+        let share =
+            |id: &str, machine: &str, at: u64| json!({ "id": id, "machine": machine, "session": "s-1", "agent": "claude", "state": "pending", "history": true, "created_at": at, "guests": [] });
+        let (now, hold) = (Arc::clone(&version), Arc::clone(&held));
+        let streams = fake_daemon(move |request| {
+            let v = *now.lock().unwrap();
+            let method = request["method"].as_str().unwrap();
+            let reply = match method {
+                "notification.list" => json!({ "notifications": [], "unread": v }),
+                "task_group.list" => json!({ "groups": [{ "namespace": format!("v{v}"), "values": [] }] }),
+                "kv.list" => json!({ "entries": [{ "key": "moved", "value": [format!("v{v}")] }, { "key": "still", "value": [format!("v{v}")] }] }),
+                "share.list" => json!({
+                    "shares": [share("sh-moved", "local", v), share("sh-still", "local", v), share("box/sh-1", "box", v)],
+                    "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }],
+                }),
+                _ => return json!({}),
+            };
+            if matches!(method, "kv.list" | "share.list") {
+                let (on, changed) = &*hold;
+                let on = on.lock().unwrap();
+                if *on {
+                    asked_tx.send(method.to_owned()).unwrap();
+                    drop(changed.wait_while(on, |on| *on).unwrap());
+                }
+            }
+            reply
+        });
+        std::thread::spawn(notification_loop);
+        std::thread::spawn(share_loop);
+        std::thread::spawn(group_kv_loop);
+        std::thread::spawn(task_groups_loop);
+        std::thread::spawn(|| follow(&crate::mods::daemon_paths(), None));
+        let mut stream = streams.recv_timeout(PATIENCE).unwrap();
+        let mut send = |method: &str, params: Value| writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "method": method, "params": params })).unwrap();
+        let gap = |seq: u64, machine: &str| json!({ "seq": seq, "snapshot": { "machine": machine, "machines": [{ "name": "box", "link": "connected" }] } });
+
+        let created = |id: &str| with_shares(|shares| shares.get(id).map(|share| share.created_at)).unwrap_or_default();
+        let order = |machine: Option<&str>, key: &str| with_session_orders(|orders| orders.get(machine, key).map(<[String]>::to_vec)).unwrap_or_default();
+        // The first connect only starts the history, so its count is the bell's.
+        let old = |v: u64, machine: &str| {
+            let name = format!("v{v}");
+            let mut old = Vec::new();
+            if machine == "local" && notification_state().unread != v {
+                old.push("the bell");
+            }
+            if created(if machine == "local" { "local/sh-still" } else { "box/sh-1" }) != v {
+                old.push("the shares");
+            }
+            if order(Some(machine), "still") != [name.as_str()] {
+                old.push("the session orders");
+            }
+            if !format!("{:?}", task_groups()).contains(&name) {
+                old.push("the task groups");
+            }
+            old
+        };
+        let caught_up = |v: u64, machine: &str, when: &str| {
+            let deadline = std::time::Instant::now() + PATIENCE;
+            while !old(v, machine).is_empty() {
+                assert!(std::time::Instant::now() < deadline, "{when} the app still shows the old {:?}", old(v, machine));
+                std::thread::yield_now();
+            }
+        };
+        let counts = |machine: &str| {
+            let (session, project) = (if machine == "local" { "s-1".to_owned() } else { format!("{machine}/s-1") }, format!("{machine}/drive/p"));
+            [
+                ("diff", diff_changes(&session)),
+                ("reviews", review_changes(&session)),
+                ("file", file_changes(machine, "/tmp/a")),
+                ("drive project", drive_changes(Some(&project))),
+                ("document", drive_document_changes(&project, "a.md")),
+                ("comments", drive_comment_changes(&project, "a.md")),
+                ("schedules", schedule_changes(&format!("{machine}/workspace/ops"))),
+            ]
+        };
+        let shared_counts = || [("inbox", inbox_changes()), ("memories", memory_changes()), ("plugins", plugin_changes()), ("drive projects", drive_changes(None))];
+        fn still<const N: usize>(before: [(&'static str, u64); N], now: [(&'static str, u64); N]) -> Vec<&'static str> {
+            before.into_iter().zip(now).filter(|(before, now)| before == now).map(|((name, _), _)| name).collect()
+        }
+        let same = |before: [(&'static str, u64); 7], now: [(&'static str, u64); 7]| assert_eq!(before, now, "a gap of one machine counted for another");
+
+        caught_up(1, "local", "after the start");
+
+        let (own, linked, all, config) = (counts("local"), counts("box"), shared_counts(), daemon_config_changes());
+        *version.lock().unwrap() = 2;
+        send("missed", gap(10, "local"));
+        caught_up(2, "local", "after a gap");
+        assert_eq!((still(own, counts("local")), still(all, shared_counts())), (vec![], vec![]), "views of these would not read again");
+        assert!(daemon_config_changes() > config, "a view of the config would not read again");
+        same(linked, counts("box"));
+
+        let (own, linked, all) = (counts("local"), counts("box"), shared_counts());
+        *version.lock().unwrap() = 3;
+        send("missed", gap(10, "box"));
+        caught_up(3, "box", "after a gap of a linked machine");
+        assert_eq!((still(linked, counts("box")), still(all, shared_counts())), (vec![], vec![]), "views of these would not read again");
+        same(own, counts("local"));
+
+        *version.lock().unwrap() = 4;
+        *held.0.lock().unwrap() = true;
+        send("missed", gap(20, "local"));
+        let lists: std::collections::BTreeSet<String> = (0..2).map(|_| asked.recv_timeout(PATIENCE).expect("the app did not list again after a second gap")).collect();
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        send("event", json!({ "seq": 21, "machine": "local", "type": "share.changed", "data": { "share": share("sh-moved", "local", 99) } }));
+        send("event", json!({ "seq": 22, "machine": "local", "type": "kv.changed", "data": { "ns": SESSION_ORDER_NS, "key": "moved", "value": ["v99"] } }));
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while created("local/sh-moved") != 99 || order(None, "moved") != ["v99"] {
+            assert!(std::time::Instant::now() < deadline, "the events did not reach the app");
+            std::thread::yield_now();
+        }
+        *held.0.lock().unwrap() = false;
+        held.1.notify_all();
+        caught_up(4, "local", "after a second gap");
+        assert_eq!((created("local/sh-moved"), order(None, "moved")), (99, vec!["v99".to_owned()]), "a list from before an event undid it");
     }
 
     /// What the log writer puts down for the events `log` sends, at debug.
@@ -4371,7 +4586,7 @@ mod tests {
         let mut s = Shared::new();
         let box_event = |seq: u64, link: &str| event("local", seq, "machine.updated", json!({"name": "box", "link": link}));
         assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "offline"})), "nothing listed yet: any event retries the list");
-        s.shares.replace(&json!({ "shares": [], "machines": [{ "name": "box", "state": "unreachable" }] }));
+        s.shares.replace_now(&json!({ "shares": [], "machines": [{ "name": "box", "state": "unreachable" }] }));
         assert!(s.shares.loaded);
 
         assert!(s.shares_need_listing("machine.updated", &json!({"name": "box", "link": "connected"})), "box links after the app started: its shares were never listed");
