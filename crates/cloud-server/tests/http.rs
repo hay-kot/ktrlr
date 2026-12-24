@@ -495,6 +495,35 @@ async fn strangers_who_spend_an_emails_sign_in_budget_do_not_lock_out_a_browser_
     server.stop().await;
 }
 
+/// A session makes a mark on every `/me` that brings none, and each new code starts the tries again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pile_of_marks_asks_for_no_more_codes_and_checks_than_strangers_get_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
+    let client = Client { addr: server.local_addr() };
+    let session = sign_in(&server, &client, "ada@example.com").await;
+    let mut marks = Vec::new();
+    for _ in 0..8 {
+        marks.push(known_browser(&client.get("/api/v1/me", &[("Cookie", &session)]).await));
+    }
+    let accepted = async |path: &str, body: &str, each: usize, answer: u16| {
+        let mut accepted = 0;
+        for (n, mark) in marks.iter().enumerate() {
+            for _ in 0..each {
+                let status = client.post(path, &[("X-Forwarded-For", &format!("6.6.6.{n}")), ("Cookie", mark)], body).await.status;
+                assert!(status == answer || status == 429, "{path}: {status}");
+                accepted += usize::from(status == answer);
+            }
+        }
+        accepted
+    };
+    assert_eq!(accepted("/api/v1/auth/code", r#"{"email": "ada@example.com"}"#, 3, 202).await, 10, "codes in an hour");
+    // The budget gives a check back every 12 seconds, so a slow machine sees a few more than 50 of the 80.
+    let checks = accepted("/api/v1/auth/verify", r#"{"email": "ada@example.com", "code": "00000000"}"#, 10, 401).await;
+    assert!((50..80).contains(&checks), "checks in ten minutes: {checks}");
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_policy_locks_out_its_sessions_and_tokens_at_once() {
     let dir = tempfile::tempdir().unwrap();

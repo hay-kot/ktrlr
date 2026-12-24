@@ -174,7 +174,10 @@ fn a_pile_of_marks_gives_no_more_tries_at_a_code_than_strangers_get_together() {
     env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("the marks' tries are not the strangers'");
 
     let code = env.code("ada@example.com");
-    env.auth.verify_known("ada@example.com", &code, "another").expect("a new code starts the count again");
+    for n in 1..CODE_MAX_TOTAL_ATTEMPTS {
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", &format!("mark{n}")));
+    }
+    env.auth.verify_known("ada@example.com", &code, "another").expect("a new code starts the count again, and one try is left");
 }
 
 #[test]

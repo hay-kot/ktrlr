@@ -68,13 +68,17 @@ const PUSH_BODY_BYTES: usize = 4 * 1024;
 /// many addresses (audit M2).
 ///
 /// A few addresses can spend a per-email budget, so a browser that signed in to that email before does not count there: it has
-/// the budget of one client for itself (audit M13). A sign-in from a new browser can still have to wait during such an attack.
+/// the budget of one client for itself, inside one that all such browsers of the email share (audit M13). A sign-in from a new browser can still have to wait during such an attack.
 pub struct Limits {
     code_per_client_email: Limiter,
     code_per_email: Limiter,
+    /// What all known browsers of an email share, apart from `code_per_email` so that strangers cannot spend it. Without it
+    /// a pile of marks could ask for code after code, and each new code starts the wrong tries again.
+    code_per_known_email: Limiter,
     code_per_ip: Limiter,
     verify_per_client_email: Limiter,
     verify_per_email: Limiter,
+    verify_per_known_email: Limiter,
     verify_per_ip: Limiter,
     writes_per_account: Limiter,
     /// A hub pushes a whole Drive folder at once, so pushes get their own, larger budget.
@@ -97,9 +101,11 @@ impl Default for Limits {
         Limits {
             code_per_client_email: Limiter::new(3, HOUR_MS),
             code_per_email: Limiter::new(10, HOUR_MS),
+            code_per_known_email: Limiter::new(10, HOUR_MS),
             code_per_ip: Limiter::new(10, HOUR_MS),
             verify_per_client_email: Limiter::new(10, 10 * 60 * 1000),
             verify_per_email: Limiter::new(50, 10 * 60 * 1000),
+            verify_per_known_email: Limiter::new(50, 10 * 60 * 1000),
             verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
             writes_per_account: Limiter::new(60, HOUR_MS),
             pushes_per_account: Limiter::new(600, HOUR_MS),
@@ -430,10 +436,13 @@ impl AppState {
     }
 
     /// Counts one sign-in request for `email` against the budgets that apply to who sent it.
-    fn sign_in_limit(&self, [per_ip, per_client_email, per_email]: [&Limiter; 3], client: &str, known: Option<&str>, email: &str) -> ApiResult<()> {
+    fn sign_in_limit(&self, [per_ip, per_client_email, per_email, per_known_email]: [&Limiter; 4], client: &str, known: Option<&str>, email: &str) -> ApiResult<()> {
         self.limit(per_ip, client)?;
         match known {
-            Some(browser) => self.limit(per_client_email, &format!("browser {browser} {email}")),
+            Some(browser) => {
+                self.limit(per_client_email, &format!("browser {browser} {email}"))?;
+                self.limit(per_known_email, email)
+            }
             None => {
                 self.limit(per_client_email, &format!("{client} {email}"))?;
                 self.limit(per_email, email)
@@ -501,7 +510,7 @@ async fn start_code(State(state): State<AppState>, ConnectInfo(peer): ConnectInf
     let client = state.client(peer, &headers);
     let known = state.known_browser(&headers, &email);
     let limits = &state.limits;
-    state.sign_in_limit([&limits.code_per_ip, &limits.code_per_client_email, &limits.code_per_email], &client, known.as_deref(), &email)?;
+    state.sign_in_limit([&limits.code_per_ip, &limits.code_per_client_email, &limits.code_per_email, &limits.code_per_known_email], &client, known.as_deref(), &email)?;
     let auth = state.auth.clone();
     tokio::task::spawn_blocking(move || {
         if let Err(e) = auth.start_sign_in(&email) {
@@ -517,7 +526,7 @@ async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectIn
     let client = state.client(peer, &headers);
     let known = state.known_browser(&headers, &email);
     let limits = &state.limits;
-    state.sign_in_limit([&limits.verify_per_ip, &limits.verify_per_client_email, &limits.verify_per_email], &client, known.as_deref(), &email)?;
+    state.sign_in_limit([&limits.verify_per_ip, &limits.verify_per_client_email, &limits.verify_per_email, &limits.verify_per_known_email], &client, known.as_deref(), &email)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
         let value = match &known {
