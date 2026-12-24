@@ -1427,7 +1427,8 @@ fn unreadable() -> Event {
     Event::Failed("The host sent something this version of ktrlr can't read.".to_owned())
 }
 
-/// Reads one frame. A message type this build does not know is skipped before the rest of the frame is decoded.
+/// Reads one frame. A message type a newer host sends is skipped before the rest of the frame is decoded. This does not limit a hostile
+/// host: a frame that hides its type, such as one that names it twice, is decoded in full, and so is any frame of a known type.
 fn read_frame(bytes: &[u8]) -> Result<Option<HostMsg>, serde_json::Error> {
     #[derive(serde::Deserialize)]
     struct Named {
@@ -1829,6 +1830,19 @@ mod tests {
         });
         let Ok(Report::Guest { event: Event::Snapshot { rows, .. }, .. }) = reports.try_recv() else { panic!("the whole conversation in one piece") };
         assert_eq!((rows.len(), rows[0].item.id.as_str(), rows.last().unwrap().item.id.as_str()), (MAX_ROWS, "r10", "last"));
+    }
+
+    #[test]
+    fn a_first_frame_with_too_many_rows_keeps_its_newest() {
+        let backlog = Backlog::new((0..MAX_ROWS + 3).map(|n| row(&format!("r{n}"), "")).collect(), false, 1);
+        assert_eq!((backlog.rows.len(), backlog.rows[0].item.id.as_str()), (MAX_ROWS, "r3"));
+    }
+
+    #[test]
+    fn a_long_tool_input_is_cut_between_characters() {
+        // The JSON is ["aéé..."]: the odd "a" puts the cut inside a character.
+        let item = item_of(tool_row(json!([format!("a{}", "é".repeat(MAX_INPUT_JSON))])));
+        assert!(item.tool.unwrap().input.as_str().expect("kept as text").contains("more bytes not shown"));
     }
 
     #[test]
@@ -2692,6 +2706,29 @@ mod tests {
         assert!(started.elapsed() >= ms(800), "{SENT} snapshots took {:?}", started.elapsed());
     }
 
+    #[test]
+    fn a_snapshot_that_continues_in_rows_is_slowed_like_any_other() {
+        const SENT: usize = 12;
+        let timing = GuestTiming { snapshot_burst: 2, snapshots_per_sec: 10, ..fast() };
+        let started = std::time::Instant::now();
+        let rig = Rig::start(true, timing, |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for n in 0..SENT {
+                link.send(&HostMsg::Snapshot { rows: vec![row("a", "x")], status: Status { working: false }, more: 1 }).await.unwrap();
+                link.send(&HostMsg::Row { row: row(&format!("b{n}"), "y") }).await.unwrap();
+            }
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        for _ in 0..SENT {
+            let event = rig.event();
+            assert!(matches!(event, Event::Snapshot { .. }), "{event:?}");
+        }
+        // timing: a lower bound only. Past the burst of 2, 10 more snapshots at 10 a second take about a second.
+        assert!(started.elapsed() >= ms(800), "{SENT} snapshots took {:?}", started.elapsed());
+    }
+
     /// Sends `sent` snapshots and a row at the default limits. Answers how long the guest took to report them all.
     fn time_of_snapshots_and_a_row(sent: usize) -> Duration {
         let rig = Rig::start(true, fast(), move |host, _guest| async move {
@@ -2765,7 +2802,10 @@ mod tests {
 
     #[test]
     fn an_end_right_after_ten_snapshots_still_says_why() {
-        let rig = Rig::start(true, fast(), |host, guest| async move {
+        // Past the burst, so the end waits behind the snapshots.
+        let timing = GuestTiming { snapshot_burst: 2, snapshots_per_sec: 10, ..fast() };
+        let started = std::time::Instant::now();
+        let rig = Rig::start(true, timing, |host, guest| async move {
             let mut link = accepted(&host).await;
             link.send(&welcome()).await.unwrap();
             for _ in 0..10 {
@@ -2782,6 +2822,8 @@ mod tests {
             match rig.event() {
                 Event::Ended(reason) => {
                     assert_eq!(reason, JoinedEndReason::Stopped);
+                    // timing: a lower bound only. Eight snapshots past the burst wait about 100 ms each.
+                    assert!(started.elapsed() >= ms(600), "the end did not wait: {:?}", started.elapsed());
                     return;
                 }
                 Event::Offline { error } => panic!("the guest never heard the end: {error}"),

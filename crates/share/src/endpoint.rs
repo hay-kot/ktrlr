@@ -566,8 +566,8 @@ mod slot_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_peer_cannot_send_far_ahead_of_what_the_other_side_reads() {
-        // Well over the window and what the sender's own side buffers, about 10 MiB.
-        const SENT: usize = 32 << 20;
+        // Well over the window. Not more, or a window of several times the size would still pass.
+        const SENT: usize = 8 << 20;
         let (host, guest, addr) = pair_up(|| EndpointConfig::new(None).loopback()).await;
         let (mut dialed, _accepted) = linked(&host, &guest, &addr).await;
         let body = vec![0u8; SENT];
@@ -590,19 +590,22 @@ mod slot_tests {
         }
         // A connection that opens no stream holds its place for `HANDSHAKE_WAIT`. On a loaded machine a round can take longer than that
         // and proves nothing, so it runs again.
-        loop {
-            let started = std::time::Instant::now();
-            let mut silent = Vec::new();
-            for guest in &guests[..4] {
-                silent.push(guest.endpoint.connect(addr.0.clone(), ALPN).await);
+        let fifth_is_refused = async {
+            loop {
+                let started = std::time::Instant::now();
+                let mut silent = Vec::new();
+                for guest in &guests[..4] {
+                    silent.push(guest.endpoint.connect(addr.0.clone(), ALPN).await);
+                }
+                let fifth = guests[4].endpoint.connect(addr.0.clone(), ALPN).await;
+                // timing: the places are held for this long
+                if started.elapsed() < HANDSHAKE_WAIT && silent.iter().all(Result::is_ok) {
+                    return fifth.is_err();
+                }
             }
-            let fifth = guests[4].endpoint.connect(addr.0.clone(), ALPN).await;
-            // timing: the places are held for this long
-            if started.elapsed() < HANDSHAKE_WAIT && silent.iter().all(Result::is_ok) {
-                assert!(fifth.is_err(), "a fifth unfinished handshake from one address got in");
-                return;
-            }
-        }
+        };
+        let refused = tokio::time::timeout(Duration::from_secs(60), fifth_is_refused).await.expect("four handshakes from one address never all got in");
+        assert!(refused, "a fifth unfinished handshake from one address got in");
     }
 
     async fn carries_large_frames(config: impl Fn() -> EndpointConfig) {
