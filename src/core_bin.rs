@@ -385,6 +385,27 @@ struct CoreDownload {
     sha256: String,
 }
 
+/// The sha256 of each archive of the pinned release, committed beside the pin. The manifest's own hash comes from the
+/// server the archive comes from, so it only finds a damaged download.
+#[derive(serde::Deserialize)]
+struct CoreHashes {
+    #[cfg_attr(not(test), expect(dead_code, reason = "a test compares it with the pin"))]
+    version: String,
+    sha256: std::collections::BTreeMap<String, String>,
+}
+
+fn core_hashes() -> CoreHashes {
+    serde_json::from_str(include_str!("../distribution/core-hashes.json")).expect("distribution/core-hashes.json is checked by a test")
+}
+
+/// The committed hash of the pinned release for `target`. None for a `HERDR_RELEASES_URL` mirror, which may serve its own builds.
+fn official_sha256(releases: &str, target: &str) -> Result<Option<String>, String> {
+    if releases != RELEASES {
+        return Ok(None);
+    }
+    core_hashes().sha256.remove(target).map(Some).ok_or_else(|| format!("this app knows no core build for {target}"))
+}
+
 /// The release target name core's manifests use, e.g. `macos-aarch64`.
 fn release_target() -> String {
     let os = if cfg!(target_os = "macos") { "macos" } else { std::env::consts::OS };
@@ -408,7 +429,7 @@ fn install_pinned_checked(releases: &str, root: &Path, version: &str, runs: impl
         let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
         let target = release_target();
         let download = manifest.targets.get(&target).ok_or_else(|| format!("core {version} has no build for {target}"))?;
-        unpack_core(download, &root.join("core"), &dest, releases == RELEASES)?;
+        unpack_core(download, &root.join("core"), &dest, official_sha256(releases, &target)?.as_deref())?;
         runs(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
     }
     let bin = root.join("bin");
@@ -422,7 +443,8 @@ fn install_pinned_checked(releases: &str, root: &Path, version: &str, runs: impl
     Ok(bin.join(format!("hc{}", std::env::consts::EXE_SUFFIX)))
 }
 
-fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: bool) -> Result<(), String> {
+/// `official` is the committed hash of an archive from herdr's own server, None for a mirror's.
+fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: Option<&str>) -> Result<(), String> {
     let work = core_dir.join(format!(".download-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -430,8 +452,12 @@ fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: 
         let archive = work.join(if cfg!(windows) { "core.zip" } else { "core.tar.gz" });
         crate::update::run(crate::spawn::command("curl").args(crate::update::HTTPS_REDIRECTS).args(["-fsSL", "--max-time", "600", "-o"]).arg(&archive).arg(&download.url))?;
         let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
-        if crate::update::sha256(&bytes) != download.sha256.to_ascii_lowercase() {
+        let sha = crate::update::sha256(&bytes);
+        if sha != download.sha256.to_ascii_lowercase() {
             return Err("the core download is damaged (checksum mismatch)".to_owned());
+        }
+        if official.is_some_and(|committed| sha != committed) {
+            return Err("the download is not the herdr-core release this app was made for (its checksum is another one)".to_owned());
         }
         let unpacked = work.join("unpacked");
         std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
@@ -449,7 +475,7 @@ fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: 
             std::fs::rename(work.join(part), unpacked.join(part)).map_err(|e| format!("core release has no {part}: {e}"))?;
         }
         #[cfg(target_os = "macos")]
-        if official {
+        if official.is_some() {
             crate::update::run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", CORE_SIGNATURE]).arg(unpacked.join("Herdr Core.app")))
                 .map_err(|e| format!("not a signed herdr-core release: {e}"))?;
         }
@@ -720,6 +746,36 @@ mod tests {
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
         assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"), "a failed install keeps the working core");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_committed_core_hashes_belong_to_the_pin() {
+        let hashes = core_hashes();
+        assert_eq!(hashes.version, pinned_version(), "distribution/core-pin moved: update distribution/core-hashes.json from the release's manifest.json");
+        let targets: Vec<&str> = hashes.sha256.keys().map(String::as_str).collect();
+        assert_eq!(targets, ["linux-aarch64", "linux-x86_64", "macos-aarch64", "macos-x86_64", "windows-x86_64"]);
+        for (target, sha) in &hashes.sha256 {
+            assert!(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{target}: {sha}");
+        }
+        assert_eq!(official_sha256(RELEASES, "linux-x86_64").unwrap().as_ref(), hashes.sha256.get("linux-x86_64"));
+        assert!(official_sha256(RELEASES, "plan9-mips").is_err(), "an official build with no committed hash does not install");
+        assert_eq!(official_sha256("https://mirror.example.com", "linux-x86_64").unwrap(), None);
+    }
+
+    #[test]
+    fn an_official_core_that_is_not_the_committed_one_is_refused() {
+        let root = std::env::temp_dir().join(format!("ktrlr-core-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let archive = root.join("swapped-core");
+        std::fs::write(&archive, "another build").unwrap();
+        let slash = if cfg!(windows) { "/" } else { "" };
+        let url = format!("file://{slash}{}", archive.display().to_string().replace('\\', "/"));
+        let download = CoreDownload { url, sha256: crate::update::sha256(b"another build") };
+        let err = unpack_core(&download, &root.join("core"), &root.join("core/9.9.9"), Some(&"0".repeat(64))).unwrap_err();
+        assert!(err.contains("not the herdr-core release"), "{err}");
+        assert!(!root.join("core/9.9.9").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

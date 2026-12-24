@@ -100,7 +100,7 @@ ktrlr runs stock herdr-core. Do not fork or vendor it.
 
 - One version: `distribution/core-pin`. The app unpacks that release into `~/.local/share/ktrlr/core/<version>`, links `hc` to it in `~/.local/share/ktrlr/bin`, and never takes an `hc` from PATH or shares `~/.local/share/herdr-core` (`src/core_bin.rs`). `distribution/core-version` is the oldest core the app accepts.
 - One session: the app sets `HC_SESSION=ktrlr`, so its terminals never mix with another herdr-core client. `KTRLR_HC_SESSION` overrides it for tests, the sandbox and the bench.
-- To move the pin, change `distribution/core-pin`, run the tests, and check the app against the new core.
+- To move the pin, change `distribution/core-pin` and, in the same commit, the version and hashes in `distribution/core-hashes.json`: copy each target's `sha256` from `https://releases.herdr.dev/core/<version>/manifest.json`. The app installs an official core only when its archive has the committed hash (not on WSL, where core's `install.sh` does the download). Then run the tests, also `the_pinned_core_release_installs_and_runs` (ignored by default, it downloads the release), and check the app against the new core.
 
 Keep the names that belong to core: `herdr-core`, `hc`, `HC_*`, `HERDR_RELEASES_URL`, and the OSC protocols.
 

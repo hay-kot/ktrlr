@@ -87,6 +87,10 @@
 
 ### Platforms
 
+#### Improvements
+
+- On macOS, Linux and Windows the app installs herdr-core only when the download is the exact release this version of the app was made for. It checks the download against a checksum that ships in the app. A mirror you set with `HERDR_RELEASES_URL` and an install in WSL work as before.
+
 #### Fixes
 
 - Updates and the other downloads that Ktrlr and its install scripts make stop when a server sends them on to a plain `http://` address. The installer of herdr-core on WSL makes its own.
