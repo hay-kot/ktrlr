@@ -692,12 +692,14 @@ impl Conversation {
         }
     }
 
-    /// The transcript with the messages that were not sent where the person wrote them. Rows read back from the agent's own
-    /// history carry no time and are older than any of them.
+    /// The transcript with the messages that were not sent where the person wrote them. What was read back from the agent's own
+    /// history is older than any of them, and its messages carry no time.
     fn items(&self) -> Vec<Item> {
         let mut items = self.transcript.items.clone();
+        let history = items.iter().rposition(|item| item.started_at.is_none()).map_or(0, |last| last + 1);
         for unsent in &self.not_sent {
-            let at = unsent.started_at.and_then(|mine| items.iter().position(|item| item.started_at.is_some_and(|other| other > mine))).unwrap_or(items.len());
+            let later = |mine: u64| items[history..].iter().position(|item| item.started_at.is_some_and(|other| other > mine));
+            let at = unsent.started_at.and_then(later).map_or(items.len(), |at| history + at);
             items.insert(at, unsent.clone());
         }
         items
@@ -755,7 +757,7 @@ struct ReplayClock {
     noted: Option<u64>,
     /// When the agent last wrote to its log, once the replay is past the last time an earlier daemon kept.
     last_write: Option<u64>,
-    /// The agent's records carry times of their own.
+    /// The agent's records carry times of their own (`Adapter::dates_records`).
     dated: bool,
 }
 
@@ -765,7 +767,6 @@ impl ReplayClock {
     fn at(&mut self, record: &Value) -> u64 {
         let noted = self.noted.take();
         if let Some(at) = record_time(record) {
-            self.dated = true;
             self.newest = self.newest.max(at);
         } else if !self.dated {
             if let Some(at) = noted {
@@ -3053,7 +3054,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
         conversation.loaded = true;
         conversation.history_read = true;
         conversation.replaying = true;
-        conversation.replay_clock = ReplayClock::default();
+        conversation.replay_clock = ReplayClock { dated: agent.adapter().dates_records(), ..ReplayClock::default() };
         if let Some(kept) = host::read_kept(&found.link.dir).filter(|_| meta.replay_from > 0) {
             conversation.models = kept.models;
             conversation.commands = kept.commands;
@@ -3255,10 +3256,10 @@ fn note_gone(state: &State, key: &ConvKey, ids: &[String]) {
 }
 
 /// Replays when an earlier daemon applied the next record. `unseen`: no later record has such a time, and the agent last wrote then.
-fn replay_time(inner: &Arc<Inner>, key: &ConvKey, generation: u64, time: u64, unseen: Option<u64>) {
+fn replay_time(inner: &Arc<Inner>, key: &ConvKey, generation: u64, time: Option<u64>, unseen: Option<u64>) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    conversation.replay_clock.noted = Some(time);
+    conversation.replay_clock.noted = time;
     conversation.replay_clock.last_write = unseen;
 }
 
@@ -3346,7 +3347,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
     // A replay keeps a time too when no daemon had: the next replay must not work it out anew.
-    let has_time = record_time(record).is_some() || conversation.replaying && conversation.replay_clock.noted.is_some();
+    let dated = record_time(record).is_some() || conversation.agent.is_some_and(|agent| agent.adapter().dates_records());
+    let has_time = dated || conversation.replaying && conversation.replay_clock.noted.is_some();
     let wall = if conversation.replaying { conversation.replay_clock.at(record) } else { now_ms() };
     let mut time_moved = false;
     if let Some(agent) = conversation.agent {
@@ -4277,6 +4279,14 @@ mod tests {
     }
 
     #[test]
+    fn a_message_not_sent_stands_after_the_history_whose_tools_have_times() {
+        let timed = |kind, at| Item { started_at: Some(at), ..item(kind, false, None) };
+        let mut conversation = Conversation { not_sent: vec![timed(ItemKind::Assistant, 50)], ..Conversation::default() };
+        conversation.transcript.items = vec![item(ItemKind::User, false, None), timed(ItemKind::Tool, 100), item(ItemKind::Assistant, false, None), timed(ItemKind::User, 200)];
+        assert_eq!(conversation.items().iter().map(|i| i.started_at).collect::<Vec<_>>(), [None, Some(100), None, Some(50), Some(200)], "not inside the turn of an old tool call");
+    }
+
+    #[test]
     fn a_replay_takes_the_records_own_time_then_the_noted_one_then_the_agents_last_write() {
         let bare = json!({"type": "tool_execution_start"});
         let mut clock = ReplayClock { newest: 10, ..ReplayClock::default() };
@@ -4285,9 +4295,11 @@ mod tests {
         assert_eq!((clock.at(&bare), clock.at(&bare)), (20, 20), "a noted time is one record's, and the next is no older");
         clock.last_write = Some(50);
         assert_eq!(clock.at(&bare), 50, "no daemon saw this one");
-        assert_eq!(clock.at(&json!({"timestamp": "1970-01-01T00:00:00.030Z"})), 30);
-        clock.noted = Some(99);
-        assert_eq!(clock.at(&bare), 30, "among records with a time, one without takes the record before");
+
+        let mut dated = ReplayClock { newest: 10, last_write: Some(50), dated: true, ..ReplayClock::default() };
+        assert_eq!(dated.at(&json!({"timestamp": "1970-01-01T00:00:00.030Z"})), 30);
+        dated.noted = Some(99);
+        assert_eq!(dated.at(&bare), 30, "among records with a time, one without takes the record before");
     }
 
     #[test]

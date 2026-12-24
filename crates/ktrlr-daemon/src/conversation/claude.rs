@@ -1468,6 +1468,10 @@ impl AgentAdapter for Adapter {
         Ok(Transcript::default())
     }
 
+    fn dates_records(&self) -> bool {
+        true
+    }
+
     fn runs_hosted(&self) -> bool {
         true
     }

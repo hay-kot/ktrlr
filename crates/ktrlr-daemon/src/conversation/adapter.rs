@@ -121,6 +121,11 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether the agent writes a `timestamp` in its records. A replay of any other agent's needs the times the daemon kept.
+    fn dates_records(&self) -> bool {
+        false
+    }
+
     /// Whether `read_history` can read the earlier turns without the agent's process. Without it the view has them
     /// only once the process replays them, and a read says it is not complete.
     fn reads_history(&self) -> bool {

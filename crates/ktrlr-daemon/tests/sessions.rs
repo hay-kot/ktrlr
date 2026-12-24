@@ -17873,6 +17873,45 @@ fn a_subagent_that_ended_without_a_daemon_ran_until_pi_last_wrote() {
     assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, done)), ended);
 }
 
+/// A `pi --mode rpc` whose model answers late: the run's one bash call starts and ends when the file `$0.go` exists.
+#[cfg(unix)]
+const LATE_PI: &str = r#"#!/bin/bash
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
+      (
+        while [ ! -e "$0.go" ]; do sleep 0.05; done
+        printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"bash","args":{"command":"x"}}' '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}' '{"type":"agent_settled","aborted":false}'
+      ) & ;;
+  esac
+done
+"#;
+
+/// The daemon stops before pi does anything, so it kept no time at all.
+#[cfg(unix)]
+#[test]
+fn a_pi_tool_no_daemon_saw_start_ran_when_pi_last_wrote() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), LATE_PI);
+    let id = create_id(&mut conn, json!({"name": "pi-late", "path": h.folder("pi-late"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look into it"})).unwrap();
+    let log = conversation_hosts(&h, bare(&id))[0].0.join("out");
+    wait_until("the run to start", || std::fs::read_to_string(&log).unwrap().contains("agent_start"));
+    let sent = conversation_until(&mut conn, &id, |v| v["status"] == "working")["items"][0]["started_at"].as_u64().unwrap();
+    h.restart_after(|_| {
+        clock_past(sent);
+        std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+        wait_until("the end of the run", || std::fs::read_to_string(&log).unwrap().contains("agent_settled"));
+    });
+    let ended = run_times(&conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !run_times(v).is_empty()));
+    let wrote = std::fs::metadata(&log).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let wrote = u64::try_from(wrote.as_millis()).ok();
+    assert_eq!(ended, [("call_1".to_owned(), wrote, wrote)], "sent at {sent}");
+}
+
 /// A long conversation's replay starts late, and what came before is read from pi's own session file, which has no such times.
 #[cfg(unix)]
 #[test]

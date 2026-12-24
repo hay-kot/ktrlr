@@ -42,6 +42,10 @@ pub(super) struct Meta {
     /// (`Link::compact`).
     #[serde(default)]
     pub replay_from: u64,
+    /// Every daemon that read the log kept the times it saw (`Noted::time`): a record with none came while no daemon ran, or
+    /// moved no time. False for a host that a daemon from before those notes started.
+    #[serde(default)]
+    pub keeps_times: bool,
 }
 
 /// What a conversation learned from records before `Meta::replay_from`, which a replay from there no longer reads: the
@@ -332,7 +336,16 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
     let pid = child.id();
     // The host is this daemon's child until the daemon ends: something has to reap it.
     std::thread::Builder::new().name("conversation-host-reaper".into()).spawn(move || drop(child.wait()))?;
-    let meta = Meta { session: key.session.clone(), terminal: Some(key.agent.clone()), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1, replay_from: 0 };
+    let meta = Meta {
+        session: key.session.clone(),
+        terminal: Some(key.agent.clone()),
+        agent: agent.as_str().to_owned(),
+        pid,
+        history_id: history.0,
+        history_len: history.1,
+        replay_from: 0,
+        keeps_times: true,
+    };
     write_meta(&dir, &meta)?;
     let link = Link::new(dir, 0);
     let stdin = Pipe::new(stdin).and_then(|pipe| AgentInput::new(pipe, Some(link.clone()), false, inner.options.agent_patience.input()));
@@ -449,6 +462,9 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let mut buf = vec![0u8; 64 * 1024];
     let mut nap = NAP_MIN;
     let mut exit: Option<Option<i32>> = None;
+    if replaying && read_meta(dir).is_some_and(|meta| meta.keeps_times) && noted.iter().all(|n| n.time.is_none()) {
+        super::replay_time(inner, key, generation, None, last_write);
+    }
     let catch_up = |noted: &mut std::collections::VecDeque<Noted>, upto: Option<u64>| {
         let mut sent = None;
         while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
@@ -467,7 +483,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
             if let Some(time) = next.time {
                 // After the last time an earlier daemon kept, no daemon saw the records come.
                 let unseen = noted.iter().skip(1).all(|n| n.time.is_none()).then_some(last_write).flatten();
-                super::replay_time(inner, key, generation, time, unseen);
+                super::replay_time(inner, key, generation, Some(time), unseen);
             }
             sent = noted.pop_front().and_then(|note| note.sent).or(sent);
         }
@@ -629,7 +645,7 @@ mod tests {
     use super::*;
 
     fn meta(terminal: Option<&str>) -> Meta {
-        Meta { session: "s-1".into(), terminal: terminal.map(str::to_owned), agent: "claude".into(), pid: 1, history_id: None, history_len: 0, replay_from: 0 }
+        Meta { session: "s-1".into(), terminal: terminal.map(str::to_owned), agent: "claude".into(), pid: 1, history_id: None, history_len: 0, replay_from: 0, keeps_times: true }
     }
 
     fn agent(name: &str, state: AgentState, at: i64) -> sessions::AgentRecord {
