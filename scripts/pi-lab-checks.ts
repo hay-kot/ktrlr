@@ -177,9 +177,9 @@ async function allDone(s: Session, seconds = 120): Promise<View> {
   assert(children(view).every((c) => c.status === "done" && c.ended_at), JSON.stringify(children(view)));
   return view;
 }
-/** The view once the times of its subagents stay the same. pi-subagents first gives the time it launched a run or saw its end, and a second later the time its runner wrote. */
+/** The view once the times of its subagents stay the same. pi-subagents first gives the time it launched a run or saw its end, and later the time its runner wrote. Its widget can repeat the first one until the package's next look at the run, which comes every 5 s. */
 async function settled(s: Session): Promise<View> {
-  for (let last = ""; ; await Bun.sleep(4_000)) {
+  for (let last = ""; ; await Bun.sleep(7_000)) {
     const now = s.view();
     if (ends(now) === last) return now;
     last = ends(now);

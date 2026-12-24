@@ -18496,6 +18496,60 @@ fn a_background_run_of_pi_goes_on_past_its_turn_and_a_restart_and_ends_on_its_la
     assert_eq!((count(&after), &after["items"][1]["tool"]["subagents"][0]["ended_at"]), (1, &json!(9_000)), "{after}");
 }
 
+/// pi-subagents gives a run a start of its own until the runner has booted and written the real one to the status file. Its widget can say the
+/// old one for up to five seconds more. A restart at any point of that ends with the runner's start.
+#[cfg(unix)]
+#[test]
+fn a_restart_while_pi_corrects_the_start_of_a_background_run_ends_with_the_runners_start() {
+    const LAUNCHED: u64 = 1_000;
+    const BOOTED: u64 = 1_600;
+    let runner = Runner::start();
+    let widget = |at: u64| {
+        async_widget(
+            json!([{"id": "r1", "kind": "subagent", "label": "worker", "state": "running", "startedAt": at, "children": [{"id": "step:0", "kind": "step", "label": "worker", "state": "running", "agent": "worker"}]}]),
+        )
+    };
+    let started = |view: &Value| view["items"][1]["tool"]["subagents"][0]["started_at"].clone();
+    for restart_when in ["nothing is corrected", "the file is corrected", "the widget is corrected too"] {
+        let mut h = Harness::start();
+        let (id, mut script) = PiScript::start(&h, "pi-start");
+        let file = |script: &PiScript, state: &str, at: u64| {
+            let folder = script.runs.join("r1");
+            std::fs::create_dir_all(&folder).unwrap();
+            let status = json!({"runId": "r1", "mode": "single", "state": state, "pid": runner.0.id(), "startedAt": at, "endedAt": 9_000, "steps": [{"agent": "worker", "status": state}]});
+            write_whole(&folder.join("status.json"), &status.to_string());
+        };
+        let shows = |h: &Harness, status: &str, at: u64| {
+            conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v) == [child_row("Find the limiter", status)] && started(v) == at);
+        };
+        file(&script, "running", LAUNCHED);
+        let [start, end] = script.launch("call_1", "r1", "Find the limiter");
+        script.say(&[start, widget(LAUNCHED), end, settled()]);
+        shows(&h, "running", LAUNCHED);
+        if restart_when == "nothing is corrected" {
+            h.restart();
+            shows(&h, "running", LAUNCHED);
+        }
+        file(&script, "running", BOOTED);
+        script.say(&[widget(LAUNCHED)]);
+        shows(&h, "running", BOOTED);
+        if restart_when == "the file is corrected" {
+            h.restart();
+            shows(&h, "running", BOOTED);
+        }
+        script.say(&[widget(BOOTED)]);
+        if restart_when == "the widget is corrected too" {
+            h.restart();
+        }
+        shows(&h, "running", BOOTED);
+        file(&script, "complete", BOOTED);
+        script.say(&[json!({"type": "agent_start"}), run_notice("r1", "completed"), settled()]);
+        shows(&h, "done", BOOTED);
+        h.restart();
+        shows(&h, "done", BOOTED);
+    }
+}
+
 /// With the package's widget turned off, and once pi is gone, the run's own status file says how it goes: an end in it is the end,
 /// and until then its runner's process decides.
 #[cfg(unix)]
