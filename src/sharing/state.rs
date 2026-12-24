@@ -740,7 +740,8 @@ impl Shares {
         self.items.values().filter(|s| !s.is_over() && s.session == session && s.agent == agent).max_by_key(|s| s.created_at)
     }
 
-    /// Every share of one conversation that has not ended, oldest first: a conversation may be shared more than once at a time.
+    /// Every share of one conversation that has not ended, oldest first. The daemon keeps one live share per conversation
+    /// (`share.create` answers the one there is), so this holds more than one only while news of an end has not arrived yet.
     pub fn live_of_conversation(&self, session: &str, agent: &str) -> Vec<&Share> {
         let mut live: Vec<&Share> = self.items.values().filter(|s| !s.is_over() && s.session == session && s.agent == agent).collect();
         live.sort_by_key(|s| s.created_at);

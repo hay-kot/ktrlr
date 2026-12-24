@@ -1417,8 +1417,9 @@ fn probe_codex_home(argv: &[String], cwd: &Path, prepare: impl FnOnce(&mut Comma
 }
 
 /// [`probe_codex_home`] with its deadline, and whether the stdout reader thread ended. The shell leads a process group of its own and a
-/// timeout kills the group: a process the profile left in the background can hold stdout open, and killing only the shell would leave
-/// the reader blocked for as long as that process lives.
+/// timeout kills the group, and the shell itself in case it left the group (and off Unix, where there is no group to signal): a
+/// process the profile left in the background can hold stdout open, and killing only the shell would leave the reader blocked for as
+/// long as that process lives.
 fn probe_codex_home_within(argv: &[String], cwd: &Path, deadline: Duration, prepare: impl FnOnce(&mut Command)) -> (Result<PathBuf, String>, bool) {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(cwd);
@@ -1437,11 +1438,13 @@ fn probe_codex_home_within(argv: &[String], cwd: &Path, deadline: Duration, prep
     });
     if let Err(e) = reader {
         group::kill(child.id());
+        let _ = child.kill();
         let _ = child.wait();
         return (Err(format!("cannot read what the shell that starts codex says: {e}")), true);
     }
     let Ok(output) = rx.recv_timeout(deadline) else {
         group::kill(child.id());
+        let _ = child.kill();
         let _ = child.wait();
         let reader_ended = rx.recv_timeout(HOME_PROBE_READER_GRACE).is_ok();
         if !reader_ended {
@@ -4325,8 +4328,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("background.pid");
         let shell = vec!["/bin/sh".to_owned(), "-c".to_owned(), format!("sleep 300 & echo $! > '{}'; exit 0", pid_file.display())];
-        // timing: the deadline is what times out; the background sleep outlives it on purpose.
-        let (home, reader_ended) = probe_codex_home_within(&shell, dir.path(), Duration::from_secs(1), |_| {});
+        // timing: the deadline always runs out here, since sleep holds stdout; 5 s leaves a loaded machine time to write the pid file.
+        let (home, reader_ended) = probe_codex_home_within(&shell, dir.path(), Duration::from_secs(5), |_| {});
         assert!(home.is_err(), "no home was said");
         assert!(reader_ended, "the reader thread ends once the group is killed");
         let pid: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();

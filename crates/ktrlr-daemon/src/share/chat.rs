@@ -17,6 +17,11 @@ pub(crate) const KEPT_LINES: usize = 200;
 /// The most lines one sender may add in `RATE_WINDOW_MS`: one a second. With a typing ping on top this stays under the link's frame
 /// refill (`gateway::Timing::refill`, two a second), so a guest that chats as fast as it may never breaks its own link (audit A54).
 pub(crate) const MAX_LINES_IN_WINDOW: usize = 10;
+
+/// The most lines the host keeps from one guest in `RATE_WINDOW_MS`. It is a little over the guest daemon's own `MAX_LINES_IN_WINDOW`
+/// because each side counts on its own clock: a line that arrives late must not make the host drop a later one the guest sent in time.
+/// It still stays under the frame refill with typing on top.
+pub(crate) const HOST_LINES_FROM_A_GUEST: usize = 12;
 pub(crate) const RATE_WINDOW_MS: u64 = 10_000;
 
 /// When one sender's recent lines were added, on the share clock.
@@ -26,12 +31,12 @@ pub(crate) struct Rate {
 }
 
 impl Rate {
-    /// Whether a line at `now` fits the window, and counts it when it does.
-    pub(crate) fn allow(&mut self, now: u64) -> bool {
+    /// Whether a line at `now` fits a window of at most `limit` lines, and counts it when it does.
+    pub(crate) fn allow(&mut self, now: u64, limit: usize) -> bool {
         while self.at.front().is_some_and(|at| now.saturating_sub(*at) >= RATE_WINDOW_MS) {
             self.at.pop_front();
         }
-        if self.at.len() >= MAX_LINES_IN_WINDOW {
+        if self.at.len() >= limit {
             return false;
         }
         self.at.push_back(now);
@@ -68,7 +73,7 @@ impl Hosted {
         }
         let name = shown_name(&sender.name);
         let text = clean_chat_text(&text);
-        if is_blank(&text) || !self.chat_rates.entry(guest).or_default().allow(now) {
+        if is_blank(&text) || !self.chat_rates.entry(guest).or_default().allow(now, HOST_LINES_FROM_A_GUEST) {
             return false;
         }
         self.add_line(ChatLine { id, from: guest, name, text, at: now });
@@ -82,7 +87,7 @@ impl Hosted {
         if !valid_text(&text) {
             return Err(HostChatRefused::Invalid);
         }
-        if !self.chat_rates.entry(0).or_default().allow(now) {
+        if !self.chat_rates.entry(0).or_default().allow(now, MAX_LINES_IN_WINDOW) {
             return Err(HostChatRefused::TooFast);
         }
         self.host_lines += 1;

@@ -1838,7 +1838,7 @@ mod tests {
         let read = clock.clone();
         shares.now = Arc::new(move || read.load(Ordering::SeqCst));
         let mut heard = 0;
-        let limit = chat::MAX_LINES_IN_WINDOW as u64;
+        let limit = chat::HOST_LINES_FROM_A_GUEST as u64;
         for n in 0..limit {
             clock.store(10_000 + n * 100, Ordering::SeqCst);
             assert_eq!(shares.apply(chat_report(1, &format!("c{n}"), "x")), vec!["sh-1".to_owned()], "line {n} is inside the rate");
@@ -1848,8 +1848,8 @@ mod tests {
         assert!(shares.apply(chat_report(1, "over", "too many")).is_empty(), "one line over the rate in ten seconds is dropped");
         let hosted = &shares.hosted["sh-1"];
         assert!(hosted.guests[0].state == ShareGuestState::Allowed && hosted.guests[0].out.is_some(), "and the link stays");
-        assert_eq!(hosted.chat.len(), chat::MAX_LINES_IN_WINDOW);
-        assert_eq!((heard, chat_heard(&mut queue).len()), (chat::MAX_LINES_IN_WINDOW, 0), "nobody heard the dropped line");
+        assert_eq!(hosted.chat.len(), chat::HOST_LINES_FROM_A_GUEST);
+        assert_eq!((heard, chat_heard(&mut queue).len()), (chat::HOST_LINES_FROM_A_GUEST, 0), "nobody heard the dropped line");
 
         clock.store(10_000 + 10_000, Ordering::SeqCst);
         assert_eq!(shares.apply(chat_report(1, "later", "later")), vec!["sh-1".to_owned()], "the window moves on");
@@ -1857,7 +1857,8 @@ mod tests {
 
     #[test]
     fn chat_and_typing_at_their_limits_stay_under_the_hosts_frame_refill() {
-        let chat_per_sec = chat::MAX_LINES_IN_WINDOW as f64 / (chat::RATE_WINDOW_MS as f64 / 1000.0);
+        assert!(chat::HOST_LINES_FROM_A_GUEST > chat::MAX_LINES_IN_WINDOW, "the host keeps slack over what a guest sends");
+        let chat_per_sec = chat::HOST_LINES_FROM_A_GUEST as f64 / (chat::RATE_WINDOW_MS as f64 / 1000.0);
         let typing_per_sec = 0.5;
         let refill_per_sec = 1.0 / gateway::Timing::default().refill.as_secs_f64();
         assert!(chat_per_sec + typing_per_sec < refill_per_sec, "{chat_per_sec} chat + {typing_per_sec} typing frames a second against a refill of {refill_per_sec}");

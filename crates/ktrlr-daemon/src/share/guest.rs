@@ -918,7 +918,7 @@ impl Joined {
         if !self.can.contains(&Can::Chat) {
             return Err(conflict("you cannot chat in this share").hint("the host sets what a guest may do: share.role; an older host has no chat"));
         }
-        if !self.chat_rate.allow(now) {
+        if !self.chat_rate.allow(now, chat::MAX_LINES_IN_WINDOW) {
             return Err(conflict("you send chat lines too fast").hint("wait a few seconds"));
         }
         Ok(GuestMsg::Chat { id: ktrlr_kernel::random_id("ch-"), text })

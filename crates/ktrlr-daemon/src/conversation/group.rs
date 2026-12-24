@@ -1,7 +1,8 @@
 //! A conversation's agent process and everything it started (tool commands, MCP servers, hooks), ended as one. On
 //! Unix the agent leads a process group of its own and an end signals the whole group, so a tool command does not
 //! outlive the agent that ran it (t-06bz53ya). Windows has no process group to signal here: an end there reaches the
-//! agent alone (`Child::kill`), as before.
+//! agent alone (`Child::kill`), as before. The check of codex's home (`probe_codex_home_within`) uses the same group
+//! start and kill for its login shell, so a process the person's profile leaves behind ends with it.
 
 use std::collections::BTreeSet;
 use std::process::Command;
