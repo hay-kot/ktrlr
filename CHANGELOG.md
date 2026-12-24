@@ -16,6 +16,10 @@
 
 ### Sessions
 
+#### Features
+
+- A shared conversation gives each guest a role. A Viewer reads along. A Participant also suggests messages, which wait for you to approve them. Pick the role when you share or make a new code, and change it on the guest's row in the share menu. A guest you make a Viewer loses the messages that still wait, and their message box fades. `ktrl share create` and `ktrl share invite` take `--role`, and `ktrl share role <share> <guest> <role>` changes it. Session sharing is off by default and not usable yet.
+
 #### Fixes
 
 - Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it. You can share the new conversation once the agent has started it.
