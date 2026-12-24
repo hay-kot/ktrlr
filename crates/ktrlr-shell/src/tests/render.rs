@@ -6712,10 +6712,7 @@ export default class Icons extends View {
     let view_type = runtime.load_source("icons.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
 
-    let lines = LogLines::default();
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
-    tracing::subscriber::with_default(subscriber, || {
+    let logged = crate::tests::logs::capture_logs(|| {
         let (view, mut context) = cx.add_window_view(move |window, cx| {
             let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
             ScriptView::new(runtime_for_view, object)
@@ -6727,22 +6724,7 @@ export default class Icons extends View {
         }
     });
 
-    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert_eq!(logged.matches("`tooltip` is not wired on a svg").count(), 1, "{logged}");
-}
-
-#[derive(Clone, Default)]
-struct LogLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogLines {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[gpui::test]

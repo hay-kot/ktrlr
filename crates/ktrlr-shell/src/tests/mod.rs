@@ -11,6 +11,7 @@ mod dock;
 mod fs;
 mod host_api;
 mod http_request;
+pub(crate) mod logs;
 mod network;
 mod process;
 mod reload_tasks;

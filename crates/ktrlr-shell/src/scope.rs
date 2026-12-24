@@ -350,35 +350,17 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[gpui::test]
     fn a_line_logged_in_a_call_names_the_mod_and_not_its_props(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let lines = Lines::default();
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let logged = crate::tests::logs::capture_logs(|| {
             context.update(|window, cx| {
                 let policy = Rc::new(Policy::new().with_application("graveyard{\"root\":\"~/secret\"}").with_log_name("graveyard"));
                 let _scope = enter_with_runtime_opt(window, cx, ScopePhase::Task, None, policy, None, None);
                 tracing::error!("error in click handler: boom");
             });
         });
-        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         assert!(logged.contains("mod{name=graveyard}: "), "{logged}");
         assert!(logged.contains("error in click handler: boom"), "{logged}");
         assert!(!logged.contains("secret"), "{logged}");

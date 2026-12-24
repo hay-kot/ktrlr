@@ -4,7 +4,7 @@
 //! on every save. Work started by a copy belongs to that copy, and work started
 //! by a replaced build ends with it.
 
-use crate::{HostModule, HostValue, ScriptView, ShellRuntime};
+use crate::{HostModule, HostValue, ScriptView, ShellRuntime, tests::logs::capture_logs};
 use gpui::{Entity, IntoElement as _, TestAppContext, VisualTestContext};
 use std::{cell::Cell, ops::Deref as _, path::PathBuf, rc::Rc, time::Duration};
 
@@ -251,39 +251,4 @@ fn only_a_reload_reports_stranded_tasks_and_names_the_application(cx: &mut TestA
     });
     assert_eq!(logged.matches("stranded script tasks").count(), 1, "{logged}");
     assert!(logged.contains(&format!("reloading {} stranded", directory.display())) && logged.contains("cx.timer.every"), "{logged}");
-}
-
-thread_local! {
-    static CAPTURED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Returns what `run` logged on this thread.
-///
-/// A thread-local `with_default` subscriber is not enough here: the sibling reload tests hit the same `warn!` on
-/// other threads with no subscriber, and tracing's process-wide callsite cache then drops this thread's event about
-/// half the time. One global subscriber, installed once, keeps every callsite enabled and writes only to the thread
-/// that is capturing.
-fn capture_logs(run: impl FnOnce()) -> String {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let subscriber = tracing_subscriber::fmt().with_writer(|| ThreadLog).with_ansi(false).finish();
-        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber in the ktrlr-shell tests");
-    });
-    CAPTURED.with_borrow_mut(|captured| *captured = Some(Vec::new()));
-    run();
-    let bytes = CAPTURED.with_borrow_mut(Option::take).unwrap_or_default();
-    String::from_utf8(bytes).expect("UTF-8 log")
-}
-
-struct ThreadLog;
-
-impl std::io::Write for ThreadLog {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        CAPTURED.with_borrow_mut(|captured| captured.as_mut().map(|captured| captured.extend_from_slice(bytes)));
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
