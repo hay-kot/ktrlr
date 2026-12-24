@@ -11,6 +11,7 @@
 //! Unix only: elsewhere an agent stays a child of the daemon and ends with it.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -54,6 +55,18 @@ pub(super) struct Kept {
     pub seen_effort: Option<String>,
     pub context_used: Option<u64>,
     pub context_window: Option<u64>,
+    /// The times of the tool calls, by item id: the agent's transcript has none.
+    #[serde(default)]
+    pub times: BTreeMap<String, RunTimes>,
+}
+
+/// When a tool call and each of its subagents started and ended.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct RunTimes {
+    pub started_at: Option<u64>,
+    pub ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subagents: BTreeMap<String, (Option<u64>, Option<u64>)>,
 }
 
 /// What `Link::compact` kept, for a reattach that replays from `Meta::replay_from`.
@@ -98,6 +111,10 @@ struct Noted {
     /// The item of a message that was given back as not sent, so it is no part of what a replay brings back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gone: Option<String>,
+    /// When the daemon applied the record that starts at `at` (ms since the epoch), kept when an item or a subagent started or
+    /// ended with it: pi's and codex's records carry no time of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time: Option<u64>,
 }
 
 impl Link {
@@ -148,6 +165,11 @@ impl Link {
     /// Keeps that the message `id` was given back to the person.
     pub(super) fn note_gone(&self, id: &str) {
         self.keep(&Noted { at: self.applied(), gone: Some(id.to_owned()), ..Noted::default() });
+    }
+
+    /// Keeps that the record the reader applies now came at `time`.
+    pub(super) fn note_time(&self, time: u64) {
+        self.keep(&Noted { at: self.noting_offset(), time: Some(time), ..Noted::default() });
     }
 
     /// How much of the agent's log the daemon has applied.
@@ -413,6 +435,8 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
         std::io::Seek::seek(&mut log, std::io::SeekFrom::Start(from))?;
         Ok(log)
     });
+    // Taken before the replay: the agent can write on meanwhile.
+    let last_write = std::fs::metadata(dir.join("out")).and_then(|m| m.modified()).ok().and_then(super::epoch_ms);
     let mut log = match opened {
         Ok(log) => log,
         Err(e) => {
@@ -439,6 +463,11 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
             }
             if let Some(record) = &next.sent {
                 super::replay_sent(inner, key, generation, record);
+            }
+            if let Some(time) = next.time {
+                // After the last time an earlier daemon kept, no daemon saw the records come.
+                let unseen = noted.iter().skip(1).all(|n| n.time.is_none()).then_some(last_write).flatten();
+                super::replay_time(inner, key, generation, time, unseen);
             }
             sent = noted.pop_front().and_then(|note| note.sent).or(sent);
         }

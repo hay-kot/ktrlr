@@ -15,6 +15,7 @@
 - Both computers of a shared conversation limit how much the other one can make them hold in memory.
 - **Stop** in a pi conversation takes back the messages pi has not read yet. They wait first in the queue above the box. Before, pi could still read them after the stop, or together with your next message.
 - A message queue you stopped with **Stop** stays stopped when Ktrlr or the agent starts again, for example after an update. Before, the first queued message went to the agent at once. A queue you did not stop still goes on.
+- Tool calls in a pi or codex conversation keep how long they ran when Ktrlr restarts, for example after an update. Before, each of them read as if it had taken no time.
 
 ### Plugins
 

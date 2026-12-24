@@ -750,6 +750,10 @@ impl FoldApi for Fold {
 
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         self.note_prompt(record);
+        // pi's answer to it is in the log too, and counts it down again.
+        if record["type"] == "abort" {
+            self.aborts += 1;
+        }
         if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-")?.parse().ok()) {
             self.requests = self.requests.max(n);
         }
@@ -1556,6 +1560,24 @@ mod tests {
             let tool = items.get("c1").unwrap().tool.as_ref().unwrap();
             assert_eq!((tool.status, tool.subagents[0].status), (ToolStatus::Failed, want), "stop: {stop}");
         }
+    }
+
+    #[test]
+    fn a_replayed_stop_still_stops_the_children() {
+        let sent = Fold::default().interrupt();
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        fold.apply(&mut items, &json!({"type":"agent_start"}));
+        fold.apply(&mut items, &json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"subagent","args":{"agent":"worker","task":"Find it","async":false}}));
+        fold.apply(&mut items, &child_update("c1"));
+        for record in &sent {
+            fold.replay_sent(record);
+        }
+        fold.apply(
+            &mut items,
+            &json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"subagent","result":{"content":[{"type":"text","text":"Operation aborted"}],"details":{}},"isError":true}),
+        );
+        let child = &items.get("c1").unwrap().tool.as_ref().unwrap().subagents[0];
+        assert_eq!((child.status, child.error.as_deref()), (SubagentStatus::Stopped, None));
     }
 
     #[test]

@@ -514,9 +514,9 @@ struct Conversation {
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
     /// came, but nothing goes out (no events, no replies, which the agent had already been sent) until it catches up.
     replaying: bool,
-    /// The newest time a replayed record or noted item carried (ms since the epoch). A replay stamps its items with it,
-    /// not with the time the daemon read them, so the turns keep their times and durations (t-dq3zdml1).
-    replay_clock: u64,
+    /// A replay stamps its items with this, not with the time the daemon read them, so the turns keep their times and durations
+    /// (t-dq3zdml1).
+    replay_clock: ReplayClock,
     /// Finished `!command` runs the agent gets at the start of the next message.
     pending_shell: Vec<shell::Run>,
     /// Messages the agent may not have yet.
@@ -746,17 +746,50 @@ impl Conversation {
     }
 }
 
-/// When replayed `record` happened: its own `timestamp` when it has one, else the newest time the replay saw (`clock`).
-/// claude stamps its user and assistant records but not the stream events before them, so those take the record before.
-fn replayed_at(clock: &mut u64, record: &Value) -> u64 {
-    if let Some(at) = record["timestamp"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).and_then(|t| u64::try_from(t.as_millisecond()).ok()) {
-        *clock = (*clock).max(at);
+/// Tells when the records of a replay happened (ms since the epoch).
+#[derive(Default)]
+struct ReplayClock {
+    /// The newest time a record or a noted item carried.
+    newest: u64,
+    /// When an earlier daemon applied the next record.
+    noted: Option<u64>,
+    /// When the agent last wrote to its log, once the replay is past the last time an earlier daemon kept.
+    last_write: Option<u64>,
+    /// The agent's records carry times of their own.
+    dated: bool,
+}
+
+impl ReplayClock {
+    /// When `record` happened: its own `timestamp` when it has one, else when a daemon applied it. claude stamps its user and
+    /// assistant records but not the stream events before them, so those take the record before.
+    fn at(&mut self, record: &Value) -> u64 {
+        let noted = self.noted.take();
+        if let Some(at) = record_time(record) {
+            self.dated = true;
+            self.newest = self.newest.max(at);
+        } else if !self.dated {
+            if let Some(at) = noted {
+                self.newest = self.newest.max(at);
+                return at;
+            }
+            if let Some(at) = self.last_write {
+                return self.newest.max(at);
+            }
+        }
+        if self.newest == 0 { now_ms() } else { self.newest }
     }
-    if *clock == 0 { now_ms() } else { *clock }
+}
+
+fn record_time(record: &Value) -> Option<u64> {
+    record["timestamp"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).and_then(|t| u64::try_from(t.as_millisecond()).ok())
+}
+
+fn epoch_ms(at: std::time::SystemTime) -> Option<u64> {
+    at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    epoch_ms(std::time::SystemTime::now()).unwrap_or(0)
 }
 
 /// The mark a turn gets when the agent's process ended inside it: a restart, a crash or a stop.
@@ -766,20 +799,49 @@ fn cut_off_before_input(item: &Item) -> bool {
     item.tool.as_ref().is_some_and(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking) && t.output.is_empty() && t.input.as_object().is_none_or(Map::is_empty))
 }
 
-/// Marks when an item and its subagents started and when they settled, as the daemon sees them happen.
-fn stamp(item: &mut Item, now: u64) {
-    item.started_at.get_or_insert(now);
+/// Marks when an item and its subagents started and when they settled, as the daemon sees them happen. Answers whether any
+/// of them did now.
+fn stamp(item: &mut Item, now: u64) -> bool {
+    let mut moved = false;
+    let mut mark = |at: &mut Option<u64>| {
+        moved |= at.is_none();
+        at.get_or_insert(now);
+    };
+    mark(&mut item.started_at);
     for child in item.tool.iter_mut().flat_map(|tool| &mut tool.subagents) {
         if child.status != SubagentStatus::Queued {
-            child.started_at.get_or_insert(now);
+            mark(&mut child.started_at);
         }
         if !child.status.open() {
-            child.ended_at.get_or_insert(now);
+            mark(&mut child.ended_at);
         }
     }
     let settled = !item.streaming && item.tool.as_ref().is_none_or(|t| !matches!(t.status, ToolStatus::Running | ToolStatus::Asking));
     if settled {
-        item.ended_at.get_or_insert(now);
+        mark(&mut item.ended_at);
+    }
+    moved
+}
+
+/// The times of the tool calls in `items`, for `host::Kept`.
+fn run_times(items: &[Item]) -> BTreeMap<String, host::RunTimes> {
+    let calls = items.iter().filter_map(|item| Some((item, item.tool.as_ref()?)));
+    calls
+        .map(|(item, tool)| {
+            let subagents = tool.subagents.iter().map(|child| (child.id.clone(), (child.started_at, child.ended_at))).collect();
+            (item.id.clone(), host::RunTimes { started_at: item.started_at, ended_at: item.ended_at, subagents })
+        })
+        .collect()
+}
+
+/// Gives `item`, read back from the agent's transcript, the times an earlier daemon kept.
+fn restore_times(item: &mut Item, kept: &BTreeMap<String, host::RunTimes>) {
+    let Some((times, tool)) = kept.get(&item.id).zip(item.tool.as_mut()) else { return };
+    (item.started_at, item.ended_at) = (times.started_at, times.ended_at);
+    for child in &mut tool.subagents {
+        if let Some((started_at, ended_at)) = times.subagents.get(&child.id) {
+            (child.started_at, child.ended_at) = (*started_at, *ended_at);
+        }
     }
 }
 
@@ -2953,6 +3015,7 @@ fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Convers
         seen_effort: conversation.seen_effort.clone(),
         context_used: conversation.context_used,
         context_window: conversation.context_window,
+        times: run_times(&conversation.transcript.items),
     };
     link.compact(history_mark(inner, slot, agent), &kept, inner.options.conversation_compact_after);
 }
@@ -2978,6 +3041,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let stdin: Input = Arc::new(found.stdin);
     let input = Arc::clone(&stdin);
     let mend = found.torn.then(|| stdin.mend());
+    let mut times = BTreeMap::new();
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
@@ -2989,7 +3053,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
         conversation.loaded = true;
         conversation.history_read = true;
         conversation.replaying = true;
-        conversation.replay_clock = 0;
+        conversation.replay_clock = ReplayClock::default();
         if let Some(kept) = host::read_kept(&found.link.dir).filter(|_| meta.replay_from > 0) {
             conversation.models = kept.models;
             conversation.commands = kept.commands;
@@ -2998,6 +3062,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             conversation.seen_effort = kept.seen_effort;
             conversation.context_used = kept.context_used;
             conversation.context_window = kept.context_window;
+            times = kept.times;
         }
     }
     let mended = slot.key.clone();
@@ -3013,7 +3078,10 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
                 }),
                 _ => Transcript::default(),
             };
-            transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
+            for item in &mut transcript.items {
+                adapter::set_tool_kind(agent.adapter(), item);
+                restore_times(item, &times);
+            }
             if let Some(conversation) = reader.state().conversations.by_key.get_mut(&slot.key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) {
                 conversation.transcript = transcript;
                 conversation.keep_unsent_images();
@@ -3132,7 +3200,7 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
         }
     }
     if let Some(at) = item.started_at {
-        conversation.replay_clock = conversation.replay_clock.max(at);
+        conversation.replay_clock.newest = conversation.replay_clock.newest.max(at);
     }
     if item.kind == ItemKind::User {
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
@@ -3184,6 +3252,14 @@ fn note_gone(state: &State, key: &ConvKey, ids: &[String]) {
     if let Some(link) = state.conversations.by_key.get(key).and_then(|c| c.process.as_ref()).and_then(|p| p.host.as_ref()) {
         ids.iter().for_each(|id| link.note_gone(id));
     }
+}
+
+/// Replays when an earlier daemon applied the next record. `unseen`: no later record has such a time, and the agent last wrote then.
+fn replay_time(inner: &Arc<Inner>, key: &ConvKey, generation: u64, time: u64, unseen: Option<u64>) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    conversation.replay_clock.noted = Some(time);
+    conversation.replay_clock.last_write = unseen;
 }
 
 /// Replays a record an earlier daemon sent the agent (`host::Link::note_sent`): the fold takes back what it set up, and
@@ -3269,7 +3345,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.pending.retain(|p| !p.arrived());
     }
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
-    let wall = if conversation.replaying { replayed_at(&mut conversation.replay_clock, record) } else { now_ms() };
+    // A replay keeps a time too when no daemon had: the next replay must not work it out anew.
+    let has_time = record_time(record).is_some() || conversation.replaying && conversation.replay_clock.noted.is_some();
+    let wall = if conversation.replaying { conversation.replay_clock.at(record) } else { now_ms() };
+    let mut time_moved = false;
     if let Some(agent) = conversation.agent {
         for id in &changed {
             if let Some(item) = conversation.transcript.get_mut(id) {
@@ -3322,7 +3401,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             stopped_late = stopped && !conversation.replaying;
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
-                stamp(item, wall);
+                time_moved |= stamp(item, wall);
                 changed.push(item.id.clone());
             }
             conversation.end_turn();
@@ -3355,6 +3434,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         Signal::TurnBegan if conversation.status == ConversationStatus::Idle => {
             began_unsent = !conversation.replaying;
             conversation.turn_started_at = Some(wall);
+            time_moved = true;
             conversation.status = ConversationStatus::Working;
             conversation.error = None;
             status_moved = true;
@@ -3388,9 +3468,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     for id in &changed {
         if let Some(item) = conversation.transcript.get_mut(id) {
-            stamp(item, wall);
+            time_moved |= stamp(item, wall);
         }
     }
+    let host = conversation.process.as_ref().and_then(|p| p.host.clone()).filter(|_| time_moved && !has_time);
     status_moved |= conversation.refresh_activity();
     let now = Instant::now();
     let (due, held): (Vec<&Item>, Vec<&Item>) = changed
@@ -3444,6 +3525,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // After the commit: a replay must read the record that handed them back before it reads that they are gone.
     note_gone(&state, key, &gone);
     drop(state);
+    if let Some(host) = host {
+        host.note_time(wall);
+    }
     if let Some(id) = stale
         && let Err(e) = agent_rows::change(inner, session_id, &key.agent, move |row| row.conversation = Some(id))
     {
@@ -4190,6 +4274,20 @@ mod tests {
         let mut asking = item(ItemKind::Tool, false, tool("Bash", json!({}), ToolStatus::Asking));
         stamp(&mut asking, 5);
         assert_eq!(asking.ended_at, None, "a tool that waits for an answer has not ended");
+    }
+
+    #[test]
+    fn a_replay_takes_the_records_own_time_then_the_noted_one_then_the_agents_last_write() {
+        let bare = json!({"type": "tool_execution_start"});
+        let mut clock = ReplayClock { newest: 10, ..ReplayClock::default() };
+        assert_eq!(clock.at(&bare), 10, "no daemon kept a time: the newest one so far");
+        clock.noted = Some(20);
+        assert_eq!((clock.at(&bare), clock.at(&bare)), (20, 20), "a noted time is one record's, and the next is no older");
+        clock.last_write = Some(50);
+        assert_eq!(clock.at(&bare), 50, "no daemon saw this one");
+        assert_eq!(clock.at(&json!({"timestamp": "1970-01-01T00:00:00.030Z"})), 30);
+        clock.noted = Some(99);
+        assert_eq!(clock.at(&bare), 30, "among records with a time, one without takes the record before");
     }
 
     #[test]

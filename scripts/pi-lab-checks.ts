@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-type Child = { id: string; title: string; status: string; error?: string };
+type Child = { id: string; title: string; status: string; error?: string; started_at?: number; ended_at?: number };
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown; tool?: { name: string; status: string; kind?: string; input?: any; output?: unknown; subagents?: Child[] } };
 type View = { status: string; error?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
 type Ask = { id: string; status: string; questions: { id: string }[] };
@@ -111,6 +111,11 @@ const open = (child: Child) => ["queued", "running"].includes(child.status);
 const foreground = (view: View) => calls(view).filter((tool) => tool.input?.async === false && !tool.input?.action);
 const PARALLEL = (first: string, second: string) =>
   `Call your subagent tool once, with exactly these arguments: workflow "parallel", async false, args {"tasks":[{"agent":"delegate","label":"First one","task":${JSON.stringify(first)}},{"agent":"delegate","label":"Second one","task":${JSON.stringify(second)}}]}. Then reply with only the word finished.`;
+const ends = (view: View) => JSON.stringify(children(view).map((c) => [c.id, c.status, c.started_at, c.ended_at]));
+function restartDaemon() {
+  run("daemon", "stop");
+  run("daemon", "start");
+}
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
 const checks: Record<string, (s: Session) => Promise<string>> = {
@@ -213,6 +218,58 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return "both stopped, and the next turn runs";
   },
 
+  /** A child that runs out of time is a failed one. */
+  async failure(s) {
+    needs("pi-subagents");
+    s.send(`Call your subagent tool once, with exactly these arguments: agent "delegate", async false, task "Run the bash command sleep 60, then reply with only the word one.", options {"timeoutMs": 8000}. Do not try again when it fails. Then reply with only the word finished.`);
+    const view = await s.idle(180);
+    s.keep({ children: children(view) });
+    if (!foreground(view).length) throw new NotRun("the model started no foreground subagent");
+    assert(children(view)[0]?.status === "failed", JSON.stringify(calls(view)));
+    return `one child, failed: ${children(view)[0].error ?? "no reason given"}`;
+  },
+
+  /** Children at work when the daemon restarts go on, with the same clocks, and end as they would have. */
+  async takeover(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 25, then reply with only the word one.", "Run the bash command sleep 25, then reply with only the word two."));
+    const working = await until("two children at work", () => {
+      const now = s.view();
+      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
+      return children(now).filter((c) => c.status === "running" && c.started_at).length === 2 && now;
+    });
+    restartDaemon();
+    const resumed = await until("children after the restart", () => { const now = s.view(); return children(now).length === 2 && now; }, 30);
+    if (!children(resumed).every(open)) throw new NotRun("the children ended before the restart was over");
+    const ended = await s.idle(180);
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ working: children(working), resumed: children(resumed), ended: children(ended), after: children(after) });
+    assert(ends(resumed) === ends(working), `before the restart ${ends(working)}, after it ${ends(resumed)}`);
+    assert(children(ended).every((c) => c.status === "done"), JSON.stringify(children(ended)));
+    assert(ends(after) === ends(ended), `before the second restart ${ends(ended)}, after it ${ends(after)}`);
+    return "both went on over a restart, ended done, and kept their times over a second one";
+  },
+
+  /** Children that a Stop ended read the same after a restart. */
+  async stopped(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 60, then reply with only the word one.", "Run the bash command sleep 60, then reply with only the word two."));
+    await until("two children at work", () => {
+      const now = s.view();
+      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
+      return children(now).filter(open).length === 2;
+    });
+    s.stop();
+    const before = await s.idle(30);
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ before: children(before), after: children(after) });
+    assert(children(before).length === 2 && children(before).every((c) => c.status === "stopped"), JSON.stringify(children(before)));
+    assert(ends(after) === ends(before) && children(after).every((c) => !c.error), `before the restart ${ends(before)}, after it ${JSON.stringify(children(after))}`);
+    return "both still stopped after the restart, with the same times";
+  },
+
   /** A background run that ends just before a Stop: the model still hears of it. */
   async notice(s) {
     needs("pi-subagents");
@@ -295,7 +352,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["subagents", "parallel", "halfway"].includes(name)) session.keep();
+    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

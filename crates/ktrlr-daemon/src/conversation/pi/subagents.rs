@@ -8,14 +8,17 @@ use super::THINKING_LEVELS;
 use crate::conversation::clip_words;
 use ktrlr_ops::agent::conversation::{Subagent, SubagentStatus, ToolCall, ToolStatus};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 
 const MAX_TITLE: usize = 120;
 const MAX_LINE: usize = 200;
+/// An extension decides what it lists, and every update is stored and sent to each view. One of pi-subagents' own calls
+/// starts 64 children at most, with short ids.
+const MAX_CHILDREN: usize = 256;
+const MAX_ID: usize = 1024;
 
 /// What one report says about one child. Whatever it leaves out keeps its last value.
 struct Report {
-    id: String,
     title: Option<String>,
     kind: Option<String>,
     status: Option<SubagentStatus>,
@@ -30,9 +33,37 @@ pub(super) fn report(tool: &mut ToolCall, details: &Value) {
     if !starts_foreground_children(details) {
         return;
     }
-    let reports = if details["mode"] == "workflow" { workflow_children(details) } else { indexed_children(details) };
-    for report in reports {
-        merge(&mut tool.subagents, report);
+    let children = Children::of(&mut tool.subagents);
+    if details["mode"] == "workflow" {
+        workflow_children(details, children);
+    } else {
+        indexed_children(details, children);
+    }
+}
+
+/// The children a call has, found by id.
+struct Children<'a> {
+    rows: &'a mut Vec<Subagent>,
+    at: HashMap<String, usize>,
+}
+
+impl Children<'_> {
+    fn of(rows: &mut Vec<Subagent>) -> Children<'_> {
+        let at = rows.iter().enumerate().map(|(at, child)| (child.id.clone(), at)).collect();
+        Children { rows, at }
+    }
+
+    /// The child `id`, a new one when the call has room for it.
+    fn child(&mut self, id: &str) -> Option<&mut Subagent> {
+        if let Some(at) = self.at.get(id) {
+            return self.rows.get_mut(*at);
+        }
+        if self.rows.len() >= MAX_CHILDREN || id.len() > MAX_ID {
+            return None;
+        }
+        self.at.insert(id.to_owned(), self.rows.len());
+        self.rows.push(Subagent { id: id.to_owned(), title: "Subagent".to_owned(), ..Subagent::default() });
+        self.rows.last_mut()
     }
 }
 
@@ -56,63 +87,68 @@ fn starts_foreground_children(details: &Value) -> bool {
 }
 
 /// The children of a call that lists them by index, in `progress` while they run and in `results`.
-fn indexed_children(details: &Value) -> Vec<Report> {
-    let index = |(at, row): (usize, &Value)| row["index"].as_u64().unwrap_or(at as u64);
-    let indexes: BTreeSet<u64> = [&details["progress"], &details["results"]].into_iter().flat_map(|list| rows(list).enumerate().map(index)).collect();
-    let find = |list: &'_ Value, wanted: u64| rows(list).enumerate().find(|row| index(*row) == wanted).map_or(Value::Null, |(_, row)| row.clone());
-    indexes
-        .into_iter()
-        .map(|at| {
-            let (progress, result) = (find(&details["progress"], at), find(&details["results"], at));
-            // A running child's result says exit code 0 all along, so it counts only once the progress has ended or gone.
-            let status = match progress["status"].as_str().map(status_of) {
-                Some(status) if result.is_null() || status.is_none_or(SubagentStatus::open) => status,
-                _ if result.is_null() => None,
-                _ => Some(result_status(&result)),
-            };
-            let agent = text(&progress["agent"]).or_else(|| text(&result["agent"]));
-            Report {
-                id: at.to_string(),
-                title: session_title(&progress, agent).or_else(|| session_title(&result, agent)),
-                kind: agent.map(|agent| one_line(agent, MAX_TITLE)),
-                status,
-                last: last_step(&progress),
-                error: text(&result["error"]).or_else(|| text(&progress["error"])).and_then(first_line),
-                tokens: tokens_of(&progress, &result),
-                model: model_of(&progress).or_else(|| model_of(&result)),
+fn indexed_children(details: &Value, mut children: Children) {
+    let mut by_index: BTreeMap<u64, [&Value; 2]> = BTreeMap::new();
+    for (list, key) in ["progress", "results"].into_iter().enumerate() {
+        for (at, row) in rows(&details[key]).enumerate() {
+            let found = &mut by_index.entry(row["index"].as_u64().unwrap_or(at as u64)).or_insert([&Value::Null; 2])[list];
+            if found.is_null() {
+                *found = row;
             }
-        })
-        .collect()
+        }
+    }
+    for (at, [progress, result]) in by_index {
+        let Some(child) = children.child(&at.to_string()) else { continue };
+        // A running child's result says exit code 0 all along, so it counts only once the progress has ended or gone. A stop is
+        // the exception: pi-subagents answers for the child before it moves the progress on.
+        let status = match progress["status"].as_str().map(status_of) {
+            _ if was_stopped(result) => Some(SubagentStatus::Stopped),
+            Some(status) if result.is_null() || status.is_none_or(SubagentStatus::open) => status,
+            _ if result.is_null() => None,
+            _ => Some(result_status(result)),
+        };
+        let agent = text(&progress["agent"]).or_else(|| text(&result["agent"]));
+        let report = Report {
+            title: session_title(progress, agent).or_else(|| session_title(result, agent)),
+            kind: agent.map(|agent| one_line(agent, MAX_TITLE)),
+            status,
+            last: last_step(progress),
+            error: text(&result["error"]).or_else(|| text(&progress["error"])).and_then(first_line),
+            tokens: tokens_of(progress, result),
+            model: model_of(progress).or_else(|| model_of(result)),
+        };
+        merge(child, report);
+    }
 }
 
 /// The children of a workflow, which is also what a parallel call runs as. `results` fills in only at the end.
-fn workflow_children(details: &Value) -> Vec<Report> {
-    rows(&details["workflowChildren"]["children"])
-        .filter_map(|child| {
-            let id = child["childId"].as_str()?;
-            let run = rows(&details["workflow"]["trace"]).filter(|step| step["operation"] == "run" && step["key"] == id).last().unwrap_or(&Value::Null);
-            let result = rows(&details["results"]).find(|result| result["workflowKey"] == id).unwrap_or(&Value::Null);
-            let agent = text(&child["agent"]).or_else(|| text(&result["agent"]));
-            Some(Report {
-                id: id.to_owned(),
-                title: text(&run["label"]).map(|label| one_line(label, MAX_TITLE)).or_else(|| session_title(child, agent)),
-                kind: agent.map(|agent| one_line(agent, MAX_TITLE)),
-                status: child["state"].as_str().and_then(status_of),
-                last: last_step(&child["activity"]),
-                error: text(&result["error"]).or_else(|| text(&run["error"])).and_then(first_line),
-                tokens: tokens_of(&child["activity"], result),
-                model: model_of(child).or_else(|| model_of(result)),
-            })
-        })
-        .collect()
+fn workflow_children(details: &Value, mut children: Children) {
+    let runs: HashMap<&str, &Value> = rows(&details["workflow"]["trace"]).filter(|step| step["operation"] == "run").filter_map(|step| Some((step["key"].as_str()?, step))).collect();
+    let mut results: HashMap<&str, &Value> = HashMap::new();
+    for result in rows(&details["results"]) {
+        if let Some(key) = result["workflowKey"].as_str() {
+            results.entry(key).or_insert(result);
+        }
+    }
+    for row in rows(&details["workflowChildren"]["children"]) {
+        let Some(id) = row["childId"].as_str() else { continue };
+        let Some(child) = children.child(id) else { continue };
+        let (run, result) = (runs.get(id).copied().unwrap_or(&Value::Null), results.get(id).copied().unwrap_or(&Value::Null));
+        let agent = text(&row["agent"]).or_else(|| text(&result["agent"]));
+        let report = Report {
+            title: text(&run["label"]).map(|label| one_line(label, MAX_TITLE)).or_else(|| session_title(row, agent)),
+            kind: agent.map(|agent| one_line(agent, MAX_TITLE)),
+            status: row["state"].as_str().and_then(status_of),
+            last: last_step(&row["activity"]),
+            error: text(&result["error"]).or_else(|| text(&run["error"])).and_then(first_line),
+            tokens: tokens_of(&row["activity"], result),
+            model: model_of(row).or_else(|| model_of(result)),
+        };
+        merge(child, report);
+    }
 }
 
-fn merge(children: &mut Vec<Subagent>, report: Report) {
-    let at = children.iter().position(|child| child.id == report.id).unwrap_or_else(|| {
-        children.push(Subagent { id: report.id.clone(), title: "Subagent".to_owned(), ..Subagent::default() });
-        children.len() - 1
-    });
-    let child = &mut children[at];
+fn merge(child: &mut Subagent, report: Report) {
     child.status = report.status.unwrap_or(child.status);
     child.error = report.error.filter(|_| child.status == SubagentStatus::Failed);
     child.title = report.title.unwrap_or_else(|| std::mem::take(&mut child.title));
@@ -136,8 +172,12 @@ fn status_of(word: &str) -> Option<SubagentStatus> {
     })
 }
 
+fn was_stopped(result: &Value) -> bool {
+    result["stopped"] == true || result["interrupted"] == true
+}
+
 fn result_status(result: &Value) -> SubagentStatus {
-    if result["stopped"] == true || result["interrupted"] == true {
+    if was_stopped(result) {
         SubagentStatus::Stopped
     } else if result["detached"] == true {
         SubagentStatus::Lost
@@ -170,7 +210,7 @@ fn model_of(row: &Value) -> Option<String> {
 /// What a child used, as pi-subagents counts it: input and output, without what came from the cache. The children of a parallel
 /// call report only their `usage`, and only at the end.
 fn tokens_of(progress: &Value, result: &Value) -> Option<u64> {
-    let summed = || Some(result["usage"]["input"].as_u64()? + result["usage"]["output"].as_u64()?);
+    let summed = || Some(result["usage"]["input"].as_u64()?.saturating_add(result["usage"]["output"].as_u64()?));
     let tokens = progress["tokens"].as_u64().or_else(|| result["progressSummary"]["tokens"].as_u64()).or_else(summed);
     tokens.filter(|tokens| *tokens > 0)
 }
@@ -334,5 +374,43 @@ mod tests {
         done.status = ToolStatus::Failed;
         end(&mut done, true);
         assert_eq!(done.subagents[0].status, SubagentStatus::Done, "a child that ended keeps its end");
+    }
+
+    #[test]
+    fn a_call_keeps_a_bounded_number_of_children_and_no_child_with_an_endless_id() {
+        let child = |id: String| json!({"childId": id, "state": "running"});
+        let many = |from: usize| workflow((from..from + 5_000).map(|at| child(at.to_string())).collect(), json!([]), json!([]));
+        let mut tool = after(&[many(0), many(5_000)]);
+        assert_eq!((tool.subagents.len(), tool.subagents[255].id.as_str()), (256, "255"), "the first ones stay");
+        report(&mut tool, &workflow(json!([{"childId": "new", "state": "running"}, {"childId": "255", "state": "completed"}]), json!([]), json!([])));
+        assert_eq!((tool.subagents.len(), tool.subagents[255].status), (256, SubagentStatus::Done), "a full list still follows the ones it has");
+        let rows: Vec<Value> = (0..5_000).map(|at| json!({"index": at, "agent": "worker", "status": "running"})).collect();
+        assert_eq!(after(&[json!({"mode": "single", "runId": "r", "progress": rows})]).subagents.len(), 256);
+        let long = after(&[workflow(json!([child("x".repeat(1_025)), child("y".repeat(1_024))]), json!([]), json!([]))]);
+        assert_eq!(long.subagents.iter().map(|s| s.id.len()).collect::<Vec<_>>(), [1_024]);
+    }
+
+    #[test]
+    fn what_an_extension_writes_is_clipped() {
+        let long = "word ".repeat(2_000);
+        let progress = json!({"index": 0, "agent": long, "sessionName": long, "model": long, "status": "failed", "currentTool": "bash", "currentToolArgs": long, "error": long});
+        let child = after(&[json!({"mode": "single", "runId": "r", "progress": [progress]})]).subagents.remove(0);
+        let lengths = [Some(child.title), child.kind, child.model, child.last, child.error].map(|text| text.unwrap().chars().count());
+        assert_eq!(lengths, [121, 121, 121, 201, 201], "each at its limit, with an ellipsis");
+    }
+
+    #[test]
+    fn token_counts_at_the_limit_do_not_overflow() {
+        let tool = after(&[workflow(json!([{"childId": "a", "state": "completed"}]), json!([{"workflowKey": "a", "usage": {"input": u64::MAX, "output": 1}}]), json!([]))]);
+        assert_eq!(tool.subagents[0].tokens, Some(u64::MAX));
+    }
+
+    /// pi-subagents 0.90.0 answers for an interrupted child before it moves the progress off "running", and a call with
+    /// `includeProgress` keeps that progress to its end.
+    #[test]
+    fn an_interrupted_child_whose_progress_still_runs_is_stopped() {
+        let tool = after(&[json!({"mode": "single", "runId": "r", "progress": [{"index": 0, "agent": "worker", "status": "running"}],
+            "results": [{"index": 0, "agent": "worker", "exitCode": 0, "interrupted": true}]})]);
+        assert_eq!(tool.subagents[0].status, SubagentStatus::Stopped);
     }
 }

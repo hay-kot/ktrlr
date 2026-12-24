@@ -17719,19 +17719,21 @@ fn sent_clear_queue(h: &Harness) -> bool {
 #[cfg(unix)]
 const CHILDREN_PI: &str = r#"#!/bin/bash
 children() {
-  printf '{"mode":"workflow","runId":"w1","results":%s,"workflow":{"trace":[{"operation":"run","key":"a","state":"started","label":"Find the limiter"},{"operation":"run","key":"b","state":"started","label":"Map the tests"}]},"workflowChildren":{"version":1,"parentToolCallId":"call_1","workflowRunId":"w1","inventoryComplete":%s,"workflowState":"running","children":%s}}' "$1" "$2" "$3"
+  printf '{"mode":"workflow","runId":"w1","results":%s,"workflow":{"trace":[{"operation":"run","key":"a","state":"started","label":"Find the limiter"},{"operation":"run","key":"b","state":"started","label":"Map the tests"}]},"workflowChildren":{"version":1,"parentToolCallId":"call_%s","workflowRunId":"w1","inventoryComplete":%s,"workflowState":"running","children":%s}}' "$1" "$n" "$2" "$3"
 }
 ended() {
-  printf '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"subagent","result":{"content":[{"type":"text","text":"%s"}],"details":%s},"isError":%s}\n' "$1" "$2" "$3"
+  printf '{"type":"tool_execution_end","toolCallId":"call_%s","toolName":"subagent","result":{"content":[{"type":"text","text":"%s"}],"details":%s},"isError":%s}\n' "$n" "$1" "$2" "$3"
   printf '{"type":"agent_settled","aborted":%s}\n' "$3"
 }
+n=0
 while IFS= read -r line; do
   case "$line" in
     *'"type":"prompt"'*)
+      n=$((n + 1))
       printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
-      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"subagent","args":{"workflow":"parallel","async":false}}'
+      printf '{"type":"tool_execution_start","toolCallId":"call_%s","toolName":"subagent","args":{"workflow":"parallel","async":false}}\n' "$n"
       live=$(children '[]' false '[{"childId":"a","state":"running","agent":"scout","activity":{"currentTool":"bash","tokens":110}},{"childId":"b","state":"pending"}]')
-      printf '{"type":"tool_execution_update","toolCallId":"call_1","toolName":"subagent","partialResult":{"content":[{"type":"text","text":"Workflow running."}],"details":%s}}\n' "$live"
+      printf '{"type":"tool_execution_update","toolCallId":"call_%s","toolName":"subagent","partialResult":{"content":[{"type":"text","text":"Workflow running."}],"details":%s}}\n' "$n" "$live"
       (
         while [ ! -e "$0.go" ]; do sleep 0.05; done
         ended "both back" "$(children '[{"workflowKey":"a","exitCode":0},{"workflowKey":"b","exitCode":1,"error":"rate limited"}]' true '[{"childId":"a","state":"completed"},{"childId":"b","state":"failed"}]')" false
@@ -17796,6 +17798,111 @@ fn a_stop_halfway_leaves_no_subagent_of_a_pi_call_running() {
     let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let statuses: Vec<String> = children(&stopped).into_iter().map(|(_, status, _)| status).collect();
     assert_eq!(statuses, ["stopped", "stopped"], "{stopped}");
+}
+
+/// The next daemon replays the Stop too: without it the end of the call would read as a failure of its children.
+#[cfg(unix)]
+#[test]
+fn a_stopped_subagent_of_a_pi_call_stays_stopped_after_a_restart() {
+    let mut h = Harness::start();
+    let (id, _) = children_pi(&h, "pi-children-stop-restart");
+    let ends = |v: &Value| children(v).into_iter().map(|(_, status, error)| (status, error)).collect::<Vec<_>>();
+    let stopped = [("stopped".to_owned(), String::new()), ("stopped".to_owned(), String::new())];
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| children(v).len() == 2);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let before = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(ends(&before), stopped, "{before}");
+    h.restart();
+    let after = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v).len() == 2);
+    assert_eq!(ends(&after), stopped, "{after}");
+}
+
+/// When each tool call of the view, and each subagent of it, started and ended.
+#[cfg(unix)]
+fn run_times(view: &Value) -> Vec<(String, Option<u64>, Option<u64>)> {
+    let row = |v: &Value| (v["id"].as_str().unwrap().to_owned(), v["started_at"].as_u64(), v["ended_at"].as_u64());
+    let calls = view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool");
+    calls.flat_map(|i| std::iter::once(row(i)).chain(i["tool"]["subagents"].as_array().into_iter().flatten().map(row)).collect::<Vec<_>>()).collect()
+}
+
+/// Waits until the clock is well past `at`, so a time taken from now on cannot be mistaken for it.
+#[cfg(unix)]
+fn clock_past(at: u64) {
+    let now = || u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    wait_until("a later time", || now() > at + 50);
+}
+
+/// pi's records say no time, so the daemon keeps when it saw a tool or a subagent start and end.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_how_long_pis_tools_and_subagents_ran() {
+    let mut h = Harness::start();
+    let (id, pi) = children_pi(&h, "pi-children-times");
+    let live = run_times(&conversation_until(&mut h.conn(), &id, |v| children(v).len() == 2));
+    let started = live[1].1.expect("the first child runs");
+    clock_past(started);
+    h.restart();
+    assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, |v| children(v).len() == 2)), live, "a running child's clock goes on");
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    let ended = run_times(&conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle"));
+    assert!(ended[..2].iter().all(|(_, start, end)| end.unwrap() > start.unwrap() + 50), "the call and its first child took a while: {ended:?}");
+    h.restart();
+    assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && children(v).len() == 2)), ended);
+}
+
+/// Nobody saw when a child ended while no daemon ran. The end of pi's log is the closest there is, and it stays that.
+#[cfg(unix)]
+#[test]
+fn a_subagent_that_ended_without_a_daemon_ran_until_pi_last_wrote() {
+    let mut h = Harness::start();
+    let (id, pi) = children_pi(&h, "pi-children-alone");
+    let live = run_times(&conversation_until(&mut h.conn(), &id, |v| children(v).len() == 2));
+    let started = live[1].1.expect("the first child runs");
+    let log = conversation_hosts(&h, bare(&id))[0].0.join("out");
+    h.restart_after(|_| {
+        clock_past(started);
+        std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+        wait_until("the end of the run", || std::fs::read_to_string(&log).unwrap().contains("agent_settled"));
+    });
+    let done = |v: &Value| v["status"] == "idle" && children(v).len() == 2;
+    let ended = run_times(&conversation_until(&mut h.conn(), &id, done));
+    let wrote = std::fs::metadata(&log).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!((ended[1].1, ended[1].2), (Some(started), u64::try_from(wrote.as_millis()).ok()), "{ended:?}");
+    h.restart();
+    assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, done)), ended);
+}
+
+/// A long conversation's replay starts late, and what came before is read from pi's own session file, which has no such times.
+#[cfg(unix)]
+#[test]
+fn run_times_outlive_a_moved_replay_start() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let (id, pi) = children_pi(&h, "pi-children-compacted");
+    let mut conn = h.conn();
+    let live = run_times(&conversation_until(&mut conn, &id, |v| children(v).len() == 2));
+    clock_past(live[1].1.expect("the first child runs"));
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && children(v).len() == 2);
+    let folder = conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned();
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let details = json!({"mode": "workflow", "runId": "w1", "results": [{"workflowKey": "a", "exitCode": 0}, {"workflowKey": "b", "exitCode": 1, "error": "rate limited"}],
+        "workflowChildren": {"children": [{"childId": "a", "state": "completed"}, {"childId": "b", "state": "failed"}]}});
+    let entries = [
+        json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
+        json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call_1", "name": "subagent", "arguments": {}}], "timestamp": 2}}),
+        json!({"type": "message", "id": "e3", "parentId": "e2", "message": {"role": "toolResult", "toolCallId": "call_1", "toolName": "subagent", "isError": false, "content": [], "details": details, "timestamp": 3}}),
+    ];
+    let conversation = held_conversation(&mut conn, &id);
+    std::fs::write(sessions.join(format!("2026-12-24T10-00-00-000Z_{conversation}.jsonl")), entries.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "once more"})).unwrap();
+    let done = |v: &Value| v["status"] == "idle" && children(v).len() == 4;
+    let before = run_times(&conversation_until(&mut conn, &id, done));
+    let meta: Value = serde_json::from_slice(&std::fs::read(conversation_hosts(&h, bare(&id))[0].0.join("meta.json")).unwrap()).unwrap();
+    assert!(meta["replay_from"].as_u64().unwrap() > 0, "the send moved the replay start: {meta}");
+    h.restart();
+    assert_eq!(run_times(&conversation_until(&mut h.conn(), &id, done)), before);
 }
 
 /// pi lists a message an extension steered beside the person's. With only that one waiting, a Stop leaves pi's queue alone:
