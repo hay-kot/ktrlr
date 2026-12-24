@@ -425,23 +425,34 @@ impl ConversationView {
         )
     }
 
-    /// Invite another: a new code. It fades in place, with the reason as its tooltip, while a code is out and at four guests.
+    /// Invite another: a new code on a share with a code, a new link of the old one's role and guest count on a share with an invite link.
+    /// It fades in place, with the reason as its tooltip, while a code or a link is still working and at four guests.
     fn invite_button(&self, share: &Share, cx: &mut Context<Self>) -> Button {
+        let invite = share.invite.as_ref();
         let why_not = if share.holding_a_place() >= MAX_GUESTS {
             Some("Four guests is the most at once")
-        } else if share.code.is_some() {
+        } else if invite.is_some_and(Invite::is_live) {
+            Some("Your invite link is still on")
+        } else if invite.is_none() && share.code.is_some() {
             Some("A code is waiting for a guest already")
         } else {
             None
         };
         let id = share.qualified_id();
-        let button = Button::new("conversation-share-invite", "Invite another", ButtonKind::Secondary).compact().disabled(why_not.is_some() || self.share_calls.contains(INVITE)).on_click(
-            cx.listener(move |this, _, _, cx| {
-                if this.hold_share_call(INVITE, cx) {
-                    cx.emit(ConversationViewEvent::InviteShare { share: id.clone() });
+        let (call, link) = match invite {
+            Some(invite) => (NEW_INVITE_LINK, Some((invite.role, invite.uses))),
+            None => (INVITE, None),
+        };
+        let button = Button::new("conversation-share-invite", "Invite another", ButtonKind::Secondary).compact().disabled(why_not.is_some() || self.share_calls.contains(call)).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if this.hold_share_call(call, cx) {
+                    cx.emit(match link {
+                        Some((role, uses)) => ConversationViewEvent::NewInviteLink { share: id.clone(), role, uses },
+                        None => ConversationViewEvent::InviteShare { share: id.clone() },
+                    });
                 }
-            }),
-        );
+            },
+        ));
         match why_not {
             Some(why) => button.tip(why),
             None => button,
@@ -957,6 +968,26 @@ mod tests {
         click(cx, "conversation-share-invite");
         assert_eq!(asked(&host, cx), ["invite local/sh-inv"], "a guest who left frees a place, and a second click before the news is not a second code");
         assert!(cx.debug_bounds("conversation-share-invite").is_some(), "the button never goes away, it only fades");
+    }
+
+    #[gpui::test]
+    fn invite_another_on_a_link_share_fades_while_the_link_is_on_and_makes_one_new_link_once_it_is_off(cx: &mut TestAppContext) {
+        let link = |extra: serde_json::Value| {
+            let mut link = json!({ "role": "participant", "uses": 3, "used": 1, "expires_in_ms": 21 * 60 * 1000u64, "denials": 0 });
+            link.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            invited("invl-s", "sh-invl", link)
+        };
+        let (host, cx) = open_shared(cx, "invl-s", link(json!({})));
+        click(cx, "conversation-share");
+        let button = cx.debug_bounds("conversation-share-invite").expect("the button");
+        click(cx, "conversation-share-invite");
+        assert!(asked(&host, cx).is_empty(), "the link is still on: a new one would replace it, so the button waits");
+
+        news(&host, cx, link(json!({ "off": "off" })));
+        assert_eq!(cx.debug_bounds("conversation-share-invite"), Some(button), "the button keeps its place and size");
+        click(cx, "conversation-share-invite");
+        click(cx, "conversation-share-invite");
+        assert_eq!(asked(&host, cx), ["new-invite local/sh-invl participant 3"], "a link that is off gets one new link of its role and guest count, not a code, and not twice before the news");
     }
 
     fn center_y(bounds: gpui::Bounds<gpui::Pixels>) -> f32 {

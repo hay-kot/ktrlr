@@ -72,7 +72,7 @@ pub enum ConversationViewEvent {
         guest: u8,
         name: String,
     },
-    /// Invite another in the share popover: `share.invite`.
+    /// Invite another in the share popover: `share.invite` for a new code.
     InviteShare {
         share: String,
     },
@@ -82,7 +82,8 @@ pub enum ConversationViewEvent {
         guest: u8,
         role: crate::sharing::state::Role,
     },
-    /// New invite on the invite row of a link whose room someone else holds: `share.invite` with a link of the old one's role and guest count.
+    /// New invite on the invite row of a link whose room someone else holds, and Invite another on a share whose link is off: `share.invite`
+    /// with a link of the old one's role and guest count.
     NewInviteLink {
         share: String,
         role: crate::sharing::state::Role,

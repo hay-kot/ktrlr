@@ -1060,16 +1060,16 @@ mod tests {
         let id = hold("sj-foot", "live", extra.clone(), vec![]);
         let (host, cx) = open(cx, &id);
         let rest = (bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area"));
-        let lead = |cx: &mut VisualTestContext| daemon::with_joined(|joined| joined.get(&id).map(super::lead_words)).unwrap();
-        assert_eq!(lead(cx), "Priya's agent claude");
+        let lead = || daemon::with_joined(|joined| joined.get(&id).map(super::lead_words)).unwrap();
+        assert_eq!(lead(), "Priya's agent claude");
         for (typing, words) in [(json!(["Priya"]), "Priya is typing"), (json!(["Priya", "Sam"]), "Priya and Sam are typing"), (json!(["A", "B", "C"]), "3 people are typing")] {
             let mut with = extra.clone();
             with["typing"] = typing;
             news(&host, cx, "sj-foot", "live", with);
-            assert_eq!(lead(cx), words);
+            assert_eq!(lead(), words);
             assert_eq!((bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area")), rest, "{words}: nothing moves");
         }
         news(&host, cx, "sj-foot", "live", extra);
-        assert_eq!(lead(cx), "Priya's agent claude", "the footer goes back when the typing stops");
+        assert_eq!(lead(), "Priya's agent claude", "the footer goes back when the typing stops");
     }
 }
