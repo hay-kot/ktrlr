@@ -448,10 +448,10 @@ impl Seen {
             // The words of the call that started it say more than what the package calls its session, and that more than a key.
             let title = step.report.title.clone().filter(|_| child.title == UNTITLED || child.title == step.id);
             // Another run says how it did. This one can still know its name, and when it started: an agent that was at work when its
-            // workflow stopped has worked since then.
+            // workflow stopped has worked since then, and the resumed workflow gives the time of the resume.
             if taken {
                 merge(child, Report { title, ..Report::default() });
-                let earlier = step.started_at.filter(|_| step.report.status.is_some_and(SubagentStatus::open));
+                let earlier = step.started_at.filter(|_| share.taken.contains(id) && step.report.status.is_some_and(SubagentStatus::open));
                 child.started_at = child.started_at.into_iter().chain(earlier).min();
                 continue;
             }
@@ -748,8 +748,10 @@ impl Runs {
 
     /// The runs whose status file is to be read now: those no snapshot listed for `every`, and each one once after its end.
     pub(in crate::conversation) fn due(&self, every: Duration) -> Vec<Look> {
-        let due = self.by_id.iter().filter(|(_, run)| run.is_due(every));
-        due.filter_map(|(id, run)| Some(Look { run: id.clone(), folder: run.folder.clone()?, ended: run.standing == Standing::Ended })).collect()
+        let mut due: Vec<_> = self.by_id.iter().filter(|(_, run)| run.is_due(every)).collect();
+        // A resumed run first: it names the agents that the run before it must leave alone.
+        due.sort_by_key(|(_, run)| std::cmp::Reverse(run.resumes));
+        due.into_iter().filter_map(|(id, run)| Some(Look { run: id.clone(), folder: run.folder.clone()?, ended: run.standing == Standing::Ended })).collect()
     }
 }
 
@@ -1519,6 +1521,55 @@ mod tests {
             assert_eq!(children(&items), [("task-1", "First one", SubagentStatus::Done), ("task-2", "Second one", SubagentStatus::Done)], "{old} went on as {new}");
             let starts: Vec<_> = items.items[0].tool.as_ref().unwrap().subagents.iter().map(|child| child.started_at).collect();
             assert_eq!(starts, [Some(10), Some(11)], "{old} went on as {new}: each worked on since its first start");
+        }
+    }
+
+    /// A real workflow says that its agent started some time before the agent's own file does.
+    #[test]
+    fn an_agent_that_outlived_its_workflow_keeps_the_start_of_its_own_file() {
+        for (workflow, agent) in [("a", "b"), ("b", "a")] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join(RUNS_FOLDER);
+            let file = |run: &str, status: Value| {
+                std::fs::create_dir_all(root.join(run)).unwrap();
+                std::fs::write(root.join(run).join("status.json"), status.to_string()).unwrap();
+            };
+            let step = json!({"agent": "delegate", "workflowKey": "slow", "label": "The slow one", "runId": agent, "status": "running", "startedAt": 10});
+            file(workflow, json!({"runId": workflow, "mode": "workflow", "state": "complete", "startedAt": 5, "endedAt": 20, "steps": [step]}));
+            file(agent, json!({"runId": agent, "mode": "single", "state": "complete", "startedAt": 12, "endedAt": 60, "steps": [{"agent": "delegate", "status": "complete"}]}));
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": workflow, "asyncId": workflow, "asyncDir": root.join(workflow), "results": []}));
+            let left = json!([{"runId": agent, "workflowKey": "slow", "agent": "workflow", "status": "running"}]);
+            notify(&mut items, json!({"agent": "workflow", "status": "completed", "runId": workflow, "workflowRunId": workflow, "childRuns": left}));
+            notify(&mut items, json!({"agent": "delegate", "status": "completed", "runId": agent}));
+            look_up(&mut items);
+            let child = &items.items[0].tool.as_ref().unwrap().subagents[0];
+            assert_eq!((child.status, child.started_at, child.ended_at), (SubagentStatus::Done, Some(12), Some(60)), "{agent} is an agent of {workflow}");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_the_resumed_run_tried_again_is_not_failed_by_its_first_try() {
+        for (old, new) in [("a", "b"), ("b", "a")] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join(RUNS_FOLDER);
+            let file = |run: &str, status: Value| {
+                std::fs::create_dir_all(root.join(run)).unwrap();
+                std::fs::write(root.join(run).join("status.json"), status.to_string()).unwrap();
+            };
+            let step =
+                |run: &str, status: &str, ended: u64| json!({"agent": "delegate", "workflowKey": "two", "label": "Second one", "runId": run, "status": status, "startedAt": 10, "endedAt": ended});
+            file(old, json!({"runId": old, "mode": "workflow", "state": "failed", "endedAt": 90, "workflow": {"stopCause": "owner-exited"}, "steps": [step("s2", "failed", 90)]}));
+            file(new, json!({"runId": new, "mode": "workflow", "state": "complete", "startedAt": 94, "endedAt": 130, "steps": [step("s3", "completed", 125)]}));
+            file("s2", json!({"runId": "s2", "mode": "single", "state": "failed", "startedAt": 10, "endedAt": 95, "steps": [{"agent": "delegate", "status": "failed"}]}));
+
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": old, "asyncId": old, "asyncDir": root.join(old), "results": []}));
+            notify(&mut items, json!({"agent": "delegate", "status": "failed", "runId": old, "workflowRunId": old, "resumeNotice": format!("Auto-resumed as {new}.")}));
+            look_up(&mut items);
+            assert_eq!(children(&items), [("two", "Second one", SubagentStatus::Done)], "{old} went on as {new}");
         }
     }
 
