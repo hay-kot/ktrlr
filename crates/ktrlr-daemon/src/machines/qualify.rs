@@ -76,9 +76,11 @@ fn qualify_ids(machine: &str, object: &mut Value, key: &str) {
 /// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names `machine` stays. One that names another
 /// machine becomes `box/other/t7`, which reaches nothing: a remote speaks only for its own terminals.
 /// The hub's own addresses stay bare: core routes `t7` as its own.
+/// `conversation/<session>/<agent>` stays too: it names no terminal, and no core has one with that id.
 fn qualify_address(machine: &str, address: &mut String) {
     let is_its_own = address.split_once('/').is_some_and(|(prefix, _)| prefix == machine);
-    if machine != LOCAL && !is_its_own {
+    let is_a_conversation = address.strip_prefix("conversation/").is_some_and(|rest| rest.split('/').count() == 2);
+    if machine != LOCAL && !is_its_own && !is_a_conversation {
         *address = qualify(machine, address);
     }
 }
@@ -1558,6 +1560,19 @@ mod tests {
             view,
             json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "box/x/t9", "machine": "box"}], "agents": [{"name": "claude", "terminal": "box/t7"}, {"name": "pi"}]})
         );
+    }
+
+    #[test]
+    fn a_conversations_address_is_not_a_terminals_and_stays() {
+        for method in ["session.read", "session.send"] {
+            let answer = |address: &str| {
+                let mut answer = json!({ "address": address });
+                session_reply("box", method, &mut answer);
+                answer["address"].as_str().unwrap().to_owned()
+            };
+            assert_eq!(answer("conversation/s-1/claude"), "conversation/s-1/claude", "{method}");
+            assert_eq!(answer("conversation/t7"), "box/conversation/t7", "a machine can have that name");
+        }
     }
 
     #[test]

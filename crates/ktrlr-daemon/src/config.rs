@@ -712,6 +712,10 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     config.share.relay = config.share.relay.trim().to_owned();
     config.share.code_server = config.share.code_server.trim().to_owned();
     config.share.name = config.share.name.trim().to_owned();
+    // An older ktrl stored such a name. An error here would drop every other setting too.
+    if ::share::wire::is_blank(&config.share.name) {
+        config.share.name.clear();
+    }
     config.push.relay = config.push.relay.trim().trim_end_matches('/').to_owned();
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
@@ -1196,5 +1200,13 @@ mod tests {
         let _watcher = watch(dir.path(), true, Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
         write(dir.path(), r#"{"log": "debug"}"#);
         wait_for("on_change with debug", || seen.lock().unwrap().last().is_some_and(|l| l == "debug"));
+    }
+
+    #[test]
+    fn a_stored_name_that_shows_nothing_counts_as_none_and_the_rest_of_the_file_applies() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("daemon.json"), "{\"user\": \"ada\", \"share\": {\"name\": \"\u{3164}\"}}").unwrap();
+        let (config, error) = load_with_error(home.path(), &Config::default());
+        assert_eq!((config.user.as_deref(), config.share.name.as_str(), error), (Some("ada"), "", None));
     }
 }

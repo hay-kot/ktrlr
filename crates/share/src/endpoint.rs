@@ -295,8 +295,8 @@ impl ShareEndpoint {
         Ok(PeerAddr(addr))
     }
 
-    /// Lets this endpoint id finish a handshake, in either direction. Every other id is closed as soon as its handshake
-    /// ends.
+    /// Lets this endpoint id finish a handshake, in either direction. Every other id is refused before its
+    /// handshake when it comes over a relay, which names it, and closed as soon as its handshake ends when it comes direct.
     pub fn allow(&self, peer: EndpointId) {
         self.allowed.0.lock().unwrap().insert(peer);
     }
