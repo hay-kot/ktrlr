@@ -92,7 +92,8 @@ pub(crate) struct GuestTiming {
     pub frame_burst: u32,
     pub frames_per_sec: u64,
     /// Snapshots the host may send in a burst, then per second. The app reads and draws the whole conversation again for each. A real host
-    /// sends one when it lets the guest in and one each time the guest fell behind.
+    /// sends one when it lets the guest in, when the guest fell behind, and each time its history is replaced: also for every unsent
+    /// message its person dismisses, so the burst is more than a person does in a row.
     pub snapshot_burst: u32,
     pub snapshots_per_sec: u64,
     /// Bytes the host may send per second, after a burst. Past it the reader waits, which slows the host's sends.
@@ -115,7 +116,7 @@ impl Default for GuestTiming {
             stable_ms: 30_000,
             frame_burst: 400,
             frames_per_sec: 500,
-            snapshot_burst: 4,
+            snapshot_burst: 16,
             snapshots_per_sec: 1,
             read_bytes_per_sec: 8 << 20,
             read_burst_bytes: 16 << 20,
@@ -1374,8 +1375,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
             let frame = match reader.recv_counted::<Value>().await {
                 Ok((value, size)) => {
                     let now = tokio::time::Instant::now();
-                    let snapshots = u64::from(value.get("type").and_then(Value::as_str) == Some("snapshot"));
-                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1)).max(snapshot_rate.charge(now, snapshots))).await;
+                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1))).await;
                     Ok(value)
                 }
                 Err(e) => Err(e),
@@ -1388,11 +1388,16 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     }));
     let started = session.now();
     let mut pending: Option<Backlog> = None;
+    // Past the snapshot limit the frames after a snapshot wait, and the person's own messages still go out.
+    let mut resume_at = tokio::time::Instant::now();
     let mut path_tick = tokio::time::interval(timing.path_every);
     path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let end = loop {
         tokio::select! {
-            frame = frames.recv() => {
+            frame = async {
+                tokio::time::sleep_until(resume_at).await;
+                frames.recv().await
+            } => {
                 let value = match frame {
                     None | Some(Err(LinkError::Closed)) => break Over::Lost,
                     Some(Err(_)) => break Over::Event(unreadable()),
@@ -1403,6 +1408,10 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                     Ok(None) => {}
                     Ok(Some(message)) => {
                         progress.heard = true;
+                        if matches!(message, HostMsg::Snapshot { .. }) {
+                            let now = tokio::time::Instant::now();
+                            resume_at = now + snapshot_rate.charge(now, 1);
+                        }
                         if let Some(event) = on_message(session, progress, &mut pending, message).await {
                             break Over::Event(event);
                         }
@@ -2396,6 +2405,127 @@ mod tests {
         }
         // timing: a lower bound only. Past the burst of 2, 10 more snapshots at 10 a second take about a second.
         assert!(started.elapsed() >= ms(800), "{SENT} snapshots took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_snapshot_written_as_an_array_is_slowed_like_any_other() {
+        const SENT: usize = 12;
+        let timing = GuestTiming { snapshot_burst: 2, snapshots_per_sec: 10, ..fast() };
+        let started = std::time::Instant::now();
+        let rig = Rig::start(true, timing, |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for _ in 0..SENT {
+                // serde reads a tagged enum from a list too: the tag, then the fields in order.
+                link.send(&json!(["snapshot", [{"id": "a", "kind": "assistant"}], {"working": false}, 0])).await.unwrap();
+            }
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        for _ in 0..SENT {
+            let event = rig.event();
+            assert!(matches!(event, Event::Snapshot { .. }), "{event:?}");
+        }
+        // timing: a lower bound only. Past the burst of 2, 10 more snapshots at 10 a second take about a second.
+        assert!(started.elapsed() >= ms(800), "{SENT} snapshots took {:?}", started.elapsed());
+    }
+
+    /// Sends `sent` snapshots and a row at the default limits. Answers how long the guest took to report them all.
+    fn time_of_snapshots_and_a_row(sent: usize) -> Duration {
+        let rig = Rig::start(true, fast(), move |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for _ in 0..sent {
+                link.send(&HostMsg::Snapshot { rows: vec![row("a", "x")], status: Status { working: false }, more: 0 }).await.unwrap();
+            }
+            link.send(&HostMsg::Row { row: row("live", "the agent answers") }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        let started = std::time::Instant::now();
+        for _ in 0..sent {
+            assert!(matches!(rig.event(), Event::Snapshot { .. }));
+        }
+        assert!(matches!(rig.event(), Event::Row(_)));
+        started.elapsed()
+    }
+
+    #[test]
+    fn a_host_that_dismisses_ten_unsent_messages_does_not_delay_the_rows_after() {
+        let took = time_of_snapshots_and_a_row(10);
+        // timing: the delay a person sees is what is under test
+        assert!(took < Duration::from_secs(4), "the live row was held back {took:?}");
+    }
+
+    #[test]
+    fn the_default_limit_slows_a_host_that_sends_more_snapshots_than_a_person_causes() {
+        let took = time_of_snapshots_and_a_row(18);
+        // timing: a lower bound only. Two snapshots past the burst wait about a second each.
+        assert!(took >= Duration::from_secs(1), "18 snapshots took {took:?}");
+    }
+
+    /// The host gives one frame 10 s to go out. A guest that slows it must stay well under that.
+    #[test]
+    fn a_host_that_sends_a_long_conversation_again_and_again_is_never_held_past_its_own_wait() {
+        const ROUNDS: usize = 10;
+        let (times, sent) = std::sync::mpsc::channel();
+        let rig = Rig::start(true, fast(), move |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            let mut slowest = Duration::ZERO;
+            for round in 0..ROUNDS {
+                let rows = (0..8).map(|n| row(&format!("big{n}"), &"x".repeat(60 * 1024))).collect();
+                let snapshot = HostMsg::Snapshot { rows, status: Status { working: true }, more: 0 };
+                let live = (0..300).map(|n| HostMsg::Row { row: row(&format!("r{round}-{n}"), &"y".repeat(8 * 1024)) });
+                for message in std::iter::once(snapshot).chain(live) {
+                    let began = std::time::Instant::now();
+                    link.send(&message).await.unwrap();
+                    slowest = slowest.max(began.elapsed());
+                }
+            }
+            times.send(slowest).unwrap();
+            link.send(&HostMsg::Status { status: Status { working: false } }).await.unwrap();
+            until_the_guest_closes(link).await;
+        });
+        let mut snapshots = 0;
+        loop {
+            match rig.event() {
+                Event::Snapshot { .. } => snapshots += 1,
+                Event::Working(false) => break,
+                Event::Offline { error } => panic!("the link was cut: {error}"),
+                _ => {}
+            }
+        }
+        assert_eq!(snapshots, ROUNDS);
+        let slowest = sent.recv().unwrap();
+        assert!(slowest < Duration::from_secs(10), "{slowest:?}"); // timing: the host's own limit is what is under test
+    }
+
+    #[test]
+    fn an_end_right_after_ten_snapshots_still_says_why() {
+        let rig = Rig::start(true, fast(), |host, guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for _ in 0..10 {
+                link.send(&HostMsg::Snapshot { rows: vec![row("a", "x")], status: Status { working: false }, more: 0 }).await.unwrap();
+            }
+            link.send(&HostMsg::Ended { reason: EndReason::Stopped, at: 9 }).await.unwrap();
+            let (handle, _writer, _reader) = link.split();
+            // timing: a real host waits this long for the guest to read the end
+            let _ = timeout(Duration::from_secs(2), handle.closed()).await;
+            handle.close("ended");
+            host.forget(guest.id());
+        });
+        loop {
+            match rig.event() {
+                Event::Ended(reason) => {
+                    assert_eq!(reason, JoinedEndReason::Stopped);
+                    return;
+                }
+                Event::Offline { error } => panic!("the guest never heard the end: {error}"),
+                _ => {}
+            }
+        }
     }
 
     #[test]
