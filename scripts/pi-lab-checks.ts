@@ -166,7 +166,8 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     s.send(BASH("sleep 90"));
     await s.tool("sleep 90");
     const widget = () => s.log("out").split("\n").filter((line) => line.includes('"widgetKey":"subagent-async"')).at(-1) ?? "";
-    // pi-subagents clears its widget a few seconds after its last run ended.
+    // pi-subagents clears its widget a few seconds after its last run ended. Without a widget the wait would end at once.
+    if (!s.log("out").split("\n").some((line) => line.includes('"widgetKey":"subagent-async"') && line.includes('"widgetLines"'))) throw new NotRun("pi-subagents showed no widget for the background run");
     await until("end of the background run", () => !widget().includes('"widgetLines"'), 75).catch((error) => { throw new NotRun(error.message); });
     const running = s.view().items.some((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes("sleep 90"));
     if (!running || s.log("out").includes('"customType":"subagent-notify"')) throw new NotRun("the background run did not end while the command ran");

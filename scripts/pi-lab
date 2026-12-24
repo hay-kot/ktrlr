@@ -2,7 +2,7 @@
 # A real pi with a real model, driven by this checkout's daemon: for what the stub pi in the tests cannot show.
 #
 #   scripts/pi-lab up [extension]...   start it with these extensions:
-#                                        npm:<package>@<version>   installed into the lab
+#                                        npm:<package>@<version>   installed into the lab, as git: and https:// sources are
 #                                        <file.ts> or <folder>     copied into the lab
 #                                        own                       copies of your own pi's extensions and packages
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
@@ -62,18 +62,39 @@ check_login() {
 
 add() {
   case "$1" in
-    npm:*)
+    npm:* | git:* | *://*)
       # With your own home, so npm keeps your minimum release age.
       PI_CODING_AGENT_DIR=$agent "$(tool pi)" install "$1" </dev/null >&2 ;;
     own)
-      cp -RL "$own/extensions/." "$agent/extensions/"
+      [[ ! -d $own/extensions ]] || cp -RL "$own/extensions/." "$agent/extensions/"
       [[ ! -e $own/models.json ]] || cp -L "$own/models.json" "$agent/models.json"
-      local package
-      while IFS= read -r package; do add "$package"; done < <(jq -r '.packages[]? | if type == "string" then . else .source end' "$own/settings.json") ;;
+      [[ ! -e $own/settings.json ]] || add_own_packages ;;
     *)
       [[ -e $1 ]] || fail "no extension at $1"
-      cp -RL "$1" "$agent/extensions/" ;;
+      # Without the last slash: macOS cp would copy what is in the folder, not the folder.
+      cp -RL "${1%/}" "$agent/extensions/" ;;
   esac
+}
+
+# Each package of your own settings, with the resources you left out of it left out here too.
+add_own_packages() {
+  local package source
+  while IFS= read -r package; do
+    source=$(jq -r 'if type == "string" then . else .source end' <<<"$package")
+    case "$source" in
+      npm:* | git:* | *://* | /*) ;;
+      '~/'*) source=$HOME/${source#'~/'} ;;
+      *) source=$own/$source ;;
+    esac
+    add "$source"
+    [[ $package == '{'* ]] || continue
+    if [[ $source == /* ]]; then
+      say "$source: loaded whole, a copied folder has no filters"
+    else
+      jq --argjson package "$package" '.packages |= map(if (.source? // .) == $package.source then $package else . end)' "$agent/settings.json" >"$root/settings.tmp"
+      mv "$root/settings.tmp" "$agent/settings.json"
+    fi
+  done < <(jq -c '.packages[]?' "$own/settings.json")
 }
 
 up() {
@@ -111,7 +132,7 @@ session() {
 down() {
   local left _
   if [[ -S $root/ktrlr/data/run/daemon.sock ]]; then
-    lab ktrl session list 2>/dev/null | jq -r '.sessions[]?.id' | while IFS= read -r s; do lab ktrl session stop "$s" >/dev/null 2>&1 || true; done
+    lab ktrl session list 2>/dev/null | jq -r '.sessions[]?.id' | while IFS= read -r s; do lab ktrl session stop "$s" >/dev/null 2>&1 || true; done || true
     lab ktrl daemon stop >/dev/null 2>&1 || true
   fi
   for _ in $(seq 50); do

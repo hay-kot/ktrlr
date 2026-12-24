@@ -430,10 +430,12 @@ pub(crate) struct Fold {
     unanswered: BTreeMap<String, (String, bool)>,
     /// A stop whose abort waits until pi has answered every steer (`interrupt`).
     stop_waits: bool,
-    /// pi holds messages of the person that it has not read.
-    waiting: bool,
-    /// An abort went out, and its run has not ended.
-    aborting: bool,
+    /// The steers that wait in pi, as its last `queue_update` lists them: the person's, and those an extension sent.
+    queued: Vec<String>,
+    /// The ones in `queued` that are the person's.
+    own_queued: Vec<String>,
+    /// The aborts pi has not answered. It answers one after the run it ended has settled, or at once when none ran.
+    aborts: u32,
     /// The ids of the dialogs pi waits on: an interrupt cancels them, since pi blocks until each has a response.
     dialogs: BTreeSet<String>,
     /// What pi said about its models since the runtime last took it.
@@ -451,26 +453,28 @@ impl Fold {
         self.unanswered.values().any(|(_, steer)| *steer)
     }
 
-    /// pi answered a prompt. One it refused, or that an extension handled, never shows as a message. The last answer a stop waits
-    /// for lets the stop go out.
+    /// pi answered a prompt. One it refused, or that an extension handled, never shows as a message. One it queued is the last text
+    /// it listed before the answer, written out when it was a template. The last answer a stop waits for lets the stop go out.
     fn prompt_answered(&mut self, record: &Value) -> Vec<Value> {
         let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id));
-        if let Some((text, _)) = answered
-            && (record["success"] == false || record["data"]["disposition"] == "handled")
-        {
-            self.news.taken.push(text);
+        if let Some((text, steer)) = answered {
+            if record["success"] == false || record["data"]["disposition"] == "handled" {
+                self.news.taken.push(text);
+            } else if record["data"]["disposition"] == "queued" || steer && record["data"]["disposition"].is_null() {
+                self.own_queued.extend(self.queued.last().cloned());
+            }
         }
         if self.waits_for_steers() { Vec::new() } else { self.release_interrupt() }
     }
 
-    /// Takes back the messages waiting in pi, when it holds any or can hold one it has not answered. pi throws away what its extensions queued too and does not hand
-    /// that back, so a stop with nothing to take back leaves the queue alone.
+    /// Takes back the person's messages waiting in pi, when it holds any or can hold one it has not answered. pi throws away what
+    /// its extensions queued too and does not hand their notices back, so a stop with nothing to take back leaves the queue alone.
     fn clear(&mut self) -> Option<Value> {
-        (self.waiting || !self.unanswered.is_empty()).then(|| self.request("clear", "clear_queue"))
+        (!self.own_queued.is_empty() || !self.unanswered.is_empty()).then(|| self.request("clear", "clear_queue"))
     }
 
     fn abort(&mut self) -> Value {
-        self.aborting = true;
+        self.aborts += 1;
         self.request("abort", "abort")
     }
 
@@ -551,6 +555,9 @@ impl FoldApi for Fold {
         if record["type"] == "response" && record["command"] == "prompt" {
             replies.extend(self.prompt_answered(record));
         }
+        if record["type"] == "response" && record["command"] == "abort" {
+            self.aborts = self.aborts.saturating_sub(1);
+        }
         let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
             "agent_start" => {
                 self.running = true;
@@ -600,11 +607,12 @@ impl FoldApi for Fold {
                 (Vec::new(), Signal::None)
             }
             "queue_update" => {
-                self.waiting = record["steering"].as_array().is_some_and(|texts| !texts.is_empty());
+                self.queued = record["steering"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+                self.own_queued.retain(|text| self.queued.contains(text));
                 (Vec::new(), Signal::None)
             }
             "agent_settled" => {
-                self.news.stopped = std::mem::take(&mut self.aborting) && record["aborted"] == true;
+                self.news.stopped = self.aborts > 0 && record["aborted"] == true;
                 self.running = false;
                 self.streaming = None;
                 self.dialogs.clear();
@@ -1316,10 +1324,48 @@ mod tests {
         let mut fold = Fold::default();
         let mut items = Transcript::default();
         let types = |records: Vec<Value>| records.iter().map(|r| r["type"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        fold.apply(&mut items, &json!({"type":"queue_update","steering":["one"],"followUp":[]}));
-        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"]);
-        fold.apply(&mut items, &json!({"type":"queue_update","steering":[],"followUp":["from an extension"]}));
-        assert_eq!(types(fold.interrupt()), ["abort"]);
+        let held = |texts: &[&str]| json!({"type":"queue_update","steering":texts,"followUp":["an extension's follow-up"]});
+        fold.apply(&mut items, &json!({"type":"agent_start"}));
+        fold.apply(&mut items, &held(&["an extension's"]));
+        assert_eq!(types(fold.interrupt()), ["abort"], "none of these is the person's");
+        let id = fold.send("/tidy", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &held(&["an extension's", "Tidy the diff."]));
+        fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "the template is the person's, written out");
+        fold.apply(&mut items, &held(&["an extension's"]));
+        assert_eq!(types(fold.interrupt()), ["abort"], "pi delivered it");
+        let id = fold.send("two", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &held(&["an extension's", "two"]));
+        fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true}));
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "pi before 0.99 does not say that it queued one");
+
+        let mut fold = Fold::default();
+        let id = fold.send("early", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &json!({"type":"agent_start"}));
+        fold.apply(&mut items, &held(&["early"]));
+        fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "sent before the daemon knew of the run, so not as a steer");
+    }
+
+    #[test]
+    fn only_a_run_that_ktrlrs_own_abort_ended_counts_as_stopped() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let mut settled = |fold: &mut Fold, aborted: bool| {
+            fold.apply(&mut items, &json!({"type":"agent_start"}));
+            fold.apply(&mut items, &json!({"type":"agent_settled","aborted":aborted}));
+            fold.take_news().stopped
+        };
+        let answered = json!({"type":"response","command":"abort","success":true});
+        assert!(!settled(&mut fold, true), "an extension's abort");
+        fold.interrupt();
+        fold.apply(&mut Transcript::default(), &answered);
+        assert!(!settled(&mut fold, true), "a stop on an idle pi ended no run");
+        fold.interrupt();
+        assert!(!settled(&mut fold, false), "this run ended before pi read the abort");
+        assert!(settled(&mut fold, true), "so the abort ended the next one");
+        fold.apply(&mut Transcript::default(), &answered);
+        assert!(!settled(&mut fold, true), "the abort is used up");
     }
 
     #[test]

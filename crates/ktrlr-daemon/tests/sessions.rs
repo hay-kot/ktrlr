@@ -16642,7 +16642,7 @@ answers() {
   printf '{"id":%s,"type":"response","command":"prompt","success":true,"data":{"disposition":"%s"}}\n' "$(printf '%s\n' "$1" | sed -E 's/.*"id":("prompt-[0-9]+").*/\1/')" "$2"
 }
 # What waits in pi: the person's messages, and texts an extension sent as the person would.
-waiting() { { words < "$0.backlog"; cat "$0.strays" 2>/dev/null; } | paste -sd , -; }
+waiting() { { cat "$0.strays" 2>/dev/null; words < "$0.backlog"; } | paste -sd , -; }
 held() { printf '{"type":"queue_update","steering":[%s],"followUp":[]}\n' "$1"; }
 queues() {
   printf '%s\n' "$1" >> "$0.backlog"
@@ -16702,7 +16702,9 @@ while true; do
         fi
       done
       printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done %s"}],"stopReason":"stop","timestamp":%s1}}\n' "$n" "$n"
-      printf '{"type":"agent_settled","aborted":%s}\n' "$aborted" ;;
+      printf '{"type":"agent_settled","aborted":%s}\n' "$aborted"
+      if [ $aborted = true ]; then printf '{"type":"response","command":"abort","success":true}\n'; fi ;;
+    *'"type":"abort"'*) printf '{"type":"response","command":"abort","success":true}\n' ;;
   esac
 done
 "#;
@@ -17107,11 +17109,14 @@ fn a_text_ktrlr_did_not_send_shows_as_not_sent_after_a_stop() {
     std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
     conn.call("conversation.interrupt", json!({"session": id})).unwrap();
     let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
-    assert!(waiting(&stopped).is_empty(), "{stopped}");
+    assert_eq!(waiting(&stopped), ["two"], "{stopped}");
     let (item, text, _) = unsent(&stopped).remove(0);
     assert_eq!(text, "from an extension");
+    conn.call("conversation.queue_remove", json!({"session": id, "id": queued(&stopped)[0]})).unwrap();
     conn.call("conversation.dismiss", json!({"session": id, "item": item})).unwrap();
     h.restart();
     let mut conn = h.conn();
@@ -17269,19 +17274,70 @@ fn a_forced_switch_forgets_the_messages_the_old_pi_had_not_read() {
     assert_eq!(waiting(&stopped), ["/review"], "{stopped}");
 }
 
-/// A pi that has no `clear_queue` refuses it, and the stop still ends the turn.
+/// Whether the daemon wrote pi a `clear_queue`, by its own notes.
+#[cfg(unix)]
+fn sent_clear_queue(h: &Harness) -> bool {
+    let hosts = std::fs::read_dir(h.paths.data_home.join("conversation-hosts")).unwrap();
+    hosts.filter_map(|host| std::fs::read_to_string(host.unwrap().path().join("noted")).ok()).any(|noted| noted.contains(r#""type":"clear_queue""#))
+}
+
+/// pi lists a message an extension steered beside the person's. With only that one waiting, a Stop leaves pi's queue alone:
+/// clearing it would also delete the notices of pi's extensions.
+#[cfg(unix)]
+#[test]
+fn a_stop_leaves_pis_queue_alone_when_only_an_extensions_message_waits() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "extension-steer");
+    let mut conn = h.conn();
+    std::fs::write(format!("{}.strays", pi.display()), "\"from an extension\"\n").unwrap();
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(unsent(&stopped).is_empty(), "{stopped}");
+    assert!(!sent_clear_queue(&h), "{stopped}");
+}
+
+/// An open view follows the events, so the message a Stop takes back has to leave it with one.
+#[cfg(unix)]
+#[test]
+fn a_message_taken_back_at_a_stop_leaves_an_open_view() {
+    let h = Harness::start();
+    let (id, pi) = queue_pi(&h, "open-view");
+    let mut conn = h.conn();
+    std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&pi, &["one"]);
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let bare = bare(&id).to_owned();
+    let event = sub.event_matching(|kind, data| kind == "conversation.changed" && data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) && data["items"].is_array());
+    assert_eq!((user_rows(&event), waiting(&event)), (vec!["one".to_owned()], vec!["two".to_owned()]), "{event}");
+}
+
+/// A pi that has no `clear_queue` refuses it, and the stop still ends the turn. The message that waited runs next, as pi does.
 #[cfg(unix)]
 #[test]
 fn a_stop_ends_the_turn_of_a_pi_without_clear_queue() {
     let h = Harness::start();
     let (id, pi) = queue_pi(&h, "old-pi");
     let mut conn = h.conn();
-    std::fs::write(format!("{}.old", pi.display()), "").unwrap();
+    for flag in ["old", "marks"] {
+        std::fs::write(format!("{}.{flag}", pi.display()), "").unwrap();
+    }
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
     wait_for_prompts(&pi, &["one"]);
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
     conn.call("conversation.interrupt", json!({"session": id})).unwrap();
-    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
-    assert!(stopped["error"].is_null() && queued(&stopped).is_empty(), "{stopped}");
+    end_turn(&pi, 2);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: done 2".to_owned()));
+    assert!(done["error"].is_null() && queued(&done).is_empty() && user_rows(&done) == ["one", "two"], "{done}");
+    assert!(sent_clear_queue(&h), "the stop never asked");
     assert_eq!(std::fs::read_to_string(format!("{}.args", pi.display())).unwrap().lines().count(), 1, "the same pi goes on");
 }
 

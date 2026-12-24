@@ -3249,7 +3249,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut queue_ready = false;
     match signal {
         Signal::TurnDone { error } => {
-            // The run a stop was for can end before its abort goes out. The abort then ends the next run, and `stopping` is gone.
+            // The run a stop was for can end before the agent gets the abort. The abort then ends the next run, and `stopping` is gone.
             queue_ready = conversation.stopping.is_none() && !stopped;
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
