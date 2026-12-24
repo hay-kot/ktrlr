@@ -309,6 +309,9 @@ pub struct ShareGuest {
     /// Who set the role by hand. Absent while the role is the one its code gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_by: Option<ShareDecider>,
+    /// The guest is typing a message: its last typing ping is less than five seconds old.
+    #[serde(default)]
+    pub typing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -631,6 +634,30 @@ impl Validate for ShareRoleIn {
     }
 }
 
+/// What `share.typing` and `share.joined_typing` answer: nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ShareTypingOut {}
+
+// `share.typing`: whether the host is typing a message.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareTypingIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// `true` while the host types, `false` when it stops. A `true` lasts five seconds, so send it again while the typing goes on.
+    #[arg(index = 2, action = clap::ArgAction::Set)]
+    pub on: bool,
+}
+
+impl Validate for ShareTypingIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareRef {
     /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
@@ -819,6 +846,23 @@ impl Op for ShareSetRole {
     };
     type In = ShareRoleIn;
     type Out = ShareView;
+}
+
+pub struct ShareTyping;
+
+impl Op for ShareTyping {
+    const SPEC: Spec = Spec {
+        name: "share.typing",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Tell a share's guests the host is typing a message",
+        guidance: "on true marks the host as typing for five seconds, so call it again while the typing goes on; on false clears it at once. Every allowed guest hears who types when the set changes, \
+                   at most twice a second, and the host's own user name is the name it sees. Answers nothing. The share id carries its machine (box/sh-1a2b3c4d), and fails with kind not_found for an unknown share and kind conflict for an ended one. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareTypingIn;
+    type Out = ShareTypingOut;
 }
 
 pub struct ShareRemove;
@@ -1062,6 +1106,9 @@ pub struct JoinedView {
     /// The capabilities of the role, as words: `propose`. A guest draws and sends only what this lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub can: Vec<String>,
+    /// The names of the others who are typing a message now, as the host sent them: never this guest's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typing: Vec<String>,
     /// A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_note: Option<String>,
@@ -1271,6 +1318,43 @@ impl Op for SharePropose {
     };
     type In = ShareProposeIn;
     type Out = JoinedView;
+}
+
+// `share.joined_typing`: whether this guest is typing a message.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JoinedTypingIn {
+    /// The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub joined: String,
+    /// `true` while this guest types, `false` when it stops.
+    #[arg(index = 2, action = clap::ArgAction::Set)]
+    pub on: bool,
+}
+
+impl Validate for JoinedTypingIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.joined.trim().is_empty() {
+            return Err(invalid("give the joined share's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareJoinedTyping;
+
+impl Op for ShareJoinedTyping {
+    const SPEC: Spec = Spec {
+        name: "share.joined_typing",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Tell the host of a joined share this guest is typing",
+        guidance: "Sends the host a typing ping only when the host's can for this guest lists typing; otherwise it does nothing and still answers. A true that comes less than two seconds after the last one sent, and a false when none is on, are dropped, \
+                   so the guest's message budget stays for proposals. The host counts a true for five seconds. Answers nothing. The names of the others who type show in typing of share.joined. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = JoinedTypingIn;
+    type Out = ShareTypingOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

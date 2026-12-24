@@ -12,12 +12,12 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{Can, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus};
+use ::share::wire::{Can, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
 use ::share::{Code, EndpointConfig, Link, LinkError, MailboxError, PairError, PeerAddr, ShareEndpoint, Task, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
-    JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST,
-    ProposalState, ShareJoinIn, ShareProposeIn, ShareRole,
+    JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView, MAX_PROPOSAL_BYTES,
+    MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
@@ -125,6 +125,13 @@ pub(super) const MAX_PROPOSALS: usize = 64;
 /// another machine.
 const ROLE_NOTE_KEPT_MS: u64 = 5_000;
 
+/// The least time between two `typing on` frames this guest sends. Any local caller can reach `share.joined_typing`, and the host's budget for
+/// this link must stay for proposals.
+const MIN_TYPING_GAP_MS: u64 = 2_000;
+
+/// The most typing names a joined share keeps from one frame.
+const MAX_TYPING_SHOWN: usize = 8;
+
 /// The longest image id and media type a guest takes from a host; a frame past either is skipped.
 const MAX_IMAGE_ID_BYTES: usize = 128;
 const MAX_MEDIA_TYPE_BYTES: usize = 64;
@@ -159,6 +166,8 @@ pub(crate) enum Event {
         role: Option<ShareRole>,
         can: Vec<Can>,
     },
+    /// Who the host says is typing now, the host and the guests, this guest included.
+    Typing(Vec<Typist>),
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -474,6 +483,11 @@ pub(super) struct Joined {
     proposals: Vec<JoinedProposal>,
     role: Option<ShareRole>,
     can: Vec<Can>,
+    /// The names of the others who type, from the host's last typing frame.
+    typing: Vec<String>,
+    /// Whether the last typing frame this guest sent said `on`, and when the last `on` went out on the share clock.
+    typing_on: bool,
+    typing_sent_at: Option<u64>,
     /// The host's last role change as a line, with the time it arrived on the share clock. Views carry it for `ROLE_NOTE_KEPT_MS`.
     role_note: Option<(String, u64)>,
     task: Option<Task>,
@@ -521,6 +535,9 @@ impl Joined {
             proposals: Vec::new(),
             role: None,
             can: Vec::new(),
+            typing: Vec::new(),
+            typing_on: false,
+            typing_sent_at: None,
             role_note: None,
             task,
             commands,
@@ -553,6 +570,7 @@ impl Joined {
             proposals: self.proposals.clone(),
             role: self.role,
             can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
+            typing: self.typing.clone(),
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
@@ -578,6 +596,8 @@ impl Joined {
             Event::Welcomed { host, agent, ends_at, you, role, can } => {
                 self.role = role;
                 self.can = can;
+                self.typing.clear();
+                self.typing_on = false;
                 self.host = Some(shown(host));
                 self.agent = Some(shown(agent));
                 self.ends_at = ends_at;
@@ -629,8 +649,20 @@ impl Joined {
                 }
                 self.path = Some(path);
             }
+            Event::Typing(who) => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                let you = self.you;
+                let names: Vec<String> = who.into_iter().filter(|t| Some(t.id) != you).map(|t| shown(t.name)).collect();
+                if names == self.typing {
+                    return Applied::Ignored;
+                }
+                self.typing = names;
+            }
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
+                self.typing.clear();
                 self.error = Some(error);
             }
             Event::Back => {
@@ -698,6 +730,24 @@ impl Joined {
         self.proposals.iter().filter(|p| p.mine && p.state == ProposalState::Waiting).count()
     }
 
+    /// The typing frame to send for `on`, or none: the host has not listed typing for this guest, the share is not live, an `on` came less than
+    /// `MIN_TYPING_GAP_MS` after the last one sent, or an `off` came when the host was not told `on`. Each dropped call costs the link nothing.
+    fn typing_frame(&mut self, on: bool, now: u64) -> Option<GuestMsg> {
+        if self.state != JoinedState::Live || !self.can.contains(&Can::Typing) {
+            return None;
+        }
+        if on {
+            if self.typing_sent_at.is_some_and(|at| now.saturating_sub(at) < MIN_TYPING_GAP_MS) {
+                return None;
+            }
+            self.typing_sent_at = Some(now);
+        } else if !self.typing_on {
+            return None;
+        }
+        self.typing_on = on;
+        Some(GuestMsg::Typing { on })
+    }
+
     /// A share that is over sends nothing more: what still waited was never sent.
     fn drop_waiting_proposals(&mut self) {
         for proposal in self.proposals.iter_mut().filter(|p| p.state == ProposalState::Waiting) {
@@ -707,6 +757,7 @@ impl Joined {
 
     fn finish(&mut self) {
         self.drop_waiting_proposals();
+        self.typing.clear();
         self.path = None;
         self.working = false;
         self.task = None;
@@ -930,6 +981,19 @@ pub(super) fn propose(inner: &Arc<Inner>, input: ShareProposeIn) -> Result<Joine
     joined.keep_proposal(JoinedProposal { id: proposal, author: you, author_name, text: input.text, at: now, state: ProposalState::Waiting, mine: true, item: None });
     publish_changed(&mut state, &id);
     state.shares.joined_view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.joined_typing`: tells the host this guest types. It is best effort: a call the guest may not make, or that comes too soon, answers
+/// nothing and sends nothing.
+pub(super) fn joined_typing(inner: &Arc<Inner>, input: &JoinedTypingIn) -> Result<ShareTypingOut, RpcError> {
+    let id = own_id(&input.joined).to_owned();
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let joined = state.shares.joined.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if let Some(frame) = joined.typing_frame(input.on, now) {
+        let _ = joined.commands.send(Command::Send(frame));
+    }
+    Ok(ShareTypingOut {})
 }
 
 /// `share.withdraw`: tells the host that one of this guest's own waiting proposals is taken back. It shows withdrawn when the host says so.
@@ -1407,6 +1471,10 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             let by = ::share::wire::clean_name(&by).unwrap_or_default();
             session.emit(Event::Role { role: roles::role_of_wire(wire_role), can, note: roles::role_note(&by, wire_role) }).await;
         }
+        HostMsg::Typing { who } if progress.welcomed => {
+            let who = who.into_iter().take(MAX_TYPING_SHOWN).filter_map(|t| Some(Typist { id: t.id, name: ::share::wire::clean_name(&t.name)? })).collect();
+            session.emit(Event::Typing(who)).await;
+        }
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
                 session.emit(Event::Ends(ends_at)).await;
@@ -1454,6 +1522,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Guests { .. }
         | HostMsg::Proposal { .. }
         | HostMsg::Ends { .. }
+        | HostMsg::Typing { .. }
         | HostMsg::Role { .. } => {}
     }
     None
@@ -1662,6 +1731,52 @@ mod tests {
         let call = item.tool.unwrap();
         assert_eq!((call.kind, call.status), (None, ToolStatus::Lost));
         assert_eq!(item.event.unwrap().kind, EventKind::Message);
+    }
+
+    fn typing_joined() -> Joined {
+        let mut joined = joined();
+        joined.apply(Event::Paired { words: ["amber".into(), "kelp".into()] }, 2);
+        joined.apply(Event::Welcomed { host: "hayden".into(), agent: "claude".into(), ends_at: Some(9), you: 2, role: Some(ShareRole::Participant), can: vec![Can::Propose, Can::Typing] }, 3);
+        joined
+    }
+
+    #[test]
+    fn a_typing_frame_goes_only_when_can_lists_it_and_an_on_at_most_every_two_seconds() {
+        let mut plain = welcomed();
+        assert_eq!(plain.typing_frame(true, 10_000), None, "a host that does not list typing is never sent it");
+
+        let mut joined = typing_joined();
+        assert_eq!(joined.typing_frame(false, 9_000), None, "an off with no on before it says nothing");
+        assert_eq!(joined.typing_frame(true, 10_000), Some(GuestMsg::Typing { on: true }));
+        assert_eq!(joined.typing_frame(true, 11_999), None, "an on under two seconds after the last one is dropped");
+        assert_eq!(joined.typing_frame(true, 12_000), Some(GuestMsg::Typing { on: true }));
+        assert_eq!(joined.typing_frame(false, 12_100), Some(GuestMsg::Typing { on: false }));
+        assert_eq!(joined.typing_frame(false, 12_200), None, "a second off is dropped");
+        assert_eq!(joined.typing_frame(true, 12_300), None, "an off does not reopen the two seconds");
+        joined.apply(Event::Role { role: Some(ShareRole::Viewer), can: Vec::new(), note: "x".into() }, 20_000);
+        assert_eq!(joined.typing_frame(true, 30_000), None, "a role that took typing away stops it");
+    }
+
+    #[test]
+    fn the_names_of_others_who_type_show_never_this_guests_own_and_go_with_the_link_and_the_share() {
+        let mut joined = typing_joined();
+        let typist = |id: u8, name: &str| Typist { id, name: name.into() };
+        assert_eq!(joined.apply(Event::Typing(vec![typist(0, "Priya"), typist(2, "Alex"), typist(3, "Dana")]), 4), Applied::Changed);
+        assert_eq!(joined.view(5).typing, ["Priya", "Dana"], "this guest is guest 2");
+        assert_eq!(joined.apply(Event::Typing(vec![typist(0, "Priya"), typist(3, "Dana")]), 5), Applied::Ignored, "the same names change nothing");
+        assert_eq!(joined.apply(Event::Typing(vec![typist(2, "Alex")]), 6), Applied::Changed);
+        assert!(joined.view(6).typing.is_empty());
+
+        joined.apply(Event::Typing(vec![typist(0, "Priya")]), 7);
+        joined.apply(Event::Offline { error: "lost".into() }, 8);
+        assert!(joined.view(8).typing.is_empty(), "a lost link clears it");
+        joined.apply(Event::Back, 9);
+        joined.apply(Event::Typing(vec![typist(0, "Priya")]), 10);
+        joined.apply(Event::Ended(JoinedEndReason::Stopped), 11);
+        assert!(joined.view(11).typing.is_empty(), "so does the end of the share");
+
+        let mut early = self::joined();
+        assert_eq!(early.apply(Event::Typing(vec![typist(0, "Priya")]), 1), Applied::Ignored, "typing before the welcome changes nothing");
     }
 
     #[test]
@@ -1891,7 +2006,8 @@ mod tests {
             // What a host may send before the welcome counts for nothing.
             link.send(&HostMsg::Snapshot { rows: vec![row("early", "x")], status: Status { working: true }, more: 0 }).await.unwrap();
             link.send(&welcome()).await.unwrap();
-            link.send(&json!({"type": "typing", "who": 1})).await.unwrap();
+            link.send(&json!({"type": "hologram", "who": 1})).await.unwrap();
+            link.send(&HostMsg::Typing { who: vec![Typist { id: 0, name: "hayden".into() }, Typist { id: 2, name: "bad\u{202e}name".into() }] }).await.unwrap();
             link.send(&HostMsg::Snapshot { rows: vec![row("a", "1")], status: Status { working: false }, more: 0 }).await.unwrap();
             link.send(&HostMsg::Row { row: row("b", "2") }).await.unwrap();
             link.send(&HostMsg::Status { status: Status { working: true } }).await.unwrap();
@@ -1899,6 +2015,7 @@ mod tests {
             until_the_guest_closes(link).await;
         });
         assert!(matches!(rig.event(), Event::Welcomed { ref host, ref agent, you: 1, .. } if host == "hayden" && agent == "claude"));
+        assert!(matches!(rig.event(), Event::Typing(ref who) if *who == [Typist { id: 0, name: "hayden".into() }]), "typing names the host cleans out do not reach the guest's view");
         assert!(matches!(rig.event(), Event::Snapshot { ref rows, working: false } if rows.len() == 1 && rows[0].item.id == "a"));
         assert!(matches!(rig.event(), Event::Row(ref r) if r.item.id == "b"));
         assert!(matches!(rig.event(), Event::Working(true)));

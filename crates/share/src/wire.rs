@@ -50,6 +50,11 @@ pub enum GuestMsg {
     Withdraw {
         id: String,
     },
+    /// The guest is typing a message (`on`) or stopped. Only a guest whose `can` lists `Typing` sends it; the host reads it as a ping
+    /// that lasts a few seconds.
+    Typing {
+        on: bool,
+    },
     Leave,
 }
 
@@ -170,6 +175,17 @@ pub enum HostMsg {
         #[serde(default)]
         by: String,
     },
+    /// Who is typing a message right now, sent to every allowed guest when the set changes. The host is `Typist` 0.
+    Typing {
+        who: Vec<Typist>,
+    },
+}
+
+/// One person who is typing. `id` is the guest's place in the share, and 0 is the host. `name` is the host's cleaned copy of the name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Typist {
+    pub id: u8,
+    pub name: String,
 }
 
 /// A guest's role in a share. `Admin` is a wire name only: no host sets it.
@@ -210,7 +226,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 11] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role"];
+const HOST_MSG_TYPES: [&str; 12] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -497,8 +513,26 @@ mod tests {
     }
 
     #[test]
+    fn typing_frames_round_trip_and_a_typing_frame_without_who_is_an_error() {
+        let host = HostMsg::Typing { who: vec![Typist { id: 0, name: "Priya".into() }, Typist { id: 2, name: "Alex".into() }] };
+        let frame = serde_json::to_value(&host).unwrap();
+        assert_eq!(frame, json!({"type": "typing", "who": [{"id": 0, "name": "Priya"}, {"id": 2, "name": "Alex"}]}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(host));
+        assert_eq!(HostMsg::from_frame(json!({"type": "typing", "who": []})).unwrap(), Some(HostMsg::Typing { who: Vec::new() }));
+        assert!(HOST_MSG_TYPES.contains(&"typing"));
+        assert!(HostMsg::from_frame(json!({"type": "typing"})).is_err(), "a known type without its list is an error");
+
+        let guest = GuestMsg::Typing { on: true };
+        let frame = serde_json::to_value(&guest).unwrap();
+        assert_eq!(frame, json!({"type": "typing", "on": true}));
+        assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), guest);
+        assert!(guest.validate().is_ok() && GuestMsg::Typing { on: false }.validate().is_ok(), "a typing frame carries nothing to check");
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "typing", "on": true, "extra": 1})).is_err(), "a guest frame still takes no unknown field");
+    }
+
+    #[test]
     fn the_guest_skips_host_messages_it_does_not_know() {
-        assert_eq!(HostMsg::from_frame(json!({"type": "typing", "who": 1})).unwrap(), None);
+        assert_eq!(HostMsg::from_frame(json!({"type": "hologram", "who": 1})).unwrap(), None);
         assert_eq!(HostMsg::from_frame(json!({"type": "denied"})).unwrap(), Some(HostMsg::Denied));
         assert!(HostMsg::from_frame(json!({"type": "row"})).is_err());
         let row = HostMsg::from_frame(json!({"type": "row", "row": {"id": "i1", "kind": "hologram"}})).unwrap();

@@ -72881,6 +72881,11 @@
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
+              },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
                 "items": {
@@ -73558,6 +73563,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -74240,6 +74250,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -75106,6 +75121,11 @@
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
+              },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
                 "items": {
@@ -75717,6 +75737,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -76362,6 +76387,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -77493,6 +77523,13 @@
           "state": {
             "$ref": "#/$defs/JoinedState"
           },
+          "typing": {
+            "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "words": {
             "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",
             "items": {
@@ -78362,6 +78399,13 @@
           "state": {
             "$ref": "#/$defs/JoinedState"
           },
+          "typing": {
+            "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "words": {
             "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",
             "items": {
@@ -78459,6 +78503,39 @@
         "type": "object"
       },
       "summary": "Read an image of a joined share's conversation",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "Sends the host a typing ping only when the host's can for this guest lists typing; otherwise it does nothing and still answers. A true that comes less than two seconds after the last one sent, and a false when none is on, are dropped, so the guest's message budget stays for proposals. The host counts a true for five seconds. Answers nothing. The names of the others who type show in typing of share.joined. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "joined": {
+            "description": "The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.",
+            "type": "string"
+          },
+          "on": {
+            "description": "`true` while this guest types, `false` when it stops.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "joined",
+          "on"
+        ],
+        "title": "JoinedTypingIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.joined_typing",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What `share.typing` and `share.joined_typing` answer: nothing.",
+        "title": "ShareTypingOut",
+        "type": "object"
+      },
+      "summary": "Tell the host of a joined share this guest is typing",
       "toolset": "share"
     },
     {
@@ -79288,6 +79365,13 @@
           "state": {
             "$ref": "#/$defs/JoinedState"
           },
+          "typing": {
+            "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "words": {
             "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",
             "items": {
@@ -79950,6 +80034,13 @@
               "state": {
                 "$ref": "#/$defs/JoinedState"
               },
+              "typing": {
+                "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "words": {
                 "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",
                 "items": {
@@ -80382,6 +80473,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -81678,6 +81774,13 @@
           "state": {
             "$ref": "#/$defs/JoinedState"
           },
+          "typing": {
+            "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "words": {
             "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",
             "items": {
@@ -82106,6 +82209,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -82726,6 +82834,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -83373,6 +83486,11 @@
               },
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
+              },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
               },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
@@ -84077,6 +84195,11 @@
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
+              },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
                 "items": {
@@ -84689,6 +84812,11 @@
               "state": {
                 "$ref": "#/$defs/ShareGuestState"
               },
+              "typing": {
+                "default": false,
+                "description": "The guest is typing a message: its last typing ping is less than five seconds old.",
+                "type": "boolean"
+              },
               "words": {
                 "description": "Two words that the guest sees too: the host can ask the guest to read theirs out, so a guest who got the code by mistake shows.",
                 "items": {
@@ -84978,6 +85106,39 @@
         "type": "object"
       },
       "summary": "End a share now",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
+      "guidance": "on true marks the host as typing for five seconds, so call it again while the typing goes on; on false clears it at once. Every allowed guest hears who types when the set changes, at most twice a second, and the host's own user name is the name it sees. Answers nothing. The share id carries its machine (box/sh-1a2b3c4d), and fails with kind not_found for an unknown share and kind conflict for an ended one. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "on": {
+            "description": "`true` while the host types, `false` when it stops. A `true` lasts five seconds, so send it again while the typing goes on.",
+            "type": "boolean"
+          },
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "on"
+        ],
+        "title": "ShareTypingIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.typing",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What `share.typing` and `share.joined_typing` answer: nothing.",
+        "title": "ShareTypingOut",
+        "type": "object"
+      },
+      "summary": "Tell a share's guests the host is typing a message",
       "toolset": "share"
     },
     {
@@ -85811,6 +85972,13 @@
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
+          },
+          "typing": {
+            "description": "The names of the others who are typing a message now, as the host sent them: never this guest's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "words": {
             "description": "The two check words, once paired. The host sees the same two. They show the link is up and prove nothing about who the guest is: anyone who has the code gets them.",

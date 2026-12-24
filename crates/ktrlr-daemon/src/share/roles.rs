@@ -10,7 +10,7 @@ use super::Hosted;
 pub(super) fn can_of(role: ShareRole) -> Vec<Can> {
     match role {
         ShareRole::Viewer => Vec::new(),
-        ShareRole::Participant | ShareRole::Editor => vec![Can::Propose],
+        ShareRole::Participant | ShareRole::Editor => vec![Can::Propose, Can::Typing],
     }
 }
 
@@ -79,6 +79,23 @@ impl Hosted {
         if role == ShareRole::Viewer {
             self.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
         }
+        if !can_of(role).contains(&Can::Typing)
+            && let Some(found) = self.guests.iter_mut().find(|g| g.id == guest)
+        {
+            found.typing_until = None;
+        }
+        self.typing_changed(now);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_viewer_can_do_nothing_and_a_participant_can_propose_and_type() {
+        assert!(can_of(ShareRole::Viewer).is_empty());
+        assert_eq!(can_of(ShareRole::Participant), [Can::Propose, Can::Typing]);
     }
 }

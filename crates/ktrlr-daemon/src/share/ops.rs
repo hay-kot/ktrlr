@@ -9,8 +9,9 @@ use ::share::{Code, EndpointConfig, Mailbox, MailboxChannel, Nameplate, RelayUrl
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject,
-    ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareList, ShareListOut, ShareProposalRef, SharePropose,
+    ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn,
+    ShareTypingOut, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -71,11 +72,13 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
     router.bind::<ShareRemove>(|ctx, input| remove(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
+    router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
     router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
     router.bind_free::<ShareReject>(|inner, caller, input| reject(inner, caller, &input));
     router.bind_free::<SharePropose>(|inner, _, input| guest::propose(inner, input));
+    router.bind_free::<ShareJoinedTyping>(|inner, _, input| guest::joined_typing(inner, &input));
     router.bind_free::<ShareWithdraw>(|inner, _, input| guest::withdraw(inner, input));
 }
 
@@ -225,6 +228,10 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             next_proposal: 0,
             used_ids: std::collections::HashMap::new(),
             returns: std::collections::HashMap::new(),
+            host_typing: None,
+            typing_seen: Vec::new(),
+            typing_told: Vec::new(),
+            typing_sent_at: None,
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -494,6 +501,22 @@ fn set_role(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareRoleIn) ->
     tracing::info!(share = %id, guest = input.guest, role = input.role.word(), by_kind = by.kind.word(), by = %by.name, "a guest's role was set");
     changed(&mut state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
+}
+
+/// `share.typing`: the host's own typing ping. The guests hear who types when that changes, and the host's app reads the guests' from
+/// `ShareGuest.typing`. Nothing is stored.
+fn typing(state: &mut State, input: &ShareTypingIn) -> Result<ShareTypingOut, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let now = state.shares.now();
+    let host = state.user.clone();
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    if hosted.host_typing(now, input.on, &host) {
+        changed(state, vec![id]);
+    }
+    Ok(ShareTypingOut {})
 }
 
 /// `share.extend`: the end moves to an hour after the later of the old end and now, and the guests that are in hear it.

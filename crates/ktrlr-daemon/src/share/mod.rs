@@ -10,6 +10,7 @@ mod images;
 mod ops;
 mod proposals;
 mod roles;
+mod typing;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,6 +67,12 @@ const MIN_RETURN_GAP_MS: u64 = 2_000;
 /// How far back returns are counted, and how many of them one guest gets in that time before it counts as gone.
 const RETURN_WINDOW_MS: u64 = 60_000;
 const MAX_RETURNS_IN_WINDOW: usize = 10;
+
+/// How long a typing ping counts.
+pub(crate) const TYPING_MS: u64 = 5_000;
+
+/// The least time between two typing frames of one share.
+const TYPING_FRAME_GAP_MS: u64 = 500;
 
 /// Guests a share holds at once: those requesting, allowed or lost, and the ones that paired and have not dialed yet.
 pub(crate) const MAX_GUESTS: usize = 4;
@@ -257,6 +264,8 @@ struct Guest {
     role: ShareRole,
     /// Who set the role by hand. None while it is the role of the code the guest paired with.
     role_by: Option<ShareDecider>,
+    /// While the guest types: when its last typing ping stops counting, on the share clock.
+    typing_until: Option<u64>,
 }
 
 impl Guest {
@@ -307,6 +316,13 @@ struct Hosted {
     used_ids: HashMap<String, u8>,
     /// When each guest's links came back within `RETURN_WINDOW_MS`, in milliseconds on the share clock.
     returns: HashMap<u8, Vec<u64>>,
+    /// While the host types (`share.typing`): when its ping stops counting, on the share clock, and the name the guests read.
+    host_typing: Option<(u64, String)>,
+    /// The ids that type as of the last look, for the change the host app is told of.
+    typing_seen: Vec<u8>,
+    /// The ids the guests were last told type, and when that frame went out. A change inside `TYPING_FRAME_GAP_MS` waits for the tick.
+    typing_told: Vec<u8>,
+    typing_sent_at: Option<u64>,
 }
 
 impl Hosted {
@@ -418,6 +434,7 @@ impl Hosted {
                     back_within_ms: g.lost.as_ref().map(|lost| GUEST_GRACE_MS.saturating_sub(now.saturating_sub(lost.at))),
                     role: g.role,
                     role_by: g.role_by.clone(),
+                    typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -668,7 +685,8 @@ impl Shares {
                 !stale
             });
             let gave_up = hosted.give_up_lost(now, engine.as_deref());
-            if gave_up || hosted.peers.len() != waiting {
+            let typing_moved = hosted.typing_changed(now);
+            if gave_up || typing_moved || hosted.peers.len() != waiting {
                 moved.push(hosted.id.clone());
             }
         }
@@ -766,6 +784,11 @@ impl Shares {
                 }
                 vec![share]
             }
+            Report::Typing { share, guest, on } => {
+                let now = self.now();
+                let moved = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.guest_typing(now, guest, on));
+                if moved { vec![share] } else { Vec::new() }
+            }
             Report::Resync { .. } | Report::Check | Report::Guest { .. } => Vec::new(),
         }
     }
@@ -818,6 +841,7 @@ impl Shares {
             lost: None,
             role: peer.role,
             role_by: None,
+            typing_until: None,
         });
         vec![hosted.id.clone()]
     }
@@ -1199,6 +1223,10 @@ mod tests {
             next_proposal: 0,
             used_ids: HashMap::new(),
             returns: HashMap::new(),
+            host_typing: None,
+            typing_seen: Vec::new(),
+            typing_told: Vec::new(),
+            typing_sent_at: None,
         }
     }
 
@@ -1216,6 +1244,7 @@ mod tests {
             lost: Some(Lost { was, at }),
             role: ShareRole::Participant,
             role_by: None,
+            typing_until: None,
         }
     }
 
@@ -1241,6 +1270,7 @@ mod tests {
             lost: None,
             role: ShareRole::Participant,
             role_by: None,
+            typing_until: None,
         };
         let hosted = hosted_of("sh-1", "s-1", vec![guest]);
         let mut shares = Shares::new(None);
@@ -1534,6 +1564,102 @@ mod tests {
 
         shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
         assert!(proposed(&mut shares, "p1", "now I can"), "the same id works once the host raises the role: nothing was taken");
+    }
+
+    /// The people each typing frame in the queue named, in order, as `id:name`.
+    fn typing_heard(queue: &mut gateway::Queue) -> Vec<Vec<String>> {
+        let mut heard = Vec::new();
+        while let Ok(frame) = queue.frames.try_recv() {
+            if let Out::Msg(HostMsg::Typing { who }) = frame {
+                heard.push(who.into_iter().map(|t| format!("{}:{}", t.id, t.name)).collect());
+            }
+        }
+        heard
+    }
+
+    fn typing_report(on: bool) -> Report {
+        Report::Typing { share: "sh-1".into(), guest: 1, on }
+    }
+
+    #[test]
+    fn typing_expires_after_five_seconds_without_a_ping() {
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        let read = clock.clone();
+        shares.now = Arc::new(move || read.load(Ordering::SeqCst));
+        let typing = |shares: &Shares, now| shares.hosted["sh-1"].view(now).guests[0].typing;
+
+        assert_eq!(shares.apply(typing_report(true)), vec!["sh-1".to_owned()], "a guest that starts to type changes the share");
+        assert!(typing(&shares, 10_000));
+        clock.store(14_000, Ordering::SeqCst);
+        assert!(shares.apply(typing_report(true)).is_empty(), "a ping while it types changes nothing, and only moves the end of the five seconds");
+        clock.store(18_999, Ordering::SeqCst);
+        assert!(shares.expire().is_empty() && typing(&shares, 18_999), "five seconds after the last ping it still types");
+        clock.store(19_000, Ordering::SeqCst);
+        assert_eq!(shares.expire(), vec!["sh-1".to_owned()], "the tick ends it and the share is published");
+        assert!(!typing(&shares, 19_000));
+        assert_eq!(typing_heard(&mut queue), [["1:Alex"].map(String::from).to_vec(), Vec::new()], "the guests hear who types, then that nobody does");
+
+        assert_eq!(shares.apply(typing_report(true)), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.apply(typing_report(false)), vec!["sh-1".to_owned()], "off clears it at once");
+        assert!(!typing(&shares, 19_000));
+    }
+
+    #[test]
+    fn typing_frames_go_out_only_on_change_and_at_most_twice_a_second() {
+        let (mut shares, _key, mut first) = shares_with_a_late_guest();
+        let mut second = let_in_a_second_guest(&mut shares, false);
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let _ = typing_heard(&mut first);
+        let _ = typing_heard(&mut second);
+        let who = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        assert!(hosted.guest_typing(1_000, 1, true));
+        assert_eq!(typing_heard(&mut first), [who(&["1:Alex"])]);
+        assert_eq!(typing_heard(&mut second), [who(&["1:Alex"])], "every allowed guest hears it, the typist too");
+
+        assert!(!hosted.guest_typing(1_100, 1, true), "a ping that changes nothing sends nothing");
+        assert!(hosted.guest_typing(1_200, 2, true), "a change inside the window is a change of the share");
+        assert!(typing_heard(&mut first).is_empty(), "but its frame waits for the window to end");
+        assert!(hosted.guest_typing(1_300, 2, false));
+        assert!(typing_heard(&mut first).is_empty(), "a change that undid itself inside the window sends nothing at all");
+        assert!(hosted.guest_typing(1_400, 2, true));
+        assert!(!hosted.typing_changed(1_499) && typing_heard(&mut first).is_empty());
+        assert!(!hosted.typing_changed(1_500));
+        assert_eq!(typing_heard(&mut first), [who(&["1:Alex", "2:Dana"])], "the change that waited goes when the window ends, never lost");
+        assert_eq!(typing_heard(&mut second), [who(&["1:Alex", "2:Dana"])]);
+
+        assert!(hosted.host_typing(1_600, true, "Priya"));
+        assert!(typing_heard(&mut first).is_empty());
+        hosted.typing_changed(2_000);
+        assert_eq!(typing_heard(&mut first), [who(&["0:Priya", "1:Alex", "2:Dana"])], "the host is id 0 with its user name");
+
+        hosted.guest_typing(2_100, 1, false);
+        hosted.guest_typing(2_200, 2, false);
+        hosted.host_typing(2_300, false, "Priya");
+        assert!(typing_heard(&mut first).is_empty());
+        hosted.typing_changed(2_500);
+        assert_eq!(typing_heard(&mut first), [Vec::<String>::new()], "three changes inside one window go out as one frame");
+    }
+
+    #[test]
+    fn typing_from_a_guest_without_it_in_can_is_ignored_and_keeps_the_link() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Viewer;
+        assert!(shares.apply(typing_report(true)).is_empty(), "a viewer's typing changes nothing");
+        let hosted = &shares.hosted["sh-1"];
+        assert!(hosted.guests[0].state == ShareGuestState::Allowed && hosted.guests[0].out.is_some(), "and its link stays");
+        assert!(!hosted.view(0).guests[0].typing && typing_heard(&mut queue).is_empty());
+
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
+        assert_eq!(shares.apply(typing_report(true)), vec!["sh-1".to_owned()]);
+        let _ = typing_heard(&mut queue);
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+        assert!(!hosted.view(now).guests[0].typing, "a role that drops typing clears it at once");
+        hosted.typing_changed(now + TYPING_FRAME_GAP_MS);
+        assert_eq!(typing_heard(&mut queue), [Vec::<String>::new()], "and the guests hear that nobody types, as soon as the frame window allows");
     }
 
     #[test]
@@ -1862,6 +1988,7 @@ mod tests {
             lost: None,
             role: ShareRole::Participant,
             role_by: None,
+            typing_until: None,
         });
         hosted.tell_all_to(2);
         queue
@@ -2403,12 +2530,13 @@ mod tests {
             ("guest.rs", include_str!("guest.rs")),
             ("proposals.rs", include_str!("proposals.rs")),
             ("roles.rs", include_str!("roles.rs")),
+            ("typing.rs", include_str!("typing.rs")),
             ("mod.rs", include_str!("mod.rs")),
             ("ops.rs", include_str!("ops.rs")),
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
-                "gateway.rs" | "guest.rs" | "roles.rs" => &[],
+                "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
                 "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
                 _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds"],

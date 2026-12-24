@@ -78,6 +78,8 @@ pub(crate) enum Report {
     Left { share: String, guest: u8 },
     /// The guest proposes a message. The daemon thread keeps it only if the guest is allowed in and under its limits.
     Propose { share: String, guest: u8, id: String, text: String },
+    /// The guest is typing, or stopped. The daemon thread ignores it unless the guest is allowed in and its role lists typing.
+    Typing { share: String, guest: u8, on: bool },
     /// The guest takes a proposal of its own back.
     Withdraw { share: String, guest: u8, id: String },
     /// A guest's link ended. `broke`: it sent what the protocol does not allow, or too much of it.
@@ -493,6 +495,10 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                         }
                         GuestMsg::Withdraw { id } => {
                             report_in_order(&reports, Report::Withdraw { share: share.clone(), guest, id }).await;
+                            continue;
+                        }
+                        GuestMsg::Typing { on } => {
+                            report_in_order(&reports, Report::Typing { share: share.clone(), guest, on }).await;
                             continue;
                         }
                         GuestMsg::Leave => {

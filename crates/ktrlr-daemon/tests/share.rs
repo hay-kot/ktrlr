@@ -3097,7 +3097,7 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
 
     conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Participant, .. }));
-    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose]), "{heard:?}");
+    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Typing]), "{heard:?}");
     waiting_proposal(&mut conn, &share, &mut guest, "p3");
     let log = conn.call("share.decisions", json!({"share": share})).unwrap();
     assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
@@ -3107,7 +3107,7 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
 fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose() {
     let mut p = joined_pair("Alex Kim");
     let (gid, live) = p.live("Alex Kim");
-    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose"])), "{live}");
+    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "typing"])), "{live}");
     let id = p.propose("one");
     p.host_sees(&id, "waiting");
 
@@ -3121,13 +3121,62 @@ fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose
     assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
-    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose"]));
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "typing"]));
     let id = p.propose("three");
     p.host_sees(&id, "waiting");
 
     p.guest.set_clock(back["role_note_at"].as_u64().expect("the second change has its note") + 5_000);
     let later = p.gconn.call("share.joined", json!({"joined": p.joined})).unwrap();
     assert!(later["role_note"].is_null() && later["role_note_at"].is_null(), "an app that opens the share later sees no old change: {later}");
+}
+
+#[test]
+fn a_guests_typing_shows_on_the_hosts_guest_and_the_hosts_typing_shows_in_the_guests_joined_share() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, live) = p.live("Alex Kim");
+    assert!(live["can"].as_array().unwrap().contains(&json!("typing")), "a participant may type: {live}");
+    let typing = |p: &mut Pair, on: bool| p.gconn.call("share.joined_typing", json!({"joined": p.joined, "on": on})).unwrap();
+
+    assert_eq!(typing(&mut p, true), json!({}), "the op answers nothing");
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["typing"] == true);
+    assert_eq!(typing(&mut p, true), json!({}), "a second on under two seconds later is dropped, and the call still answers");
+    typing(&mut p, false);
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["typing"] == false);
+    p.guest.set_clock(T0 + 2_000);
+    typing(&mut p, true);
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["typing"] == true);
+
+    p.host.set_clock(T0 + 600);
+    assert_eq!(p.hconn.call("share.typing", json!({"share": p.share, "on": true})).unwrap(), json!({}));
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v.get("typing").is_some_and(|t| t.as_array().is_some_and(|t| !t.is_empty())));
+    assert_eq!(seen["typing"], json!([seen["host"]]), "the guest reads the host by its user name and never itself: {seen}");
+
+    p.hconn.call("share.typing", json!({"share": p.share, "on": false})).unwrap();
+    p.host.set_clock(T0 + 1_200);
+    joined_until(&mut p.gconn, &p.joined, |v| v.get("typing").is_none_or(|t| t.as_array().is_some_and(Vec::is_empty)) && v["state"] == "live");
+
+    p.host.set_clock(T0 + 5_600);
+    share_until(&mut p.hconn, &p.share, |v| guest_of(v, gid)["typing"] == false);
+    let gone = p.hconn.call("share.typing", json!({"share": "sh-none", "on": true})).unwrap_err();
+    assert_eq!(kind(&gone), "not_found", "{gone}");
+    let nobody = p.gconn.call("share.joined_typing", json!({"joined": "sj-none", "on": true})).unwrap_err();
+    assert_eq!(kind(&nobody), "not_found", "{nobody}");
+}
+
+#[test]
+fn a_viewers_typing_call_sends_nothing_and_the_guest_keeps_its_place() {
+    let mut p = joined_pair("Alex Kim");
+    let (gid, _) = p.live("Alex Kim");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "viewer"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "viewer");
+    p.guest.set_clock(T0 + 10_000);
+    p.gconn.call("share.joined_typing", json!({"joined": p.joined, "on": true})).unwrap();
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant");
+    let id = p.propose("still here");
+    p.host_sees(&id, "waiting");
+    let seen = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert_eq!((guest_of(&seen, gid)["typing"].clone(), guest_of(&seen, gid)["state"].clone()), (json!(false), json!("allowed")), "{seen}");
 }
 
 #[test]
