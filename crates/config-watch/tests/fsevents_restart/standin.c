@@ -3,11 +3,13 @@
 // As a program (cc standin.c): a server that accepts every stream and never sends an event. It registers under the name in
 // argv[1], prints "registered" for each stream, and ends when its stdin closes.
 // As a library (cc -dynamiclib -DLOOKUP standin.c), loaded with DYLD_INSERT_LIBRARIES: sends the process's lookup of
-// com.apple.FSEvents to the name in FSEVENTS_STANDIN. dyld ignores such a replacement in a main program.
+// com.apple.FSEvents to the name in FSEVENTS_STANDIN, after it refused the first FSEVENTS_REFUSALS of them. dyld ignores such a
+// replacement in a main program. Prints "waiting" when a lookup finds no server.
 
 #include <mach/mach.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +23,11 @@ extern kern_return_t bootstrap_look_up2(mach_port_t, const char *, mach_port_t *
 static kern_return_t look_up(mach_port_t bootstrap, const char *name, mach_port_t *port, pid_t pid, uint64_t flags) {
   const char *standin = getenv("FSEVENTS_STANDIN");
   if (!standin || strcmp(name, "com.apple.FSEvents")) return bootstrap_look_up2(bootstrap, name, port, pid, flags);
+  static atomic_int lookups;
+  if (atomic_fetch_add(&lookups, 1) < atoi(getenv("FSEVENTS_REFUSALS"))) return BOOTSTRAP_UNKNOWN_SERVICE;
+  if (!bootstrap_look_up(bootstrap, standin, port)) return KERN_SUCCESS;
+  puts("waiting");
+  fflush(stdout);
   while (bootstrap_look_up(bootstrap, standin, port)) usleep(20000);
   return KERN_SUCCESS;
 }

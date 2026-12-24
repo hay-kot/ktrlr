@@ -264,6 +264,7 @@ type dispatch_queue_t = *mut raw::c_void;
 
 extern "C" {
     fn dispatch_queue_create(label: *const raw::c_char, attr: *const raw::c_void) -> dispatch_queue_t;
+    fn dispatch_sync_f(queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
     fn dispatch_async_f(queue: dispatch_queue_t, context: *mut raw::c_void, work: extern "C" fn(*mut raw::c_void));
     fn FSEventStreamSetDispatchQueue(stream: fs::FSEventStreamRef, queue: dispatch_queue_t);
 }
@@ -287,17 +288,30 @@ struct QueuedStream(fs::FSEventStreamRef);
 
 impl QueuedStream {
     /// Starts `stream`, which must not be scheduled yet. It waits for fseventsd here and not on the queue, so starts from
-    /// several threads run together and hold up no other stream's events.
+    /// several threads run together and hold up no other stream's events. Such a start can lose the port to a registration
+    /// that runs on the queue at the same time, so one that fails is tried once more there. Not for a handler to call: it
+    /// would wait for the queue it runs on.
     fn start(stream: fs::FSEventStreamRef) -> Result<Self> {
         if stream.is_null() {
             return Err(Error::generic("FSEventStreamCreate failed"));
         }
         unsafe { FSEventStreamSetDispatchQueue(stream, queue()) };
         let queued = QueuedStream(stream);
-        if unsafe { fs::FSEventStreamStart(stream) } == 0 {
+        if unsafe { fs::FSEventStreamStart(stream) } == 0 && !queued.start_on_queue() {
             return Err(Error::generic("FSEventStreamStart failed"));
         }
         Ok(queued)
+    }
+
+    fn start_on_queue(&self) -> bool {
+        struct Start(fs::FSEventStreamRef, bool);
+        extern "C" fn start(work: *mut raw::c_void) {
+            let work = unsafe { &mut *(work as *mut Start) };
+            work.1 = unsafe { fs::FSEventStreamStart(work.0) } != 0;
+        }
+        let mut work = Start(self.0, false);
+        unsafe { dispatch_sync_f(queue(), &mut work as *mut Start as *mut raw::c_void, start) };
+        work.1
     }
 }
 
@@ -335,10 +349,11 @@ impl FsEventWatcher {
 
     fn watch_inner(&mut self, path: &Path, recursive_mode: RecursiveMode) -> Result<()> {
         self.stop();
-        let result = self.append_path(path, recursive_mode);
-        // ignore return error: may be empty path list
-        let _ = self.run();
-        result
+        let added = self.append_path(path, recursive_mode);
+        // Also when the path was refused: the paths added before it need their stream again.
+        let started = self.run();
+        // HERDR: a caller must know that its stream did not start, or it relies on a watch that never reports.
+        added.and(started)
     }
 
     fn unwatch_inner(&mut self, path: &Path) -> Result<()> {

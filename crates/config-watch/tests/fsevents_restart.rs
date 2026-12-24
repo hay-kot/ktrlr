@@ -3,7 +3,7 @@
 //! watch never came back (t-pjjldy0c, notify patch N1 in vendor/PATCHES.md).
 #![cfg(target_os = "macos")]
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -50,22 +50,28 @@ fn compile(out: &Path, flags: &[&str]) -> PathBuf {
     out.to_owned()
 }
 
+/// Runs the ignored test `test` in a process whose fseventsd is the stand-in `server`, which it finds after `refusals` lookups.
+fn watcher(folder: &Path, server: &str, refusals: usize, test: &str) -> Process {
+    let lookup = compile(&folder.join("lookup.dylib"), &["-dynamiclib", "-DLOOKUP"]);
+    Process::start(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env("DYLD_INSERT_LIBRARIES", lookup)
+            .env("FSEVENTS_STANDIN", server)
+            .env("FSEVENTS_REFUSALS", refusals.to_string())
+            .env("FSEVENTS_FOLDER", folder),
+    )
+}
+
 #[test]
 fn every_watch_registers_with_a_new_fseventsd_without_the_main_thread() {
     let dir = tempfile::tempdir().unwrap();
     let server = compile(&dir.path().join("standin"), &[]);
-    let lookup = compile(&dir.path().join("lookup.dylib"), &["-dynamiclib", "-DLOOKUP"]);
     let name = format!("dev.ktrlr.test.fsevents.{}", std::process::id());
 
     let first = Process::start(Command::new(&server).arg(&name));
     // libtest parks the watcher's main thread for the whole test, so work that FSEvents leaves to it never runs.
-    let watcher = Process::start(
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "watcher_process", "--ignored", "--nocapture"])
-            .env("DYLD_INSERT_LIBRARIES", lookup)
-            .env("FSEVENTS_STANDIN", &name)
-            .env("FSEVENTS_FOLDER", dir.path()),
-    );
+    let watcher = watcher(dir.path(), &name, 0, "watcher_process");
     first.wait_for_lines("the watches to start on the first server", "registered", WATCHES);
     watcher.wait_for_lines("the watches to be live", "watching", 1);
 
@@ -73,6 +79,47 @@ fn every_watch_registers_with_a_new_fseventsd_without_the_main_thread() {
     let second = Process::start(Command::new(&server).arg(&name));
     second.wait_for_lines("the watches to register with the new server", "registered", WATCHES);
     watcher.wait_for_lines("the handlers to hear that they missed events", "rescan", WATCHES);
+}
+
+#[test]
+fn a_watch_that_cannot_reach_fseventsd_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let watcher = watcher(dir.path(), "", 1000, "one_watch_process");
+    watcher.wait_for_lines("the watch to be refused", "refused", 1);
+}
+
+/// `file_watch` and `watch_roots` in the daemon drop watchers while they hold a lock.
+#[test]
+fn a_drop_does_not_wait_for_fseventsd() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("dev.ktrlr.test.fsevents.drop.{}", std::process::id());
+    let server = Process::start(Command::new(compile(&dir.path().join("standin"), &[])).arg(&name));
+    let mut watcher = watcher(dir.path(), &name, 0, "watcher_process");
+    watcher.wait_for_lines("the watches to be live", "watching", 1);
+
+    drop(server);
+    watcher.wait_for_lines("a registration to wait for a server", "waiting", 1);
+    watcher.child.stdin.as_mut().unwrap().write_all(b"drop\n").unwrap();
+    watcher.wait_for_lines("the drop to return", "dropped", 1);
+}
+
+/// A start that loses the port to a registration of another stream fails once.
+#[test]
+fn a_watch_whose_first_start_fails_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("dev.ktrlr.test.fsevents.retry.{}", std::process::id());
+    let server = Process::start(Command::new(compile(&dir.path().join("standin"), &[])).arg(&name));
+    let watcher = watcher(dir.path(), &name, 1, "one_watch_process");
+    server.wait_for_lines("the second start to register", "registered", 1);
+    watcher.wait_for_lines("the watch to be accepted", "accepted", 1);
+}
+
+#[test]
+#[ignore = "the process of the tests with one watch"]
+fn one_watch_process() {
+    let folder = PathBuf::from(std::env::var_os("FSEVENTS_FOLDER").unwrap());
+    let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
+    println!("{}", if watcher.watch(&folder, RecursiveMode::Recursive).is_err() { "refused" } else { "accepted" });
 }
 
 #[test]
@@ -99,7 +146,10 @@ fn watcher_process() {
         watcher.watch(&folder, RecursiveMode::Recursive).unwrap();
         watcher
     };
-    let _watchers: Vec<_> = (0..WATCHES).map(watch).collect();
+    let mut watchers: Vec<_> = (0..WATCHES).map(watch).collect();
     println!("watching");
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    for _drop in std::io::stdin().lines().map_while(Result::ok) {
+        watchers.pop();
+        println!("dropped");
+    }
 }
