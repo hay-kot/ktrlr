@@ -161,15 +161,20 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
   /** A background run that ends just before a Stop: the model still hears of it. */
   async notice(s) {
     needs("pi-subagents");
-    s.send("Do two things. First call your subagent tool once with async true: agent delegate, task 'Reply with only the word papaya.' Then, without waiting for it, run this one bash command in the foreground: sleep 60");
-    await s.tool("sleep 60");
-    await until("end of the background run", () => /"setWidget","widgetKey":"subagent-async"\}\s*(?!.*"widgetLines")/s.test(s.log("out").split('"sleep 60').at(-1) ?? ""), 50).catch(() => undefined);
-    await Bun.sleep(1500);
+    // Two messages: pi-subagents tells the model to end its turn after an async launch, so one message for both can skip the command.
+    await s.turn("Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep 20, then reply with only the word papaya.' Do not wait for it. Reply with only the word started.");
+    s.send(BASH("sleep 90"));
+    await s.tool("sleep 90");
+    const widget = () => s.log("out").split("\n").filter((line) => line.includes('"widgetKey":"subagent-async"')).at(-1) ?? "";
+    // pi-subagents clears its widget a few seconds after its last run ended.
+    await until("end of the background run", () => !widget().includes('"widgetLines"'), 75).catch((error) => { throw new NotRun(error.message); });
+    const running = s.view().items.some((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes("sleep 90"));
+    if (!running || s.log("out").includes('"customType":"subagent-notify"')) throw new NotRun("the background run did not end while the command ran");
     s.stop();
     await s.idle(20);
     assert(!s.log("out").includes('"command":"clear_queue"'), "the stop cleared pi's queue though no message waited");
     await s.turn("Reply with only the word next.");
-    await until("notice", () => /papaya/.test(s.model().split("sleep 60").at(-1) ?? ""), 60);
+    await until("notice", () => /"customType":"subagent-notify".*papaya/.test(s.model().split("sleep 90").at(-1) ?? ""), 60);
     return "the notice reached the model after the stop";
   },
 
