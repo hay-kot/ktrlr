@@ -26,6 +26,8 @@ const SNAPSHOT_VERSION: u64 = 1;
 const REPORT_WIDGET: &str = "ktrlr-subagents";
 const REPORT_LINE: &str = "KTRLR_SUBAGENTS_JSON:";
 const NOTICE: &str = "subagent-notify";
+/// Why a workflow stopped, when the pi it ran in is gone.
+const OWNER_EXITED: &str = "owner-exited";
 /// What the package saves of a slash command that started a run.
 const SLASH_RESULT: &str = "subagent-slash-result";
 /// The package keeps each run in a folder of its own under one with this name.
@@ -406,7 +408,14 @@ impl Seen {
 
     /// A run as its own status file has it. Gates are not among its steps.
     fn filed(file: &Value) -> Seen {
-        let steps = rows(&file["steps"]).enumerate().map(|(at, row)| Step::filed(row, at)).collect();
+        let mut steps: Vec<Step> = rows(&file["steps"]).enumerate().map(|(at, row)| Step::filed(row, at)).collect();
+        // The next pi to start marks every open agent of a workflow whose pi is gone as failed, at the time of the workflow's own end.
+        // Such an agent is a process of its own and can still be at work: its own file says how it does.
+        if file["workflow"]["stopCause"] == OWNER_EXITED {
+            for step in steps.iter_mut().filter(|step| step.run.is_some() && step.report.status == Some(SubagentStatus::Failed) && step.ended_at == file["endedAt"].as_u64()) {
+                (step.report.status, step.report.error, step.ended_at) = (Some(SubagentStatus::Running), None, None);
+            }
+        }
         Seen::of(&file["state"], file, file["mode"] == "workflow", steps)
     }
 
@@ -434,15 +443,23 @@ impl Seen {
         let mut children = Children::of(subagents);
         for (step, id) in self.steps.iter().zip(&named) {
             let was_done = share.taken.contains(id) && step.report.status == Some(SubagentStatus::Done);
-            if !share.holds(id) && !was_done && children.at.contains_key(id) {
-                continue;
-            }
+            let taken = !share.holds(id) && !was_done && children.at.contains_key(id);
             let Some(child) = children.child(id) else { continue };
-            if share.keeps_done && child.status == SubagentStatus::Done {
-                continue;
-            }
             // The words of the call that started it say more than what the package calls its session, and that more than a key.
             let title = step.report.title.clone().filter(|_| child.title == UNTITLED || child.title == step.id);
+            // Another run says how it did. This one can still know its name, and when it started: an agent that was at work when its
+            // workflow stopped has worked since then.
+            if taken {
+                merge(child, Report { title, ..Report::default() });
+                let earlier = step.started_at.filter(|_| step.report.status.is_some_and(SubagentStatus::open));
+                child.started_at = child.started_at.into_iter().chain(earlier).min();
+                continue;
+            }
+            if share.keeps_done && child.status == SubagentStatus::Done {
+                merge(child, Report { title, ..Report::default() });
+                child.started_at = child.started_at.or(step.started_at);
+                continue;
+            }
             merge(child, Report { title, ..step.report.clone() });
             child.started_at = step.started_at.or(child.started_at);
             if !child.status.open() {
@@ -669,10 +686,13 @@ impl Runs {
     }
 
     /// The call that waited for `id` goes on without it, so it is followed as `child` of that call. False when it is not known.
+    /// pi gives the result of a call twice, as the end of the tool and as a message, so the second time it is let go already.
     fn let_go(&mut self, id: &str, child: &str) -> bool {
-        let Some(run) = self.by_id.get_mut(id).filter(|run| run.waited_for_as.as_deref() == Some(child)) else { return false };
-        (run.waited_for_as, run.part, run.standing) = (None, Some(child.to_owned()), Standing::Live);
-        true
+        let Some(run) = self.by_id.get_mut(id) else { return false };
+        if run.waited_for_as.as_deref() == Some(child) {
+            (run.waited_for_as, run.part, run.standing) = (None, Some(child.to_owned()), Standing::Live);
+        }
+        run.waited_for_as.is_none() && run.part.as_deref() == Some(child)
     }
 
     /// The run `id` is over. An agent of it that is still at work is followed as the run it is, unless a resumed run speaks for it.
@@ -1442,6 +1462,64 @@ mod tests {
         let mut items = pause();
         agent_gone(&mut items);
         assert_eq!((children(&items)[0].2, at_work(&items)), (SubagentStatus::Lost, false));
+    }
+
+    /// The files of a real run of 0.90.0, trimmed. A pi that starts marks the workflow of a pi that is gone as failed, with all its open
+    /// agents. Those have a process of their own and can still be at work.
+    #[test]
+    fn the_agents_of_a_workflow_whose_pi_is_gone_are_as_their_own_files_say() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(RUNS_FOLDER);
+        let file = |run: &str, status: Value| {
+            std::fs::create_dir_all(root.join(run)).unwrap();
+            std::fs::write(root.join(run).join("status.json"), status.to_string()).unwrap();
+        };
+        let step = |key: &str, run: &str, ended: u64| json!({"agent": "delegate", "workflowKey": key, "label": key, "runId": run, "status": "failed", "error": "The Pi process exited", "startedAt": 10, "endedAt": ended});
+        let steps = json!([step("done", "d", 90), step("works", "l", 90), step("broke", "b", 40), step("inside", "i", 90)]);
+        file("w", json!({"runId": "w", "mode": "workflow", "state": "failed", "startedAt": 5, "endedAt": 90, "pid": 1, "workflow": {"stopCause": "owner-exited"}, "steps": steps}));
+        file("d", json!({"runId": "d", "mode": "single", "state": "complete", "startedAt": 11, "endedAt": 60, "steps": [{"agent": "delegate", "status": "complete"}]}));
+        file("l", json!({"runId": "l", "mode": "single", "state": "running", "startedAt": 11, "pid": std::process::id(), "steps": [{"agent": "delegate", "status": "running"}]}));
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": root.join("w"), "results": []}));
+        look_up(&mut items);
+        let states = [("done", "done", SubagentStatus::Done), ("works", "works", LIVE), ("broke", "broke", SubagentStatus::Failed), ("inside", "inside", SubagentStatus::Lost)];
+        assert_eq!(children(&items), states, "one that ran inside pi has no file");
+        list(
+            &mut items,
+            json!([{"id": "l", "kind": "subagent", "label": "works", "state": "running", "startedAt": 11, "children": [{"id": "step:0", "kind": "step", "label": "works", "state": "running", "agent": "delegate"}]}]),
+        );
+        assert_eq!(items.items.len(), 1, "it has no row of its own");
+    }
+
+    /// The records of a real run of 0.90.0, trimmed: pi was killed, and the next one took up the workflow again.
+    #[test]
+    fn a_resumed_workflow_read_back_has_the_words_and_the_start_its_files_give() {
+        // The files are read in the order of the run ids, which the package draws at random.
+        for (old, new) in [("a", "b"), ("b", "a")] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join(RUNS_FOLDER);
+            let file = |run: &str, status: Value| {
+                std::fs::create_dir_all(root.join(run)).unwrap();
+                std::fs::write(root.join(run).join("status.json"), status.to_string()).unwrap();
+            };
+            let step = |key: &str, label: &str, status: &str, started: u64, ended: Option<u64>| json!({"agent": "delegate", "workflowKey": key, "label": label, "runId": key, "status": status, "startedAt": started, "endedAt": ended});
+            let before = json!([step("task-1", "First one", "complete", 10, Some(40)), step("task-2", "Second one", "failed", 11, Some(90))]);
+            file(old, json!({"runId": old, "mode": "workflow", "state": "failed", "startedAt": 5, "endedAt": 90, "workflow": {"stopCause": "owner-exited"}, "steps": before}));
+            let after = json!([step("task-1", "First one", "completed", 95, None), step("task-2", "Second one", "completed", 96, None)]);
+            file(new, json!({"runId": new, "mode": "workflow", "state": "complete", "startedAt": 94, "endedAt": 120, "steps": after}));
+
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": old, "asyncId": old, "asyncDir": root.join(old), "results": []}));
+            notify(&mut items, json!({"agent": "delegate", "status": "failed", "runId": old, "workflowRunId": old, "resumeNotice": format!("Auto-resumed as {new}.")}));
+            let ended = ["task-1", "task-2"].map(|key| json!({"runId": key, "workflowKey": key, "agent": "delegate", "status": "completed"}));
+            notify(&mut items, json!({"agent": "workflow", "status": "completed", "runId": new, "workflowRunId": new, "childRuns": ended}));
+            look_up(&mut items);
+            assert_eq!(children(&items), [("task-1", "First one", SubagentStatus::Done), ("task-2", "Second one", SubagentStatus::Done)], "{old} went on as {new}");
+            let starts: Vec<_> = items.items[0].tool.as_ref().unwrap().subagents.iter().map(|child| child.started_at).collect();
+            assert_eq!(starts, [Some(10), Some(11)], "{old} went on as {new}: each worked on since its first start");
+        }
     }
 
     #[test]

@@ -2043,4 +2043,16 @@ mod tests {
         let open = items.items.iter().filter_map(|item| item.tool.as_ref()).flat_map(|tool| &tool.subagents).filter(|child| child.status.open()).count();
         assert_eq!(open, 1, "the slash run that still works has no row after a restart without pi");
     }
+
+    #[test]
+    fn a_detached_subagent_is_still_at_work_after_the_result_message() {
+        let details = json!({"mode": "single", "runId": "r", "results": [{"index": 0, "agent": "delegate", "exitCode": -2, "detached": true}]});
+        let (items, _, _) = run(&[
+            json!({"type": "tool_execution_start", "toolCallId": "c", "toolName": "subagent", "args": {"agent": "delegate", "async": false}}),
+            json!({"type": "tool_execution_end", "toolCallId": "c", "toolName": "subagent", "result": {"content": [], "details": details}, "isError": false}),
+            // pi sends the same result again as a message, as in explore2/detach.out.
+            json!({"type": "message_end", "message": {"role": "toolResult", "toolCallId": "c", "toolName": "subagent", "content": [], "details": details, "isError": false, "timestamp": 1}}),
+        ]);
+        assert_eq!(items.get("c").unwrap().tool.as_ref().unwrap().subagents[0].status, SubagentStatus::Running);
+    }
 }
