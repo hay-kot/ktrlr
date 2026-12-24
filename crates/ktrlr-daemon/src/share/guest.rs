@@ -2849,6 +2849,18 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_copy_of_each_of_three_waiting_proposals_replaces_the_guests() {
+        let mut joined = welcomed();
+        for n in 0..MAX_WAITING_PER_GUEST {
+            assert!(joined.keep_proposal(own_waiting(&format!("p{n}"))));
+        }
+        for n in 0..MAX_WAITING_PER_GUEST {
+            assert_eq!(told(&mut joined, wire_proposal(&format!("p{n}"), 1, "as the host has it", WireState::Waiting)), Applied::Changed, "p{n}");
+        }
+        assert!(joined.view(T0).proposals.iter().all(|p| p.text == "as the host has it"));
+    }
+
+    #[test]
     fn a_full_list_never_evicts_the_guests_own_waiting_proposals() {
         let mut joined = welcomed();
         for n in 0..3 {
