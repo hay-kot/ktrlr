@@ -68,7 +68,8 @@ const PUSH_BODY_BYTES: usize = 4 * 1024;
 /// many addresses (audit M2).
 ///
 /// A few addresses can spend a per-email budget, so a browser that signed in to that email before does not count there: it has
-/// the budget of one client for itself, inside one that all such browsers of the email share (audit M13). A sign-in from a new browser can still have to wait during such an attack.
+/// the budget of one client for itself, inside one that all such browsers of the email share, and after that the strangers'
+/// (audit M13). A sign-in from a new browser can still have to wait during such an attack.
 pub struct Limits {
     code_per_client_email: Limiter,
     code_per_email: Limiter,
@@ -435,19 +436,18 @@ impl AppState {
         self.auth.known_browser(email, &cookie_value(headers, self.known_cookie_name(headers))?)
     }
 
-    /// Counts one sign-in request for `email` against the budgets that apply to who sent it.
+    /// Counts one sign-in request for `email` against the budgets that apply to who sent it. A known browser whose budgets are
+    /// spent counts as a stranger, as it would without its mark: other marks must not shut a person out.
     fn sign_in_limit(&self, [per_ip, per_client_email, per_email, per_known_email]: [&Limiter; 4], client: &str, known: Option<&str>, email: &str) -> ApiResult<()> {
         self.limit(per_ip, client)?;
-        match known {
-            Some(browser) => {
-                self.limit(per_client_email, &format!("browser {browser} {email}"))?;
-                self.limit(per_known_email, email)
-            }
-            None => {
-                self.limit(per_client_email, &format!("{client} {email}"))?;
-                self.limit(per_email, email)
-            }
+        if let Some(browser) = known
+            && self.limit(per_client_email, &format!("browser {browser} {email}")).is_ok()
+            && self.limit(per_known_email, email).is_ok()
+        {
+            return Ok(());
         }
+        self.limit(per_client_email, &format!("{client} {email}"))?;
+        self.limit(per_email, email)
     }
 
     /// Who is asking. A bearer token beats a cookie, so an agent's call is never taken for the person's browser.
@@ -530,7 +530,7 @@ async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectIn
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
         let value = match &known {
-            Some(browser) => auth.verify_known(&email, &body.code, browser)?,
+            Some(browser) => auth.verify_known(&email, &body.code, browser, &client)?,
             None => auth.verify(&email, &body.code, &client)?,
         };
         let principal = auth.resolve_session(&value)?;
@@ -610,8 +610,6 @@ async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
 
-/// The caller's account. For a browser it also renews the cookie, so a session in use keeps living past the
-/// 30 days its first cookie had.
 /// Ends every other browser session of the account, from a signed-in browser only.
 async fn sign_out_others(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
     let principal = state.session_principal(&headers).await?;
@@ -623,6 +621,8 @@ async fn sign_out_others(State(state): State<AppState>, headers: HeaderMap) -> A
     Ok(Json(serde_json::json!({ "ended": ended })))
 }
 
+/// The caller's account. For a browser it also renews the cookie, so a session in use keeps living past the
+/// 30 days its first cookie had.
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     let email = principal.account.email.clone();

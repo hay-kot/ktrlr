@@ -149,35 +149,52 @@ fn strangers_who_spend_the_tries_at_a_code_leave_it_to_a_known_browser_with_trie
     spend();
     unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
     for _ in 1..CODE_MAX_ATTEMPTS {
-        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop"));
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop", "2.2.2.2"));
     }
-    env.auth.verify_known("ada@example.com", &code, "laptop").unwrap();
-    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop"));
+    env.auth.verify_known("ada@example.com", &code, "laptop", "2.2.2.2").unwrap();
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop", "2.2.2.2"));
 
     let code = env.code("ada@example.com");
     for _ in 0..CODE_MAX_ATTEMPTS {
-        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop"));
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop", "2.2.2.2"));
     }
-    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop"));
     env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("a known browser's wrong tries are not everyone's");
+
+    let code = env.code("ada@example.com");
+    for _ in 0..2 * CODE_MAX_ATTEMPTS {
+        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", "laptop", "2.2.2.2"));
+    }
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop", "2.2.2.2"));
+    env.auth.verify_known("ada@example.com", &code, "phone", "2.2.2.2").expect("another known browser at that address has its own tries");
 }
 
 /// Whoever holds a session for a moment can collect any number of marks, and nothing takes a mark back.
 #[test]
-fn a_pile_of_marks_gives_no_more_tries_at_a_code_than_strangers_get_together() {
+fn marks_that_spend_the_known_tries_leave_a_known_browser_those_of_a_stranger_and_no_more() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let wrong = |n: i64| unauthenticated(env.auth.verify_known("ada@example.com", "00000000", &format!("mark{n}"), &format!("6.6.6.{n}")));
     let code = env.code("ada@example.com");
     for n in 0..CODE_MAX_TOTAL_ATTEMPTS {
-        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", &format!("mark{n}")));
+        wrong(n);
     }
-    unauthenticated(env.auth.verify_known("ada@example.com", &code, "another"));
-    env.auth.verify("ada@example.com", &code, "1.1.1.1").expect("the marks' tries are not the strangers'");
+    env.auth.verify_known("ada@example.com", &code, "laptop", "1.1.1.1").expect("the browser is let in as a stranger is");
+
+    let code = env.code("ada@example.com");
+    for n in 0..2 * CODE_MAX_TOTAL_ATTEMPTS {
+        wrong(n);
+    }
+    unauthenticated(env.auth.verify_known("ada@example.com", &code, "laptop", "1.1.1.1"));
+    unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
 
     let code = env.code("ada@example.com");
     for n in 1..CODE_MAX_TOTAL_ATTEMPTS {
-        unauthenticated(env.auth.verify_known("ada@example.com", "00000000", &format!("mark{n}")));
+        wrong(n);
     }
-    env.auth.verify_known("ada@example.com", &code, "another").expect("a new code starts the count again, and one try is left");
+    // This address has no tries of its own left, so only the last known one can let it in.
+    for _ in 0..CODE_MAX_ATTEMPTS {
+        unauthenticated(env.auth.verify("ada@example.com", "00000000", "1.1.1.1"));
+    }
+    env.auth.verify_known("ada@example.com", &code, "laptop", "1.1.1.1").expect("a new code starts the count again, and one known try is left");
 }
 
 #[test]

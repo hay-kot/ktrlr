@@ -495,17 +495,26 @@ async fn strangers_who_spend_an_emails_sign_in_budget_do_not_lock_out_a_browser_
     server.stop().await;
 }
 
-/// A session makes a mark on every `/me` that brings none, and each new code starts the tries again.
+const ADAS_CODE: &str = r#"{"email": "ada@example.com"}"#;
+const ADAS_WRONG_CHECK: &str = r#"{"email": "ada@example.com", "code": "00000000"}"#;
+
+/// A session makes a mark on every `/me` that brings none.
+async fn marks_of(client: &Client, session: &str, count: usize) -> Vec<String> {
+    let mut marks = Vec::new();
+    for _ in 0..count {
+        marks.push(known_browser(&client.get("/api/v1/me", &[("Cookie", session)]).await));
+    }
+    marks
+}
+
+/// Each new code starts the wrong tries again, so codes and checks need a limit that more marks do not raise.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pile_of_marks_asks_for_no_more_codes_and_checks_than_strangers_get_together() {
+async fn a_pile_of_marks_gets_the_known_budget_and_the_strangers_one_and_no_more() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
     let client = Client { addr: server.local_addr() };
     let session = sign_in(&server, &client, "ada@example.com").await;
-    let mut marks = Vec::new();
-    for _ in 0..8 {
-        marks.push(known_browser(&client.get("/api/v1/me", &[("Cookie", &session)]).await));
-    }
+    let marks = marks_of(&client, &session, 16).await;
     let accepted = async |path: &str, body: &str, each: usize, answer: u16| {
         let mut accepted = 0;
         for (n, mark) in marks.iter().enumerate() {
@@ -517,10 +526,53 @@ async fn a_pile_of_marks_asks_for_no_more_codes_and_checks_than_strangers_get_to
         }
         accepted
     };
-    assert_eq!(accepted("/api/v1/auth/code", r#"{"email": "ada@example.com"}"#, 3, 202).await, 10, "codes in an hour");
-    // The budget gives a check back every 12 seconds, so a slow machine sees a few more than 50 of the 80.
-    let checks = accepted("/api/v1/auth/verify", r#"{"email": "ada@example.com", "code": "00000000"}"#, 10, 401).await;
-    assert!((50..80).contains(&checks), "checks in ten minutes: {checks}");
+    let codes = accepted("/api/v1/auth/code", ADAS_CODE, 3, 202).await;
+    // The budgets fill up again with time, so a slow machine sees a few more. Without them all 48 and 160 are taken.
+    assert!((19..48).contains(&codes), "ten and ten codes, less the first sign-in's: {codes}");
+    let checks = accepted("/api/v1/auth/verify", ADAS_WRONG_CHECK, 10, 401).await;
+    assert!((99..160).contains(&checks), "50 and 50 checks, less the first sign-in's: {checks}");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_that_spend_the_known_budget_do_not_lock_out_the_persons_own_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
+    let client = Client { addr: server.local_addr() };
+    let session = sign_in(&server, &client, "ada@example.com").await;
+    let marks = marks_of(&client, &session, 5).await;
+    let own = &marks[4];
+    for (n, mark) in marks[..4].iter().enumerate() {
+        for _ in 0..3 {
+            client.post("/api/v1/auth/code", &[("X-Forwarded-For", &format!("6.6.6.{n}")), ("Cookie", mark)], ADAS_CODE).await;
+        }
+    }
+    let asked = client.post("/api/v1/auth/code", &[("X-Forwarded-For", "9.9.9.9"), ("Cookie", own)], ADAS_CODE).await;
+    assert_eq!(asked.status, 202, "{}", asked.body);
+    server.stop().await;
+}
+
+/// The strangers' budget is spent first, so what is left to the other mark can only be the known one.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_one_mark_is_refused_does_not_count_against_the_other_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
+    let client = Client { addr: server.local_addr() };
+    let session = sign_in(&server, &client, "ada@example.com").await;
+    let marks = marks_of(&client, &session, 2).await;
+    let ask = async |cookie: &str, from: &str| client.post("/api/v1/auth/code", &[("X-Forwarded-For", from), ("Cookie", cookie)], ADAS_CODE).await.status;
+    for n in 0..12 {
+        ask("", &format!("7.7.7.{}", n / 3)).await;
+    }
+    let greedy: Vec<u16> = {
+        let mut all = Vec::new();
+        for _ in 0..10 {
+            all.push(ask(&marks[0], "6.6.6.1").await);
+        }
+        all
+    };
+    assert!(greedy.contains(&429), "{greedy:?}");
+    assert_eq!(ask(&marks[1], "9.9.9.9").await, 202);
     server.stop().await;
 }
 

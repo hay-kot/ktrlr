@@ -250,15 +250,16 @@ impl Auth {
     /// `CODE_MAX_ATTEMPTS` wrong tries, and every client together after `CODE_MAX_TOTAL_ATTEMPTS`, so a guesser
     /// cannot burn a code someone else is about to enter (audit M2).
     pub fn verify(&self, email: &str, code: &str, client: &str) -> Result<String> {
-        self.trade_code(email, code, client, false)
+        self.trade_code(email, code, client, None)
     }
 
-    /// `verify` for a browser that [`Auth::known_browser`] named. Its wrong tries count on their own.
-    pub fn verify_known(&self, email: &str, code: &str, browser: &str) -> Result<String> {
-        self.trade_code(email, code, &format!("{KNOWN_CLIENT}{browser}"), true)
+    /// `verify` for a browser that [`Auth::known_browser`] named. Its wrong tries count on their own. When the ones it may
+    /// use are spent it gets those of `client`, as it would without its mark: other marks must not shut a person out.
+    pub fn verify_known(&self, email: &str, code: &str, browser: &str, client: &str) -> Result<String> {
+        self.trade_code(email, code, client, Some(&format!("{KNOWN_CLIENT}{browser}")))
     }
 
-    fn trade_code(&self, email: &str, code: &str, client: &str, known: bool) -> Result<String> {
+    fn trade_code(&self, email: &str, code: &str, client: &str, known: Option<&str>) -> Result<String> {
         let email = normalize_email(email);
         let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
         let now = self.now();
@@ -271,9 +272,17 @@ impl Auth {
                 tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
                 Ok(())
             };
-            let mine: i64 = tx.query_row("SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2", params![email, client], |r| r.get(0)).optional()?.unwrap_or(0);
+            let tries_of = |client: &str| -> rusqlite::Result<i64> {
+                Ok(tx.query_row("SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2", params![email, client], |r| r.get(0)).optional()?.unwrap_or(0))
+            };
             let by_known: i64 =
                 tx.query_row("SELECT COALESCE(SUM(attempts), 0) FROM sign_in_attempts WHERE email = ?1 AND client GLOB ?2", params![email, format!("{KNOWN_CLIENT}*")], |r| r.get(0))?;
+            let known = match known {
+                Some(browser) if by_known < CODE_MAX_TOTAL_ATTEMPTS && tries_of(browser)? < CODE_MAX_ATTEMPTS => Some(browser),
+                _ => None,
+            };
+            let client = known.unwrap_or(client);
+            let mine = tries_of(client)?;
             let matched = match row {
                 None => false,
                 Some((_, _, expires_at)) if now >= expires_at => {
@@ -281,13 +290,13 @@ impl Auth {
                     false
                 }
                 Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
-                Some((_, strangers, _)) if (if known { by_known } else { strangers }) >= CODE_MAX_TOTAL_ATTEMPTS => false,
+                Some((_, attempts, _)) if known.is_none() && attempts >= CODE_MAX_TOTAL_ATTEMPTS => false,
                 Some((hash, _, _)) if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) => {
                     forget(&tx)?;
                     true
                 }
                 Some(_) => {
-                    if !known {
+                    if known.is_none() {
                         tx.execute("UPDATE sign_in_codes SET attempts = attempts + 1 WHERE email = ?1", [&email])?;
                     }
                     tx.execute(
