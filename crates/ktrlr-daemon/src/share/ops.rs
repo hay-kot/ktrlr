@@ -268,6 +268,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             (None, None, None, Some(start_invite_host(&state, &engine, room, input.role.unwrap_or_default(), link, &id, now)?))
         }
     };
+    let brake = crate::conversation::brake(&state, &key);
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -290,6 +291,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             images: Arc::default(),
             next_guest: 0,
             working: working(conversation.status),
+            brake,
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
@@ -557,6 +559,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
             .hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
     let (program, ends_at, history) = (hosted.program.clone(), hosted.ends_at, hosted.history);
+    let brake_holds = hosted.brake.is_ok();
     let guest = hosted
         .guests
         .iter_mut()
@@ -570,7 +573,16 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     }
     let rows = items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect();
     let role = guest.role;
-    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can: roles::can_of(role) });
+    out.push(HostMsg::Welcome {
+        version: PROTOCOL_VERSION,
+        host,
+        agent: program,
+        ends_at,
+        you: GuestId(guest.id),
+        share: id.clone(),
+        role: Some(roles::wire_role(role)),
+        can: roles::can_of(role, brake_holds),
+    });
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {
         super::queue_images(out, item, &sources);

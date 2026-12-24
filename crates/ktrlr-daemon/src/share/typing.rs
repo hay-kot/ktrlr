@@ -20,7 +20,7 @@ impl Hosted {
     /// A guest's typing ping, or its end (`on` false). A guest whose role does not list typing is ignored, and keeps its link: a role can
     /// drop while the frame is on its way. Answers whether who types changed.
     pub(super) fn guest_typing(&mut self, now: u64, guest: u8, on: bool) -> bool {
-        let Some(found) = self.guests.iter_mut().find(|g| g.id == guest && g.state == ShareGuestState::Allowed && roles::can_of(g.role).contains(&Can::Typing)) else { return false };
+        let Some(found) = self.guests.iter_mut().find(|g| g.id == guest && g.state == ShareGuestState::Allowed && roles::can_of(g.role, false).contains(&Can::Typing)) else { return false };
         found.typing_until = on.then(|| now.saturating_add(TYPING_MS));
         self.typing_changed(now)
     }

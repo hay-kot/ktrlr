@@ -302,7 +302,8 @@ pub enum ShareRole {
     /// Reads and proposes messages that wait for the host.
     #[default]
     Participant,
-    /// Not available yet: the daemon refuses it.
+    /// Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host
+    /// raises a guest to it, by hand with `share.role`: an invite and a code never carry it.
     Editor,
 }
 
@@ -315,19 +316,12 @@ impl ShareRole {
         }
     }
 
-    /// Refuses a role a link may not carry. A link is in the open, so it never carries more than `participant`, whatever `check_available` allows.
-    pub fn check_for_link(self) -> Result<(), RpcError> {
+    /// Refuses a role an invite may not carry. A code and a link are in the open, so neither carries more than `participant`: the host
+    /// makes a guest an editor by hand, once it knows who the guest is.
+    pub fn check_for_invite(self) -> Result<(), RpcError> {
         match self {
             ShareRole::Viewer | ShareRole::Participant => Ok(()),
-            ShareRole::Editor => Err(invalid("an invite link carries viewer or participant, never editor")),
-        }
-    }
-
-    /// Why the daemon does not take this role yet, or Ok.
-    pub fn check_available(self) -> Result<(), RpcError> {
-        match self {
-            ShareRole::Editor => Err(invalid("editor is not available yet: use viewer or participant")),
-            _ => Ok(()),
+            ShareRole::Editor => Err(invalid("an invite carries viewer or participant, never editor: raise the guest with share.role once it joined")),
         }
     }
 }
@@ -362,10 +356,7 @@ pub struct ShareCreateIn {
 impl Validate for ShareCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
         if let Some(role) = self.role {
-            if self.link.is_some() {
-                role.check_for_link()?;
-            }
-            role.check_available()?;
+            role.check_for_invite()?;
         }
         if let Some(link) = &self.link {
             link.check()?;
@@ -433,6 +424,11 @@ pub struct ShareGuest {
     /// The guest is typing a message: its last typing ping is less than five seconds old.
     #[serde(default)]
     pub typing: bool,
+    /// Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an
+    /// editor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings
+    /// keep it from being checked. Absent for every other role, and while an editor's messages skip approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_on: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -737,10 +733,7 @@ impl Validate for ShareInviteIn {
             return Err(invalid("give the share's id"));
         }
         if let Some(role) = self.role {
-            if self.link.is_some() {
-                role.check_for_link()?;
-            }
-            role.check_available()?;
+            role.check_for_invite()?;
         }
         if let Some(link) = &self.link {
             link.check()?;
@@ -758,7 +751,7 @@ pub struct ShareRoleIn {
     /// The guest's id in the share, from `share.show`.
     #[arg(index = 2)]
     pub guest: u8,
-    /// `viewer` or `participant`.
+    /// `viewer`, `participant` or `editor`.
     #[arg(index = 3, value_enum)]
     pub role: ShareRole,
 }
@@ -768,7 +761,7 @@ impl Validate for ShareRoleIn {
         if self.share.trim().is_empty() {
             return Err(invalid("give the share's id"));
         }
-        self.role.check_available()
+        Ok(())
     }
 }
 
@@ -979,10 +972,11 @@ impl Op for ShareSetRole {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Change what a guest of a share may do",
-        guidance: "Sets the guest's role to viewer or participant. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. \
+        guidance: "Sets the guest's role to viewer, participant or editor. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. \
                    A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. \
                    Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. \
-                   A caller that is an agent session is not refused: it is recorded in role_by of the guest. editor is refused until it exists. share.invite and share.create take a role for the guest who uses the code. \
+                   A participant proposes messages that wait for the host, and so does an editor unless the agent asks the host before it changes anything: today that is codex in Read only, with the host's own codex settings keeping it asking. Then an editor's messages go to the agent without waiting (the guest's can lists send), and a mode switch takes that away at once. An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. \
+                   A caller that is an agent session is not refused: it is recorded in role_by of the guest. share.invite and share.create take viewer or participant for the guest who uses the code. \
                    Sharing is off by default and not usable yet.",
     };
     type In = ShareRoleIn;

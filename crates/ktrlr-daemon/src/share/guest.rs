@@ -786,6 +786,7 @@ impl Joined {
                 if !self.welcomed {
                     return Applied::Ignored;
                 }
+                let note = if role.is_some() && role == self.role { roles::send_note(&can) } else { note };
                 self.role = role;
                 self.can = can;
                 self.role_note = Some((shown(note), now));
@@ -2183,6 +2184,17 @@ mod tests {
 
         let mut early = self::joined();
         assert_eq!(early.apply(Event::Typing(vec![typist(0, "Priya")]), 1), Applied::Ignored, "typing before the welcome changes nothing");
+    }
+
+    #[test]
+    fn a_role_frame_that_keeps_the_role_reads_as_a_change_of_where_messages_go() {
+        let mut joined = welcomed();
+        joined.apply(Event::Role { role: Some(ShareRole::Editor), can: vec![Can::Propose, Can::Send], note: "Priya made you an Editor".into() }, T0);
+        assert_eq!(joined.view(T0).role_note.as_deref(), Some("Priya made you an Editor"));
+        joined.apply(Event::Role { role: Some(ShareRole::Editor), can: vec![Can::Propose], note: "Priya made you an Editor".into() }, T0 + 1);
+        assert_eq!(joined.view(T0 + 1).role_note.as_deref(), Some("Your messages wait for the host's approval"));
+        joined.apply(Event::Role { role: Some(ShareRole::Editor), can: vec![Can::Propose, Can::Send], note: "Priya made you an Editor".into() }, T0 + 2);
+        assert_eq!(joined.view(T0 + 2).role_note.as_deref(), Some("Your messages now go straight to the agent"));
     }
 
     #[test]

@@ -1,0 +1,174 @@
+//! The brake on an Editor: whether the host's approval may be skipped for a guest's message right now. A message skips it only while the
+//! agent itself asks the host before it changes anything, so what the agent may do on a guest's word stays what the host allowed it to do.
+//! Every other state keeps the message as a card that waits for the host, exactly as a Participant's does.
+
+use super::codex_host::{Approval, HostCheck};
+use super::{Agent, ConvKey, agent_rows};
+use crate::State;
+
+/// What the brake reads. Collected under the state lock; the verdicts it reads were computed off it.
+pub(super) struct Facts<'a> {
+    pub(super) program: &'a str,
+    pub(super) running: bool,
+    /// The mode the host chose (the agent row's mode, which a mode switch writes at once).
+    pub(super) chosen: Option<&'a str>,
+    /// The mode the agent confirmed. It moves only when the agent says so, so it lags a switch.
+    pub(super) reported: Option<&'a str>,
+    pub(super) approval: Option<&'a Approval>,
+    pub(super) host: Option<&'a HostCheck>,
+    /// A mode's name as the host reads it.
+    pub(super) label: &'a dyn Fn(&str) -> String,
+}
+
+/// `Ok` while an Editor's message may skip approval. `Err` holds the reason in plain words, to follow "approval on: ".
+pub(super) fn decide(facts: &Facts) -> Result<(), String> {
+    let program = facts.program;
+    if !facts.running {
+        return Err(format!("{program} is not running"));
+    }
+    let asks = |mode: Option<&str>| mode.is_some_and(|mode| crate::share::asks_before_changes(program, mode));
+    let Some(chosen) = facts.chosen.filter(|mode| asks(Some(mode))) else {
+        return Err(match facts.chosen {
+            Some(mode) if facts.program == "codex" => format!("codex is in {}", (facts.label)(mode)),
+            _ => format!("Editor does not skip approval for {program} yet"),
+        });
+    };
+    if !asks(facts.reported) {
+        return Err(format!("{program} has not confirmed {} yet", (facts.label)(chosen)));
+    }
+    if program != "codex" {
+        return Ok(());
+    }
+    match facts.approval {
+        None => return Err("codex has not reported its settings yet".to_owned()),
+        Some(approval) if !approval.is_locked_to_the_host() => return Err("codex reports a network or a reviewer other than you".to_owned()),
+        Some(_) => {}
+    }
+    match facts.host {
+        None => Err("codex has not been checked yet".to_owned()),
+        Some(check) => check.clone(),
+    }
+}
+
+/// `decide` for conversation `key` as it stands. A conversation that is gone does not hold.
+pub(crate) fn brake(state: &State, key: &ConvKey) -> Result<(), String> {
+    let Some(conversation) = state.conversations.by_key.get(key) else { return Err("the agent is not running".to_owned()) };
+    let Some(agent) = conversation.agent else { return Err("the agent is not running".to_owned()) };
+    let chosen = agent_rows::row(state, &key.session, &key.agent).ok().and_then(|row| row.mode);
+    let label = |mode: &str| mode_label(agent, mode);
+    decide(&Facts {
+        program: agent.as_str(),
+        running: conversation.process.is_some(),
+        chosen: chosen.as_deref(),
+        reported: conversation.reported_mode.as_deref(),
+        approval: conversation.approval.as_ref(),
+        host: conversation.host_check.as_ref(),
+        label: &label,
+    })
+}
+
+/// Whether an Editor's message may skip the host's approval right now: the host chose a mode in which the agent asks, the agent confirmed
+/// it, and for codex the host's own settings keep it asking. Both modes are read because either alone leaves a window: the confirmed one
+/// lags a switch, and the chosen one can be wrong when the agent moves itself.
+pub(crate) fn brake_holds(state: &State, key: &ConvKey) -> bool {
+    brake(state, key).is_ok()
+}
+
+fn mode_label(agent: Agent, mode: &str) -> String {
+    agent.adapter().mode_info().into_iter().find(|info| info.value == mode).map_or_else(|| mode.to_owned(), |info| info.label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(mode: &str) -> String {
+        match mode {
+            "read-only" => "Read only".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    fn locked() -> Approval {
+        Approval::of_reply(&serde_json::json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalsReviewer": "user"}))
+    }
+
+    fn codex<'a>(chosen: Option<&'a str>, reported: Option<&'a str>, approval: Option<&'a Approval>, host: Option<&'a HostCheck>) -> Facts<'a> {
+        Facts { program: "codex", running: true, chosen, reported, approval, host, label: &label }
+    }
+
+    #[test]
+    fn codex_in_read_only_with_a_clean_host_holds() {
+        let (approval, host) = (locked(), Ok(()));
+        assert_eq!(decide(&codex(Some("read-only"), Some("read-only"), Some(&approval), Some(&host))), Ok(()));
+    }
+
+    #[test]
+    fn an_editors_message_waits_outside_codex_read_only() {
+        let (approval, host) = (locked(), Ok(()));
+        for mode in ["auto", "full-access"] {
+            let why = decide(&codex(Some(mode), Some(mode), Some(&approval), Some(&host))).unwrap_err();
+            assert_eq!(why, format!("codex is in {mode}"));
+        }
+        assert!(decide(&codex(None, None, Some(&approval), Some(&host))).is_err(), "no chosen mode is no brake");
+    }
+
+    #[test]
+    fn an_editors_message_waits_for_claude_in_every_mode_until_the_table_says_otherwise() {
+        for mode in ["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "manual"] {
+            let facts = Facts { program: "claude", running: true, chosen: Some(mode), reported: Some(mode), approval: None, host: None, label: &label };
+            assert_eq!(decide(&facts), Err("Editor does not skip approval for claude yet".to_owned()), "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_editors_message_waits_between_a_switch_and_the_agents_confirmation() {
+        let (approval, host) = (locked(), Ok(()));
+        // The host switched away from read-only and the agent has not said so: the chosen mode already fails.
+        assert!(decide(&codex(Some("full-access"), Some("read-only"), Some(&approval), Some(&host))).is_err());
+        // The host switched to read-only and the agent still reports the old mode: the reported mode fails.
+        let why = decide(&codex(Some("read-only"), Some("auto"), Some(&approval), Some(&host))).unwrap_err();
+        assert_eq!(why, "codex has not confirmed Read only yet");
+        assert!(decide(&codex(Some("read-only"), None, Some(&approval), Some(&host))).is_err(), "an agent that never confirmed does not hold");
+    }
+
+    #[test]
+    fn a_failed_host_check_an_unchecked_host_and_unreported_settings_keep_send_off() {
+        let (approval, ok) = (locked(), Ok(()));
+        let failed: HostCheck = Err("codex has rules that run commands unasked".to_owned());
+        assert_eq!(decide(&codex(Some("read-only"), Some("read-only"), Some(&approval), Some(&failed))), Err("codex has rules that run commands unasked".to_owned()));
+        assert!(decide(&codex(Some("read-only"), Some("read-only"), Some(&approval), None)).is_err(), "no verdict yet is not held");
+        assert!(decide(&codex(Some("read-only"), Some("read-only"), None, Some(&ok))).is_err(), "codex has not reported its settings");
+        let open = Approval::of_reply(&serde_json::json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": true}, "approvalsReviewer": "user"}));
+        assert!(decide(&codex(Some("read-only"), Some("read-only"), Some(&open), Some(&ok))).is_err(), "a sandbox with the network open is not read only");
+        let auto_reviewed = Approval::of_reply(&serde_json::json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalsReviewer": "auto_review"}));
+        assert!(decide(&codex(Some("read-only"), Some("read-only"), Some(&auto_reviewed), Some(&ok))).is_err(), "a reviewer other than the person");
+    }
+
+    #[test]
+    fn every_mode_that_asks_steers_natively() {
+        use crate::conversation::adapter::Fold;
+        use ktrlr_ops::agent::conversation::Steer;
+        let asking: Vec<(&str, String)> = [Agent::Claude, Agent::Codex, Agent::Pi]
+            .into_iter()
+            .flat_map(|agent| agent.adapter().mode_info().into_iter().map(move |info| (agent.as_str(), info.value)))
+            .filter(|(program, mode)| crate::share::asks_before_changes(program, mode))
+            .collect();
+        assert!(!asking.is_empty(), "the table names modes the drivers list: a renamed mode would silently turn the brake off");
+        for (program, mode) in asking {
+            let fold: Box<dyn Fold> = match program {
+                "codex" => Box::new(crate::conversation::codex::Fold::new(None, "/w", "codex")),
+                other => panic!("{other} {mode} asks before changes: pin here that it steers natively, so an approved message is written at once and never queued"),
+            };
+            assert_eq!(fold.steer(), Steer::Native, "{program} {mode}");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_is_not_running_does_not_hold() {
+        let (approval, host) = (locked(), Ok(()));
+        let mut facts = codex(Some("read-only"), Some("read-only"), Some(&approval), Some(&host));
+        facts.running = false;
+        assert_eq!(decide(&facts), Err("codex is not running".to_owned()));
+    }
+}

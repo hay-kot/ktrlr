@@ -338,15 +338,33 @@ fn the_default_set_names_real_ops_and_selects_by_name() {
 }
 
 #[test]
-fn an_invite_link_never_carries_editor_whatever_a_role_check_allows() {
+fn an_invite_never_carries_editor_but_share_role_takes_it() {
     use crate::Validate;
-    use crate::agent::share::{ShareCreateIn, ShareInviteIn, ShareRole};
-    let create: ShareCreateIn = serde_json::from_value(json!({"session": "s-1", "role": "editor", "link": {"uses": 2, "expires": "one_hour"}})).unwrap();
-    let invite: ShareInviteIn = serde_json::from_value(json!({"share": "sh-1", "role": "editor", "link": {"uses": 2, "expires": "one_hour"}})).unwrap();
-    for refusal in [create.validate().unwrap_err(), invite.validate().unwrap_err()] {
-        assert!(refusal.to_string().contains("never editor"), "the link rule speaks first: {refusal}");
+    use crate::agent::share::{ShareCreateIn, ShareInviteIn, ShareRole, ShareRoleIn};
+    let link = json!({"uses": 2, "expires": "one_hour"});
+    let create = |extra: serde_json::Value| -> ShareCreateIn {
+        serde_json::from_value(
+            json!({"session": "s-1", "role": "editor"}).as_object().unwrap().iter().chain(extra.as_object().unwrap()).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Value>(),
+        )
+        .unwrap()
+    };
+    let invite = |extra: serde_json::Value| -> ShareInviteIn {
+        serde_json::from_value(
+            json!({"share": "sh-1", "role": "editor"}).as_object().unwrap().iter().chain(extra.as_object().unwrap()).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Value>(),
+        )
+        .unwrap()
+    };
+    for refusal in [
+        create(json!({})).validate().unwrap_err(),
+        create(json!({"link": link})).validate().unwrap_err(),
+        invite(json!({})).validate().unwrap_err(),
+        invite(json!({"link": link})).validate().unwrap_err(),
+    ] {
+        assert!(refusal.to_string().contains("never editor"), "{refusal}");
     }
-    assert!(ShareRole::Editor.check_for_link().is_err() && ShareRole::Viewer.check_for_link().is_ok() && ShareRole::Participant.check_for_link().is_ok());
+    assert!(ShareRole::Editor.check_for_invite().is_err() && ShareRole::Viewer.check_for_invite().is_ok() && ShareRole::Participant.check_for_invite().is_ok());
+    let role: ShareRoleIn = serde_json::from_value(json!({"share": "sh-1", "guest": 1, "role": "editor"})).unwrap();
+    assert!(role.validate().is_ok(), "the host raises a guest to editor by hand");
 }
 
 #[test]

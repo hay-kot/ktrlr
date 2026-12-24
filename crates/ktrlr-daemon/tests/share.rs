@@ -3429,8 +3429,6 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
     let (share, mut guest, gid) = share_with_an_allowed_guest(&h, &mut conn, "Alex Kim");
     waiting_proposal(&mut conn, &share, &mut guest, "p1");
 
-    let editor = conn.call("share.role", json!({"share": share, "guest": gid, "role": "editor"})).unwrap_err();
-    assert_eq!(kind(&editor), "invalid", "a role the daemon does not take is refused, not dropped: {editor}");
     let nobody = conn.call("share.role", json!({"share": share, "guest": 9, "role": "viewer"})).unwrap_err();
     assert_eq!(kind(&nobody), "not_found", "{nobody}");
 
@@ -3454,6 +3452,41 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
     waiting_proposal(&mut conn, &share, &mut guest, "p3");
     let log = conn.call("share.decisions", json!({"share": share})).unwrap();
     assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
+}
+
+#[test]
+fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_still_wait_for_claude() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let refused = conn.call("share.create", json!({"session": shared, "role": "editor"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    let refused = conn.call("share.create", json!({"session": shared, "role": "editor", "link": {}})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+    let refused = conn.call("share.invite", json!({"share": share, "role": "editor"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+
+    let raised = conn.call("share.role", json!({"share": share, "guest": gid, "role": "editor"})).unwrap();
+    let who = guest_of(&raised, gid);
+    assert_eq!((who["role"].as_str(), who["role_by"]["kind"].as_str()), (Some("editor"), Some("person")), "{raised}");
+    assert_eq!(who["approval_on"], "approval on: Editor does not skip approval for claude yet", "the host sees why messages still wait: {raised}");
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Editor, .. }));
+    let Some(HostMsg::Role { can, .. }) = heard.last() else { unreachable!() };
+    assert_eq!(*can, [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Typing], "claude is not a mode in which the agent asks, so Send stays off");
+
+    let before = item_ids(&mut conn, &shared);
+    waiting_proposal(&mut conn, &share, &mut guest, "p1");
+    let seen = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(proposal_in(&seen, "p1")["state"], "waiting", "an editor's message waits for the host like a participant's: {seen}");
+    assert_eq!(item_ids(&mut conn, &shared), before, "and nothing reached the agent");
+
+    let lowered = conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
+    assert_eq!(guest_of(&lowered, gid).get("approval_on"), None, "{lowered}");
 }
 
 #[test]

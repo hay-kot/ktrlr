@@ -169,7 +169,7 @@ impl Hosted {
     /// proposal. A proposal that is refused is never kept and no one else hears of it, but its author hears it back as dropped, so it
     /// does not wait for an answer that never comes (a duplicate id of its own tells it that proposal's state instead). Answers whether it was kept.
     pub(super) fn propose(&mut self, now: u64, guest: u8, id: String, text: String) -> bool {
-        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed && roles::can_of(g.role).contains(&Can::Propose)) else {
+        let Some(author) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed && roles::can_of(g.role, false).contains(&Can::Propose)) else {
             self.echo_dropped(now, guest, id, text);
             return false;
         };

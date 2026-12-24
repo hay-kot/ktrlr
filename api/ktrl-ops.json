@@ -75542,6 +75542,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -75836,7 +75843,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -76343,6 +76350,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -76637,7 +76651,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -76891,7 +76905,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -77203,6 +77217,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -77497,7 +77518,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -77887,7 +77908,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -78191,6 +78212,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -78485,7 +78513,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -78926,6 +78954,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -79220,7 +79255,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -79454,7 +79489,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -79749,6 +79784,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -80043,7 +80085,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -80780,7 +80822,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -81770,7 +81812,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -82850,7 +82892,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -84332,6 +84374,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -84626,7 +84675,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -85642,7 +85691,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -86414,6 +86463,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -86708,7 +86764,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -87157,6 +87213,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -87451,7 +87514,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -87623,7 +87686,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Sets the guest's role to viewer or participant. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. A caller that is an agent session is not refused: it is recorded in role_by of the guest. editor is refused until it exists. share.invite and share.create take a role for the guest who uses the code. Sharing is off by default and not usable yet.",
+      "guidance": "Sets the guest's role to viewer, participant or editor. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. A participant proposes messages that wait for the host, and so does an editor unless the agent asks the host before it changes anything: today that is codex in Read only, with the host's own codex settings keeping it asking. Then an editor's messages go to the agent without waiting (the guest's can lists send), and a mode switch takes that away at once. An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. A caller that is an agent session is not refused: it is recorded in role_by of the guest. share.invite and share.create take viewer or participant for the guest who uses the code. Sharing is off by default and not usable yet.",
       "input_schema": {
         "$defs": {
           "ShareRole": {
@@ -87641,7 +87704,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -87658,7 +87721,7 @@
           },
           "role": {
             "$ref": "#/$defs/ShareRole",
-            "description": "`viewer` or `participant`."
+            "description": "`viewer`, `participant` or `editor`."
           },
           "share": {
             "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
@@ -87927,6 +87990,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -88221,7 +88291,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -88753,6 +88823,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -89047,7 +89124,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -89488,6 +89565,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -89782,7 +89866,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -90256,6 +90340,13 @@
           "ShareGuest": {
             "description": "A guest of a share.",
             "properties": {
+              "approval_on": {
+                "description": "Why this guest's messages still wait for the host, in the words the host reads (`approval on: codex is in Auto`). Present only for an\neditor whose messages do not go straight to the agent right now: the agent is not in a mode where it asks, or the host's own settings\nkeep it from being checked. Absent for every other role, and while an editor's messages skip approval.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "back_within_ms": {
                 "description": "Milliseconds the guest has left to come back, when the view was made: the grace less the time its link has been lost. A viewer\ncounts it down from the time the view arrived. Present only while the guest is `lost` in a share that has not ended.",
                 "format": "uint64",
@@ -90550,7 +90641,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]
@@ -91280,7 +91371,7 @@
               },
               {
                 "const": "editor",
-                "description": "Not available yet: the daemon refuses it.",
+                "description": "Reads, proposes, stops the agent, and while the agent asks the host before it changes anything, sends without approval. Only the host\nraises a guest to it, by hand with `share.role`: an invite and a code never carry it.",
                 "type": "string"
               }
             ]

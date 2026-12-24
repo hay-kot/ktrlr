@@ -14,8 +14,10 @@ pub(crate) mod acp;
 pub(crate) mod acp_list;
 pub(crate) mod adapter;
 pub(crate) mod attachments;
+pub(crate) mod braking;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod codex_host;
 pub(crate) mod files;
 pub(crate) mod group;
 pub(crate) mod handoff;
@@ -156,6 +158,8 @@ pub(crate) struct ModelNews {
     pub(crate) effort: Option<String>,
     /// The permission mode the agent says it is in.
     pub(crate) mode: Option<String>,
+    /// codex's approval and sandbox as its reply to the thread request reported them.
+    pub(crate) approval: Option<codex_host::Approval>,
     /// A mode or model change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
     /// The tokens in the context as of the agent's last model call, and its model's context window.
@@ -488,6 +492,16 @@ struct Conversation {
     activity: Option<String>,
     /// The mode before the last `set_permission_mode`, which a refusal puts back.
     mode_before: Option<String>,
+    /// The mode the running agent confirmed, which lags a switch (`braking::brake`). Empty until it speaks, and again with each process.
+    reported_mode: Option<String>,
+    /// What codex reported of its approval and sandbox, of the running process.
+    approval: Option<codex_host::Approval>,
+    /// The command line and folder of the codex process this daemon started, kept to check the host's settings again at each turn.
+    /// None for another agent, and for a process a restarted daemon took over: nothing says how that one was started.
+    host_launch: Option<(String, PathBuf)>,
+    /// Whether the host's own codex settings keep codex asking (`codex_host::check`). Computed off the state lock at the start of the process
+    /// and of each turn. None until the first check.
+    host_check: Option<codex_host::HostCheck>,
     /// The model before the last `set_model`, which a refusal puts back.
     model_before: Option<String>,
     /// The models the agent listed. They stay across a restart of its process: the list is the same.
@@ -1319,6 +1333,31 @@ pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
 }
 
+pub(crate) use braking::{brake, brake_holds};
+
+/// Whether codex, started as `command` in `cwd`, still asks the host. It reads files, so no caller holds the state lock.
+fn codex_host_check(inner: &Inner, command: &str, cwd: &Path) -> codex_host::HostCheck {
+    let home = codex_home(inner);
+    codex_host::check(command, &codex_host::Places { home: home.as_deref(), cwd, system: Path::new(codex_host::SYSTEM_DIR) })
+}
+
+/// Checks the host's codex settings again for the process of `generation`, when a turn begins: a settings file can change between turns.
+fn recheck_codex_host(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+    let launch = {
+        let state = inner.state();
+        let live = state.conversations.by_key.get(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation));
+        live.and_then(|c| c.host_launch.clone())
+    };
+    let Some((command, cwd)) = launch else { return };
+    let verdict = codex_host_check(inner, &command, &cwd);
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    if conversation.host_check.as_ref() != Some(&verdict) {
+        conversation.host_check = Some(verdict);
+        publish_changed(&mut state, key);
+    }
+}
+
 /// The runtime of conversation `key`, remembering which agent it runs.
 fn entry<'a>(state: &'a mut State, key: &ConvKey, agent: Agent) -> &'a mut Conversation {
     let conversation = state.conversations.by_key.entry(key.clone()).or_default();
@@ -1438,6 +1477,10 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     fields.remove("turns");
     state.hub.publish(Topic::Sessions, "conversation.changed", data);
     state.shares.status(key, status);
+    if state.shares.is_for(key) {
+        let holds = brake(state, key);
+        crate::share::brake_moved(state, key, holds);
+    }
     publish(state, &session, "session.updated");
     crate::agent_alerts::view_agent_moved(state, &key.session, &key.agent);
 }
@@ -2763,6 +2806,14 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
         conversation.modes = modes;
         moved = true;
     }
+    if let Some(approval) = news.approval {
+        let mode = approval.mode().to_owned();
+        if conversation.approval.as_ref() != Some(&approval) || conversation.reported_mode.as_deref() != Some(mode.as_str()) {
+            conversation.approval = Some(approval);
+            conversation.reported_mode = Some(mode);
+            moved = true;
+        }
+    }
     for (seen, new) in [(&mut conversation.seen_model, news.model), (&mut conversation.seen_effort, news.effort)] {
         if new.is_some() && *seen != new {
             *seen = new;
@@ -2918,6 +2969,9 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
+    // Off the lock, before the process exists: the verdict is there when the first message can arrive.
+    let host_launch = matches!(agent, Agent::Codex).then(|| (line.clone(), PathBuf::from(&session.path)));
+    let host_check = host_launch.as_ref().map(|(command, cwd)| codex_host_check(inner, command, cwd));
     let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Pipes)?;
     let opening = driver.start();
     tracing::info!(
@@ -2976,6 +3030,10 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         conversation.process = Some(process);
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
+        conversation.reported_mode = None;
+        conversation.approval = None;
+        conversation.host_launch = host_launch;
+        conversation.host_check = host_check;
         conversation.between_conversations = false;
         conversation.leaving = Leaving::default();
         conversation.commands_stale = true;
@@ -3049,6 +3107,10 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
         conversation.process = Some(Process { stdin, child: None, pid: meta.pid, generation, run: found.link.run(), host: Some(found.link.clone()) });
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
+        conversation.reported_mode = None;
+        conversation.approval = None;
+        conversation.host_launch = None;
+        conversation.host_check = None;
         conversation.asking.clear();
         // The view finds it loaded: the history and the replay below fill it, and a second process never starts.
         conversation.loaded = true;
@@ -3372,10 +3434,15 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
         status_moved = true;
     }
+    if mode_seen.is_some() && conversation.reported_mode != mode_seen {
+        conversation.reported_mode = mode_seen.clone();
+        status_moved = true;
+    }
     let mut adopted = news.conversation.take();
     let left = news.conversation_left;
     // The first record of a turn after the agent left its conversation names the new one.
     let named = conversation.between_conversations && matches!(signal, Signal::TurnBegan);
+    let turn_began = matches!(signal, Signal::TurnBegan);
     conversation.between_conversations |= left.is_some();
     if left == Some(Left::ByCommand) {
         let mut leaving = std::mem::take(&mut conversation.leaving);
@@ -3556,6 +3623,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             tracing::warn!(session = session_id, "cannot schedule the stream flush: {e}");
             flush_unsent(inner, key);
         }
+    }
+    if turn_began {
+        recheck_codex_host(inner, key, generation);
     }
     if queue_ready {
         queue::deliver_next(inner, key);

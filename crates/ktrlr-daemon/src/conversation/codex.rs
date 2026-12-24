@@ -472,6 +472,7 @@ impl Fold {
                 self.thread = Some(thread.clone());
                 self.news.model = result["model"].as_str().map(str::to_owned);
                 self.news.effort = result["reasoningEffort"].as_str().map(str::to_owned);
+                self.news.approval = Some(super::codex_host::Approval::of_reply(result));
                 // codex's history is the record: it replaces what this daemon held, whose messages carry local ids.
                 if resumed {
                     items.restart();
@@ -1305,6 +1306,23 @@ mod tests {
         fold.choose(Some("gpt-6"), Some("high"));
         let two = fold.send("two", &Attachments::default());
         assert_eq!((two[0]["params"]["model"].clone(), two[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
+    }
+
+    #[test]
+    fn the_threads_reply_keeps_the_approval_and_sandbox_codex_reports() {
+        let mut fold = Fold::new(None, "/w", "codex --ask-for-approval on-request --sandbox read-only");
+        let mut items = Transcript::default();
+        let out = fold.start();
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "result": {}}));
+        let reply = json!({
+            "thread": {"id": "th-1", "turns": []},
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": {"type": "readOnly", "networkAccess": false}
+        });
+        run(&mut fold, &mut items, json!({"id": out[1]["id"], "result": reply}));
+        let approval = fold.news.approval.take().expect("the reply names the settings");
+        assert_eq!((approval.mode(), approval.is_locked_to_the_host()), ("read-only", true));
     }
 
     #[test]
