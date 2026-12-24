@@ -547,6 +547,10 @@ pub fn open_forwarded(loopback: Loopback, machine: String, session: Option<Strin
 
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
+    open_with(target, open_system);
+}
+
+fn open_with(target: &Target, system: impl FnOnce(&std::ffi::OsStr)) {
     // The app's own link opens here, not through the system: a dev build has no registered scheme.
     if let Target::Url(u) = target
         && u.starts_with(crate::file_link::SCHEME)
@@ -555,10 +559,10 @@ pub fn open(target: &Target) {
     }
     match target {
         Target::Url(u) => match page_as_checked(u) {
-            Ok(checked) => open_system(std::ffi::OsStr::new(&checked)),
+            Ok(checked) => system(std::ffi::OsStr::new(&checked)),
             Err(e) => not_a_page(u, e),
         },
-        Target::File(p) => open_system(p.as_os_str()),
+        Target::File(p) => system(p.as_os_str()),
     }
 }
 
@@ -712,7 +716,21 @@ fn run_opener(command: &mut std::process::Command) {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{Loopback, is_page, names_this_computer, remote_loopback};
+    use super::{Loopback, Target, is_page, names_this_computer, open_with, remote_loopback};
+
+    #[test]
+    fn a_page_with_no_checked_address_never_reaches_the_system() {
+        let opened = |target: Target| {
+            let mut opened = None;
+            open_with(&target, |arg| opened = Some(arg.to_string_lossy().into_owned()));
+            opened
+        };
+        for broken in ["http://example.com:99999\\@localhost:3000/x", "http://"] {
+            assert_eq!(opened(Target::Url(broken.into())), None, "{broken}");
+        }
+        assert_eq!(opened(Target::Url("http://example.com\\@localhost:3000/x".into())).as_deref(), Some("http://example.com/@localhost:3000/x"));
+        assert_eq!(opened(Target::File("/tmp/notes.md".into())).as_deref(), Some("/tmp/notes.md"));
+    }
 
     fn opens_on_this_computer(url: &str) -> bool {
         url::Url::parse(url).is_ok_and(|url| names_this_computer(&url))
