@@ -84501,6 +84501,13 @@
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
               },
+              "nested_in": {
+                "description": "The id of the call that made this one: a tool can run other tools (pi's `parentToolCallId`). A view shows it under\nthat call, and one that started subagents in a row of its own too. Not the item's `parent`, which marks a subagent's\nown record. Absent for a call the agent made itself.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
