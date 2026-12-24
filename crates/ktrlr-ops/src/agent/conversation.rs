@@ -313,6 +313,63 @@ pub struct ToolCall {
     /// `conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<BackgroundTask>,
+    /// The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter
+    /// that does not report them: claude's Agent call stands for its one subagent itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<Subagent>,
+}
+
+/// Where a subagent stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    /// It has not started yet. A view counts it as running.
+    Queued,
+    #[default]
+    Running,
+    Done,
+    /// `error` says why, when the agent does.
+    Failed,
+    /// Someone stopped it, or the call it belongs to.
+    Stopped,
+    /// Its call ended before anyone said how the subagent did: nothing will report it.
+    Lost,
+}
+
+impl SubagentStatus {
+    /// Whether it still has work to do.
+    pub fn open(self) -> bool {
+        matches!(self, SubagentStatus::Queued | SubagentStatus::Running)
+    }
+}
+
+/// One subagent of a tool call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Subagent {
+    /// The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.
+    pub id: String,
+    pub title: String,
+    /// Its profile (`worker`, `Explore`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub status: SubagentStatus,
+    /// What it did last, in one line (`bash: cargo test`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    /// Why it failed, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The tokens it used so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The model it runs on, written as the conversation's own `model` is, so the two can be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
 }
 
 /// Where a background shell stands.

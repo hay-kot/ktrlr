@@ -903,6 +903,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 todos: Vec::new(),
                 tokens: None,
                 background: None,
+                subagents: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -922,6 +923,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 todos: Vec::new(),
                 tokens: None,
                 background: None,
+                subagents: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -945,6 +947,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 todos: Vec::new(),
                 tokens: None,
                 background: None,
+                subagents: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }

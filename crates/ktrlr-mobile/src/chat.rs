@@ -96,6 +96,10 @@ pub struct ChatTool {
     pub plan: String,
     /// The call ended and the shell it started still runs.
     pub in_background: bool,
+    /// How many subagents the call started; 0 for every other call.
+    pub subagents: u32,
+    /// How many of them have not ended, the ones that wait to start too.
+    pub open_subagents: u32,
 }
 
 /// Why the agent never got a message. The daemon keeps its words and files, so [`Conversation::send_again`](crate::conversation::Conversation::send_again)
@@ -364,6 +368,10 @@ pub fn tool_of(tool: &Value) -> ChatTool {
     let summary_is_code = kind == Kind::Shell && s("description").trim().is_empty();
     let diffs = if matches!(kind, Kind::Edit | Kind::Write) { edit_diffs(kind == Kind::Write, input) } else { Vec::new() };
 
+    let children = tool["subagents"].as_array().filter(|_| kind == Kind::Agent).map_or(&[][..], Vec::as_slice);
+    let words = |child: &Value, key: &str| first_line(child[key].as_str().unwrap_or_default()).to_owned();
+    let failed: Vec<&Value> = children.iter().filter(|c| c["status"] == "failed").collect();
+
     let (name, summary, badge, body_input) = match kind {
         Kind::Shell => {
             let (command, description) = (s("command"), s("description").trim());
@@ -397,7 +405,14 @@ pub fn tool_of(tool: &Value) -> ChatTool {
             let done = tool["todos"].as_array().into_iter().flatten().filter(|t| t["status"] == "completed").count();
             ("Todos".to_owned(), if steps == 0 { String::new() } else { format!("{done} of {steps} done") }, String::new(), String::new())
         }
-        Kind::Agent => ("Subagent".to_owned(), first_line(s("description")).to_owned(), s("subagent_type").to_owned(), String::new()),
+        Kind::Agent => match children {
+            [] => ("Subagent".to_owned(), first_line(s("description")).to_owned(), s("subagent_type").to_owned(), String::new()),
+            [child] => ("Subagent".to_owned(), words(child, "title"), if failed.is_empty() { words(child, "kind") } else { "failed".to_owned() }, String::new()),
+            _ => {
+                let names: Vec<String> = children.iter().map(|c| words(c, "title")).collect();
+                (format!("{} subagents", children.len()), names.join(", "), if failed.is_empty() { String::new() } else { format!("{} failed", failed.len()) }, String::new())
+            }
+        },
         Kind::Skill => ("Skill".to_owned(), s("skill").to_owned(), String::new(), String::new()),
         Kind::Other if !plan.is_empty() => ("Plan".to_owned(), String::new(), String::new(), String::new()),
         Kind::Other => (tool_words(raw_name), summary_of(input), String::new(), String::new()),
@@ -423,6 +438,11 @@ pub fn tool_of(tool: &Value) -> ChatTool {
             .join("\n"),
         // The diff is the result of an edit that went through; only a call that did not goes on to say why.
         Kind::Edit | Kind::Write if state == ToolState::Done => String::new(),
+        // The phone has no list of subagents, so the call itself says why one failed.
+        Kind::Agent if !failed.is_empty() => {
+            let why = failed.iter().filter(|c| c["error"].is_string()).map(|c| format!("{}: {}", words(c, "title"), words(c, "error")));
+            why.chain([tool["output"].as_str().unwrap_or_default().trim_end().to_owned()]).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+        }
         _ => tool["output"].as_str().unwrap_or_default().trim_end().to_owned(),
     };
     let (output, hidden_output_lines) = clip(&body, BODY_LINES);
@@ -440,6 +460,11 @@ pub fn tool_of(tool: &Value) -> ChatTool {
         diffs,
         plan: plan.to_owned(),
         in_background: tool["background"]["status"] == "running",
+        subagents: if kind == Kind::Agent { children.len().max(1) as u32 } else { 0 },
+        open_subagents: match children {
+            [] => u32::from(kind == Kind::Agent && matches!(state, ToolState::Running | ToolState::Asking)),
+            _ => children.iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count() as u32,
+        },
     }
 }
 
@@ -814,6 +839,22 @@ mod tests {
             let t = the_tool(item.clone());
             assert_eq!((t.name.as_str(), t.summary.as_str(), t.badge.as_str(), t.state), (name, summary, badge, state), "{item}");
         }
+    }
+
+    #[test]
+    fn a_call_names_its_subagents_and_says_why_one_failed() {
+        let with = |children: Value| {
+            let mut item = tool("subagent", Some("agent"), json!({"workflow": "parallel"}), "done", "both back");
+            item["tool"]["subagents"] = children;
+            the_tool(item)
+        };
+        let find = json!({"id": "a", "title": "Find it", "kind": "scout", "status": "done"});
+        let map = json!({"id": "b", "title": "Map it", "kind": "scout", "status": "failed", "error": "rate limited"});
+        let one = with(json!([find]));
+        assert_eq!((one.name.as_str(), one.summary.as_str(), one.badge.as_str(), one.output.as_str()), ("Subagent", "Find it", "scout", "both back"));
+        let two = with(json!([find, map]));
+        assert_eq!((two.name.as_str(), two.summary.as_str(), two.badge.as_str()), ("2 subagents", "Find it, Map it", "1 failed"));
+        assert_eq!(two.output, "Map it: rate limited\nboth back");
     }
 
     #[test]

@@ -418,7 +418,7 @@ enum ToolKind {
     Glob,
     Web,
     Todo,
-    /// A subagent: claude's Task or Agent tool.
+    /// A call that starts subagents: claude's Task or Agent tool, or one whose subagents the daemon lists.
     Agent,
     /// claude's Skill tool: its output is the skill's Markdown once loaded.
     Skill,
@@ -491,6 +491,35 @@ fn path_of(input: &Value) -> &str {
     input["file_path"].as_str().or_else(|| input["path"].as_str()).unwrap_or_default()
 }
 
+/// The subagents a call lists. Empty for claude's Agent call, which stands for its one subagent itself.
+fn subagents_of(tool: &Value) -> &[Value] {
+    tool["subagents"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// How many subagents a call that goes on waits for. One that has not started yet counts too.
+fn waits_on(tool: &Value) -> usize {
+    match subagents_of(tool) {
+        [] => 1,
+        children => children.iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count(),
+    }
+}
+
+/// The title and hint of a subagent call: what its one subagent does, or how many it has and their names.
+fn subagent_header(tool: &Value) -> (String, String) {
+    let words = |v: &Value| v.as_str().map(first_line).unwrap_or_default().to_owned();
+    let failed: Vec<&Value> = subagents_of(tool).iter().filter(|c| c["status"] == "failed").collect();
+    let (title, hint) = match subagents_of(tool) {
+        [] => (words(&tool["input"]["description"]), words(&tool["input"]["subagent_type"])),
+        [child] => (words(&child["title"]), failed.first().map(|c| words(&c["error"])).filter(|e| !e.is_empty()).unwrap_or_else(|| words(&child["kind"]))),
+        children => {
+            let names: Vec<String> = children.iter().map(|c| words(&c["title"])).collect();
+            let hint = if failed.is_empty() { String::new() } else { format!("{} failed", failed.len()) };
+            return (format!("{} subagents  {}", children.len(), names.join(", ")), hint);
+        }
+    };
+    (format!("Subagent  {title}").trim_end().to_owned(), hint)
+}
+
 /// A tool card's kind, title and dim hint: the words a person scans, never the input's JSON.
 fn tool_header(tool: &Value) -> (ToolKind, String, String) {
     let (kind, name, input) = (tool_kind(tool), tool["name"].as_str().unwrap_or_default(), &tool["input"]);
@@ -526,7 +555,7 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
         ToolKind::Glob => (format!("Glob  {}", s("pattern")), String::new()),
         ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
-        ToolKind::Agent => (format!("Subagent  {}", first_line(s("description"))), s("subagent_type").to_owned()),
+        ToolKind::Agent => subagent_header(tool),
         ToolKind::Skill => (format!("Skill  {}", s("skill")), first_line(s("args")).to_owned()),
         ToolKind::Other => (tool_words(name), tool_summary(input)),
     };
@@ -673,7 +702,7 @@ struct RunLine {
 
 fn summarize_run(items: &[Value]) -> RunLine {
     let items = &own_items(items)[..];
-    let working = items.iter().filter(|i| tool_kind(&i["tool"]) == ToolKind::Agent && is_live(i)).count();
+    let working: usize = items.iter().filter(|i| tool_kind(&i["tool"]) == ToolKind::Agent && is_live(i)).map(|i| waits_on(&i["tool"])).sum();
     if working > 0 {
         return RunLine { live: true, failed: 0, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
     }
@@ -726,7 +755,7 @@ fn run_overview(items: &[Value]) -> String {
             ToolKind::Read => files += 1,
             ToolKind::Grep | ToolKind::Glob => searches += 1,
             ToolKind::Shell => commands += 1,
-            ToolKind::Agent => agents += 1,
+            ToolKind::Agent => agents += subagents_of(&item["tool"]).len().max(1),
             ToolKind::Write | ToolKind::Edit => {
                 let file = base_name(path_of(&item["tool"]["input"]));
                 if !file.is_empty() && !edited.contains(&file) {
@@ -3277,7 +3306,7 @@ impl ConversationView {
     /// What a pick in `menu` does. A model menu's ids name what they set (`model:opus`, `effort:high`).
     fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
         match (menu, id.split_once(':')) {
-            (ChipMenu::Subagents, _) => self.reveal(id, cx),
+            (ChipMenu::Subagents, _) => self.reveal(session_info::call_of(id), cx),
             (ChipMenu::Shells, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
@@ -4012,7 +4041,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
-        ChipMenu::Subagents => session_info::subagent_entries(session_info::shown(session_info::lineage(items, session_info::stopped(view)))),
+        ChipMenu::Subagents => session_info::subagent_entries(session_info::shown(session_info::lineage(items, session_info::stopped(view))), view["model"].as_str()),
         ChipMenu::Shells => Vec::new(),
     }
 }
@@ -4363,7 +4392,7 @@ mod tests {
         run_overview, shell_command, shell_hint_words, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
     use gpui::Keystroke;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn claude_models() -> serde_json::Value {
         json!({"view": "conversation", "agent": "claude", "model": "claude-opus-4-8", "effort": "high", "models": [
@@ -4552,6 +4581,27 @@ mod tests {
             tool_header(&json!({"name": "Task", "input": {"description": "Find the limiter", "subagent_type": "Explore"}})),
             (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into())
         );
+    }
+
+    #[test]
+    fn a_call_with_several_subagents_counts_and_names_each() {
+        let call = |status: &str, children: &[(&str, &str)]| {
+            let children: Vec<Value> = children
+                .iter()
+                .map(|(title, status)| json!({"id": title, "title": title, "kind": "scout", "status": status, "error": if *status == "failed" { json!("rate limited") } else { Value::Null }}))
+                .collect();
+            json!({"id": "c", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "input": {}, "status": status, "subagents": children}})
+        };
+        let live = call("running", &[("Find it", "running"), ("Map it", "queued"), ("Test it", "done")]);
+        assert_eq!(summarize_run(std::slice::from_ref(&live)).text, "Waiting on 2 subagents");
+        assert_eq!(tool_header(&live["tool"]), (ToolKind::Agent, "3 subagents  Find it, Map it, Test it".into(), String::new()));
+        assert_eq!(run_overview(&[live]), "3 subagents");
+        let between = call("running", &[("Find it", "done")]);
+        assert_eq!(summarize_run(&[between.clone()]).text, "1 subagent", "the call goes on and waits on none");
+        assert_eq!(tool_header(&between["tool"]), (ToolKind::Agent, "Subagent  Find it".into(), "scout".into()));
+        assert_eq!(tool_header(&call("done", &[("Find it", "failed")])["tool"]).2, "rate limited");
+        assert_eq!(tool_header(&call("done", &[("Find it", "failed"), ("Map it", "done")])["tool"]).2, "1 failed");
+        assert_eq!(tool_header(&json!({"name": "subagent", "kind": "agent", "input": {}})).1, "Subagent", "a guest's copy has no children");
     }
 
     #[test]

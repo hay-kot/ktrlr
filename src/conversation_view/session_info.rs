@@ -35,15 +35,18 @@ impl Run {
     }
 }
 
-/// One subagent call of the conversation.
+/// One subagent of the conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Subagent {
+    /// Its row's id. `call_of` gives the call to show for it.
     pub id: String,
     pub title: String,
     /// Its kind (`Explore`, `general-purpose`), when the call names one.
     pub kind: Option<String>,
-    /// What it did last: its newest tool call, in the words a tool card's title uses.
+    /// What it did last, in the words a tool card's title uses, or why it failed when the agent says.
     pub newest: Option<String>,
+    /// The model it runs on, when the agent reports it.
+    pub model: Option<String>,
     pub run: Run,
     /// The tokens it used so far, as the agent reports them.
     pub tokens: Option<u64>,
@@ -99,9 +102,15 @@ pub(super) fn tally_face(tally: Tally, one: &str, many: &str, done: &str) -> Opt
     }
 }
 
-/// The conversation's subagent calls (claude's Task or Agent tool), newest first. A subagent's own nested calls are its
-/// records, not subagents of the conversation. A background subagent outlives the turn that started it, so the list
-/// spans every turn. `stopped`: the agent's process ended, and a call it left running is stopped, not running.
+/// The call a subagent's row belongs to: a call that lists its children has several rows, each `<call>\0<child>`.
+pub(super) fn call_of(row: &str) -> &str {
+    row.split_once('\u{0}').map_or(row, |(call, _)| call)
+}
+
+/// The conversation's subagents, those of the newest call first: one per child that a call lists (`tool.subagents`), else the
+/// call itself (claude's Task or Agent tool). A subagent's own nested calls are its records, not subagents of the
+/// conversation. A background subagent outlives the turn that started it, so the list spans every turn. `stopped`: the
+/// agent's process ended, and a call it left running is stopped, not running.
 pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
     let window = window(items);
     // In order, so a subagent's newest tool is the one that stays.
@@ -109,8 +118,12 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
     let calls = items.iter().enumerate().filter(|(_, i)| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent);
     calls
         .rev()
-        .map(|(position, i)| {
+        .flat_map(|(position, i)| {
             let id = i["id"].as_str().unwrap_or_default();
+            let children = super::subagents_of(&i["tool"]);
+            if !children.is_empty() {
+                return children.iter().map(|child| listed(id, child, stopped, window, position)).collect();
+            }
             let input = &i["tool"]["input"];
             let kind = input["subagent_type"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
             let title = input["description"].as_str().map(first_line).map(str::trim).filter(|t| !t.is_empty()).or(kind.as_deref()).unwrap_or("Subagent");
@@ -124,9 +137,34 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
             let newest = newest_tools.get(id).map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
             let ended_at = i["ended_at"].as_u64();
             let recent = window.holds(position, ended_at);
-            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at, recent }
+            vec![Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, model: None, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at, recent }]
         })
         .collect()
+}
+
+/// The row of `child`, one that the call `call` lists.
+fn listed(call: &str, child: &Value, stopped: bool, window: Window, position: usize) -> Subagent {
+    let word = |key: &str| child[key].as_str().map(str::to_owned);
+    let run = match child["status"].as_str() {
+        Some("done") => Run::Done,
+        Some("failed") => Run::Failed,
+        Some("stopped" | "lost") => Run::Stopped,
+        _ if stopped => Run::Stopped,
+        _ => Run::Running,
+    };
+    let ended_at = child["ended_at"].as_u64();
+    Subagent {
+        id: format!("{call}\u{0}{}", child["id"].as_str().unwrap_or_default()),
+        title: word("title").unwrap_or_else(|| "Subagent".to_owned()),
+        kind: word("kind"),
+        newest: word("error").filter(|_| run == Run::Failed).or_else(|| word("last")),
+        model: word("model"),
+        run,
+        tokens: child["tokens"].as_u64(),
+        started_at: child["started_at"].as_u64(),
+        ended_at,
+        recent: window.holds(position, ended_at),
+    }
 }
 
 /// The subagents the chip and its list show: every running one, then the ones that ended in the current window.
@@ -143,8 +181,9 @@ pub(super) fn chip_face(subagents: &[Subagent]) -> Option<(String, Option<RunSta
 }
 
 /// The subagents popover: per subagent its mark, title, kind and time (a running one's clock counts on its own), with its
-/// newest tool and its tokens under it; picking one shows its call in the feed.
-pub(super) fn subagent_entries(subagents: Vec<Subagent>) -> Vec<ui::MenuEntry> {
+/// newest tool and its tokens under it, and its model where it is not the conversation's own (`parent`); picking one shows
+/// its call in the feed.
+pub(super) fn subagent_entries(subagents: Vec<Subagent>, parent: Option<&str>) -> Vec<ui::MenuEntry> {
     let split = subagents.iter().position(|s| s.run != Run::Running).filter(|at| *at > 0);
     let mut rows: Vec<ui::MenuEntry> = subagents
         .into_iter()
@@ -160,7 +199,8 @@ pub(super) fn subagent_entries(subagents: Vec<Subagent>) -> Vec<ui::MenuEntry> {
                     None => entry,
                 },
             };
-            let detail = [s.newest.clone(), s.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+            let model = s.model.as_deref().filter(|model| parent.is_some_and(|p| p != *model)).map(|model| model.rsplit('/').next().unwrap_or(model).to_owned());
+            let detail = [s.newest.clone(), model, s.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
             if detail.is_empty() { entry } else { entry.detail(detail) }
         })
         .collect();
@@ -255,7 +295,7 @@ pub(super) fn context_row(left: Vec<AnyElement>, meter: Option<AnyElement>, mode
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Run, chip_face, lineage, shown, subagent_entries};
+    use super::{Run, call_of, chip_face, lineage, shown, subagent_entries};
     use crate::status::RunStatus;
     use crate::ui::MenuEntry;
     use serde_json::{Value, json};
@@ -344,7 +384,7 @@ mod tests {
         ];
         let mut items = items;
         items[2]["tool"]["tokens"] = json!(17_790);
-        let rows: Vec<_> = subagent_entries(lineage(&items, false))
+        let rows: Vec<_> = subagent_entries(lineage(&items, false), None)
             .into_iter()
             .map(|e| match e {
                 MenuEntry::Item { id, label, hint, detail, tag, run, since, .. } => {
@@ -366,9 +406,47 @@ mod tests {
                 ("a".into(), "Find the limiter".into(), Some(RunStatus::Succeeded), s("Explore"), s("3s"), None),
             ]
         );
-        assert!(subagent_entries(Vec::new()).is_empty(), "no subagents, no rows: the chip does not show");
+        assert!(subagent_entries(Vec::new(), None).is_empty(), "no subagents, no rows: the chip does not show");
         let lost = [agent("l", "Watch the deploy", "lost", None)];
         assert_eq!(lineage(&lost, false)[0].run, Run::Stopped, "read again with no end: stopped, not done (t-tjw6gzk0)");
+    }
+
+    /// One pi call with a child in each state, as the daemon sends it.
+    fn parallel(status: &str) -> Value {
+        let child = |id: &str, status: &str, more: Value| {
+            let mut child = json!({"id": id, "title": format!("Child {id}"), "kind": "scout", "status": status, "model": "openai/gpt-x"});
+            child.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            child
+        };
+        json!({"id": "call", "kind": "tool", "started_at": 1_000, "tool": {"name": "subagent", "kind": "agent", "status": status, "input": {"workflow": "parallel"}, "subagents": [
+            child("a", "running", json!({"started_at": 1_000, "last": "bash: cargo test", "tokens": 950})),
+            child("b", "queued", json!({})),
+            child("c", "failed", json!({"started_at": 1_000, "ended_at": 4_000, "last": "read: a.rs", "error": "rate limited"})),
+            child("d", "done", json!({"started_at": 1_000, "ended_at": 2_000, "model": "anthropic/opus"})),
+        ]}})
+    }
+
+    #[test]
+    fn a_call_with_several_children_has_a_row_and_a_count_for_each() {
+        let items = [said("u"), parallel("running")];
+        let rows = lineage(&items, false);
+        assert_eq!(rows.iter().map(|s| (s.title.as_str(), s.run)).collect::<Vec<_>>(), [("Child a", Run::Running), ("Child b", Run::Running), ("Child c", Run::Failed), ("Child d", Run::Done)]);
+        assert!(rows.iter().all(|s| call_of(&s.id) == "call"), "a pick goes to the call");
+        assert_eq!(rows.iter().map(|s| s.id.as_str()).collect::<std::collections::HashSet<_>>().len(), 4, "each row has an id of its own");
+        assert_eq!(chip_face(&shown(rows)), Some(("2 subagents running".to_owned(), Some(RunStatus::Running))), "a queued one is not missing from the count");
+        assert!(lineage(&items, true).iter().all(|s| s.run != Run::Running), "none outlives the agent's process");
+        assert_eq!(call_of("toolu_1"), "toolu_1", "claude's call is its own row");
+    }
+
+    #[test]
+    fn a_childs_row_says_why_it_failed_and_its_model_only_where_it_is_not_the_parents() {
+        let details = |parent: Option<&str>| -> Vec<Option<String>> {
+            let entries = subagent_entries(lineage(&[parallel("running")], false), parent);
+            entries.into_iter().filter_map(|e| if let MenuEntry::Item { detail, .. } = e { Some(detail.map(|d| d.to_string())) } else { None }).collect()
+        };
+        let s = |t: &str| Some(t.to_owned());
+        assert_eq!(details(Some("openai/gpt-x")), [s("bash: cargo test \u{b7} 950 tokens"), None, s("rate limited"), s("opus")]);
+        assert_eq!(details(None)[3], None, "with no parent model known there is nothing to compare");
     }
 
     #[test]

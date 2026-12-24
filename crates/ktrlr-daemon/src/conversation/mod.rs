@@ -54,7 +54,7 @@ use ktrlr_ops::agent::conversation::{
     ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn,
     ConversationQueue, ConversationQueueMove, ConversationQueueRemove, ConversationQueueSend, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus,
     ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, HarnessEvent, Item, ItemKind,
-    ModeInfo, ModelChoice, NotSent, ToolStatus,
+    ModeInfo, ModelChoice, NotSent, SubagentStatus, ToolStatus,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -719,6 +719,7 @@ impl Conversation {
             if let Some(tool) = item.tool.as_mut().filter(|_| open_tool) {
                 tool.status = ToolStatus::Lost;
                 tool.request = None;
+                adapter::lose_subagents(tool);
             }
             stamp(item, now);
             changed = true;
@@ -765,9 +766,17 @@ fn cut_off_before_input(item: &Item) -> bool {
     item.tool.as_ref().is_some_and(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking) && t.output.is_empty() && t.input.as_object().is_none_or(Map::is_empty))
 }
 
-/// Marks when an item started and when it settled, as the daemon sees them happen.
+/// Marks when an item and its subagents started and when they settled, as the daemon sees them happen.
 fn stamp(item: &mut Item, now: u64) {
     item.started_at.get_or_insert(now);
+    for child in item.tool.iter_mut().flat_map(|tool| &mut tool.subagents) {
+        if child.status != SubagentStatus::Queued {
+            child.started_at.get_or_insert(now);
+        }
+        if !child.status.open() {
+            child.ended_at.get_or_insert(now);
+        }
+    }
     let settled = !item.streaming && item.tool.as_ref().is_none_or(|t| !matches!(t.status, ToolStatus::Running | ToolStatus::Asking));
     if settled {
         item.ended_at.get_or_insert(now);
@@ -3949,7 +3958,7 @@ mod tests {
         assert!(!view.modes.is_empty());
         assert_eq!(view.mode_info.iter().map(|m| &m.value).collect::<Vec<_>>(), view.modes.iter().collect::<Vec<_>>());
     }
-    use ktrlr_ops::agent::conversation::ToolCall;
+    use ktrlr_ops::agent::conversation::{Subagent, ToolCall};
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
         Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None }
@@ -4184,6 +4193,22 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_starts_and_ends_on_its_own_clock_inside_its_call() {
+        let child = |status| Subagent { status, ..Subagent::default() };
+        let mut call = item(ItemKind::Tool, false, tool("subagent", json!({}), ToolStatus::Running));
+        let set = |call: &mut Item, at: usize, status| call.tool.as_mut().unwrap().subagents[at].status = status;
+        call.tool.as_mut().unwrap().subagents = vec![child(SubagentStatus::Running), child(SubagentStatus::Queued)];
+        stamp(&mut call, 10);
+        set(&mut call, 0, SubagentStatus::Done);
+        set(&mut call, 1, SubagentStatus::Running);
+        stamp(&mut call, 20);
+        set(&mut call, 1, SubagentStatus::Failed);
+        stamp(&mut call, 30);
+        let times: Vec<_> = call.tool.unwrap().subagents.iter().map(|s| (s.started_at, s.ended_at)).collect();
+        assert_eq!(times, [(Some(10), Some(20)), (Some(20), Some(30))]);
+    }
+
+    #[test]
     fn a_replaying_conversation_shows_an_approval_it_has_not_reached_as_settled() {
         let mut conversation = Conversation { replaying: true, status: ConversationStatus::Blocked, ..Conversation::default() };
         let asking = item(ItemKind::Tool, false, Some(ToolCall { request: Some("102".into()), ..tool("Shell", json!({"command": "touch 2"}), ToolStatus::Asking).unwrap() }));
@@ -4299,6 +4324,15 @@ mod tests {
         let mark = conversation.transcript.get("cut-off-50").unwrap();
         assert_eq!((mark.kind, mark.event.as_ref().map(|e| (e.kind, e.summary.as_str()))), (ItemKind::Event, Some((EventKind::Interrupted, CUT_OFF))));
         assert!(activity(ConversationStatus::Stopped, Some(Agent::Claude), items).is_none(), "no live line is left");
+    }
+
+    #[test]
+    fn a_process_that_ends_takes_the_subagents_of_its_open_calls_with_it() {
+        let mut conversation = cut_off_conversation();
+        conversation.transcript.get_mut("running").and_then(|i| i.tool.as_mut()).unwrap().subagents = vec![Subagent { status: SubagentStatus::Done, ..Subagent::default() }, Subagent::default()];
+        conversation.end_cut_off_turn(ConversationStatus::Working, 50);
+        let children = &conversation.transcript.get("running").and_then(|i| i.tool.as_ref()).unwrap().subagents;
+        assert_eq!(children.iter().map(|s| (s.status, s.ended_at)).collect::<Vec<_>>(), [(SubagentStatus::Done, Some(50)), (SubagentStatus::Lost, Some(50))]);
     }
 
     #[test]

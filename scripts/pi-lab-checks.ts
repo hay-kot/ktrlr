@@ -10,7 +10,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-type Item = { id: string; kind: string; text?: string; not_sent?: unknown; tool?: { name: string; status: string; input?: any; output?: unknown } };
+type Child = { id: string; title: string; status: string; error?: string };
+type Item = { id: string; kind: string; text?: string; not_sent?: unknown; tool?: { name: string; status: string; kind?: string; input?: any; output?: unknown; subagents?: Child[] } };
 type View = { status: string; error?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string };
 type Ask = { id: string; status: string; questions: { id: string }[] };
 
@@ -103,6 +104,13 @@ function needs(extension: string) {
 }
 const users = (view: View) => view.items.filter((i) => i.kind === "user" && !i.not_sent).map((i) => i.text);
 const waiting = (view: View) => (view.queue ?? []).map((q) => q.text).join("|");
+const calls = (view: View) => view.items.filter((i) => i.tool?.name === "subagent").map((i) => i.tool!);
+const children = (view: View) => calls(view).flatMap((tool) => tool.subagents ?? []);
+const open = (child: Child) => ["queued", "running"].includes(child.status);
+/** What the model asked for decides whether a check of foreground children ran at all: pi-subagents starts them in the background unless told not to. */
+const foreground = (view: View) => calls(view).filter((tool) => tool.input?.async === false && !tool.input?.action);
+const PARALLEL = (first: string, second: string) =>
+  `Call your subagent tool once, with exactly these arguments: workflow "parallel", async false, args {"tasks":[{"agent":"delegate","label":"First one","task":${JSON.stringify(first)}},{"agent":"delegate","label":"Second one","task":${JSON.stringify(second)}}]}. Then reply with only the word finished.`;
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
 const checks: Record<string, (s: Session) => Promise<string>> = {
@@ -151,21 +159,58 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return "asked, answered, and stopped while it waited";
   },
 
-  /** What the view shows for one foreground and one background subagent. The kept view is the point of this one. */
+  /** One foreground subagent is one finished child of its call; a background one is a plain call. */
   async subagents(s) {
     needs("pi-subagents");
-    await s.turn("Call your subagent tool once, in the foreground: agent delegate, task 'Reply with only the word pong.' Then reply with only its answer.");
+    await s.turn("Call your subagent tool once, with async false: agent delegate, task 'Reply with only the word pong.' Then reply with only its answer.");
     const front = s.view();
-    const call = front.items.find((i) => i.tool?.name === "subagent");
-    assert(call, "the model called no subagent");
+    const [call] = foreground(front);
+    if (!call) throw new NotRun("the model started no foreground subagent");
     s.send("Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep 8, then reply with only the word late.' Do not wait for it. Reply with only the word started.");
     const launched = await s.idle();
     if (launched.items.filter((i) => i.tool?.name === "subagent").length < 2) throw new NotRun("the model started no background run");
     await until("notice of the background run", () => /"customType":"subagent-notify".*late/.test(s.model()));
     const after = await s.idle();
     s.keep({ foreground: front.items, background_at_launch: launched.items, background_after: after.items });
-    const shown = after.items.filter((i) => i.tool?.name === "subagent").map((i) => i.tool!.status);
-    return `the view shows ${shown.length} subagent calls (${shown.join(", ")})`;
+    const listed = JSON.stringify(call.subagents);
+    assert(call.kind === "agent" && call.subagents?.length === 1, `the call is ${call.kind} with ${listed}`);
+    assert(call.subagents![0].status === "done" && call.subagents![0].title && call.subagents![0].title !== "Subagent", `its child is ${listed}`);
+    assert(children(after).length === 1, `the background run added children: ${JSON.stringify(children(after))}`);
+    return `one child, done: ${call.subagents![0].title}`;
+  },
+
+  /** Two foreground subagents of one call show while they run and as they ended. */
+  async parallel(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 6, then reply with only the word one.", "Run the bash command sleep 6, then reply with only the word two."));
+    let live: Child[] = [];
+    const view = await until("end of the turn", () => {
+      const now = s.view();
+      if (children(now).filter(open).length === 2) live = children(now);
+      return now.status === "idle" && now;
+    }, 180);
+    s.keep({ live });
+    if (!foreground(view).length) throw new NotRun("the model started no foreground subagents");
+    assert(live.length === 2, "the view never showed two children at work");
+    assert(children(view).map((c) => `${c.title}: ${c.status}`).join(", ") === "First one: done, Second one: done", JSON.stringify(children(view)));
+    return "two at work, then both done";
+  },
+
+  /** A Stop while two children run leaves none running. */
+  async halfway(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 60, then reply with only the word one.", "Run the bash command sleep 60, then reply with only the word two."));
+    await until("two children at work", () => {
+      const now = s.view();
+      if (now.status === "idle") throw new NotRun("the model started no foreground subagents");
+      return children(now).filter(open).length === 2;
+    });
+    s.stop();
+    const stopped = await s.idle(30);
+    s.keep({ children: children(stopped) });
+    assert(children(stopped).length === 2 && children(stopped).every((c) => c.status === "stopped"), JSON.stringify(children(stopped)));
+    assert(/ready/i.test(await s.turn("Reply with only the word ready.")), "no turn after the stop");
+    return "both stopped, and the next turn runs";
   },
 
   /** A background run that ends just before a Stop: the model still hears of it. */
@@ -250,7 +295,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (name !== "subagents") session.keep();
+    if (!["subagents", "parallel", "halfway"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

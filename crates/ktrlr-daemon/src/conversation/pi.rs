@@ -5,6 +5,8 @@
 //! pi runs tools without asking (`docs/security.md`), so a pi conversation has no approvals. Its extensions' `select`,
 //! `confirm` and `input` dialogs (`docs/rpc-extension-ui.md`) show as the question card, as an `ask_person` tool item.
 
+mod subagents;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,13 +55,15 @@ pub(crate) fn session_choice(text: &str) -> (Option<String>, Option<String>) {
     (model, level)
 }
 
+const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// The thinking levels pi takes for `model`, from pi's own rule: a model that does not reason has only `off`, and
 /// `xhigh` and `max` need an entry in the model's `thinkingLevelMap`.
 fn levels_of(model: &Value) -> Vec<String> {
     if model["reasoning"] != true {
         return Vec::new();
     }
-    ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    THINKING_LEVELS
         .into_iter()
         .filter(|level| match &model["thinkingLevelMap"][*level] {
             Value::Null if model["thinkingLevelMap"].get(*level).is_some() => false,
@@ -315,7 +319,7 @@ fn load_entries(entries: Vec<Value>) -> Transcript {
     }
     let mut items = Transcript::default();
     for entry in branch.iter().rev().filter(|e| e["type"] == "message") {
-        message_end(&mut items, &entry["message"], true);
+        message_end(&mut items, &entry["message"], true, false);
     }
     items.items.iter_mut().for_each(settle);
     items
@@ -348,8 +352,8 @@ fn new_item(id: &str, kind: ItemKind) -> Item {
 }
 
 /// Settles one whole message into items. `with_user` keeps the person's messages: the file has them, but live, the
-/// runtime already added what the person sent.
-fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<String> {
+/// runtime already added what the person sent. `aborted` says that a Stop ends the run it is in.
+fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted: bool) -> Vec<String> {
     match message["role"].as_str().unwrap_or_default() {
         "user" if with_user => {
             let text = text_of(&message["content"]);
@@ -404,8 +408,10 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<
             if tool.name.is_empty() {
                 tool.name = message["toolName"].as_str().unwrap_or_default().to_owned();
             }
+            subagents::report(tool, &message["details"]);
             tool.output = clip(&text_of(&message["content"]), MAX_OUTPUT);
             tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+            subagents::end(tool, aborted);
             let images = images_of(items, &message["content"]);
             if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
                 item.images = images;
@@ -584,9 +590,9 @@ impl FoldApi for Fold {
                         self.error = Some(message["errorMessage"].as_str().unwrap_or("the model call failed").to_owned());
                     }
                 }
-                (message_end(items, message, false), Signal::None)
+                (message_end(items, message, false, self.aborts > 0), Signal::None)
             }
-            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => (tool_execution(items, record), Signal::None),
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => (tool_execution(items, record, self.aborts > 0), Signal::None),
             "auto_retry_end" if record["success"] == false => {
                 self.error = Some(record["finalError"].as_str().unwrap_or("pi gave up retrying").to_owned());
                 (Vec::new(), Signal::None)
@@ -1053,7 +1059,7 @@ fn prompt_images(attachments: &Attachments) -> (Vec<Value>, Vec<String>) {
     (images, unread)
 }
 
-fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
+fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<String> {
     let Some(id) = record["toolCallId"].as_str() else { return Vec::new() };
     let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
     if tool.name.is_empty() {
@@ -1064,14 +1070,17 @@ fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
     }
     match record["type"].as_str().unwrap_or_default() {
         "tool_execution_update" => {
+            subagents::report(tool, &record["partialResult"]["details"]);
             let partial = text_of(&record["partialResult"]["content"]);
             if !partial.is_empty() {
                 tool.output = clip(&partial, MAX_OUTPUT);
             }
         }
         "tool_execution_end" => {
+            subagents::report(tool, &record["result"]["details"]);
             tool.output = clip(&text_of(&record["result"]["content"]), MAX_OUTPUT);
             tool.status = if record["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+            subagents::end(tool, aborted);
         }
         _ => tool.status = ToolStatus::Running,
     }
@@ -1081,6 +1090,7 @@ fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ktrlr_ops::agent::conversation::SubagentStatus;
 
     #[test]
     fn a_pi_session_is_titled_by_its_name_else_the_first_message() {
@@ -1239,8 +1249,8 @@ mod tests {
     fn a_skill_the_person_ran_reads_back_as_its_row_with_the_markdown_inside() {
         let mut items = Transcript::default();
         let skill = "<skill name=\"wrap\" location=\"/home/me/.pi/agent/skills/wrap/SKILL.md\">\n# Wrap\n\nCommit and push.\n</skill>\n\nship it";
-        message_end(&mut items, &json!({"role": "user", "timestamp": 5, "content": [{"type": "text", "text": skill}]}), true);
-        message_end(&mut items, &json!({"role": "user", "timestamp": 6, "content": [{"type": "text", "text": "and then?"}]}), true);
+        message_end(&mut items, &json!({"role": "user", "timestamp": 5, "content": [{"type": "text", "text": skill}]}), true, false);
+        message_end(&mut items, &json!({"role": "user", "timestamp": 6, "content": [{"type": "text", "text": "and then?"}]}), true, false);
         let (row, plain) = (&items.items[0], &items.items[1]);
         let event = row.event.as_ref().unwrap();
         assert_eq!((row.kind, event.kind, event.summary.as_str(), row.text.as_str()), (ItemKind::Event, EventKind::Skill, "/skill:wrap ship it", "# Wrap\n\nCommit and push."));
@@ -1520,6 +1530,50 @@ mod tests {
         let tool = items.items.last().and_then(|i| i.tool.as_ref()).unwrap();
         assert_eq!((tool.status, tool.request.as_deref()), (ToolStatus::Done, None));
         assert!(items.items.iter().all(|i| !i.streaming));
+    }
+
+    /// pi-subagents 0.90.0, one child in the foreground, trimmed.
+    fn child_update(id: &str) -> Value {
+        json!({"type":"tool_execution_update","toolCallId":id,"toolName":"subagent","partialResult":{"content":[],"details":{"mode":"single","runId":"r1","results":[],
+               "progress":[{"index":0,"agent":"worker","sessionName":"worker: Find it","status":"running","tokens":110}]}}})
+    }
+
+    #[test]
+    fn a_stop_ends_the_children_of_the_call_it_ends_and_a_failure_fails_them() {
+        for (stop, want) in [(true, SubagentStatus::Stopped), (false, SubagentStatus::Failed)] {
+            let (mut fold, mut items) = (Fold::default(), Transcript::default());
+            fold.apply(&mut items, &json!({"type":"agent_start"}));
+            fold.apply(&mut items, &json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"subagent","args":{"agent":"worker","task":"Find it","async":false}}));
+            fold.apply(&mut items, &child_update("c1"));
+            assert_eq!(items.get("c1").unwrap().tool.as_ref().unwrap().subagents[0].status, SubagentStatus::Running);
+            if stop {
+                fold.interrupt();
+            }
+            fold.apply(
+                &mut items,
+                &json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"subagent","result":{"content":[{"type":"text","text":"Operation aborted"}],"details":{}},"isError":true}),
+            );
+            let tool = items.get("c1").unwrap().tool.as_ref().unwrap();
+            assert_eq!((tool.status, tool.subagents[0].status), (ToolStatus::Failed, want), "stop: {stop}");
+        }
+    }
+
+    #[test]
+    fn a_session_file_shows_the_children_of_a_finished_call() {
+        let line = |id: &str, parent: Value, message: Value| json!({"type":"message","id":id,"parentId":parent,"message":message}).to_string();
+        let text = [
+            line("a", Value::Null, json!({"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"subagent","arguments":{"agent":"worker"}}],"timestamp":1})),
+            line(
+                "b",
+                json!("a"),
+                json!({"role":"toolResult","toolCallId":"c1","toolName":"subagent","isError":false,"content":[{"type":"text","text":"pong"}],"timestamp":2,
+                "details":{"mode":"single","runId":"r1","results":[{"index":0,"agent":"worker","exitCode":0,"sessionName":"worker: Find it"}]}}),
+            ),
+        ]
+        .join("\n");
+        let items = load(&text);
+        let child = &items.get("c1").unwrap().tool.as_ref().unwrap().subagents[0];
+        assert_eq!((child.title.as_str(), child.status), ("Find it", SubagentStatus::Done));
     }
 
     #[test]

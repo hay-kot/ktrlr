@@ -17713,6 +17713,91 @@ fn sent_clear_queue(h: &Harness) -> bool {
     hosts.filter_map(|host| std::fs::read_to_string(host.unwrap().path().join("noted")).ok()).any(|noted| noted.contains(r#""type":"clear_queue""#))
 }
 
+/// A `pi --mode rpc` whose run is one foreground `subagent` call of pi-subagents 0.90.0 (records trimmed) with two children in
+/// parallel. The run goes on until the file `$0.go` exists: then one child is done and one failed. An abort ends it as pi
+/// does, with a failed call and empty details.
+#[cfg(unix)]
+const CHILDREN_PI: &str = r#"#!/bin/bash
+children() {
+  printf '{"mode":"workflow","runId":"w1","results":%s,"workflow":{"trace":[{"operation":"run","key":"a","state":"started","label":"Find the limiter"},{"operation":"run","key":"b","state":"started","label":"Map the tests"}]},"workflowChildren":{"version":1,"parentToolCallId":"call_1","workflowRunId":"w1","inventoryComplete":%s,"workflowState":"running","children":%s}}' "$1" "$2" "$3"
+}
+ended() {
+  printf '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"subagent","result":{"content":[{"type":"text","text":"%s"}],"details":%s},"isError":%s}\n' "$1" "$2" "$3"
+  printf '{"type":"agent_settled","aborted":%s}\n' "$3"
+}
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"subagent","args":{"workflow":"parallel","async":false}}'
+      live=$(children '[]' false '[{"childId":"a","state":"running","agent":"scout","activity":{"currentTool":"bash","tokens":110}},{"childId":"b","state":"pending"}]')
+      printf '{"type":"tool_execution_update","toolCallId":"call_1","toolName":"subagent","partialResult":{"content":[{"type":"text","text":"Workflow running."}],"details":%s}}\n' "$live"
+      (
+        while [ ! -e "$0.go" ]; do sleep 0.05; done
+        ended "both back" "$(children '[{"workflowKey":"a","exitCode":0},{"workflowKey":"b","exitCode":1,"error":"rate limited"}]' true '[{"childId":"a","state":"completed"},{"childId":"b","state":"failed"}]')" false
+      ) &
+      run=$! ;;
+    *'"type":"abort"'*)
+      kill "$run" 2>/dev/null
+      wait "$run" 2>/dev/null
+      ended "Operation aborted" '{}' true
+      printf '%s\n' '{"id":"abort-1","type":"response","command":"abort","success":true}' ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn children_pi(h: &Harness, name: &str) -> (String, std::path::PathBuf) {
+    let mut conn = h.conn();
+    let folder = h.folder(name);
+    let pi = executable(&h.dir.path().join("bin/pi"), CHILDREN_PI);
+    let view = create(&mut conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look into it"})).unwrap();
+    (id, pi)
+}
+
+/// Each child of the view's subagent call: its title, status and why it failed.
+#[cfg(unix)]
+fn children(view: &Value) -> Vec<(String, String, String)> {
+    let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let calls = view["items"].as_array().unwrap().iter().filter(|i| i["tool"]["kind"] == "agent");
+    calls.flat_map(|i| i["tool"]["subagents"].as_array().cloned().unwrap_or_default()).map(|s| (word(&s["title"]), word(&s["status"]), word(&s["error"]))).collect()
+}
+
+/// A pi-subagents call shows its children while they run, also to a daemon that takes the pi over in the middle, and how each ended.
+#[cfg(unix)]
+#[test]
+fn a_pi_calls_subagents_show_while_they_run_across_a_restart_and_as_they_ended() {
+    let mut h = Harness::start();
+    let (id, pi) = children_pi(&h, "pi-children");
+    let row = |title: &str, status: &str, error: &str| (title.to_owned(), status.to_owned(), error.to_owned());
+    let live = [row("Find the limiter", "running", ""), row("Map the tests", "queued", "")];
+    conversation_until(&mut h.conn(), &id, |v| children(v) == live);
+    h.restart();
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| children(v) == live);
+    assert_eq!(resumed["status"], "working", "{resumed}");
+    std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(children(&done), [row("Find the limiter", "done", ""), row("Map the tests", "failed", "rate limited")], "{done}");
+}
+
+/// pi answers a call that a Stop ended with empty details, so nothing in it says that its children ended too.
+#[cfg(unix)]
+#[test]
+fn a_stop_halfway_leaves_no_subagent_of_a_pi_call_running() {
+    let h = Harness::start();
+    let (id, _) = children_pi(&h, "pi-children-stop");
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| children(v).len() == 2);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let statuses: Vec<String> = children(&stopped).into_iter().map(|(_, status, _)| status).collect();
+    assert_eq!(statuses, ["stopped", "stopped"], "{stopped}");
+}
+
 /// pi lists a message an extension steered beside the person's. With only that one waiting, a Stop leaves pi's queue alone:
 /// clearing it would also delete the notices of pi's extensions.
 #[cfg(unix)]

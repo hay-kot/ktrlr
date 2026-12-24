@@ -10,7 +10,7 @@ import XCTest
 final class ChatTranscriptTests: XCTestCase {
     private func tool(_ name: String, _ kind: String, _ summary: String, code: Bool = false, badge: String = "", state: ToolState = .done, plan: String = "") -> ChatTool {
         ChatTool(
-            name: name, kind: kind, summary: summary, summaryIsCode: code, badge: badge, state: state, input: "", output: "", hiddenOutputLines: 0, diffs: [], plan: plan, inBackground: false)
+            name: name, kind: kind, summary: summary, summaryIsCode: code, badge: badge, state: state, input: "", output: "", hiddenOutputLines: 0, diffs: [], plan: plan, inBackground: false, subagents: 0, openSubagents: 0)
     }
 
     private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, notSent: NotSent? = nil, streaming: Bool = false) -> ChatTurn {

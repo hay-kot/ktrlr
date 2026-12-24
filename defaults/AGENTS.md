@@ -2413,6 +2413,12 @@ doesn't show.
   daemon reads claude's task_started and task_notification records) until it
   ends. Read again from claude's transcript after a daemon restart, one with
   no end there is `lost` and shows as stopped, not done.
+- A pi call that starts subagents lists them in `tool.subagents`: id, title,
+  kind, status (`queued`, `running`, `done`, `failed`, `stopped`, `lost`),
+  last step, error, tokens and model. Its `tool.kind` is `agent` whatever the
+  tool is called. ktrlr reads the foreground runs of the `pi-subagents`
+  extension; a background run and any other extension's subagents stay a
+  plain tool call.
 - A shell or monitor claude runs in the background (Bash with
   `run_in_background`, Monitor) ends its call at once, so its run stops
   spinning; the call's `tool.background` says how the shell stands

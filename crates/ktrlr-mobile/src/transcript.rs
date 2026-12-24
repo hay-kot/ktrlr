@@ -83,7 +83,7 @@ fn run_of(turns: &[&ChatTurn]) -> ChatRun {
     let tools = || turns.iter().filter_map(|t| t.tool.as_ref());
     let live = turns.iter().any(|t| is_live(t));
     let failed = tools().filter(|t| t.state == ToolState::Failed).count() as u32;
-    let working = turns.iter().filter(|t| is_live(t) && t.tool.as_ref().is_some_and(|t| t.kind == "agent")).count();
+    let working: usize = turns.iter().filter(|t| is_live(t)).filter_map(|t| t.tool.as_ref()).map(|t| t.open_subagents as usize).sum();
     let did = overview(tools());
     let text = if working > 0 {
         format!("Waiting on {}", plural(working, "subagent", "subagents"))
@@ -125,7 +125,7 @@ fn overview<'a>(tools: impl Iterator<Item = &'a ChatTool>) -> String {
             "read" => files += 1,
             "grep" | "glob" => searches += 1,
             "shell" => commands += 1,
-            "agent" => agents += 1,
+            "agent" => agents += tool.subagents as usize,
             "write" | "edit" => {
                 let file = tool.summary.rsplit('/').next().unwrap_or_default();
                 if !file.is_empty() && !edited.contains(&file) {
@@ -245,6 +245,15 @@ mod tests {
         assert!(run(&[bash("done"), bash("asking")]).asks);
         let agents = run(&[bash("failed"), call("t", "Task", json!({"description": "Look"}), "running")]);
         assert_eq!((agents.text.as_str(), agents.failed), ("Waiting on 1 subagent", 0));
+        let children = |status| {
+            let mut call = call("c", "subagent", json!({}), status);
+            call["tool"]["kind"] = json!("agent");
+            call["tool"]["subagents"] =
+                json!([{"id": "a", "title": "Find it", "status": "running"}, {"id": "b", "title": "Map it", "status": "queued"}, {"id": "c", "title": "Test it", "status": "done"}]);
+            call
+        };
+        assert_eq!(run(&[bash("done"), children("running")]).text, "Waiting on 2 subagents", "by child, a queued one too");
+        assert_eq!(run(&[bash("done"), children("done")]).text, "Ran 1 command \u{b7} 3 subagents");
         let mut left = bash("done");
         left["tool"]["background"] = json!({"status": "running"});
         assert_eq!(run(&[left, bash("done")]).text, "Ran 2 commands \u{b7} 1 shell in the background");

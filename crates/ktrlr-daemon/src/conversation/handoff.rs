@@ -260,6 +260,7 @@ mod tests {
                 todos: Vec::new(),
                 tokens: None,
                 background: None,
+                subagents: Vec::new(),
             }),
             ..item(id, ItemKind::Tool)
         }

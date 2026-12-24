@@ -50,7 +50,7 @@ ktrl agent view claude terminal --machine box
 | --- | --- | --- |
 | Claude | `claude -p` in stream-json mode | Plans, questions, subagents, every permission mode. |
 | Codex | `codex app-server` | Questions and plans. Keeps the session's approval and sandbox flags. |
-| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip, no questions. |
+| pi | `pi --mode rpc` | pi runs its tools without asking: no Allow and Decline, no mode chip, no questions. Shows the subagents of the `pi-subagents` extension. |
 | Gemini, Copilot, OpenCode | ACP, the Agent Client Protocol | See [Use Gemini, Copilot or OpenCode](#use-gemini-copilot-or-opencode). |
 
 The conversation runs the agent's own CLI. ktrlr never reads your login or token, sets no API key and calls no model provider. The view does not show what the CLI does not print, such as usage limits.
@@ -252,6 +252,8 @@ EOF
 
 A Claude subagent (its Task or Agent tool) is one card in its run. Open the card to see the subagent's steps and its report.
 
+In a pi conversation, a call of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension is one card too. It names every subagent the call started. See [pi subagents](#pi-subagents) for what it does not show.
+
 The line under the box has a subagents chip:
 
 | Chip | Meaning |
@@ -262,7 +264,18 @@ The line under the box has a subagents chip:
 
 The chip shows only running subagents and the ones that ended since your last message or `/clear`. When none is left, the chip goes.
 
-Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
+Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. A failed pi subagent shows why it failed in place of its last step, and one on another model than the conversation's shows that model. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
+
+### pi subagents
+
+pi has no subagents of its own. They come from extensions, and ktrlr shows the ones it can read:
+
+- Subagents of `pi-subagents` that pi waits for show in the chip, the list and the card. This is tested with version 0.90.0.
+- When one call starts several subagents, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
+- A subagent in the background, which is how `pi-subagents` starts one by default, shows as an ordinary tool call that ends at once.
+- Subagents of other extensions show as ordinary tool calls.
+- **Stop** ends the turn and every subagent pi waits for. You cannot stop only one.
+- A subagent runs its tools without asking, as pi does.
 
 ## Watch background shells
 

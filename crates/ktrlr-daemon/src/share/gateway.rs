@@ -856,7 +856,7 @@ fn word<T: Serialize>(value: &T) -> String {
 mod tests {
     use super::super::images::test_images::{inline, noisy_png, small_png};
     use super::super::images::{ImageLimits, MAX_SHARED_IMAGE};
-    use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, ImageRef, NotSent, TodoStatus, TodoStep, ToolKind};
+    use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, ImageRef, NotSent, Subagent, TodoStatus, TodoStep, ToolKind};
     use serde_json::{Value, json};
 
     use super::*;
@@ -928,6 +928,7 @@ mod tests {
                 summary: None,
                 output_file: Some("/home/host/b1.output".into()),
             }),
+            subagents: vec![Subagent { id: "0".into(), title: "private child".into(), ..Subagent::default() }],
         });
         let row = serde_json::to_value(row_of(&shell)).unwrap();
         assert_eq!(
@@ -935,7 +936,7 @@ mod tests {
             json!({"id": "t1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "ls"}, "output": "a.txt", "status": "asking"}, "streaming": true, "parent": "agent-1"})
         );
         let text = row.to_string();
-        for private in ["r1", "private plan", "tokens", "b1.output", "/home/host"] {
+        for private in ["r1", "private plan", "private child", "tokens", "b1.output", "/home/host"] {
             assert!(!text.contains(private), "{private} reached the row: {text}");
         }
     }
@@ -1298,6 +1299,7 @@ mod tests {
             todos: Vec::new(),
             tokens: None,
             background: None,
+            subagents: Vec::new(),
         });
         let row = row_of(&shell);
         assert!(serde_json::to_vec(&row).unwrap().len() < (::share::MAX_FRAME / 2) as usize);
@@ -1321,6 +1323,7 @@ mod tests {
             todos: Vec::new(),
             tokens: None,
             background: None,
+            subagents: Vec::new(),
         });
         let row = row_of(&shell);
         let frame = serde_json::to_vec(&HostMsg::Row { row: row.clone() }).unwrap().len();
@@ -1389,6 +1392,7 @@ mod tests {
             todos: Vec::new(),
             tokens: None,
             background: None,
+            subagents: Vec::new(),
         });
         items.push(tool);
         outbox.push_snapshot(items.iter().map(row_of).collect(), ::share::wire::Status { working: false });

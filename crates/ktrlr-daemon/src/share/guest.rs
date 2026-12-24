@@ -275,6 +275,7 @@ pub(super) fn item_of(row: Row) -> Item {
         todos: Vec::new(),
         tokens: None,
         background: None,
+        subagents: Vec::new(),
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
     let images =

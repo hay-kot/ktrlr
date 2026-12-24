@@ -13,7 +13,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, Steer, TodoStatus, TodoStep, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, Steer, SubagentStatus, TodoStatus, TodoStep, ToolCall, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -321,7 +321,7 @@ pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
 /// fold or a history load has built or changed an item, so the fold code needs neither.
 pub(super) fn set_tool_kind(adapter: &dyn AgentAdapter, item: &mut Item) {
     if let Some(tool) = item.tool.as_mut() {
-        tool.kind = adapter.tool_kind(&tool.name);
+        tool.kind = if tool.subagents.is_empty() { adapter.tool_kind(&tool.name) } else { Some(ToolKind::Agent) };
         tool.todos = adapter.todos(&tool.name, &tool.input);
     }
 }
@@ -330,9 +330,18 @@ pub(super) fn set_tool_kind(adapter: &dyn AgentAdapter, item: &mut Item) {
 /// asking, and no approval request outlives the process that held it.
 pub(super) fn settle(item: &mut Item) {
     item.streaming = false;
-    if let Some(tool) = item.tool.as_mut().filter(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking)) {
+    let Some(tool) = item.tool.as_mut() else { return };
+    lose_subagents(tool);
+    if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking) {
         tool.status = ToolStatus::Done;
         tool.request = None;
+    }
+}
+
+/// Ends the subagents of `tool` that still run, when nothing is left that could say how they did.
+pub(super) fn lose_subagents(tool: &mut ToolCall) {
+    for child in tool.subagents.iter_mut().filter(|child| child.status.open()) {
+        child.status = SubagentStatus::Lost;
     }
 }
 
@@ -388,7 +397,7 @@ pub(crate) fn describe_mode(table: &[ModeRow], mode: &str) -> ModeInfo {
 mod tests {
     use super::*;
     use crate::conversation::Agent;
-    use ktrlr_ops::agent::conversation::ToolCall;
+    use ktrlr_ops::agent::conversation::Subagent;
 
     fn settings() -> Settings<'static> {
         Settings { mode: Some("plan"), model: Some("m-1"), effort: Some("high") }
@@ -403,6 +412,26 @@ mod tests {
         let mut failed = Item { tool: Some(ToolCall { status: ToolStatus::Failed, ..ToolCall::default() }), ..item("f", ItemKind::Tool) };
         settle(&mut failed);
         assert_eq!(failed.tool.unwrap().status, ToolStatus::Failed);
+    }
+
+    #[test]
+    fn a_call_with_subagents_is_an_agent_call_whatever_its_tool_is_called() {
+        let mut call = Item { tool: Some(ToolCall { name: "delegate".into(), ..ToolCall::default() }), ..item("t", ItemKind::Tool) };
+        set_tool_kind(Agent::Pi.adapter(), &mut call);
+        assert_eq!(call.tool.as_ref().unwrap().kind, None);
+        call.tool.as_mut().unwrap().subagents = vec![Subagent::default()];
+        set_tool_kind(Agent::Pi.adapter(), &mut call);
+        assert_eq!(call.tool.as_ref().unwrap().kind, Some(ToolKind::Agent));
+    }
+
+    #[test]
+    fn no_subagent_of_a_loaded_call_still_runs() {
+        let child = |status| Subagent { status, ..Subagent::default() };
+        let subagents = vec![child(SubagentStatus::Running), child(SubagentStatus::Queued), child(SubagentStatus::Failed)];
+        let mut call = Item { tool: Some(ToolCall { subagents, status: ToolStatus::Done, ..ToolCall::default() }), ..item("t", ItemKind::Tool) };
+        settle(&mut call);
+        let ended: Vec<_> = call.tool.unwrap().subagents.iter().map(|s| s.status).collect();
+        assert_eq!(ended, [SubagentStatus::Lost, SubagentStatus::Lost, SubagentStatus::Failed]);
     }
 
     #[test]

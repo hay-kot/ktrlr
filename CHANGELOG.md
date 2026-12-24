@@ -4,6 +4,10 @@
 
 ### Chats
 
+#### Features
+
+- Subagents of the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension show in a pi conversation, as Claude's do. A call that starts several has a row for each in the subagents list: its status, last step, tokens and time, why it failed, and its model where it is not the conversation's. Several in one call show no last step, and their tokens only at the end, because the extension does not report more. The iPhone app counts and names them too. This covers subagents pi waits for. One in the background still shows as an ordinary tool call, and so do the subagents of other extensions.
+
 #### Fixes
 
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.

@@ -4600,6 +4600,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -4669,6 +4776,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -5762,6 +5876,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -5831,6 +6052,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -6845,6 +7073,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -6914,6 +7249,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -8246,6 +8588,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -8315,6 +8764,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -9329,6 +9785,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -9398,6 +9961,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -10421,6 +10991,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -10490,6 +11167,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -11503,6 +12187,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -11572,6 +12363,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -12774,6 +13572,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -12843,6 +13748,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -13860,6 +14772,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -13929,6 +14948,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -14943,6 +15969,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -15012,6 +16145,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -16031,6 +17171,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -16100,6 +17347,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -17132,6 +18386,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -17201,6 +18562,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -18215,6 +19583,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -18284,6 +19759,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -19293,6 +20775,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -19362,6 +20951,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -20397,6 +21993,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -20466,6 +22169,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -21565,6 +23275,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -21634,6 +23451,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -78961,6 +80785,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -79030,6 +80961,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -79837,6 +81775,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -79906,6 +81951,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -80803,6 +82855,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -80872,6 +83031,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -82625,6 +84791,113 @@
             ],
             "type": "object"
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "format": "date-time",
             "type": "string"
@@ -82698,6 +84971,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -83367,6 +85647,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -83436,6 +85823,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
@@ -88891,6 +91285,113 @@
               }
             ]
           },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
           "TodoStatus": {
             "description": "Where a step of an agent's todo list stands.",
             "enum": [
@@ -88960,6 +91461,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
               },
               "todos": {
                 "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
