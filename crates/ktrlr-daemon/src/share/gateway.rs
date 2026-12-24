@@ -1527,9 +1527,25 @@ mod tests {
             waits.push(at - last);
             last = at;
         }
+        // The paused clock jumps ahead while the task waits on the report thread's answer, so a wait can only read longer than chosen.
         let seconds: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
-        assert_eq!(seconds, [0, 2, 4, 8, 16, 32, 60, 60], "at once after the expiry, then 2 s doubling to 60 s");
+        assert_eq!(seconds[0], 0, "at once after the expiry: {seconds:?}");
+        for (got, least) in seconds.iter().zip([0, 2, 4, 8, 16, 32, 60, 60]) {
+            assert!(*got >= least, "each failed listen waits at least {least} s: {seconds:?}");
+        }
         rig.task.abort();
+    }
+
+    #[test]
+    fn a_failed_listen_waits_two_seconds_doubling_to_a_minute() {
+        let mut wait = Duration::ZERO;
+        let waits: Vec<u64> = (0..8)
+            .map(|_| {
+                wait = next_wait(wait);
+                wait.as_secs()
+            })
+            .collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
     }
 
     #[tokio::test]
