@@ -141,7 +141,8 @@ pub struct InstalledFrom {
     /// the daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<AvailableUpdate>,
-    /// The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.
+    /// The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers
+    /// needs_trust with what the update adds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
 }

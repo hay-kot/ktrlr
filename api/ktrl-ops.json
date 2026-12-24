@@ -42610,7 +42610,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -43463,7 +43463,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -43749,7 +43749,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -44107,7 +44107,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -44590,7 +44590,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -45328,7 +45328,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -45737,7 +45737,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -46096,7 +46096,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -46382,7 +46382,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -46755,7 +46755,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
@@ -49628,7 +49628,7 @@
                 "type": "string"
               },
               "untrusted": {
-                "description": "The machine no longer trusts the source: plugin.update answers needs_trust until it is trusted again.",
+                "description": "The machine no longer trusts the source: plugin.update is refused until it is trusted again, and with `review: true` answers\nneeds_trust with what the update adds.",
                 "type": "boolean"
               },
               "update": {
