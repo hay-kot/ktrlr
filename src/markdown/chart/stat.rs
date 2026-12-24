@@ -24,7 +24,7 @@ pub fn current(series: &Series) -> Option<f64> {
     series.values.iter().rev().find_map(|v| *v)
 }
 
-pub fn render(chart: &Chart, key: usize, density: Density) -> AnyElement {
+pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>) -> AnyElement {
     let spark = if density == Density::Compact { COMPACT_SPARK_HEIGHT } else { SPARK_HEIGHT };
     let header = div()
         .flex()
@@ -33,7 +33,7 @@ pub fn render(chart: &Chart, key: usize, density: Density) -> AnyElement {
         .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(chart.title.clone()))
         .when_some(chart.as_of.clone(), |d, as_of| d.child(caption(as_of)))
         .child(div().flex_1())
-        .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url)));
+        .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url, machine)));
     let tiles = chart.series.iter().enumerate().map(|(i, series)| tile(chart, series, i, spark));
     frame()
         .id(SharedString::from(format!("fence-chart-{key}")))

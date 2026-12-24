@@ -20,13 +20,13 @@ pub const MAX_CHAT_BYTES: usize = 1000;
 /// The longest guest name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
-/// A guest's name as the host may show it, or none when it is empty, too long, or holds control or text-direction
+/// A guest's name as the host may show it, or none when it shows nothing (`is_blank`), is too long, or holds control or text-direction
 /// characters. The name sits next to the check words in the host's Allow prompt, so it must not be able to restyle or
 /// reorder that line.
 pub fn clean_name(name: &str) -> Option<String> {
     let name = name.trim();
     let shown = |c: char| !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
+    (!is_blank(name) && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
 }
 
 /// Chat text as the host keeps it and a guest shows it: line breaks and tabs stay, every other control character and every
@@ -460,6 +460,10 @@ mod tests {
         assert_eq!(clean_name("Alex\u{1b}[31m"), None);
         assert_eq!(clean_name("\u{202E}xelA"), None);
         assert_eq!(clean_name("Alex\u{2066}"), None);
+        for blank in ["\u{3164}", "\u{2800}\u{2800}", "\u{200b}", " \u{ad} \u{ffa0}"] {
+            assert_eq!(clean_name(blank), None, "{blank:?} shows the host no name");
+        }
+        assert_eq!(clean_name("\u{1f469}\u{200d}\u{1f4bb}"), Some("\u{1f469}\u{200d}\u{1f4bb}".into()), "a joiner inside an emoji is fine");
     }
 
     #[test]

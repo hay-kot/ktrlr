@@ -37,13 +37,27 @@ pub fn scheme_and_host(url: &str) -> Result<(&str, &str), String> {
     Ok((scheme, name))
 }
 
-/// Whether `name` can be the name a guest joins under: one to 64 characters with no control or text-direction characters. The same
+/// Whether `name` can be the name a guest joins under: one to 64 characters that show something, with no control or text-direction characters. The same
 /// rule as `share::wire::clean_name`, which the pairing applies; the ops crate cannot link the share crate, and a test in the daemon
 /// holds the two together.
 pub fn is_clean_name(name: &str) -> bool {
     let name = name.trim();
     let shown = |c: char| !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    !name.is_empty() && name.chars().count() <= 64 && name.chars().all(shown)
+    !is_blank(name) && name.chars().count() <= 64 && name.chars().all(shown)
+}
+
+/// The same rule as `share::wire::is_blank`, held to it by the same test.
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{115f}' | '\u{1160}'
+                | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}')
+    })
 }
 
 /// Whether `host` (as `scheme_and_host` answers it) is this computer.

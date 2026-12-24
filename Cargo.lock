@@ -5355,6 +5355,7 @@ dependencies = [
  "ttf-parser",
  "uds_windows",
  "unicode-bidi",
+ "url",
  "windows-sys 0.61.2",
  "winresource",
 ]

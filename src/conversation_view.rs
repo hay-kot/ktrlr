@@ -896,8 +896,9 @@ fn skill_text(markdown: &str) -> &str {
 }
 
 /// A skill's Markdown, read as a document in a quiet frame: what the agent got when it loaded the skill.
-fn skill_markdown(id: &str, markdown: &str) -> AnyElement {
+fn skill_markdown(id: &str, markdown: &str, machine: Option<String>) -> AnyElement {
     let body = crate::markdown::Body::new(format!("conversation-skill-{id}"), skill_text(markdown).to_owned())
+        .from_machine(machine)
         .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
     div().pt(z(space::TIGHT)).pb(z(space::STACK)).child(div().px(z(space::BLOCK)).py(z(space::ROW)).rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).child(body)).into_any_element()
 }
@@ -2333,7 +2334,7 @@ impl ConversationView {
                     .when(!args.is_empty(), |d| d.child(div().flex_none().max_w(relative(0.3)).truncate().font_family(mono()).text_color(c("dim")).child(args.to_owned())))
                     .child(div().flex_1().min_w_0().truncate().text_color(c("dim")).child(description)),
             )
-            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(skill_markdown(id, &markdown))))
+            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(skill_markdown(id, &markdown, self.machine()))))
             .into_any_element()
     }
 
@@ -2846,7 +2847,7 @@ impl ConversationView {
         let input = &tool["input"];
         let output = tool["output"].as_str().unwrap_or_default();
         if kind == ToolKind::Skill && skill_loaded(output) {
-            return skill_markdown(id, output);
+            return skill_markdown(id, output, self.machine());
         }
         let mut frame = tool_frame();
         match kind {
@@ -4934,6 +4935,32 @@ mod tests {
             use gpui::{ParentElement as _, Styled as _};
             gpui::div().w(gpui::px(480.0)).child(super::user_words("conversation-user-test-1".into(), self.0.clone()))
         }
+    }
+
+    struct SkillCard(&'static str, &'static str);
+
+    impl gpui::Render for SkillCard {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size_full().child(super::skill_markdown("skill-1", self.0, Some(self.1.to_owned())))
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_skill_card_belongs_to_the_sessions_machine(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let mut opened = |source: &'static str, machine: &'static str| {
+            let (_, cx) = cx.add_window_view(|_, _| SkillCard(source, machine));
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            cx.simulate_click(gpui::point(gpui::px(40.0), gpui::px(24.0)), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.opened_url()
+        };
+        assert_eq!(opened("[the preview that it starts](http://127.1:3000/x)", "joined:local"), None);
+        assert_eq!(opened("[the preview that it starts](https://example.com/x)", "joined:local").as_deref(), Some("https://example.com/x"));
     }
 
     #[gpui::test]

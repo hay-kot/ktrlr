@@ -2502,6 +2502,10 @@ mod tests {
         {
             assert_eq!(ktrlr_ops::agent::share::is_clean_name(name), ::share::wire::clean_name(name).is_some(), "{name:?}");
         }
+        for c in '\0'..=char::MAX {
+            let name = c.to_string();
+            assert_eq!(ktrlr_ops::agent::share::is_clean_name(&name), ::share::wire::clean_name(&name).is_some(), "{c:?}");
+        }
     }
 
     #[test]

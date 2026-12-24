@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, QuicTransportConfig, VarInt};
+use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, NetReportConfig, QuicTransportConfig, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher};
 use noq::crypto::rustls::HandshakeData;
 use serde::{Deserialize, Serialize};
@@ -152,13 +152,24 @@ impl<K: Ord + Clone> Drop for Slot<K> {
 #[derive(Debug, Clone, Default)]
 struct AllowList(Arc<Mutex<BTreeSet<EndpointId>>>);
 
+impl AllowList {
+    fn has(&self, peer: &EndpointId) -> bool {
+        self.0.lock().unwrap().contains(peer)
+    }
+
+    /// Whether a handshake from `from` may start. A relay says which endpoint it carries, so a stranger's stops here and takes no slot:
+    /// ids are free, and a limit per id would not hold one who makes many. A direct address says nothing about who dials.
+    fn may_start(&self, from: &IncomingAddr) -> bool {
+        match from {
+            IncomingAddr::Relay { endpoint_id, .. } => self.has(endpoint_id),
+            _ => true,
+        }
+    }
+}
+
 impl EndpointHooks for AllowList {
     async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
-        if self.0.lock().unwrap().contains(&conn.remote_id()) {
-            AfterHandshakeOutcome::accept()
-        } else {
-            AfterHandshakeOutcome::Reject { error_code: VarInt::from_u32(NOT_INVITED), reason: b"not invited".to_vec() }
-        }
+        if self.has(&conn.remote_id()) { AfterHandshakeOutcome::accept() } else { AfterHandshakeOutcome::Reject { error_code: VarInt::from_u32(NOT_INVITED), reason: b"not invited".to_vec() } }
     }
 }
 
@@ -217,28 +228,35 @@ fn one_stream() -> QuicTransportConfig {
         .build()
 }
 
+fn builder(config: &EndpointConfig, allowed: AllowList) -> Result<Builder, LinkError> {
+    // iroh looks for a captive portal with a plain http request to the relay's host, which tells the network which relay this is.
+    let mut net_report = NetReportConfig::default();
+    net_report.captive_portal_check = false;
+    let mut builder = Builder::empty().crypto_provider(hybrid_first()).alpns(vec![ALPN.to_vec()]).transport_config(one_stream()).net_report_config(net_report).hooks(allowed).hooks(HybridOnly);
+    if let Some(relay) = &config.relay {
+        builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(relay.clone())));
+    }
+    if config.relay_only || config.loopback {
+        builder = builder.clear_ip_transports();
+    }
+    if config.loopback && !config.relay_only {
+        builder = builder.bind_addr("127.0.0.1:0").map_err(|e| LinkError::Bind(e.to_string()))?;
+    }
+    if config.insecure_relay_tls {
+        #[cfg(any(test, feature = "test-utils"))]
+        {
+            builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
+        }
+    }
+    Ok(builder)
+}
+
 impl ShareEndpoint {
     pub async fn bind(config: &EndpointConfig) -> Result<ShareEndpoint, LinkError> {
         let allowed = AllowList::default();
-        let mut builder = Builder::empty().crypto_provider(hybrid_first()).alpns(vec![ALPN.to_vec()]).transport_config(one_stream()).hooks(allowed.clone()).hooks(HybridOnly);
-        if let Some(relay) = &config.relay {
-            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(relay.clone())));
-        }
-        if config.relay_only || config.loopback {
-            builder = builder.clear_ip_transports();
-        }
-        if config.loopback && !config.relay_only {
-            builder = builder.bind_addr("127.0.0.1:0").map_err(|e| LinkError::Bind(e.to_string()))?;
-        }
-        if config.insecure_relay_tls {
-            #[cfg(any(test, feature = "test-utils"))]
-            {
-                builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
-            }
-        }
-        let endpoint = builder.bind().await.map_err(|e| LinkError::Bind(e.to_string()))?;
+        let endpoint = builder(config, allowed.clone())?.bind().await.map_err(|e| LinkError::Bind(e.to_string()))?;
         let (tx, rx) = mpsc::channel(ACCEPTED_QUEUE);
-        let acceptor = tokio::spawn(accept_loop(endpoint.clone(), tx));
+        let acceptor = tokio::spawn(accept_loop(endpoint.clone(), allowed.clone(), tx));
         Ok(ShareEndpoint {
             endpoint,
             allowed,
@@ -414,11 +432,16 @@ fn source_of(from: &IncomingAddr) -> Option<Source> {
     }
 }
 
-async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
+async fn accept_loop(endpoint: Endpoint, allowed: AllowList, accepted: mpsc::Sender<Link>) {
     let pending = Arc::new(AtomicUsize::new(0));
     let pending_per_source = Slots::<Source>::new(MAX_PENDING_PER_SOURCE);
     let links = Slots::<EndpointId>::new(MAX_LINKS_PER_PEER);
     while let Some(incoming) = endpoint.accept().await {
+        if !allowed.may_start(&incoming.remote_addr()) {
+            tracing::debug!("a relayed share handshake from an endpoint that is not invited: refused");
+            incoming.refuse();
+            continue;
+        }
         if pending.load(Ordering::SeqCst) >= MAX_PENDING_HANDSHAKES {
             tracing::debug!("too many share handshakes at once: one dropped");
             continue;
@@ -832,6 +855,29 @@ mod slot_tests {
             }
         };
         tokio::time::timeout(Duration::from_secs(60), redials).await.expect("the redialing guest was shut out");
+    }
+
+    /// Endpoint ids cost nothing, so a limit per id does not stop a stranger with many of them from filling every handshake slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_stranger_is_refused_before_the_handshake_and_an_invited_peer_gets_in_after_a_refusal() {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let config = EndpointConfig::new(Some(url)).relay_only().insecure_relay_tls();
+        let host = ShareEndpoint::bind(&config).await.unwrap();
+        let peer = ShareEndpoint::bind(&config).await.unwrap();
+        peer.allow(host.id());
+        let addr = host.addr().await.unwrap();
+        // A dialer's own handshake ends before the host has judged it, so a dial that succeeds got past the door.
+        let refused = tokio::time::timeout(Duration::from_secs(60), peer.endpoint.connect(addr.0.clone(), ALPN)).await.expect("the host did not answer the stranger");
+        let error = refused.err().expect("a stranger got a handshake").to_string();
+        assert!(error.contains("refused"), "{error}");
+        host.allow(peer.id());
+        linked(&host, &peer, &addr).await;
+    }
+
+    #[test]
+    fn the_endpoint_sends_no_plain_http_to_look_for_a_captive_portal() {
+        let builder = format!("{:?}", builder(&EndpointConfig::new(None).loopback(), AllowList::default()).unwrap());
+        assert!(builder.contains("captive_portal_check: false"), "{builder}");
     }
 
     #[test]

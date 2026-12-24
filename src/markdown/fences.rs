@@ -284,11 +284,12 @@ const COMPACT_TREE_ROWS: usize = 8;
 /// sizes a diagram card. `full_screen` shows a diagram full screen; without it the cards'
 /// full-screen control is disabled.
 pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density) -> MarkdownExtensions {
-    extensions_with(column, full_screen, density, super::glossary::Known::default())
+    extensions_with(column, full_screen, density, super::glossary::Known::default(), None)
 }
 
-/// `extensions`, with the terms a `use:` glossary fence lists.
-pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density, terms: super::glossary::Known) -> MarkdownExtensions {
+/// `extensions`, with the terms a `use:` glossary fence lists and the machine whose text it is, for the links on cards
+/// (`links::open_url_from`).
+pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density, terms: super::glossary::Known, machine: Option<String>) -> MarkdownExtensions {
     super::alerts::extensions(MarkdownExtensions::default().wikilinks(true))
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
@@ -319,9 +320,9 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
             match node.data::<Fence>() {
                 Some(Fence::Tree(tree)) => render_tree(tree, key, density, window, cx),
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
-                Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
-                Some(Fence::Forge(forge)) => render_forge(forge, key),
-                Some(Fence::Chart(chart)) => super::chart::render(chart, key, density, window, cx),
+                Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key, machine.as_deref()),
+                Some(Fence::Forge(forge)) => render_forge(forge, key, machine.as_deref()),
+                Some(Fence::Chart(chart)) => super::chart::render(chart, key, density, machine.as_deref(), window, cx),
                 Some(Fence::Glossary(glossary)) => render_glossary(glossary),
                 Some(Fence::GlossaryUse(wanted)) => render_glossary_use(&terms.listed(wanted)),
                 Some(Fence::Mermaid { source, index }) => {
@@ -603,10 +604,10 @@ fn state_label(state: ForgeState) -> (&'static str, Hsla) {
     }
 }
 
-fn render_forge(forge: &Forge, key: usize) -> AnyElement {
+fn render_forge(forge: &Forge, key: usize, machine: Option<&str>) -> AnyElement {
     let cards = forge.items.iter().enumerate().map(|(i, item)| {
         let (state, color) = state_label(item.state);
-        let url = forge_url(item, forge.host.as_deref());
+        let url = forge_url(item, forge.host.as_deref()).map(|url| (url, machine.map(str::to_owned)));
         let mut meta: Vec<String> = Vec::new();
         meta.extend(item.author.clone());
         meta.extend(item.checks.as_ref().map(|c| format!("checks {c}")));
@@ -624,7 +625,7 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
             .border_1()
             .border_color(c("border"))
             .bg(c("background"))
-            .when_some(url, |d, url| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| cx.open_url(&url)))
+            .when_some(url, |d, (url, machine)| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| crate::links::open_url_from(&url, machine.as_deref(), cx)))
             .child(
                 div()
                     .flex()
@@ -652,10 +653,10 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
 }
 
 /// The compact cards: one row an item (state, reference, title), the rest on hover.
-fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
+fn render_forge_rows(forge: &Forge, key: usize, machine: Option<&str>) -> AnyElement {
     let rows = forge.items.iter().enumerate().map(|(i, item)| {
         let (state, color) = state_label(item.state);
-        let url = forge_url(item, forge.host.as_deref());
+        let url = forge_url(item, forge.host.as_deref()).map(|url| (url, machine.map(str::to_owned)));
         let kind = if item.kind == ForgeKind::Pr { "PR" } else { "Issue" };
         let mut detail = vec![format!("{kind} {}", item.reference)];
         detail.extend(item.author.clone());
@@ -672,7 +673,7 @@ fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
             .h(z(26.0))
             .px(z(8.0))
             .rounded(z(tokens::radius::MD))
-            .when_some(url, |d, url| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| cx.open_url(&url)))
+            .when_some(url, |d, (url, machine)| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| crate::links::open_url_from(&url, machine.as_deref(), cx)))
             .tooltip(ui::tip(detail))
             .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
             .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(item.reference.clone()))

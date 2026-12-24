@@ -486,23 +486,44 @@ pub fn is_page(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|page| scheme.eq_ignore_ascii_case(page)))
 }
 
+/// Whether a browser would open `url` on this computer. It reads the address as a browser does, so other spellings of a loopback
+/// address (`127.1`, `2130706433`, `user@localhost`) count too.
+fn opens_on_this_computer(url: &str) -> bool {
+    match url::Url::parse(url).ok().as_ref().and_then(url::Url::host) {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback() || ip.is_unspecified()),
+        None => false,
+    }
+}
+
 /// Opens a link that `machine` showed in a conversation or a document. A loopback link of another machine names that machine's
-/// port: it is forwarded here first and opened on the forward. A `ktrlr://file` link opens in this app's own reader. Of the rest
-/// only a page opens (`is_page`); a toast names what did not.
+/// port: it is forwarded here first and opened on the forward. One in a joined conversation names the host's computer, which this one
+/// cannot reach, so it does not open. A `ktrlr://file` link opens in this app's own reader. Of the rest only a page opens
+/// (`is_page`); a toast says why a link did not.
 pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
-    if let Some((loopback, machine)) = remote_loopback(url, machine) {
+    let shown = || url.chars().take(200).collect::<String>();
+    if machine.is_some_and(crate::sharing::joined::is_hosts_machine) && opens_on_this_computer(url) {
+        not_opened(format!("It points to the host's own computer: {}", shown()));
+    } else if let Some((loopback, machine)) = remote_loopback(url, machine) {
         open_forwarded(loopback, machine, None, cx);
     } else if is_page(url) {
         cx.open_url(url);
     } else if crate::file_link::FileLink::parse(url).is_ok() {
         open(&Target::Url(url.to_owned()));
     } else if !url.starts_with('#') {
-        let shown: String = url.chars().take(200).collect();
-        crate::mods::request(crate::mods::Request::OpenOverlay {
-            id: crate::mods::new_overlay_id(),
-            spec: json!({ "kind": "toast", "notification": { "title": "Link not opened", "body": format!("Only web and mail links open from here: {shown}"), "level": "info" } }),
-        });
+        not_opened(format!("Only web and mail links open from here: {}", shown()));
     }
+}
+
+fn not_opened(why: String) {
+    crate::mods::request(crate::mods::Request::OpenOverlay {
+        id: crate::mods::new_overlay_id(),
+        spec: json!({ "kind": "toast", "notification": { "title": "Link not opened", "body": why, "level": "info" } }),
+    });
 }
 
 /// Forwards the loopback link's port of `machine` here (`port.forward`, which reuses a live forward) and opens the
@@ -689,7 +710,31 @@ fn run_opener(command: &mut std::process::Command) {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{Loopback, is_page, remote_loopback};
+    use super::{Loopback, is_page, opens_on_this_computer, remote_loopback};
+
+    #[test]
+    fn every_spelling_of_this_computer_is_seen() {
+        for here in [
+            "http://localhost:3000",
+            "https://LOCALHOST.",
+            "http://app.localhost/x",
+            "http://127.0.0.1",
+            "http://127.1:3000",
+            "http://2130706433",
+            "http://0x7f.1",
+            "http://0:80",
+            "http://a@localhost:1",
+            "http://[::1]:3000",
+            "http://[::]",
+            "http://[::ffff:127.0.0.1]",
+            "http:\\\\localhost",
+        ] {
+            assert!(opens_on_this_computer(here), "{here}");
+        }
+        for elsewhere in ["https://example.com", "http://localhost.example.com", "http://192.168.0.2:3000", "mailto:a@localhost", "ktrlr://file/x", "notes.md"] {
+            assert!(!opens_on_this_computer(elsewhere), "{elsewhere}");
+        }
+    }
 
     #[test]
     fn only_web_and_mail_addresses_are_pages() {

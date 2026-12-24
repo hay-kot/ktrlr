@@ -273,9 +273,34 @@ fn words_led_by(text: &str, lead: char, starts: impl Fn(char) -> bool) -> Vec<St
     found
 }
 
-/// Words that start with `@` and a path-like character: an agent may read one as a file reference and put the file's content in the message.
+/// Words that start with `@` and a path-like character, and `@"..."`, which takes a path with spaces: an agent may read one as a file
+/// reference and put the file's content in the message.
 pub fn at_references(text: &str) -> Vec<String> {
-    words_led_by(text, '@', |c| c.is_alphanumeric() || matches!(c, '.' | '_' | '~' | '/' | '-'))
+    let mut found = quoted_at_references(text);
+    for word in words_led_by(text, '@', |c| c.is_alphanumeric() || matches!(c, '.' | '_' | '~' | '/' | '-')) {
+        if !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    found
+}
+
+/// `@"..."` and `@'...'` where a word starts, up to the closing quote, or to the word's end when nothing closes it.
+fn quoted_at_references(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        let starts_word = text[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | '<'));
+        let rest = &text[at + 1..];
+        let Some(quote) = rest.chars().next().filter(|c| starts_word && matches!(c, '"' | '\'')) else { continue };
+        let path = &rest[1..];
+        let end = path.find(quote).map_or_else(|| path.find(char::is_whitespace).unwrap_or(path.len()), |close| close + 1);
+        let holds_a_path = path[..end].trim_end_matches(quote).chars().any(|c| !c.is_whitespace());
+        let word = &text[at..at + 2 + end];
+        if holds_a_path && !found.iter().any(|seen| seen == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
 }
 
 /// Words that start with `$` and a letter or an underscore: an agent may read one as a skill call or a variable.
@@ -747,6 +772,9 @@ mod tests {
         assert_eq!(at_references("read @src/main.rs, then (@docs/a.md) and @~/notes."), ["@src/main.rs", "@docs/a.md", "@~/notes"]);
         assert!(at_references("mail alex@example.com or an @ alone or @!").is_empty());
         assert_eq!(at_references("@a @a"), ["@a"], "once");
+        assert_eq!(at_references("read @\"my notes/a.md\", (@\"/etc/hosts\") and @'b c'"), ["@\"my notes/a.md\"", "@\"/etc/hosts\"", "@'b c'"]);
+        assert_eq!(at_references("@\"no end"), ["@\"no"]);
+        assert!(at_references("a@\"b\" or @\"\" or \"@\"").is_empty());
         assert_eq!(dollar_words("run $deploy now, or $HOME/x and \"$_x\""), ["$deploy", "$HOME/x", "$_x"]);
         assert!(dollar_words("it costs $5 and $ alone and ${x} and $(ls)").is_empty());
         let notes = text_notes("read @a.txt and $deploy");

@@ -25,6 +25,7 @@
 - A pick in the subagents list goes to the subagent's card also while the conversation follows its end. Before, it opened the card but stayed at the end.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.
+- A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.
 
 ### Plugins
 

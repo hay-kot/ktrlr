@@ -112,9 +112,9 @@ pub(super) fn set_index(state: &Entity<ChartState>, index: Option<usize>, cx: &m
     });
 }
 
-pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>, window: &mut Window, cx: &mut App) -> AnyElement {
     if chart.kind == Kind::Stat {
-        return super::stat::render(chart, key, density);
+        return super::stat::render(chart, key, density, machine);
     }
     let height = bands::height(chart, if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT });
     let state = window.use_keyed_state(SharedString::from(format!("fence-chart-{key}")), cx, |_, cx| ChartState {
@@ -200,7 +200,7 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
                 cx.stop_propagation();
             }
         })
-        .child(header(&chart, key, table, view.is_some(), &state))
+        .child(header(&chart, key, table, view.is_some(), machine, &state))
         .child(body)
         // One series on a band axis needs no legend: the title and the axis name it.
         .when(!(banded && chart.series.len() == 1 && chart.folded.is_empty()), |d| d.child(legend(&chart, key, &colors, &hidden, &state)))
@@ -375,7 +375,7 @@ fn crosshair_x(chart: &Chart, index: usize, g: &Geometry) -> f32 {
     (((chart.times[index] - g.t0) / span) as f32) * g.plot.size.width.as_f32()
 }
 
-fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, state: &Entity<ChartState>) -> Div {
+fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, machine: Option<&str>, state: &Entity<ChartState>) -> Div {
     div()
         .flex()
         .items_center()
@@ -386,7 +386,7 @@ fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, state: &Entity<C
         .when(zoomed, |d| d.child(caption("Zoomed: double-click or Esc shows all".to_owned()).debug_selector(|| "chart-zoomed".into())))
         .child(div().flex_1())
         .child(table_button(key, table, state))
-        .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url)))
+        .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url, machine)))
 }
 
 pub(super) fn caption(text: String) -> Div {
@@ -428,11 +428,11 @@ fn table_button(key: usize, table: bool, state: &Entity<ChartState>) -> Stateful
 }
 
 /// Opens `url` in the system browser, as a forge card does. The parser keeps only http and https.
-pub(super) fn link_button(key: usize, index: usize, label: &str, url: &str) -> Stateful<Div> {
-    let open = url.to_owned();
+pub(super) fn link_button(key: usize, index: usize, label: &str, url: &str, machine: Option<&str>) -> Stateful<Div> {
+    let (open, machine) = (url.to_owned(), machine.map(str::to_owned));
     header_button(format!("fence-chart-{key}-link-{index}"), format!("chart-link-{index}"))
         .tooltip(ui::tip(url.to_owned()))
-        .on_click(move |_, _, cx| cx.open_url(&open))
+        .on_click(move |_, _, cx| crate::links::open_url_from(&open, machine.as_deref(), cx))
         .child(label.to_owned())
         .child(ui::icon(Icon::ExternalLink, 11.0, c("dim")))
 }

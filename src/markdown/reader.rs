@@ -95,6 +95,7 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
         Some(on_select) => view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx)),
         None => view,
     };
+    let machine = options.links.as_ref().and_then(|wiring| wiring.machine.clone());
     let view = match options.links {
         Some(wiring) => {
             let (tips, terms) = (wiring.links.clone(), wiring.terms.clone());
@@ -108,7 +109,7 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
     super::code_header::with_headers(
         view.scrollable(true)
             .selectable(true)
-            .markdown_extensions(super::fences::extensions_with(options.column, options.full_screen, super::fences::Density::Full, options.terms.unwrap_or_default()))
+            .markdown_extensions(super::fences::extensions_with(options.column, options.full_screen, super::fences::Density::Full, options.terms.unwrap_or_default(), machine))
             .shared_code_block_highlighter(super::highlight::fences()),
     )
 }

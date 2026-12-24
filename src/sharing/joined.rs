@@ -273,7 +273,14 @@ pub const CONVERSATION_AGENT: &str = "joined";
 
 /// The session id the conversation view holds a joined share's rows under. It names no real session, and its `:` keeps it from naming a machine.
 pub fn conversation_session(qualified_id: &str) -> String {
-    format!("joined:{qualified_id}")
+    format!("{SESSION_PREFIX}{qualified_id}")
+}
+
+const SESSION_PREFIX: &str = "joined:";
+
+/// Whether `machine`, the machine part of a conversation's session, stands for the host of a joined share: a computer this one cannot reach.
+pub fn is_hosts_machine(machine: &str) -> bool {
+    machine.starts_with(SESSION_PREFIX)
 }
 
 impl Joined {

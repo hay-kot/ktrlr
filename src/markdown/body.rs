@@ -153,7 +153,10 @@ impl RenderOnce for Body {
             }
             None => TextView::markdown(self.id, source),
         };
-        let view = view.selectable(true).markdown_extensions(fences::extensions(column, None, density)).shared_code_block_highlighter(super::highlight::fences());
+        let view = view
+            .selectable(true)
+            .markdown_extensions(fences::extensions_with(column, None, density, super::glossary::Known::default(), self.machine.clone()))
+            .shared_code_block_highlighter(super::highlight::fences());
         // Marking glossary terms rewrites the source, so the view's ranges are no longer the caller's.
         let remapped = terms.is_some() || self.hard_breaks;
         let view = match terms {
@@ -258,17 +261,21 @@ mod tests {
     use super::{Body, hard_breaks};
     use gpui::{Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, point, px};
 
-    struct Words(&'static str);
+    struct Words(&'static str, Option<&'static str>);
 
     impl Render for Words {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(Body::new("words", self.0))
+            div().size_full().child(Body::new("words", self.0).from_machine(self.1.map(str::to_owned)))
         }
     }
 
     fn opened_by_a_click(cx: &mut TestAppContext, source: &'static str) -> Option<String> {
+        opened_by_a_click_on(cx, None, source)
+    }
+
+    fn opened_by_a_click_on(cx: &mut TestAppContext, machine: Option<&'static str>, source: &'static str) -> Option<String> {
         cx.update(gpui_base::init);
-        let (_, cx) = cx.add_window_view(|_, _| Words(source));
+        let (_, cx) = cx.add_window_view(|_, _| Words(source, machine));
         // The Markdown parses in the background, then the next draw lays it out.
         for _ in 0..3 {
             cx.run_until_parked();
@@ -287,6 +294,29 @@ mod tests {
     #[gpui::test]
     fn a_click_on_a_link_to_a_file_or_an_app_opens_nothing(cx: &mut TestAppContext) {
         assert_eq!(opened_by_a_click(cx, "[the docs that explain it](file:///System/Applications/Calculator.app)"), None);
+    }
+
+    const LOCAL_CARD: &str =
+        "```ktrlr-forge\n{\"items\":[{\"kind\":\"pr\",\"ref\":\"a/b#1\",\"title\":\"A title that is long enough to click\",\"state\":\"open\",\"url\":\"http://127.0.0.1:3000/x\"}]}\n```";
+
+    #[gpui::test]
+    fn a_forge_card_of_this_computer_opens_its_local_page(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click(cx, LOCAL_CARD).as_deref(), Some("http://127.0.0.1:3000/x"));
+    }
+
+    #[gpui::test]
+    fn a_forge_card_in_a_joined_conversation_opens_no_port_of_this_computer(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click_on(cx, Some("joined:local"), LOCAL_CARD), None);
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_joined_conversation_opens_no_port_of_this_computer(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click_on(cx, Some("joined:local"), "[the docs that explain it](http://127.1:3000/x)"), None);
+    }
+
+    #[gpui::test]
+    fn a_web_link_in_a_joined_conversation_still_opens(cx: &mut TestAppContext) {
+        assert_eq!(opened_by_a_click_on(cx, Some("joined:local"), "[the docs that explain it](https://example.com/docs)").as_deref(), Some("https://example.com/docs"));
     }
 
     #[gpui::test]
