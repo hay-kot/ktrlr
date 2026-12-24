@@ -1,6 +1,6 @@
-// The extension of the steps, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
+// The extension of the steps, later, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
 //
-// look_around calls other tools as any extension can. While the lab's file `offline` exists, this pi reaches no model, so pi's own
+// look_around calls other tools as any extension can, and send_helpers reports two helpers after its call has ended. While the lab's file `offline` exists, this pi reaches no model, so pi's own
 // retries run. /squash compacts the conversation, and /fold makes this extension append a compaction of its own when the next turn ends.
 // /screen shows a status, two widgets and a notice, and /blank takes them away. /form asks two dialogs at once, and /brief one with a time;
 // both say in a notice what they got.
@@ -37,6 +37,21 @@ export default function (pi: ExtensionAPI) {
       ];
       for (const [name, args] of steps) await ctx.executeTool(name, args, { signal });
       return { content: [{ type: "text", text: `${steps.length} calls` }], details: {} };
+    },
+  });
+
+  pi.registerTool({
+    name: "send_helpers",
+    label: "Send helpers",
+    description: "Sends two helpers off and does not wait for them.",
+    parameters: Type.Object({}),
+    async execute(call, _args, _signal, _onUpdate, ctx) {
+      const subagents = [{ id: "a", title: "Look it up", status: "running" }, { id: "b", title: "Never said", status: "running" }];
+      const show = (rows: typeof subagents) => ctx.ui.setWidget("ktrlr-subagents", [`KTRLR_SUBAGENTS_JSON:${JSON.stringify({ version: 1, call, subagents: rows })}`]);
+      show(subagents);
+      setTimeout(() => show([{ ...subagents[0], status: "done" }]), 25_000);
+      setTimeout(() => ctx.ui.setWidget("ktrlr-subagents", undefined), 28_000);
+      return { content: [{ type: "text", text: "Two helpers are at work." }], details: { ktrlr: { version: 1, subagents } } };
     },
   });
 

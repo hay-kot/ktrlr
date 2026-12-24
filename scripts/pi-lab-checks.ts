@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-type Child = { id: string; title: string; status: string; error?: string; started_at?: number; ended_at?: number };
+type Child = { id: string; title: string; status: string; last?: string; error?: string; started_at?: number; ended_at?: number };
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; request?: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
 type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string; extension_statuses?: Shown[]; extension_widgets?: Shown[] };
 type Shown = { key: string; text: string };
@@ -45,8 +45,11 @@ async function until<T>(what: string, find: () => T | undefined | false, seconds
 
 class Session {
   id: string;
+  /** Its folder under the lab's `repos`. */
+  repo: string;
   constructor(readonly name: string) {
-    this.id = run("session", `${name}-${Date.now()}`);
+    this.repo = `${name}-${Date.now()}`;
+    this.id = run("session", this.repo);
   }
   view(): View {
     return ktrl("conversation", "show", this.id);
@@ -155,6 +158,75 @@ function restartDaemon() {
 }
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
+/** Sends `text`, which starts `count` subagents in the background, and answers the view once its turn is over and they are at work. */
+async function launched(s: Session, text: string, count = 1): Promise<View> {
+  s.send(text);
+  const view = await until("subagents at work after the turn", () => {
+    const now = s.view();
+    if (now.status !== "idle") return false;
+    if (!now.items.some((i) => i.tool?.name === "subagent" && !i.tool.input?.action)) throw new NotRun("the model started no background run");
+    return children(now).length === count && now;
+  }, 60);
+  if (!children(view).some(open)) throw new NotRun(`the subagents ended before the turn did: ${states(children(view))}`);
+  return view;
+}
+/** Waits until no subagent is open, and checks that all of them are on one row. */
+async function allDone(s: Session, seconds = 120): Promise<View> {
+  const view = await until("end of every subagent", () => { const now = s.view(); return !children(now).some(open) && now; }, seconds);
+  oneRow(view);
+  assert(children(view).every((c) => c.status === "done" && c.ended_at), JSON.stringify(children(view)));
+  return view;
+}
+/** The view once the times of its subagents stay the same. pi-subagents first gives the time it launched a run or saw its end, and a second later the time its runner wrote. */
+async function settled(s: Session): Promise<View> {
+  for (let last = ""; ; await Bun.sleep(4_000)) {
+    const now = s.view();
+    if (ends(now) === last) return now;
+    last = ends(now);
+  }
+}
+function oneRow(view: View) {
+  const rows = view.items.filter((i) => i.tool?.subagents?.length);
+  assert(rows.length === 1, `the subagents are on ${rows.length} rows: ${JSON.stringify(rows.map((i) => [i.id, i.tool!.subagents]))}`);
+}
+const widgets = (s: Session) => s.log("out").split("\n").filter((line) => line.includes('"widgetKey":"subagent-async"') && line.includes('"widgetLines"'));
+const LATE = (seconds: number) =>
+  `Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep ${seconds}, then reply with only the word late.' Do not wait for it. Reply with only the word started.`;
+const SCRIPT = 'Call your subagent tool once, with exactly these arguments: workflow "./wf.js", async true. Do not read the file, and do not wait for it. Then reply with only the word started.';
+const agent = (key: string, seconds: number, more = "") => `runs.run("${key}", { agent: "delegate", label: "The ${key} one", task: "Run the bash command sleep ${seconds}, then reply with only the word ${key}."${more} })`;
+const ps = (...args: string[]) => Bun.spawnSync(["ps", "-ww", ...args]).stdout.toString().trim();
+/** The pi of this check. Your own pi runs on this machine too, so a process counts only when its host's command names the host's folder in the lab, and it writes to the file there itself. pi shows no environment to check: it sets its own process title. */
+function piOf(s: Session): number {
+  const hosts = join(lab!, "ktrlr/data/conversation-hosts");
+  const own = readdirSync(hosts).filter((host) => host.startsWith(s.id.replace("local/", "")));
+  if (own.length !== 1) throw new NotRun(`${own.length} hosts in the lab for this session`);
+  const folder = join(hosts, own[0]);
+  const host = JSON.parse(readFileSync(join(folder, "meta.json"), "utf8")).pid;
+  const command = Number.isInteger(host) && host > 1 ? ps("-o", "command=", "-p", String(host)) : "";
+  if (!command.includes(folder)) throw new NotRun(`process ${host} of meta.json is not the lab's host: ${command.slice(0, 120)}`);
+  // The host's own watcher is a copy of the host, with the same command.
+  const started = ps("-axo", "pid=,ppid=,command=").split("\n").map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)!).filter((row) => row && Number(row[2]) === host && !row[3].includes(folder));
+  const pis = started.filter(([, , , command]) => /(^|\/)pi( |$)/.test(command)).map(([, pid]) => Number(pid));
+  if (pis.length !== 1) throw new NotRun(`the lab's host runs ${pis.length} pis: ${started.map(([, , , command]) => command.slice(0, 80)).join(" | ")}`);
+  const files = Bun.spawnSync(["lsof", "-a", "-p", String(pis[0]), "-d", "1", "-Fn"]).stdout.toString();
+  if (!files.split("\n").some((line) => line.startsWith("n") && line.endsWith(join(folder, "out")))) throw new NotRun(`process ${pis[0]} does not write to the lab's ${join(folder, "out")}`);
+  return pis[0];
+}
+
+/** What pi-subagents reads from its own config when pi starts. A check without one runs on the package's defaults. */
+const packageConfig: Record<string, object> = {
+  widgetless: { asyncWidget: false },
+  // The package takes a chain as data only when scripts are off.
+  chain: { disabledFeatures: ["workflow-scripts"] },
+};
+function configurePackage(name: string) {
+  const folder = join(lab!, "agent/extensions/subagent");
+  rmSync(join(folder, "config.json"), { force: true });
+  if (!packageConfig[name]) return;
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "config.json"), JSON.stringify(packageConfig[name]));
+}
+
 /** Settings that a check's pi needs. pi reads them when it starts, so they are written before its session. */
 const settings: Record<string, object> = {
   steps: { defaultTools: ["+ls", "+find"] },
@@ -228,24 +300,141 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return "asked, answered, and stopped while it waited";
   },
 
-  /** One foreground subagent is one finished child of its call; a background one is a plain call. */
+  /** One foreground subagent is one finished child of its call. */
   async subagents(s) {
     needs("pi-subagents");
     await s.turn("Call your subagent tool once, with async false: agent delegate, task 'Reply with only the word pong.' Then reply with only its answer.");
     const front = s.view();
     const [call] = foreground(front);
     if (!call) throw new NotRun("the model started no foreground subagent");
-    s.send("Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep 8, then reply with only the word late.' Do not wait for it. Reply with only the word started.");
-    const launched = await s.idle();
-    if (launched.items.filter((i) => i.tool?.name === "subagent").length < 2) throw new NotRun("the model started no background run");
-    await until("notice of the background run", () => /"customType":"subagent-notify".*late/.test(s.model()));
-    const after = await s.idle();
-    s.keep({ foreground: front.items, background_at_launch: launched.items, background_after: after.items });
+    s.keep();
     const listed = JSON.stringify(call.subagents);
     assert(call.kind === "agent" && call.subagents?.length === 1, `the call is ${call.kind} with ${listed}`);
     assert(call.subagents![0].status === "done" && call.subagents![0].title && call.subagents![0].title !== "Subagent", `its child is ${listed}`);
-    assert(children(after).length === 1, `the background run added children: ${JSON.stringify(children(after))}`);
     return `one child, done: ${call.subagents![0].title}`;
+  },
+
+  /** A background subagent is at work after its turn, over a restart of the daemon in the middle, and ends on the call that started it. */
+  async background(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(25));
+    const live = await settled(s);
+    restartDaemon();
+    const resumed = await s.idle(30);
+    await allDone(s);
+    const ended = await settled(s);
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ live: children(live), resumed: children(resumed), ended: children(ended), after: children(after) });
+    assert(widgets(s).length, "pi-subagents showed no widget");
+    assert(children(resumed)[0]?.status === "running" && children(resumed)[0].started_at === children(live)[0].started_at, `after the restart ${JSON.stringify(children(resumed))}`);
+    assert(ends(after) === ends(ended), `before the second restart ${ends(ended)}, after it ${ends(after)}`);
+    return "at work after the turn and over a restart, then done on its call, also after a second restart";
+  },
+
+  /** A background workflow of two agents: each one's state is its own. */
+  async workflow(s) {
+    needs("pi-subagents");
+    await launched(s, PARALLEL("Run the bash command sleep 10, then reply with only the word one.", "Run the bash command sleep 20, then reply with only the word two.").replace("async false", "async true").replace("Then reply", "Do not wait for it. Then reply"), 2);
+    const between = await until("one done and one at work", () => { const now = s.view(); return states(children(now)) === "First one: done, Second one: running" && now; }, 60);
+    const ended = await allDone(s);
+    s.keep({ between: children(between), ended: children(ended) });
+    return "one done while the other worked, then both, on one row";
+  },
+
+  /** A background chain: the second agent starts after the first has ended. */
+  async chain(s) {
+    needs("pi-subagents");
+    s.send('Call your subagent tool once, with exactly these arguments: async true, chain [{"agent":"delegate","task":"Run the bash command sleep 8, then reply with only the word one."},{"agent":"delegate","task":"Run the bash command sleep 8, then reply with only the word two."}]. Do not wait for it. Then reply with only the word started.');
+    const seen: string[] = [];
+    const ended = await until("end of both steps", () => {
+      const now = s.view();
+      const at = children(now).map((c) => c.status).join(" ");
+      if (at && at !== seen.at(-1)) seen.push(at);
+      if (now.status === "idle" && !calls(now).some((tool) => tool.input?.chain)) throw new NotRun("the model started no chain");
+      return at === "done done" && now;
+    });
+    s.keep({ seen });
+    oneRow(ended);
+    assert(seen.some((at) => at.startsWith("running")) && seen.includes("done running"), `the steps went ${seen.join(", ")}`);
+    return `the steps went: ${seen.join(", ")}`;
+  },
+
+  /** With the package's widget off, the status file says how the run goes. */
+  async widgetless(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(15));
+    const working = await until("last step from the status file", () => { const now = s.view(); return children(now)[0].last?.includes("sleep 15") && open(children(now)[0]) && now; }, 30);
+    const ended = await allDone(s);
+    s.keep({ working: children(working), ended: children(ended) });
+    assert(!widgets(s).length, "pi-subagents sent its widget although asyncWidget is false");
+    return `no widget in pi's output; at work with "${children(working)[0].last}", then done`;
+  },
+
+  /** pi goes first: its subagents go on, those of a workflow too, and end as their status files say. */
+  async gone(s) {
+    needs("pi-subagents");
+    await launched(s, PARALLEL("Run the bash command sleep 25, then reply with only the word one.", "Run the bash command sleep 35, then reply with only the word two.").replace("async false", "async true").replace("Then reply", "Do not wait for it. Then reply"), 2);
+    await until("both at work", () => children(s.view()).filter((c) => c.last).length === 2, 60);
+    process.kill(piOf(s), "SIGKILL");
+    await until("stopped conversation", () => s.view().status === "stopped", 20);
+    await until("first subagent done and the other at work", () => states(children(s.view())) === "First one: done, Second one: running", 90);
+    restartDaemon();
+    const ended = await allDone(s);
+    s.keep({ ended: children(ended) });
+    return "both went on without pi, over a restart too, and each ended done";
+  },
+
+  /** A subagent that its workflow did not wait for stays on the call that started the workflow. */
+  async outlives(s) {
+    needs("pi-subagents");
+    writeFileSync(join(lab!, "repos", s.repo, "wf.js"), `await ${agent("slow", 40, ", async: true")};\nconst quick = await ${agent("quick", 4)};\nreturn quick.output;\n`);
+    await launched(s, SCRIPT, 2);
+    await until("end of the workflow", () => /"customType":"subagent-notify"/.test(s.log("out")), 60);
+    const rows: string[] = [];
+    await until("end of the slow one", () => {
+      const now = s.view();
+      const at = JSON.stringify(now.items.filter((i) => i.tool?.subagents?.length).map((i) => states(i.tool!.subagents!)));
+      if (at !== rows.at(-1)) rows.push(at);
+      return !children(now).some(open) && now;
+    });
+    const ended = await settled(s);
+    restartDaemon();
+    const after = await s.idle(30);
+    s.keep({ rows });
+    assert(JSON.stringify(rows) === JSON.stringify(['["The slow one: running, The quick one: done"]', '["The slow one: done, The quick one: done"]']), `the rows went ${rows.join(" then ")}`);
+    assert(ends(after) === ends(ended), `before the restart ${ends(ended)}, after it ${ends(after)}`);
+    return "at work on its call after the workflow ended, then done, with no row of its own";
+  },
+
+  /** A run that a slash command started has one row, named by its task. */
+  async slash(s) {
+    needs("pi-subagents");
+    s.send("/run delegate Run the bash command sleep 12, then reply with only the word late. --bg");
+    const working = await until("named row at work", () => { const [child] = children(s.view()); return child?.status === "running" && child.title.startsWith("Run the bash command") && s.view(); }, 60);
+    oneRow(working);
+    const ended = await allDone(s);
+    s.keep();
+    return `one row, at work and then done: ${children(ended)[0].title}`;
+  },
+
+  /** An extension goes on reporting in ktrlr's own widget after its call has ended. One that it no longer reports has ended. */
+  async later(s) {
+    needsSteps();
+    s.send("Call your send_helpers tool once. Then reply with only the word finished.");
+    const live = await until("helpers at work after the turn", () => {
+      const now = s.view();
+      if (now.status === "idle" && !now.items.some((i) => i.tool?.name === "send_helpers")) throw new NotRun("the model did not call send_helpers");
+      return now.status === "idle" && children(now).filter(open).length === 2 && now;
+    });
+    restartDaemon();
+    const resumed = await s.idle(30);
+    const ended = await until("end of both", () => { const now = s.view(); return !children(now).some(open) && now; }, 60);
+    s.keep({ live: children(live), resumed: children(resumed), ended: children(ended) });
+    oneRow(ended);
+    assert(children(resumed).filter(open).length === 2, `after the restart: ${states(children(resumed))}`);
+    assert(states(children(ended)) === "Look it up: done, Never said: lost", states(children(ended)));
+    return "two at work after the turn and over a restart; one done, and one lost that the widget dropped";
   },
 
   /** Two foreground subagents of one call show while they run and as they ended. */
@@ -558,10 +747,11 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
   let session: Session | undefined;
   try {
     if (settings[name] && extensions.includes("pi-lab-steps.ts")) addSettings(settings[name]);
+    configurePackage(name);
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "later", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
