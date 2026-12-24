@@ -96,13 +96,11 @@ fn roots(dirs: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 mod os {
     use std::collections::BTreeMap;
 
-    use ktrlr_config_watch::StopsApart;
-
     use super::*;
 
     #[derive(Default)]
     pub(super) struct Watches {
-        streams: BTreeMap<PathBuf, Option<StopsApart<notify::RecommendedWatcher>>>,
+        streams: BTreeMap<PathBuf, Option<notify::RecommendedWatcher>>,
         pub(super) started: usize,
     }
 
@@ -117,7 +115,7 @@ mod os {
                 }
                 // A root that cannot be watched keeps its empty place, so the next change to the set does not try it again.
                 let start = || watcher(handler).and_then(|mut watcher| watch(&mut watcher, &root, notify::RecursiveMode::Recursive).then_some(watcher));
-                let stream = start_in_turn(wanted, start).map(StopsApart::new);
+                let stream = start_in_turn(wanted, start);
                 started |= stream.is_some();
                 self.started += usize::from(stream.is_some());
                 self.streams.insert(root, stream);

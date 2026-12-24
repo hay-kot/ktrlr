@@ -764,8 +764,8 @@ pub use crate::config_file::Watch;
 /// `initial_error`) as the last good config. The reason is passed when the edit
 /// was refused (the config is then the last good one).
 ///
-/// Returns at once: on macOS notify's `watch` rebuilds the FSEvents stream and
-/// waits for its run loop, which takes seconds when fseventsd is busy, and the
+/// Returns at once: on macOS notify's `watch` starts a new FSEvents stream and
+/// waits for fseventsd's answer, which takes seconds when fseventsd is busy, and the
 /// daemon must not wait for that before it serves. The reload thread sets the
 /// watch up, then reads the file again, so an edit made before the watch was
 /// live still applies.

@@ -1,6 +1,6 @@
-//! Starting and stopping an OS file watch without piling up on macOS's fseventsd.
+//! Starting an OS file watch without piling up on macOS's fseventsd.
 //!
-//! Each start and stop of an FSEvents stream is a call to fseventsd, which answers a few a second on a loaded Mac. A process that
+//! Each start of an FSEvents stream waits for a call to fseventsd, which answers a few a second on a loaded Mac. A process that
 //! ran many daemons (the daemon's own tests) had 1,300 starts waiting there, most of them for daemons that had stopped, and
 //! whatever waited behind them stayed open (t-1rxif1kc).
 
@@ -81,30 +81,10 @@ impl Running {
     }
 }
 
-/// A live watch that stops on a thread of its own when it is dropped. For a watch kept in state that others drop or lock: on
-/// macOS a stop waits for fseventsd too.
-pub struct StopsApart<W: Send + 'static>(Option<W>);
-
-impl<W: Send + 'static> StopsApart<W> {
-    pub fn new(watch: W) -> Self {
-        StopsApart(Some(watch))
-    }
-}
-
-impl<W: Send + 'static> Drop for StopsApart<W> {
-    fn drop(&mut self) {
-        let watch = self.0.take();
-        // A thread that cannot start drops the closure, and the watch with it, here.
-        if let Err(e) = std::thread::Builder::new().name("file-watch-stop".into()).spawn(move || drop(watch)) {
-            tracing::warn!(error = %e, "stopped a file watch in place");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::channel;
 
     use test_support::wait_for;
 
@@ -152,21 +132,5 @@ mod tests {
             assert_eq!(other.join().unwrap(), Some(()));
         }
         assert_eq!(waiting.join().unwrap(), None);
-    }
-
-    #[test]
-    fn dropping_a_watch_does_not_wait_for_it_to_stop() {
-        struct SlowStop(Receiver<()>, Sender<()>);
-        impl Drop for SlowStop {
-            fn drop(&mut self) {
-                self.0.recv().unwrap();
-                self.1.send(()).unwrap();
-            }
-        }
-        let (release, held) = channel();
-        let (stopped, stops) = channel();
-        drop(StopsApart::new(SlowStop(held, stopped)));
-        release.send(()).unwrap();
-        stops.recv().unwrap();
     }
 }

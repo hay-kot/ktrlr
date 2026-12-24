@@ -197,7 +197,7 @@ fn watch_set(settings: &Settings) -> Vec<PathBuf> {
 
 /// Loads the workspaces again. With `publish`, a change goes out as `workspace.changed`.
 ///
-/// Changing a watch is slow: on macOS each `watch` call rebuilds the FSEvents stream and waits for its run loop (seconds under
+/// Changing a watch is slow: on macOS each `watch` call starts a new FSEvents stream and waits for fseventsd (seconds under
 /// load). So the read never waits for it: a changed watch is set up on its own thread (`settle_watch`), which reads again once
 /// the watch is live, so a file written in between is not lost. Holding the service lock or blocking `Daemon::open` on the
 /// watch made the daemon miss its callers' deadlines.

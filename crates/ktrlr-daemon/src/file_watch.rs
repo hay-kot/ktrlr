@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use ktrlr_config_watch::{Stamp, StopsApart, stamp, start_in_turn};
+use ktrlr_config_watch::{Stamp, stamp, start_in_turn};
 
 use ktrlr_ops::core::drive::{FileWatch as FileWatchOp, FileWatchOut};
 use ktrlr_ops::core::machines::LOCAL;
@@ -44,7 +44,7 @@ struct State {
     /// How many watched files each watched folder holds.
     dirs: HashMap<PathBuf, usize>,
     /// Each folder's file watch, once it is live.
-    watchers: HashMap<PathBuf, StopsApart<RecommendedWatcher>>,
+    watchers: HashMap<PathBuf, RecommendedWatcher>,
 }
 
 struct Watched {
@@ -126,7 +126,7 @@ fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
         let Some(inner) = reach.upgrade() else { return };
         let mut state = lock(&inner.file_watch.state);
         if state.dirs.contains_key(&dir) {
-            state.watchers.insert(dir, StopsApart::new(watcher));
+            state.watchers.insert(dir, watcher);
         }
         drop(state);
         // An edit made while the watch started produced no event.

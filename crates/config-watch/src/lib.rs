@@ -13,7 +13,7 @@ mod look;
 mod turn;
 
 pub use look::{LOOK_EVERY, LOOK_WHEN_PROVEN, LookPace};
-pub use turn::{Running, StopsApart, start_in_turn};
+pub use turn::{Running, start_in_turn};
 
 /// Editors save in several steps (truncate, write, rename); one load after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -46,8 +46,8 @@ impl Drop for Watch {
 /// the stat check and through a file event that comes later, so `reload` must treat a read that finds nothing new as no change.
 /// It returns false to end the thread.
 ///
-/// Returns at once, and the file watch is set up on a thread of its own: on macOS notify's `watch` rebuilds the FSEvents
-/// stream and waits for its run loop, which takes seconds when fseventsd is busy. Meanwhile, and after, the thread checks the
+/// Returns at once, and the file watch is set up on a thread of its own: on macOS notify's `watch` starts a new FSEvents
+/// stream and waits for fseventsd's answer, which takes seconds when fseventsd is busy. Meanwhile, and after, the thread checks the
 /// file's modified time and size every `STAT_EVERY`, so an edit applies within about a second even when no file event comes.
 /// When the watch goes live the thread reads the file again, so an edit made before it still applies.
 pub fn watch(thread_name: &str, folder: &Path, file: &'static str, reload: impl FnMut() -> bool + Send + 'static) -> io::Result<Watch> {
