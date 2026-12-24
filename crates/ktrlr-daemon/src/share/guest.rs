@@ -1662,7 +1662,10 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             session.emit(Event::Role { role: roles::role_of_wire(wire_role), can: each_once(can), note: roles::role_note(&by, wire_role) }).await;
         }
         HostMsg::Typing { who } if progress.welcomed => {
-            let who = who.into_iter().take(MAX_TYPING_SHOWN).filter_map(|t| Some(Typist { id: t.id, name: ::share::wire::clean_name(&t.name)? })).collect();
+            // Not `collect`: it reuses the room of the host's list, which can be a whole frame long.
+            let mut shown = Vec::new();
+            shown.extend(who.into_iter().take(MAX_TYPING_SHOWN).filter_map(|t| Some(Typist { id: t.id, name: ::share::wire::clean_name(&t.name)? })));
+            let who = shown;
             session.emit(Event::Typing(who)).await;
         }
         HostMsg::Ends { ends_at } if progress.welcomed => {
@@ -3153,6 +3156,14 @@ mod tests {
         let rows: Vec<Row> = (0..8 * MAX_ROWS).map(|n| row(&format!("r{n}"), "")).collect();
         let backlog = Backlog::new(rows, false, 1);
         assert!(backlog.rows.capacity() <= 2 * MAX_ROWS, "room for {} rows kept for {}", backlog.rows.capacity(), backlog.rows.len());
+    }
+
+    #[test]
+    fn a_long_list_of_typing_names_leaves_no_room_kept_for_it() {
+        let who = (0..50_000).map(|_| Typist { id: 0, name: "a".into() }).collect();
+        let Event::Typing(who) = first_event_after_welcome(HostMsg::Typing { who }) else { panic!("typing names") };
+        assert_eq!(who.len(), MAX_TYPING_SHOWN);
+        assert!(who.capacity() < 100, "{} names kept in room for {}", who.len(), who.capacity());
     }
 
     #[test]
