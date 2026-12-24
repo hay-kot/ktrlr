@@ -25,6 +25,8 @@
 - Clearing a shared conversation with `/clear` stops the share at once. Before, guests could still read the first message after it. You can share the new conversation once the agent has started it.
 - Starting a share while the agent moves to a new conversation no longer shares the new one. ktrlr asks you to share again.
 - Every guest message you approve is in the share's decision log. A guest who took back many messages could keep one out.
+- `/new` and `/reset` clear a claude chat also right after a `!command`. Before, claude got them as plain words behind the command's output.
+- The `/` list of a claude chat follows the commands and skills you add or remove while claude runs.
 
 ## [0.1.338] - 2026-12-23
 

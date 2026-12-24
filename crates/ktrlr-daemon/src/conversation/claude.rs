@@ -18,7 +18,7 @@ use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, c
 use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, Left, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -835,12 +835,20 @@ impl Fold {
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
+            // The whole list again, soon after a command, a skill or a plugin came or went.
+            "system" if record["subtype"] == "commands_changed" => {
+                self.news.commands = Some(commands_of(record));
+                (Vec::new(), Signal::None)
+            }
             // `/clear`: claude drops what the model saw. The id it goes on under comes with the next `init`: claude 2.1.357
             // sends one at once, 2.1.345 only when the next turn begins.
             "conversation_reset" => {
                 let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
                 self.news.context_cleared = true;
-                self.news.conversation_left = true;
+                // claude names what cleared the conversation: `clear` for the command under all its names, others for its own reasons,
+                // such as `plan_mode_exit`. An older claude names nothing.
+                let by_command = record["trigger"].as_str().is_none_or(|trigger| trigger == "clear");
+                self.news.conversation_left = Some(if by_command { Left::ByCommand } else { Left::ByItself });
                 // A process whose first message is `/clear` never sent an init for the conversation it left.
                 if self.running.is_none() {
                     self.running = record["session_id"].as_str().map(str::to_owned);
@@ -1431,9 +1439,13 @@ impl AgentAdapter for Adapter {
         "claude"
     }
 
-    /// `/reset` and `/new` are claude's other names for `/clear`.
-    fn leaves_conversation(&self, text: &str) -> bool {
-        matches!(text.split_whitespace().next(), Some("/clear" | "/reset" | "/new"))
+    /// `/reset` and `/new` are claude's other names for `/clear`. A person's own command of one of these names hides claude's: the list
+    /// then has it as an entry of its own, while the entry of `/clear` still claims the name as an alias. A list with no built-in
+    /// commands is not from a claude that says which are its own.
+    fn leaves_conversation(&self, text: &str, commands: &[CommandChoice]) -> bool {
+        let Some(name @ ("clear" | "reset" | "new")) = text.split_whitespace().next().and_then(|word| word.strip_prefix('/')) else { return false };
+        let tells = commands.iter().any(|c| c.kind == "command");
+        !(tells && commands.iter().any(|c| c.kind == "skill" && c.name == name))
     }
 
     fn writes_history(&self) -> bool {
@@ -2283,7 +2295,26 @@ mod tests {
         fold.apply(&mut items, &json!({"type": "result", "subtype": "success", "modelUsage": {"claude-haiku-5-5": {"contextWindow": 200000}, "claude-opus-5-5": {"contextWindow": 1000000}}}));
         assert_eq!(fold.news.context_window, Some(1000000));
         fold.apply(&mut items, &json!({"type": "conversation_reset", "uuid": "c"}));
-        assert!(fold.news.context_cleared && fold.news.conversation_left);
+        assert!(fold.news.context_cleared);
+        assert_eq!(fold.news.conversation_left, Some(Left::ByCommand), "an older claude does not say why");
+    }
+
+    /// The other triggers are from the record's description in claude 2.1.357. Only `clear` was captured.
+    #[test]
+    fn a_reset_says_whether_a_command_made_it() {
+        for (trigger, left) in [("clear", Left::ByCommand), ("plan_mode_exit", Left::ByItself), ("fresh_session", Left::ByItself), ("onboarding", Left::ByItself)] {
+            let mut fold = Fold::default();
+            fold.apply(&mut Transcript::default(), &json!({"type": "conversation_reset", "uuid": "c", "trigger": trigger}));
+            assert_eq!(fold.news.conversation_left, Some(left), "{trigger}");
+        }
+    }
+
+    #[test]
+    fn a_changed_command_list_replaces_the_one_from_the_start() {
+        let mut fold = Fold::default();
+        fold.apply(&mut Transcript::default(), &json!({"type": "system", "subtype": "commands_changed", "commands": [{"name": "deploy", "description": "Ship it"}]}));
+        let commands = fold.news.commands.take().expect("the new list");
+        assert_eq!(commands.iter().map(|c| c.insert.as_str()).collect::<Vec<_>>(), ["/deploy"]);
     }
 
     /// Captured from claude 2.1.357: `/clear` as the first message of a process.
@@ -2300,11 +2331,24 @@ mod tests {
     #[test]
     fn only_a_command_that_clears_leaves_the_conversation() {
         for text in ["/clear", " /clear\n", "/reset", "/new", "/clear the plan"] {
-            assert!(Adapter.leaves_conversation(text), "{text:?}");
+            assert!(Adapter.leaves_conversation(text, &[]), "{text:?}");
         }
         for text in ["", "clear", "/compact", "/clearing", "run /clear", "\u{200B}/clear"] {
-            assert!(!Adapter.leaves_conversation(text), "{text:?}");
+            assert!(!Adapter.leaves_conversation(text, &[]), "{text:?}");
         }
+    }
+
+    /// The entries are as claude 2.1.357 lists them.
+    #[test]
+    fn a_persons_own_command_of_that_name_does_not_leave_the_conversation() {
+        let built_in = json!({"name": "clear", "aliases": ["reset", "new"], "builtin": true});
+        let own = json!({"name": "new", "source": "user"});
+        let list = |entries: &[&Value]| commands_of(&json!({ "commands": entries }));
+        let hidden = list(&[&own, &built_in]);
+        assert!(!Adapter.leaves_conversation("/new notes", &hidden));
+        assert!(Adapter.leaves_conversation("/clear", &hidden) && Adapter.leaves_conversation("/reset", &hidden), "the other names are still claude's");
+        assert!(Adapter.leaves_conversation("/new", &list(&[&built_in])));
+        assert!(Adapter.leaves_conversation("/new", &list(&[&own])), "no entry is marked as built in, so the list does not tell");
     }
 
     #[test]

@@ -1,53 +1,39 @@
-/// The commands that leave the conversation (`AgentAdapter::leaves_conversation`) which the agent has not run yet.
+/// The messages the agent was sent that name a command which may leave the conversation (`AgentAdapter::leaves_conversation`), until
+/// something answers them: a reset the person's command made, a loss on the way, or a new process.
 ///
-/// The agent says nothing about such a command until it leaves, and it can be idle in the view before that: it runs its queue one turn at
-/// a time, and claude waits for `SessionEnd` hooks between the turn before a `/clear` and the `/clear`. So the status does not tell that a
-/// command ran. A person's own `/new` command runs as a turn and never leaves, which only the end of that turn tells.
+/// No turn's end answers one. The agent can end the turn before a `/clear` and stay silent for seconds before the `/clear` runs, it can
+/// take several messages into one turn, and it can start a turn nobody sent, so neither its status nor a count of turns tells that a
+/// command ran.
 ///
-/// Turns are counted for that. The agent can take several messages into one turn, so the count is at times too high, never too low for
-/// that reason: a command then counts as waiting for longer than it does.
+/// A person can have a command of the same name, which runs as a turn and never leaves. Whose command runs is decided when it runs, not
+/// when it is sent, so each question here goes by the `leaves` of now: what the agent's newest command list says of the text.
 #[derive(Default)]
-pub(super) struct Leaving {
-    /// Turns the agent has yet to end for all it was sent.
-    turns_due: usize,
-    commands: Vec<Command>,
-}
+pub(super) struct Leaving(Vec<Command>);
 
 struct Command {
     message: String,
-    /// Turns until its own has ended.
-    turns_due: usize,
+    text: String,
 }
 
 impl Leaving {
-    /// `in_turn`: a turn runs, which may be one that no message began.
-    pub(super) fn sent(&mut self, message: &str, leaves: bool, in_turn: bool) {
-        self.turns_due = self.turns_due.max(usize::from(in_turn)) + 1;
-        if leaves {
-            self.commands.push(Command { message: message.to_owned(), turns_due: self.turns_due });
+    pub(super) fn sent(&mut self, message: &str, text: &str) {
+        self.0.push(Command { message: message.to_owned(), text: text.to_owned() });
+    }
+
+    /// The agent ran a command that left. It runs them in the order they were sent, so the ones before it are done too.
+    pub(super) fn left(&mut self, leaves: impl Fn(&str) -> bool) {
+        if let Some(ran) = self.0.iter().position(|command| leaves(&command.text)) {
+            self.0.drain(..=ran);
         }
     }
 
-    pub(super) fn turn_ended(&mut self) {
-        self.turns_due = self.turns_due.saturating_sub(1);
-        self.commands.iter_mut().for_each(|command| command.turns_due -= 1);
-        self.commands.retain(|command| command.turns_due > 0);
-    }
-
-    pub(super) fn left(&mut self) {
-        if !self.commands.is_empty() {
-            self.commands.remove(0);
-        }
-    }
-
-    /// `message`, which `sent` counted, never reached the agent.
+    /// `message` never reached the agent.
     pub(super) fn lost(&mut self, message: &str) {
-        self.turns_due = self.turns_due.saturating_sub(1);
-        self.commands.retain(|command| command.message != message);
+        self.0.retain(|command| command.message != message);
     }
 
-    pub(super) fn waiting(&self) -> bool {
-        !self.commands.is_empty()
+    pub(super) fn waiting(&self, leaves: impl Fn(&str) -> bool) -> bool {
+        self.0.iter().any(|command| leaves(&command.text))
     }
 }
 
@@ -55,45 +41,41 @@ impl Leaving {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_command_waits_until_the_agent_leaves_and_not_only_until_the_turn_before_it_ends() {
+    fn leaving(sent: &[(&str, &str)]) -> Leaving {
         let mut leaving = Leaving::default();
-        leaving.sent("m1", false, false);
-        leaving.sent("m2", false, true);
-        leaving.sent("c1", true, true);
-        leaving.turn_ended();
-        leaving.turn_ended();
-        assert!(leaving.waiting());
-        leaving.left();
-        assert!(!leaving.waiting());
+        sent.iter().for_each(|(message, text)| leaving.sent(message, text));
+        leaving
     }
 
     #[test]
-    fn a_command_that_never_leaves_is_done_when_its_own_turn_ends() {
-        let mut leaving = Leaving::default();
-        leaving.sent("c1", true, false);
-        leaving.turn_ended();
-        assert!(!leaving.waiting());
+    fn each_reset_answers_one_command() {
+        let mut leaving = leaving(&[("c1", "/clear"), ("c2", "/clear")]);
+        leaving.left(|_| true);
+        assert!(leaving.waiting(|_| true), "the second one still waits");
+        leaving.left(|_| true);
+        assert!(!leaving.waiting(|_| true));
     }
 
     #[test]
-    fn a_running_turn_that_no_message_began_counts() {
-        let mut leaving = Leaving::default();
-        leaving.sent("c1", true, true);
-        leaving.turn_ended();
-        assert!(leaving.waiting(), "the turn that ended was not the command's");
-        leaving.turn_ended();
-        assert!(!leaving.waiting());
+    fn a_persons_own_command_waits_for_nothing_until_the_agents_own_takes_its_name() {
+        let leaving = leaving(&[("c1", "/new")]);
+        assert!(!leaving.waiting(|text| text == "/clear"));
+        assert!(leaving.waiting(|_| true));
+    }
+
+    #[test]
+    fn a_reset_answers_the_command_that_leaves_and_not_a_persons_own_before_it() {
+        let mut leaving = leaving(&[("c1", "/new"), ("c2", "/clear")]);
+        leaving.left(|text| text == "/clear");
+        assert!(!leaving.waiting(|_| true), "the person's own ran before it");
     }
 
     #[test]
     fn a_command_the_agent_never_got_is_not_waited_for() {
-        let mut leaving = Leaving::default();
-        leaving.sent("c1", true, false);
-        leaving.sent("c2", true, true);
+        let mut leaving = leaving(&[("c1", "/clear"), ("c2", "/clear")]);
         leaving.lost("c1");
-        assert!(leaving.waiting(), "the other one still waits");
+        assert!(leaving.waiting(|_| true), "the other one still waits");
         leaving.lost("c2");
-        assert!(!leaving.waiting());
+        assert!(!leaving.waiting(|_| true));
     }
 }

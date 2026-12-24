@@ -164,9 +164,18 @@ pub(crate) struct ModelNews {
     /// The agent emptied its context (`/clear`), so the tokens it last reported no longer hold.
     pub(crate) context_cleared: bool,
     /// The agent left its conversation for a new one (`/clear`), whose id it has yet to say. A compaction empties the context and stays.
-    pub(crate) conversation_left: bool,
+    pub(crate) conversation_left: Option<Left>,
     /// The conversation the agent now runs, when it moved to another one (claude's first turn after `/clear`).
     pub(crate) conversation: Option<String>,
+}
+
+/// Why an agent left its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// The person's command (`AgentAdapter::leaves_conversation`).
+    ByCommand,
+    /// Its own doing, as a plan approved with a cleared context. A command the person sent can still wait.
+    ByItself,
 }
 
 /// What an agent refused to change while it runs.
@@ -445,6 +454,8 @@ struct Conversation {
     models: Vec<ModelChoice>,
     /// The commands and skills the agent listed, kept across a restart like the models.
     commands: Vec<CommandChoice>,
+    /// `commands` is from an earlier process, and the running one has not listed its own yet.
+    commands_stale: bool,
     /// The permission modes the running agent offers, for an agent whose adapter has no fixed list (ACP).
     modes: Vec<ModeInfo>,
     /// The model and effort the running agent reported, for a session that never chose any.
@@ -490,7 +501,26 @@ impl Conversation {
     /// Whether the agent may run its next message in another conversation than the one its slot holds. A replay has not yet shown all that
     /// the agent was sent. Without a process nothing waits: the next one resumes the conversation the slot holds.
     fn unsettled(&self) -> bool {
-        self.process.is_some() && (self.replaying || self.between_conversations || self.leaving.waiting())
+        self.process.is_some() && (self.replaying || self.between_conversations || self.waits_to_leave())
+    }
+
+    /// Whether the person's message `text` makes the agent leave the conversation, by the command list the running process sent last. The
+    /// list of an earlier process does not count: the person can have deleted a command of theirs since.
+    fn leaves(&self, text: &str) -> bool {
+        let commands: &[CommandChoice] = if self.commands_stale { &[] } else { &self.commands };
+        self.agent.is_some_and(|agent| agent.adapter().leaves_conversation(text, commands))
+    }
+
+    fn waits_to_leave(&self) -> bool {
+        self.leaving.waiting(|text| self.leaves(text))
+    }
+
+    /// Keeps message `id` when its `text` may leave the conversation, also when it is a person's own command now: that can change before
+    /// the agent runs it.
+    fn sent_to_leave(&mut self, id: &str, text: &str) {
+        if self.agent.is_some_and(|agent| agent.adapter().leaves_conversation(text, &[])) {
+            self.leaving.sent(id, text);
+        }
     }
 
     /// Whether item `id` came from a guest's approved proposal. The set is memory only; after a restart the unsent file still holds the
@@ -2051,8 +2081,11 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         // paths the agent got.
         let images: Vec<_> = attachments.images.iter().map(|path| conversation.transcript.images.file(path)).collect();
         let shown = attachments.files_in_text(&input.text);
-        // A skill or the agent's own command must stay the message's start, so runs wait for a plain message.
-        let plain = !skills::runs_skill(&conversation.commands, &shown) && !skills::runs_command(&conversation.commands, &shown);
+        // A guest's approved text is never a command (`plain_for_agent`).
+        let leaves = !verbatim && conversation.leaves(&input.text);
+        // A skill or the agent's own command must stay the message's start, so runs wait for a plain message. The list names `/new` only as
+        // another name of `/clear`.
+        let plain = !leaves && !skills::runs_skill(&conversation.commands, &shown) && !skills::runs_command(&conversation.commands, &shown);
         // A typed skill shows as the skill's row, as the transcript file has it; its Markdown comes only from the file.
         let item = if images.is_empty() && skills::runs_skill(&conversation.commands, &shown) {
             conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::item(&id, &shown, "") }).clone()
@@ -2062,9 +2095,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
         } else {
             conversation.transcript.entry(&id, || Item { text: shown, started_at: Some(now), ended_at: Some(now), images, ..adapter::item(id.clone(), ItemKind::User) }).clone()
         };
-        // A guest's approved text is never a command (`plain_for_agent`).
-        let leaves = !verbatim && agent.adapter().leaves_conversation(&input.text);
-        conversation.leaving.sent(&id, leaves, in_turn(conversation.status));
+        if !verbatim {
+            conversation.sent_to_leave(&id, &input.text);
+        }
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         let began = !in_turn(conversation.status) || conversation.turn_started_at.is_none();
         if began {
@@ -2499,6 +2532,7 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
     }
     if let Some(commands) = news.commands {
         conversation.commands = commands;
+        conversation.commands_stale = false;
         moved = true;
     }
     if let Some(modes) = news.modes {
@@ -2720,6 +2754,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         conversation.status = ConversationStatus::Starting;
         conversation.between_conversations = false;
         conversation.leaving = Leaving::default();
+        conversation.commands_stale = true;
         conversation.asking.clear();
         conversation.replaying = false;
         conversation.refresh_activity();
@@ -2926,8 +2961,7 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
         return;
     }
     if let Some(draft) = draft {
-        let leaves = conversation.agent.is_some_and(|agent| agent.adapter().leaves_conversation(&draft.text));
-        conversation.leaving.sent(&item.id, leaves, in_turn(conversation.status));
+        conversation.sent_to_leave(&item.id, &draft.text);
         let began = !in_turn(conversation.status);
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
@@ -2964,9 +2998,7 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
-    if conversation.pending.iter().any(|p| p.id == id) {
-        conversation.leaving.lost(id);
-    }
+    conversation.leaving.lost(id);
     conversation.pending.retain(|p| p.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
@@ -3071,21 +3103,25 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         status_moved = true;
     }
     let mut adopted = news.conversation.take();
-    let conversation_left = news.conversation_left;
+    let left = news.conversation_left;
     // The first record of a turn after the agent left its conversation names the new one.
     let named = conversation.between_conversations && matches!(signal, Signal::TurnBegan);
-    conversation.between_conversations |= conversation_left;
-    if conversation_left {
-        conversation.leaving.left();
+    conversation.between_conversations |= left.is_some();
+    if left == Some(Left::ByCommand) {
+        let mut leaving = std::mem::take(&mut conversation.leaving);
+        leaving.left(|text| conversation.leaves(text));
+        conversation.leaving = leaving;
     }
+    let waited = conversation.waits_to_leave();
     status_moved |= keep_news(conversation, news);
+    // A command sent as the person's own can turn out to be the agent's, when the person deletes theirs before it runs.
+    let will_leave = !waited && conversation.waits_to_leave();
     // A turn the person stopped does not start the next queued prompt: they may not want it now. The queue goes on
     // at the next turn that ends by itself, or when they send it (`conversation.queue_send`).
     let mut queue_ready = false;
     match signal {
         Signal::TurnDone { error } => {
             queue_ready = conversation.stopping.is_none();
-            conversation.leaving.turn_ended();
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
                 stamp(item, wall);
@@ -3178,8 +3214,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         if status_moved {
             publish_changed(&mut state, key);
         }
-        // The new id comes only with the next turn, whose first message a guest must not read.
-        if conversation_left {
+        // What the person sends from here on is for the new conversation, which a guest must not read, whether or not the agent has named
+        // it yet.
+        if left.is_some() || will_leave {
             crate::share::conversation_closed(&mut state, Some(key));
         }
     }

@@ -231,9 +231,25 @@ impl Host {
         options.share_insecure_relay_tls = over_relay;
         let ticking = Arc::clone(clock);
         options.share_clock = Some(Arc::new(move || ticking.load(Ordering::SeqCst)));
+        // What a test asks of the daemon (`restart_with`).
+        let asked = |name: &str| paths.data_home.join(name).exists();
+        if asked("compact-at-once") {
+            options.conversation_compact_after = 1;
+        }
+        if asked("impatient") {
+            options.agent_patience.reads = std::time::Duration::from_millis(500);
+        }
+        let hold = paths.data_home.join("hold-replay");
+        options.replay_hook = Some(Arc::new(move |_| wait_for("the test lets the replay go on", || !hold.exists())));
         let daemon = Daemon::open(options).unwrap();
         common::serve(&daemon, paths);
         daemon
+    }
+
+    /// Restarts on a home with the marker `name`, which `serve` looks for.
+    fn restart_with(&mut self, name: &str) {
+        std::fs::write(self.paths.data_home.join(name), "").unwrap();
+        self.restart();
     }
 
     /// Stops the daemon and starts another on the same home and core, over loopback. Its shares are gone; the sessions store stays.
@@ -855,8 +871,12 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 /// A claude in the record order of a real one (captured from 2.1.357): it says nothing about its conversation before its first turn, takes
 /// one message at a time, and answers `/clear` with a reset record that names no usable id. An init with the new id follows at once, or
 /// only with the next turn when `late`, as 2.1.345 did. "start over" makes it leave the conversation by itself, as an approved plan with
-/// a cleared context does. Turn n on a "hold" says "holding n" and lasts until the file `$0.go<n>` exists. A "/clear linger" says nothing
-/// until `$0.go-clear` exists, as behind a slow `SessionEnd` hook.
+/// a cleared context does. Turn n on a "hold" says "holding n" and lasts until the file `$0.go<n>` exists; one that also says "merge"
+/// takes the next message into the turn, as claude does with a follow-up. A "slow" turn begins only once `$0.go-start` exists, and a
+/// "/clear linger" says nothing until `$0.go-clear` exists, as behind a slow `SessionEnd` hook.
+///
+/// Its command list is `$0.commands` (`own_new`). During a hold it takes a new one from `$0.changed` and says so. `/new` is a turn while the
+/// list has an entry of that name, else another name of `/clear`. With `$0.slow-init` it lists nothing until `$0.go-init` exists.
 fn clearing_stub(late: bool) -> String {
     let named = if late { ":" } else { "init" };
     r#"#!/bin/sh
@@ -865,24 +885,40 @@ t=0
 init() { printf '{"type":"system","subtype":"init","session_id":"c%s"}\n' "$c"; }
 say() { printf '{"type":"assistant","message":{"id":"m%s-%s","content":[{"type":"text","text":"%s"}]}}\n' "$t" "$2" "$1"; }
 result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
+commands() { cat "$0.commands" 2>/dev/null || printf '[]'; }
+await() { while [ ! -e "$0.go$1" ]; do relist; sleep 0.05; done; }
+relist() {
+  [ -e "$0.changed" ] || return 0
+  mv "$0.changed" "$0.commands"
+  printf '{"type":"system","subtype":"commands_changed","commands":%s}\n' "$(commands)"
+}
+reset() {
+  printf '{"type":"conversation_reset","new_conversation_id":"c-ghost%s","uuid":"c-ghost%s","trigger":"%s","session_id":"c%s"}\n' "$c" "$c" "$1" "$c"
+  c=$((c + 1))
+  NAMED
+  result
+}
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.in"
+  case "$line" in *'}') ;; *) continue ;; esac
+  case "$line" in *'"/new'*) case "$(commands)" in *'"name":"new"'*) ;; *) line="$line /clear" ;; esac ;; esac
+  case "$line" in *linger*) await -clear ;; esac
   case "$line" in
     *'"subtype":"initialize"'*)
+      [ ! -e "$0.slow-init" ] || await -init
       id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
-      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
-    *'/clear'*|*'start over'*)
-      case "$line" in *linger*) while [ ! -e "$0.go-clear" ]; do sleep 0.05; done ;; esac
-      printf '{"type":"conversation_reset","new_conversation_id":"c-ghost%s","uuid":"c-ghost%s","trigger":"clear","session_id":"c%s"}\n' "$c" "$c" "$c"
-      c=$((c + 1))
-      NAMED
-      result ;;
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":%s}}}\n' "$id" "$(commands)" ;;
+    *'/clear crash'*) exit 1 ;;
+    *'/clear'*) reset clear ;;
+    *'start over'*) reset plan_mode_exit ;;
     *'"type":"user"'*)
       t=$((t + 1))
+      case "$line" in *slow*) await -start ;; esac
       init
       case "$line" in *hold*)
         say "holding $t" a
-        while [ ! -e "$0.go$t" ]; do sleep 0.05; done ;;
+        case "$line" in *merge*) IFS= read -r more; printf '%s\n' "$more" >> "$0.in" ;; esac
+        await "$t" ;;
       esac
       say "a reply" b
       result ;;
@@ -890,6 +926,20 @@ while IFS= read -r line; do
 done
 "#
     .replace("NAMED", named)
+}
+
+/// claude's command list with its own `/clear`, and with a `/new` of the person's when `own_new`, as claude 2.1.357 sends it.
+fn command_list(own_new: bool) -> String {
+    let clear = json!({"name": "clear", "description": "Start over", "aliases": ["reset", "new"], "builtin": true});
+    let new = json!({"name": "new", "description": "Mine (user)", "descriptionEnding": " (user)", "source": "user"});
+    Value::from(if own_new { vec![new, clear] } else { vec![clear] }).to_string()
+}
+
+/// A host whose stub claude knows a `/new` command of the person's own.
+fn host_with_own_new() -> Host {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    std::fs::write(host.paths.config_home.join("bin/claude.commands"), command_list(true)).unwrap();
+    host
 }
 
 /// A claude still busy with `/clear` when the next message arrives: it answers the `/clear` only after it read that message.
@@ -1016,23 +1066,221 @@ fn a_second_clear_that_waits_keeps_a_share_from_being_made() {
     share_that_lasts(&mut conn, &shared);
 }
 
-/// A person's own `/new` command runs as a turn: claude never leaves the conversation, and the wait for that must not last.
+/// A person's own `/new` command runs as a turn: claude never leaves the conversation.
 #[test]
-fn a_command_that_did_not_leave_the_conversation_blocks_no_share_after_its_turn() {
+fn a_persons_own_new_command_neither_ends_a_share_nor_holds_one_up() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    let share = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.send", json!({"session": shared, "text": "/new hold"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_ne!(view["state"], "ended", "{view}");
+    conn.call("share.stop", json!({"share": share})).unwrap();
+    conn.call("share.create", json!({"session": shared})).expect("the command that runs stays in the conversation");
+    go(&host, 2);
+}
+
+/// Until the new process lists its commands, the daemon has only the list of the old one, which still names the `/new` deleted since.
+#[test]
+fn a_new_sent_before_a_new_process_lists_its_commands_ends_the_share() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    let bin = host.paths.config_home.join("bin");
+    conn.call("session.stop", json!({"session": shared})).unwrap();
+    std::fs::write(bin.join("claude.commands"), command_list(false)).unwrap();
+    std::fs::write(bin.join("claude.slow-init"), "").unwrap();
+    conn.call("session.start", json!({"session": shared})).unwrap();
+    let share = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.send", json!({"session": shared, "text": "/new"})).unwrap();
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_eq!(view["ended"]["reason"], "conversation_closed", "{view}");
+    share_refused(&mut conn, &shared);
+    go(&host, "-init");
+}
+
+/// claude takes a follow-up into the running turn, so two messages end with one result.
+#[test]
+fn a_message_taken_into_a_running_turn_holds_up_no_later_share() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    conn.call("conversation.send", json!({"session": shared, "text": "hold and merge"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    conn.call("conversation.send", json!({"session": shared, "text": "and also this"})).unwrap();
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    conn.call("conversation.send", json!({"session": shared, "text": "/new notes"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 3);
+    share_that_lasts(&mut conn, &shared);
+}
+
+/// claude decides whose `/new` runs when it runs (captured from 2.1.357): with the person's deleted meanwhile, it runs its own.
+#[test]
+fn deleting_ones_own_new_command_while_it_waits_ends_the_share() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    let share = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    for text in ["hold", "/new"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    let lists_new = |v: &Value| v["commands"].as_array().is_some_and(|commands| commands.iter().any(|c| c["name"] == "new"));
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2") && lists_new(v));
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_ne!(view["state"], "ended", "{view}");
+
+    let bin = host.paths.config_home.join("bin");
+    std::fs::write(bin.join("list"), command_list(false)).unwrap();
+    std::fs::rename(bin.join("list"), bin.join("claude.changed")).unwrap();
+    conversation_until(&mut conn, &shared, |v| !lists_new(v));
+    let ended = share_until(&mut conn, &share, |v| v["state"] == "ended");
+    assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+    share_refused(&mut conn, &shared);
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c2");
+    share_that_lasts(&mut conn, &shared);
+}
+
+/// claude's list names `/new` only as another name of `/clear`. With the output of a `!command` in front it would be plain words.
+#[test]
+fn another_name_of_clear_goes_to_claude_without_the_shell_output_that_waits() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    std::fs::write(host.paths.config_home.join("bin/claude.commands"), command_list(false)).unwrap();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    conn.call("conversation.shell", json!({"session": shared, "command": "echo from-the-shell"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["shell_waiting"] == 1);
+    conn.call("conversation.send", json!({"session": shared, "text": "/new"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c2");
+    assert_eq!(host.agent_messages(), ["/new"]);
+    conn.call("conversation.send", json!({"session": shared, "text": "two"})).unwrap();
+    wait_for("the next message takes the output along", || host.agent_messages().last().is_some_and(|m| m.contains("from-the-shell") && m.ends_with("two")));
+}
+
+/// claude leaves the conversation by itself while a `/clear` of the host still waits.
+#[test]
+fn a_reset_claude_does_by_itself_does_not_answer_for_a_clear_that_waits() {
     let host = Host::start_stub(true, &clearing_stub(false));
     let mut conn = host.conn();
     let shared = answered_chat(&mut conn);
-    conn.call("conversation.send", json!({"session": shared, "text": "/new hold"})).unwrap();
-    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    for text in ["start over linger", "hold", "/clear"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    go(&host, "-clear");
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2") && v["agent_session_id"] == "c2");
     share_refused(&mut conn, &shared);
     go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c3");
+    share_that_lasts(&mut conn, &shared);
+}
+
+#[test]
+fn a_new_agent_process_waits_for_no_clear_that_the_old_one_was_sent() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    // The turn before it ends after the command went in, so the command counts as taken and does not go back to the host.
+    for text in ["hold", "/clear linger"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    go(&host, 2);
     conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
-    let idle = conn.call("share.create", json!({"session": shared})).expect("an idle agent is done with the command");
-    conn.call("share.stop", json!({"share": idle["id"]})).unwrap();
+    share_refused(&mut conn, &shared);
+    conn.call("session.stop", json!({"session": shared})).unwrap();
+    conn.call("session.start", json!({"session": shared})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle");
+    conn.call("share.create", json!({"session": shared})).expect("the new process waits for nothing");
+}
+
+#[test]
+fn an_agent_that_died_on_a_clear_waits_for_nothing() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    for text in ["hold", "/clear crash"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "stopped");
+    conn.call("share.create", json!({"session": shared})).expect("the next process resumes the conversation the slot holds");
+}
+
+/// The stub reads nothing during a turn, and the command is longer than any pipe holds, so it goes back to the host.
+#[test]
+fn a_clear_that_never_reached_the_agent_holds_up_no_share() {
+    let mut host = Host::start_stub(true, &clearing_stub(false));
+    host.restart_with("impatient");
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
     conn.call("conversation.send", json!({"session": shared, "text": "hold"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    let _ = conn.call("conversation.send", json!({"session": shared, "text": format!("/clear {}", "x".repeat(1 << 20))}));
+    let unsent = |v: &Value| v["items"].as_array().unwrap().iter().find(|i| i["not_sent"].is_object()).map(|i| i["id"].clone());
+    let view = conversation_until(&mut conn, &shared, |v| v["status"] == "working" && unsent(v).is_some());
+    conn.call("share.create", json!({"session": shared})).expect("the command is the host's again");
+
+    // Dismissed, the message is only in the agent's log notes, which the next daemon reads.
+    conn.call("conversation.dismiss", json!({"session": shared, "item": unsent(&view)})).unwrap();
+    host.restart();
+    let mut conn = host.conn();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "working" && says(v, "holding 2"));
+    wait_for("the daemon has read the log", || conn.call("share.create", json!({"session": shared})).is_ok());
+    go(&host, 2);
+}
+
+/// Until the next daemon has read the agent's log again, it does not know of a `/clear` in it.
+#[test]
+fn no_share_is_made_while_a_new_daemon_still_reads_the_agents_log() {
+    let mut host = Host::start_stub(true, &clearing_stub(false));
+    let shared = answered_chat(&mut host.conn());
+    host.restart_with("hold-replay");
+    let mut conn = host.conn();
+    share_refused(&mut conn, &shared);
+    std::fs::remove_file(host.paths.data_home.join("hold-replay")).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 1);
+    wait_for("the daemon has read the log", || conn.call("share.create", json!({"session": shared})).is_ok());
+}
+
+/// A send between two turns can move where the next daemon starts to read the agent's log. It must not move past a `/clear` that waits.
+#[test]
+fn a_shorter_replay_does_not_lose_a_clear_that_waits() {
+    let mut host = Host::start_stub(true, &clearing_stub(false));
+    host.restart_with("compact-at-once");
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    for text in ["hold", "slow hold"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    go(&host, 2);
+    let view = conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    let project = host.paths.data_home.join("claude/projects/shared");
+    std::fs::create_dir_all(&project).unwrap();
+    let turn = json!({"type": "user", "uuid": "u1", "timestamp": "2030-01-01T00:00:00.000Z", "message": {"role": "user", "content": "one"}});
+    std::fs::write(project.join(format!("{}.jsonl", view["agent_session_id"].as_str().unwrap())), format!("{turn}\n")).unwrap();
+    let replay_from = |host: &Host| {
+        let mut metas = std::fs::read_dir(host.paths.data_home.join("conversation-hosts")).unwrap().flatten().filter_map(|e| std::fs::read(e.path().join("meta.json")).ok());
+        metas.find_map(|meta| serde_json::from_slice::<Value>(&meta).unwrap()["replay_from"].as_u64()).unwrap()
+    };
+
+    conn.call("conversation.send", json!({"session": shared, "text": "/clear linger"})).unwrap();
+    let moved = replay_from(&host);
+    assert!(moved > 0, "precondition: the send moved the start");
+    go(&host, "-start");
     conversation_until(&mut conn, &shared, |v| says(v, "holding 3"));
-    conn.call("share.create", json!({"session": shared})).expect("the turn after it is not held up either");
+    host.restart();
+    let mut conn = host.conn();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "working" && says(v, "holding 3"));
     go(&host, 3);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && says(v, "a reply"));
+    share_refused(&mut conn, &shared);
+
+    conn.call("conversation.send", json!({"session": shared, "text": "after"})).unwrap();
+    assert_eq!(replay_from(&host), moved, "the log from the /clear on is still to be read");
+    go(&host, "-clear");
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c2");
 }
 
 /// The agent outlives the daemon, and so does the `/clear` it was sent.
@@ -1104,6 +1352,7 @@ fn an_agent_that_leaves_its_conversation_by_itself_ends_the_share_before_the_fir
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "start over"})).unwrap();
     let ended = share_until(&mut p.hconn, &p.share, |v| v["state"] == "ended");
     assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
+    share_refused(&mut p.hconn, &p.shared);
 
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "words after the clear"})).unwrap();
     let seen = joined_until(&mut p.gconn, &p.joined, |v| v["state"] == "ended");

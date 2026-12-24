@@ -13,7 +13,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, Steer, TodoStatus, TodoStep, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, Steer, TodoStatus, TodoStep, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -95,8 +95,9 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
-    /// Whether the person's message `text` is a command that makes the agent leave its conversation for a new one.
-    fn leaves_conversation(&self, _text: &str) -> bool {
+    /// Whether the person's message `text` is a command that makes the agent leave its conversation for a new one, by the agent's own
+    /// list of its `commands`. A list that does not say, such as an empty one, counts as yes: a share must not go on by mistake.
+    fn leaves_conversation(&self, _text: &str, _commands: &[CommandChoice]) -> bool {
         false
     }
 

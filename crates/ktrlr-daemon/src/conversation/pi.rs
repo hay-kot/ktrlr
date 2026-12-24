@@ -1233,7 +1233,7 @@ mod tests {
         fold.apply(&mut items, &stats(Value::Null));
         let news = fold.take_news();
         assert!(news.context_cleared, "pi has no count right after a compaction");
-        assert!(!news.conversation_left, "a compaction stays in the conversation, so a share of it goes on");
+        assert!(news.conversation_left.is_none(), "a compaction stays in the conversation, so a share of it goes on");
     }
 
     #[test]
