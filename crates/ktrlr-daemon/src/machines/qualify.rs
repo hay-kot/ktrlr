@@ -605,6 +605,8 @@ pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
         &mut snapshot.inbox,
         &mut snapshot.memories,
         &mut snapshot.ship,
+        &mut snapshot.inbox_notify,
+        &mut snapshot.asks,
     ]
     .into_iter()
     .flatten()
@@ -624,6 +626,8 @@ pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
     snapshot.inbox.iter_mut().flatten().for_each(|row| inbox_summary(LOCAL, row));
     snapshot.memories.iter_mut().flatten().for_each(|row| memory_row(LOCAL, row));
     snapshot.ship.iter_mut().flatten().for_each(|row| event_data(LOCAL, "ship.notify", row));
+    snapshot.inbox_notify.iter_mut().flatten().for_each(|row| event_data(LOCAL, "inbox.notify", row));
+    snapshot.asks.iter_mut().flatten().for_each(|row| event_data(LOCAL, "ask.changed", row));
 }
 
 /// An event line on its way to a client. Events of another machine were qualified when the hub took them in.

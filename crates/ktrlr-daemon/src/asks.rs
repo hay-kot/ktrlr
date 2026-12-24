@@ -119,7 +119,25 @@ pub(crate) fn end_lost(state: &mut State) {
     mark_read(state, &lost);
 }
 
-/// Marks the rows of a linked machine's asks read that ended while this hub did not hear it. The machine just connected.
+/// This machine's asks that still wait, oldest first, for a hub that did not hear of them.
+pub(crate) fn pending(state: &State) -> Vec<Value> {
+    let mut asks: Vec<&Ask> = state.asks.by_id.values().map(|entry| &entry.ask).filter(|ask| ask.status == AskStatus::Pending).collect();
+    asks.sort_by_key(|ask| ask.created_at.0);
+    asks.into_iter().map(|ask| serde_json::to_value(ask).expect("an ask is JSON")).collect()
+}
+
+/// The asks a snapshot of a linked machine lists as waiting: one this hub has no row for raises it, and the unread row of one that is not listed is
+/// marked read, since that ask ended.
+pub(crate) fn remote_snapshot(state: &mut State, machine: &str, waiting: &[Value]) {
+    let ended: Vec<i64> = rows_of(state, machine).into_iter().filter(|(_, id, unread)| *unread && !waiting.iter().any(|ask| ask["id"].as_str() == Some(id.as_str()))).map(|(row, ..)| row).collect();
+    mark_read(state, &ended);
+    for ask in waiting {
+        remote_event(state, machine, ask);
+    }
+}
+
+/// Marks the rows of a linked machine's asks read that ended while this hub did not hear it. The machine just connected, and an older ktrl there
+/// lists no asks in its snapshot (`remote_snapshot`).
 pub(crate) fn end_missed(inner: &Arc<Inner>, machine: &str) {
     // Read before the machine answers: an ask it makes after that is not in the answer, and it waits.
     let mut unread = rows_of(&inner.state(), machine);

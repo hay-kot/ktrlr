@@ -99,6 +99,7 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Sessions) {
         snapshot.sessions = Some(crate::agent_sessions::snapshot(state)?);
         snapshot.ship = Some(crate::ship::unread(state)?);
+        snapshot.asks = Some(crate::asks::pending(state));
     }
     if topics.is_empty() || topics.contains(&Topic::Config) {
         snapshot.config = Some(serde_json::json!({ "file": crate::config::FILE, "error": state.config_error }));
@@ -120,6 +121,7 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     }
     if topics.is_empty() || topics.contains(&Topic::Inbox) {
         snapshot.inbox = Some(crate::inbox::snapshot(state));
+        snapshot.inbox_notify = Some(crate::inbox::unread_notifies(state)?);
     }
     if topics.is_empty() || topics.contains(&Topic::Tags) {
         snapshot.tags = Some(crate::item_tags::snapshot(state)?);

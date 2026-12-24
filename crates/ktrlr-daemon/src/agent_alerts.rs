@@ -361,8 +361,40 @@ pub(crate) struct Linked {
     agents: BTreeMap<String, BTreeMap<(String, String), LinkedAgent>>,
     /// The machines this daemon run had a snapshot of. What changed on one of them while its link was down is news.
     seen: BTreeSet<String>,
-    /// The newest pull request notification this hub took from each machine, by its id there.
-    ship_rows: BTreeMap<String, i64>,
+    pub(crate) ship_rows: Taken,
+    pub(crate) notify_rows: Taken,
+}
+
+/// The newest notification of one kind that this hub took from each machine, by its id there.
+#[derive(Default)]
+pub(crate) struct Taken(BTreeMap<String, i64>);
+
+impl Taken {
+    /// The hub took the notification `id` from an event. An older ktrl's event has no id, and then the machine's next snapshot cannot tell
+    /// which rows the hub had, so it counts as the first.
+    pub(crate) fn took(&mut self, machine: &str, id: Option<i64>) {
+        match id {
+            Some(id) => self.0.insert(machine.to_owned(), id),
+            None => self.0.remove(machine),
+        };
+    }
+
+    /// Of the unread notifications a snapshot of the machine lists, the ones that came while the hub did not hear it. None of them the
+    /// first time: the hub cannot tell which are old.
+    pub(crate) fn missed(&mut self, machine: &str, rows: &[Value]) -> Vec<Value> {
+        let id = |row: &Value| row["notification"].as_i64().unwrap_or_default();
+        let last = self.0.get(machine).copied();
+        // Never back: a machine with many rows lists only some, and one left out now can be in a later list.
+        let newest = rows.iter().map(id).chain(last).max().unwrap_or_default();
+        self.0.insert(machine.to_owned(), newest);
+        rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        if let Some(id) = self.0.remove(from) {
+            self.0.insert(to.to_owned(), id);
+        }
+    }
 }
 
 impl Linked {
@@ -379,7 +411,8 @@ impl Linked {
     fn forget(&mut self, machine: &str) {
         self.agents.remove(machine);
         self.seen.remove(machine);
-        self.ship_rows.remove(machine);
+        self.ship_rows.0.remove(machine);
+        self.notify_rows.0.remove(machine);
     }
 
     fn rename(&mut self, from: &str, to: &str) {
@@ -389,9 +422,8 @@ impl Linked {
         if self.seen.remove(from) {
             self.seen.insert(to.to_owned());
         }
-        if let Some(id) = self.ship_rows.remove(from) {
-            self.ship_rows.insert(to.to_owned(), id);
-        }
+        self.ship_rows.rename(from, to);
+        self.notify_rows.rename(from, to);
     }
 
     /// Keeps the machine's agents that `keep` accepts by session and name. Answers the others.
@@ -412,21 +444,6 @@ impl Linked {
     /// Forgets which conversations were starting or asked outside a turn: the event that ends either may have come while the link was down.
     pub(crate) fn forget_starts(&mut self, machine: &str) {
         self.agents.get_mut(machine).into_iter().flat_map(|agents| agents.values_mut()).for_each(|known| (known.starting, known.asked_outside_turn) = (false, false));
-    }
-
-    /// The hub took the machine's pull request notification `id` from an event.
-    pub(crate) fn took_ship_row(&mut self, machine: &str, id: i64) {
-        self.ship_rows.insert(machine.to_owned(), id);
-    }
-
-    /// Of the unread pull request notifications a snapshot of the machine lists, the ones that came while the link was down. None
-    /// of them the first time: the hub cannot tell which are old.
-    pub(crate) fn missed_ship_rows(&mut self, machine: &str, rows: &[Value]) -> Vec<Value> {
-        let id = |row: &Value| row["notification"].as_i64().unwrap_or_default();
-        let last = self.ship_rows.get(machine).copied();
-        let newest = rows.iter().map(id).max().or(last).unwrap_or_default();
-        self.ship_rows.insert(machine.to_owned(), newest);
-        rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
     }
 
     /// A `conversation.changed` of the machine, which alone tells a start from work, and for an older ktrl whether a turn asked.

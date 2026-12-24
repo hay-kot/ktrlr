@@ -4453,6 +4453,87 @@ fn box_learns_the_app(box_env: &[(&str, &str)]) {
     assert_eq!(row["target_url"].as_str(), Some(format!("https://github.com/acme/app/pull/{number}").as_str()), "the hub keeps the machine's link: {row}");
 }
 
+/// Keeps what box sends from the hub until box has dropped events for it, then runs `meanwhile` and lets the lines through. Returns when the
+/// hub has applied an event from after that.
+fn while_the_hub_is_behind(machines: &Machines, hostile: &Hostile, meanwhile: impl FnOnce()) {
+    let log = machines.remote.path("data/daemon.log");
+    let fell_behind = || std::fs::read_to_string(&log).unwrap_or_default().matches("fell behind").count();
+    let before = fell_behind();
+    hostile.set(json!({"delay_ms": 600_000}));
+    let mut remote = Relay::spawn(&machines.remote.stdio_argv());
+    remote.call("hello", json!({"generation": 1}));
+    let padding = "x".repeat(16 << 10);
+    for n in 0.. {
+        assert!(n < 20_000, "box never dropped an event for the hub");
+        let updated = remote.call("task.update", json!({"id": "t-same0001", "desc": format!("{n} {padding}")}));
+        assert!(updated["error"].is_null(), "{updated}");
+        if n % 50 == 0 && fell_behind() > before {
+            break;
+        }
+    }
+    meanwhile();
+    hostile.behave();
+    let after = machines.remote.json(&["task", "create", "After", "--type", "epic"])["id"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let store = sessions::SessionStore::open(&machines.local.path("data/sessions.db")).unwrap();
+    wait_for("the hub to catch up with box", || store.snapshot(REMOTE, "tasks").unwrap().is_some_and(|(_, rows)| rows.contains(&after)));
+}
+
+#[test]
+fn a_hub_that_fell_behind_still_gets_each_notification_and_ask_of_the_machine_once() {
+    let machines = Machines::new();
+    seed_inbox(&machines.local, "Local PR");
+    seed_inbox(&machines.remote, "Box PR");
+    machines.remote.seed_tasks("Seeded", Status::Open);
+    machines.remote.write_file("config/plugins/personal/personal/workflows/work.yaml", NOTIFY_WORKFLOW);
+    let hostile = Hostile::new(&machines.local, &machines.remote.stdio_argv());
+    machines.local.link_to(REMOTE, &hostile.argv, json!({"list_ms": 15_000}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    test_support::poll("box to settle its first poll", Duration::from_millis(200), || polled_once(&machines.remote).then_some(()));
+
+    let raise_on_box = |prs: &[(u32, &str)]| {
+        machines.remote.set_gh_answer(&pr_answer(prs));
+        machines.remote.json(&["workflow", "refresh", "--workflow", "personal:work"]);
+        wait_for("box to raise its notification", || machines.remote.json(&["notification", "list", "--kind", "inbox"])["notifications"].as_array().unwrap().len() == prs.len() - 1);
+    };
+    let ask_on_box = |question: &str| {
+        let made = machines.remote.json(&["ask", "create", question, "--option", "Yes", "--option", "No", "--wait", "0"]);
+        made["id"].as_str().unwrap().to_owned()
+    };
+    // What the hub's bell has: the title or question of each row, oldest first, and whether it is unread.
+    let on_hub = || {
+        let listed = machines.local.json(&["notification", "list"]);
+        let mut rows: Vec<(String, bool)> = listed["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["machine"] == REMOTE)
+            .map(|row| (row[if row["source"] == "ask" { "body" } else { "title" }].as_str().unwrap().to_owned(), row["read_at"].is_null()))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let row = |text: &str, unread: bool| (text.to_owned(), unread);
+
+    raise_on_box(&[(7, "Box PR"), (8, "Before")]);
+    let answered = ask_on_box("Answered meanwhile?");
+    wait_for("the hub to have both rows", || on_hub() == [row("Answered meanwhile?", true), row("Before", true)]);
+
+    while_the_hub_is_behind(&machines, &hostile, || {
+        raise_on_box(&[(7, "Box PR"), (8, "Before"), (9, "Meanwhile")]);
+        ask_on_box("Still waits?");
+        machines.remote.json(&["ask", "answer", &answered, "Yes"]);
+    });
+    let caught_up = [row("Answered meanwhile?", false), row("Before", true), row("Meanwhile", true), row("Still waits?", true)];
+    assert_eq!(on_hub(), caught_up);
+
+    while_the_hub_is_behind(&machines, &hostile, || {});
+    assert_eq!(on_hub(), caught_up, "a second catch-up adds nothing");
+
+    assert!(machines.local.run(&["daemon", "stop"]).status.success());
+    machines.local.wait_for_link(REMOTE, "connected");
+    assert_eq!(on_hub(), caught_up, "a hub that starts again shows nothing twice");
+}
+
 #[test]
 fn two_machines_workflow_refresh() {
     let machines = inbox_machines();

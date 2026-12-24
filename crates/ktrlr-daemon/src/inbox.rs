@@ -42,7 +42,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
-use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
+use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::contain::contain;
 use crate::errors::store_error;
@@ -2342,14 +2342,39 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
     for raise in rules::compose(notify, &workflow.name, &fired) {
         let deliver_to = crate::notifications::most_recent_app(state);
         let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default())
-            .delivered_to(deliver_to.clone())
+            .delivered_to(deliver_to)
             .opening(raise.url.clone());
-        crate::notifications::append(state, &new).map_err(|e| e.message)?;
+        let row = crate::notifications::append(state, &new).map_err(|e| e.message)?;
         // A hub that links to this machine appends its own row from this event, since only the hub's apps are the person's.
-        let data = json!({ "machine": LOCAL, "title": raise.title, "body": raise.body, "level": level.as_str(), "source": workflow.name, "deliver_to": deliver_to, "target_url": raise.url });
-        state.hub.publish(Topic::Inbox, "inbox.notify", data);
+        state.hub.publish(Topic::Inbox, "inbox.notify", notify_data(&row));
     }
     Ok(())
+}
+
+fn notify_data(row: &Notification) -> Value {
+    json!({ "machine": LOCAL, "title": row.title, "body": row.body, "level": row.level.as_str(), "source": row.source, "deliver_to": row.deliver_to, "target_url": row.target_url, "notification": row.id })
+}
+
+/// What the unread notifications may take of a snapshot. On a machine nobody sits at they stay unread and pile up, and a line over the
+/// protocol's limit ends the link.
+const MAX_NOTIFY_BYTES: usize = 256 << 10;
+
+/// The unread notifications this machine's workflows raised, oldest first, for a hub that did not hear of them. The newest go in first, and one that
+/// no longer fits is left out.
+pub(crate) fn unread_notifies(state: &State) -> Result<Vec<Value>, RpcError> {
+    let rows = state.sessions.notifications(None, usize::MAX, true, Some(NotificationKind::Inbox), Some(LOCAL)).map_err(store_error)?;
+    let mut left = MAX_NOTIFY_BYTES;
+    let mut fits = |row: &Value| {
+        let size = row.to_string().len();
+        let fits = size <= left;
+        if fits {
+            left -= size;
+        }
+        fits
+    };
+    let mut rows: Vec<Value> = rows.iter().map(notify_data).filter(|row| fits(row)).collect();
+    rows.reverse();
+    Ok(rows)
 }
 
 /// The workflow's compiled scripts, made again when the workflow loaded since.
@@ -2571,6 +2596,20 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_leaves_out_the_notifications_that_do_not_fit_the_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let mut state = daemon.inner.state();
+        for (title, size) in [("first", 2), ("second", 2), ("third", 2), ("huge", 6)] {
+            let body = "x".repeat(MAX_NOTIFY_BYTES * size / 5);
+            let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, NotificationLevel::Info, title, Some(body), Some("Work".into()), NotificationTarget::default());
+            crate::notifications::append(&mut state, &new).unwrap();
+        }
+        let listed = unread_notifies(&state).unwrap();
+        assert_eq!(listed.iter().map(|row| row["title"].as_str().unwrap()).collect::<Vec<_>>(), ["second", "third"]);
+    }
 
     #[test]
     fn a_poll_routes_nothing_into_an_inbox_deleted_since_it_started() {

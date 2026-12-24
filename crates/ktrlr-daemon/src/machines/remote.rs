@@ -275,6 +275,8 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
         memories: snapshot.memories,
         // The hub's own rows stand for them.
         ship: None,
+        inbox_notify: None,
+        asks: None,
     }
 }
 
@@ -302,9 +304,17 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
         }
     }
     if let Some(rows) = &snapshot.ship {
-        for row in state.linked_agents.missed_ship_rows(machine, rows) {
+        for row in state.linked_agents.ship_rows.missed(machine, rows) {
             append_ship_row(&mut state, machine, &row);
         }
+    }
+    if let Some(rows) = &snapshot.inbox_notify {
+        for row in state.linked_agents.notify_rows.missed(machine, rows) {
+            append_notify_row(&mut state, machine, &row);
+        }
+    }
+    if let Some(asks) = &snapshot.asks {
+        crate::asks::remote_snapshot(&mut state, machine, asks);
     }
     if let Some(rows) = &snapshot.tasks {
         save_rows(&mut state, machine, TASKS, rows);
@@ -402,9 +412,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Sessions if event.kind == "conversation.changed" => state.linked_agents.conversation(machine, &event.data),
         Topic::Sessions if event.kind == "ship.notify" => {
             append_ship_row(&mut state, machine, &event.data);
-            if let Some(id) = event.data["notification"].as_i64() {
-                state.linked_agents.took_ship_row(machine, id);
-            }
+            state.linked_agents.ship_rows.took(machine, event.data["notification"].as_i64());
         }
         Topic::Sessions if event.kind == "ask.changed" => crate::asks::remote_event(&mut state, machine, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
@@ -418,7 +426,10 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Tags => apply_tags_to_cache(&mut state, machine, &event.data),
         Topic::Reviews => apply_reviews_to_cache(&mut state, machine, &event.data),
         Topic::Inbox if event.kind == "inbox.changed" => apply_inbox_to_cache(&mut state, machine, &event.data),
-        Topic::Inbox if event.kind == "inbox.notify" => append_notify_row(&mut state, machine, &event.data),
+        Topic::Inbox if event.kind == "inbox.notify" => {
+            append_notify_row(&mut state, machine, &event.data);
+            state.linked_agents.notify_rows.took(machine, event.data["notification"].as_i64());
+        }
         Topic::Memories => apply_memory_to_cache(&mut state, machine, &event.kind, &event.data),
         _ => {}
     }
@@ -481,5 +492,40 @@ mod tests {
         assert_eq!((task["id"].as_str(), task["machine"].as_str(), task["epic_id"].as_str()), (Some("box/t-1"), Some("box"), Some("")));
         assert_eq!(out.sessions.unwrap()[0]["id"], "box/s-1");
         assert_eq!(out.runs.unwrap()[0]["run"]["id"], "box/r-1");
+    }
+
+    /// An older ktrl names no row in its `inbox.notify` and lists neither notifications nor asks in its snapshot.
+    #[test]
+    fn an_older_machines_notifications_and_asks_come_once_also_after_its_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        daemon.inner.state().links.entries.insert("box".into(), super::super::Entry::new(None, false));
+        let send = |method: &str, params: Value| apply_line(&daemon.inner, "box", &notification(method, params).to_string());
+        let event = |kind: &str, data: Value| send("event", json!({"seq": 1, "machine": "local", "type": kind, "data": data}));
+        let missed = |snapshot: Value| send("missed", json!({"seq": 2, "snapshot": snapshot}));
+        let rows = || {
+            let rows = daemon.inner.state().sessions.notifications(None, 100, false, None, Some("box")).unwrap();
+            rows.into_iter().rev().map(|row| (row.title, row.read_at.is_none())).collect::<Vec<_>>()
+        };
+        let row = |title: &str, unread: bool| (title.to_owned(), unread);
+        let listed = |id: i64, title: &str| json!({"machine": "local", "title": title, "level": "info", "notification": id});
+        let ask = json!({"id": "local/ask-1", "machine": "local", "question": "Ship it?", "options": [], "multi": false, "other": true, "status": "pending", "created_at": "2026-12-24T10:00:00Z"});
+
+        // The machine ran a ktrl that lists them before it went back to the older one.
+        missed(json!({"machine": "local", "inbox_notify": []}));
+        event("inbox.notify", json!({"machine": "local", "title": "First", "level": "info"}));
+        event("ask.changed", ask.clone());
+        missed(json!({"machine": "local"}));
+        let had = [row("First", true), row("An agent asks: a question", true)];
+        assert_eq!(rows(), had, "a snapshot that lists no asks ends none");
+
+        missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")], "asks": [ask]}));
+        assert_eq!(rows(), had, "the updated machine lists what this hub had");
+        missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")], "asks": []}));
+        let after = [row("First", true), row("An agent asks: a question", false), row("Second", true)];
+        assert_eq!(rows(), after);
+        missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")]}));
+        missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")]}));
+        assert_eq!(rows(), after, "a row one list left out is not new in the next");
     }
 }

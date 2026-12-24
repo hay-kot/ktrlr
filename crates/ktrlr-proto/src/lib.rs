@@ -475,6 +475,13 @@ pub struct Snapshot {
     /// The unread pull request notifications of this machine, each as a `ship.notify` event carries it. A hub takes the ones that came while its link was down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ship: Option<Vec<Value>>,
+    /// The unread notifications this machine's workflows raised, oldest first, each as an `inbox.notify` event carries it. A hub takes the ones it
+    /// has not had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_notify: Option<Vec<Value>>,
+    /// The asks of this machine that still wait, each as an `ask.changed` event carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
