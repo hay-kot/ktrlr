@@ -2,7 +2,7 @@ import KtrlrCore
 import SwiftUI
 
 /// The host key before it is pinned: the fingerprint ssh would print, its type, and the key exchange once a link negotiated one.
-/// After a code the fingerprint is the code's own, and a line says so.
+/// After a code the fingerprint is the code's own, and a line says how the code got here.
 struct TrustStep: View {
     @Environment(\.theme) private var theme
     let name: String
@@ -10,7 +10,8 @@ struct TrustStep: View {
     let fingerprint: String
     let algorithm: String
     let exchange: (name: String, postQuantum: Bool)?
-    let fromCode: Bool
+    /// Nil when the hub itself offered the key.
+    let source: AddDeviceModel.CodeSource?
 
     var body: some View {
         List {
@@ -34,11 +35,12 @@ struct TrustStep: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
-                    if fromCode {
-                        Label("Same key as in the code you scanned.", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(theme.color("alert_tip"))
+                    if let source {
+                        Label(source.keyNote, systemImage: source.needsCheck ? "link" : "checkmark.circle.fill")
+                            .foregroundStyle(theme.color(source.needsCheck ? "foreground" : "alert_tip"))
                             .accessibilityIdentifier("trust-from-code")
-                    } else {
+                    }
+                    if source?.needsCheck ?? true {
                         Text("Check that this fingerprint is the hub's: `ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub` on the hub prints it.")
                     }
                     Text("Ktrlr remembers this key. If the hub ever offers another one, the connection stops.")

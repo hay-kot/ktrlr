@@ -149,7 +149,7 @@ final class AddDeviceModelTests: XCTestCase {
         let probe = FakeProbe([.keyRefused(publicKeyLine: "x"), .connected(kex: "k", postQuantum: true, hostKey: hostKey)])
         var configs: [DeviceConfig] = []
         let model = pairedModel(probe) { configs.append($0) }
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         XCTAssertNil(model.codeError)
         XCTAssertEqual([model.name, model.user, model.host, model.portText], ["Studio", "demo", "studio.local", "2200"])
         XCTAssertNil(model.second, "a code with one address shows the one-address form")
@@ -165,7 +165,7 @@ final class AddDeviceModelTests: XCTestCase {
 
     func testACodeWithAnExtraAddressFillsBothAndBothAreDialledOnAnyNetwork() {
         let model = pairedModel(FakeProbe([]))
-        model.apply(code: code(extra: "studio.tail1234.ts.net"))
+        model.apply(code: code(extra: "studio.tail1234.ts.net"), from: .scanned)
         XCTAssertEqual(model.routes?.map(\.title), ["Home network", "Tailscale"])
         XCTAssertEqual(model.routes?.map(\.host), ["studio.local", "studio.tail1234.ts.net"])
         XCTAssertEqual(model.routes?.map(\.port), [2200, 2200])
@@ -176,7 +176,7 @@ final class AddDeviceModelTests: XCTestCase {
     func testAHostTypedOverTheCodesLosesTheCodesPin() async {
         var configs: [DeviceConfig] = []
         let model = pairedModel(FakeProbe([.hostKeyUnknown(hostKey: demoHostKey, kex: "k", postQuantum: false)])) { configs.append($0) }
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         model.host = "other.example.net"
         XCTAssertNil(model.codeFingerprint)
         await model.connect()
@@ -186,17 +186,17 @@ final class AddDeviceModelTests: XCTestCase {
 
     func testACodeThatDoesNotReadSaysWhyAndLeavesTheForm() {
         let model = model(FakeProbe([]))
-        model.apply(code: "https://example.com")
+        model.apply(code: "https://example.com", from: .scanned)
         XCTAssertEqual(model.codeError, "this is not a ktrlr pairing code")
         XCTAssertEqual(model.host, "studio.example.net")
         XCTAssertNil(model.codeFingerprint)
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         XCTAssertNil(model.codeError, "a good code clears the error")
     }
 
     func testAChangedKeyAgainstTheCodeBlocks() async {
         let model = pairedModel(FakeProbe([.hostKeyChanged(pinned: codeKey, offered: demoHostKey)]))
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         await model.connect()
         XCTAssertEqual(model.phase, .changed(pinned: codeKey, offered: demoHostKey))
         XCTAssertTrue(committed.isEmpty)
@@ -219,14 +219,31 @@ final class AddDeviceModelTests: XCTestCase {
         let hostKey = HostKey(algorithm: "ssh-ed25519", openssh: codeKey, sha256: "SHA256:demo")
         let model = pairedModel(FakeProbe([.keyRefused(publicKeyLine: "x"), .connected(kex: "k", postQuantum: true, hostKey: hostKey)]))
         model.show(.scan)
-        model.apply(code: code())
-        let offer = AddDeviceModel.CodeOffer(name: "Studio", host: "studio.local", fingerprint: HostKeyFingerprint.sha256(openssh: codeKey) ?? "", algorithm: "ssh-ed25519")
+        model.apply(code: code(), from: .scanned)
+        let offer = AddDeviceModel.CodeOffer(source: .scanned, name: "Studio", host: "studio.local", fingerprint: HostKeyFingerprint.sha256(openssh: codeKey) ?? "", algorithm: "ssh-ed25519")
         XCTAssertEqual(model.screen, .code(offer), "the code's own key, before anything is dialled")
         await model.connect()
         XCTAssertEqual(model.screen, .key, "the hub answered and does not know this iPhone")
         await model.connect()
         XCTAssertEqual(model.phase, .added)
         XCTAssertEqual(model.screen, .key, "the content stays under the sheet while it closes")
+    }
+
+    func testOnlyTheAppsOwnCameraMayCallTheKeyScanned() {
+        let model = pairedModel(FakeProbe([]))
+        func offer(_ source: AddDeviceModel.CodeSource) -> AddDeviceModel.CodeOffer? {
+            model.apply(code: code(), from: source)
+            guard case .code(let offer) = model.screen else { return nil }
+            return offer
+        }
+        XCTAssertEqual(offer(.scanned)?.source.keyNote, "Same key as in the code you scanned.")
+        XCTAssertEqual(offer(.scanned)?.source.needsCheck, false)
+        for source in [AddDeviceModel.CodeSource.pasted, .link] {
+            let shown = offer(source)?.source
+            XCTAssertEqual(shown, source, "the last code's source, not the first one's")
+            XCTAssertEqual(shown?.keyNote.contains("you scanned"), false, "nobody saw this person scan it")
+            XCTAssertEqual(shown?.needsCheck, true, "the sheet says how to check the fingerprint on the hub")
+        }
     }
 
     func testATypedHubAsksForTrustAndCancelGoesBackToTheForm() async {
@@ -240,7 +257,7 @@ final class AddDeviceModelTests: XCTestCase {
 
     func testAFailedConnectShowsTheFormWithItsMessageAndGoingBackClearsIt() async {
         let model = pairedModel(FakeProbe([.unreachable(step: .tcp, message: "connection refused")]))
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         await model.connect()
         XCTAssertEqual(model.screen, .form, "the address may be what is wrong, so the form shows")
         model.show(.ways)
@@ -250,7 +267,7 @@ final class AddDeviceModelTests: XCTestCase {
 
     func testTurningTheCodesKeyDownForgetsTheCodeSoAHandFormCarriesNoPin() {
         let model = pairedModel(FakeProbe([]))
-        model.apply(code: code())
+        model.apply(code: code(), from: .scanned)
         XCTAssertNotNil(model.codeFingerprint)
         model.show(.ways)
         model.show(.form)
@@ -275,7 +292,7 @@ final class AddDeviceModelTests: XCTestCase {
         let probe = FakeProbe([.connected(kex: "k", postQuantum: false, hostKey: demoHostKey)])
         let model = model(probe)
         model.show(.form)
-        probe.whileConnecting = { model.apply(code: self.code()) }
+        probe.whileConnecting = { model.apply(code: self.code(), from: .scanned) }
         await model.connect()
         XCTAssertEqual(model.phase, .added)
         XCTAssertEqual(model.host, "studio.example.net", "the form is still the one that connected")
@@ -285,7 +302,7 @@ final class AddDeviceModelTests: XCTestCase {
     func testACodeThatDoesNotReadGoesBackToTheWaysWithItsReason() {
         let model = AddDeviceModel(keys: keys, makeProbe: { _ in FakeProbe([]) }, commit: { _ in })
         model.show(.scan)
-        model.apply(code: "ktrlr://pair#nothing")
+        model.apply(code: "ktrlr://pair#nothing", from: .scanned)
         XCTAssertNotNil(model.codeError)
         XCTAssertEqual(model.screen, .ways)
     }

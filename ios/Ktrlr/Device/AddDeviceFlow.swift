@@ -55,17 +55,17 @@ struct AddDeviceFlow: View {
     private var content: some View {
         switch model.screen {
         case .ways:
-            WaysStep(error: model.codeError, scan: CodeScanner.hasCamera ? { model.show(.scan) } : nil, byHand: { model.show(.form) }) { model.apply(code: $0) }
+            WaysStep(error: model.codeError, scan: CodeScanner.hasCamera ? { model.show(.scan) } : nil, byHand: { model.show(.form) }) { model.apply(code: $0, from: .pasted) }
         case .scan:
-            ScanStep { model.apply(code: $0) }
+            ScanStep { model.apply(code: $0, from: .scanned) }
         case .form:
             form
         case .code(let offer):
-            TrustStep(name: offer.name, host: offer.host, fingerprint: offer.fingerprint, algorithm: offer.algorithm, exchange: nil, fromCode: true)
+            TrustStep(name: offer.name, host: offer.host, fingerprint: offer.fingerprint, algorithm: offer.algorithm, exchange: nil, source: offer.source)
         case .trust(let offer):
             TrustStep(
                 name: model.name, host: model.host.trimmingCharacters(in: .whitespaces), fingerprint: offer.hostKey.sha256, algorithm: offer.hostKey.algorithm,
-                exchange: (offer.kex, offer.postQuantum), fromCode: false)
+                exchange: (offer.kex, offer.postQuantum), source: nil)
         case .key:
             List {
                 Section {

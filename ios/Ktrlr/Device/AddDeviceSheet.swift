@@ -45,7 +45,7 @@ struct AddDeviceSheet: View {
         // A link that arrives while a connect runs waits for the outcome. One that arrives as the device is added stays for the next sheet.
         guard let model, model.phase != .connecting, model.phase != .added, let code = devices.pairingCode else { return }
         devices.pairingCode = nil
-        model.apply(code: code)
+        model.apply(code: code, from: .link)
     }
 }
 

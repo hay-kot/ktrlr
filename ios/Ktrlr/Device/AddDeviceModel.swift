@@ -45,8 +45,28 @@ final class AddDeviceModel {
         case code
     }
 
+    /// How a pairing code reached the app. Only the app's own camera proves that the person had a code in front of them: any web
+    /// page or message can hold a link, and a code read by the Camera app arrives as one too.
+    enum CodeSource {
+        case scanned
+        case pasted
+        case link
+
+        var keyNote: String {
+            switch self {
+            case .scanned: "Same key as in the code you scanned."
+            case .pasted: "This key is from the link you pasted."
+            case .link: "This key is from a link that opened Ktrlr. Go on only if the link or code came from your own hub."
+            }
+        }
+
+        /// Whether the sheet asks the person to compare the fingerprint with the hub's own.
+        var needsCheck: Bool { self != .scanned }
+    }
+
     /// What a pairing code said about the hub, shown before the first connect.
     struct CodeOffer: Equatable {
+        let source: CodeSource
         let name: String
         let host: String
         let fingerprint: String
@@ -90,6 +110,7 @@ final class AddDeviceModel {
     /// The host key a pairing code named, and the hosts it named it for.
     private var codeKey: String?
     private var codeHosts: Set<String> = []
+    private var codeSource = CodeSource.link
 
     init(keys: KeyStore, makeProbe: @escaping (DeviceConfig) -> DeviceProbe, commit: @escaping (Device) throws -> Void) {
         self.keys = keys
@@ -108,7 +129,7 @@ final class AddDeviceModel {
     /// Fills the form from a pairing code the desktop showed. The code's host key is pinned for the addresses it names, so
     /// connecting to them asks for no trust. A code that does not read leaves the form as it was. A code is not taken while a
     /// connect runs: that attempt would save its device under the new code's form.
-    func apply(code: String) {
+    func apply(code: String, from source: CodeSource) {
         guard phase != .connecting else { return }
         do {
             let pairing = try decodePairing(code: code)
@@ -131,6 +152,7 @@ final class AddDeviceModel {
             }
             codeKey = pairing.hostKey
             codeHosts = Set(filled.map(\.route.host))
+            codeSource = source
             codeError = nil
             probe = nil
             pinned = nil
@@ -169,7 +191,7 @@ final class AddDeviceModel {
 
     private var codeOffer: CodeOffer? {
         guard let codePin, let fingerprint = codeFingerprint else { return nil }
-        return CodeOffer(name: displayName, host: host.trimmed, fingerprint: fingerprint, algorithm: String(codePin.prefix { $0 != " " }))
+        return CodeOffer(source: codeSource, name: displayName, host: host.trimmed, fingerprint: fingerprint, algorithm: String(codePin.prefix { $0 != " " }))
     }
 
     private func settle() {
