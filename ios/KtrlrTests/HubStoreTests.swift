@@ -80,6 +80,14 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     func markSeen(target: PushTarget) async throws { seen.append(target) }
 
+    /// Nil is a hub that does not answer.
+    var unread: UnreadNeeds? = UnreadNeeds(ids: [], withoutItem: 0)
+
+    func unreadNeeds() async throws -> UnreadNeeds {
+        guard let unread else { throw HubError.Failed(kind: "unavailable", message: "the hub did not answer") }
+        return unread
+    }
+
     func answer(answer: Answer) async throws {
         if let answerError { throw answerError }
         answered.append(answer)

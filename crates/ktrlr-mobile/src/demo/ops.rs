@@ -140,7 +140,14 @@ fn notification_list(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply 
 fn notification_read(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
     let bare = |id: &Value| id.as_str().map(|id| id.rsplit('/').next().unwrap_or(id).to_owned());
     let machine = params["machine"].as_str().unwrap_or(LOCAL);
-    let targeted = |row: &Value| row["machine"] == machine && ["session", "agent", "terminal"].iter().all(|key| params[*key].is_null() || bare(&row[*key]) == bare(&params[*key]));
+    let ids = params["ids"].as_array();
+    let targeted = |row: &Value| {
+        if let Some(ids) = ids {
+            ids.contains(&row["id"])
+        } else {
+            row["machine"] == machine && ["session", "agent", "terminal"].iter().all(|key| params[*key].is_null() || bare(&row[*key]) == bare(&params[*key]))
+        }
+    };
     let now = rfc3339(now_ms());
     let mut read = Vec::new();
     for row in world.notifications.iter_mut().filter(|row| row["read_at"].is_null() && targeted(row)) {

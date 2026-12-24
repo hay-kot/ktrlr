@@ -352,6 +352,16 @@ final class PushCenterTests: XCTestCase {
         XCTAssertEqual(system.badges.last, 0)
     }
 
+    func testTheBadgeAlsoCountsWhatHasNoNeedsYouItem() async {
+        hub.unread = UnreadNeeds(ids: [4, 7], withoutItem: 1)
+        await connect(items: [item("a")])
+        XCTAssertEqual(system.badges.last, 2, "an agent and a pull request")
+        hub.unread = nil
+        await push(items: [item("a")])
+        await update()
+        XCTAssertEqual(system.badges.last, 1, "a hub that does not answer leaves what the snapshot shows")
+    }
+
     func testEnteringTheDemoSetsNoBadge() async {
         scene = PushScene(active: true, hasHubs: false)
         await update()
@@ -466,6 +476,41 @@ final class PushCenterTests: XCTestCase {
     }
 
     // MARK: Delivered notes
+
+    func testAPullRequestNoteStaysUntilItsRowIsRead() async throws {
+        system.notes = [DeliveredNote(id: "review", sealed: try note(["machine": "local", "session": "s-1", "notification": 7]), date: Date().addingTimeInterval(-60))]
+        hub.unread = UnreadNeeds(ids: [7], withoutItem: 1)
+        await connect(sessions: [session("local/s-1", name: "api")])
+        XCTAssertEqual(system.removed, [], "opening the app must keep a pull request note that still waits for the person")
+        hub.unread = nil
+        await push(items: [], sessions: [session("local/s-1", name: "api")])
+        await update()
+        XCTAssertEqual(system.removed, [], "a hub that does not answer says nothing")
+        hub.unread = UnreadNeeds(ids: [], withoutItem: 0)
+        await push(items: [], sessions: [session("local/s-1", name: "api")])
+        await update()
+        XCTAssertEqual(system.removed, ["review"])
+    }
+
+    func testOnlyAnArrivingNoteWithNoInAppBannerShowsWhileTheAppIsOpen() async throws {
+        await connect(items: [item("a"), item("ask", session: "local/s-2", agent: nil)])
+        let cases: [([String: Any], Bool)] = [
+            (["machine": "local", "session": "s-3", "notification": 7], true),
+            (["machine": "local", "session": "s-2", "notification": 8], false),
+            (["machine": "local", "session": "s-3", "agent": "claude", "notification": 9], false),
+            (["machine": "local", "terminal": "t9", "notification": 10], false),
+        ]
+        for (fields, shows) in cases { XCTAssertEqual(center.shows(arriving: try note(fields)), shows, "\(fields)") }
+        XCTAssertFalse(center.shows(arriving: nil))
+    }
+
+    func testATapOnAPullRequestNoteReadsOnlyItsRow() async throws {
+        await connect(items: [item("a")], sessions: [session("local/s-1", name: "api")])
+        center.tapped(sealed: try note(["machine": "local", "session": "s-1", "notification": 7]))
+        await center.settle()
+        while hub.seen.isEmpty { await Task.yield() }
+        XCTAssertEqual(hub.seen.map(\.notification), [7], "the core reads a session alone by this row")
+    }
 
     func testNotesOfAnsweredQuestionsGoAway() async throws {
         let before = Date().addingTimeInterval(-60)

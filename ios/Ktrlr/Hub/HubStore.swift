@@ -305,6 +305,10 @@ final class HubStore {
         Task { try? await client.markSeen(target: target) }
     }
 
+    func unreadNeeds() async throws -> UnreadNeeds {
+        try await writer().unreadNeeds()
+    }
+
     func pushList() async throws -> PushPhones {
         try await writer().pushList()
     }

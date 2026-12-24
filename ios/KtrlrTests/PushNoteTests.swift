@@ -44,7 +44,7 @@ final class PushNoteTests: XCTestCase {
         let shown = PushNote.content(for: arrived(sealed), keys: [Data(repeating: 9, count: 32), key])
         XCTAssertEqual([shown.title, shown.body], ["Fix login", "Needs you"])
         XCTAssertEqual(shown.threadIdentifier, "box/s-1a2b3c4d")
-        XCTAssertEqual(PushNote.open(sealed, keys: [key])?.target, PushNoteTarget(machine: "box", session: "s-1a2b3c4d", agent: "claude", terminal: "t7"))
+        XCTAssertEqual(PushNote.open(sealed, keys: [key])?.target, PushNoteTarget(machine: "box", session: "s-1a2b3c4d", agent: "claude", terminal: "t7", notification: 12))
         XCTAssertEqual(Array(shown.userInfo.keys), ["note"], "the sealed note is the only thing that routes")
     }
 

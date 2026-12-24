@@ -54,13 +54,19 @@ struct PushNoteTarget: Decodable, Equatable {
     var session: String?
     var agent: String?
     var terminal: String?
+    /// The row of the hub's history that the note is about.
+    var notification: Int64?
 
-    init(machine: String, session: String? = nil, agent: String? = nil, terminal: String? = nil) {
+    init(machine: String, session: String? = nil, agent: String? = nil, terminal: String? = nil, notification: Int64? = nil) {
         self.machine = machine
         self.session = session
         self.agent = agent
         self.terminal = terminal
+        self.notification = notification
     }
+
+    /// An agent or a terminal that waits. Anything else, such as a pull request, waits until its row is read.
+    var namesPart: Bool { agent?.isEmpty == false || terminal?.isEmpty == false }
 
     /// Notes of one session stack together, and so do those of a terminal outside any session.
     var threadIdentifier: String {

@@ -18,6 +18,7 @@ protocol HubClient: AnyObject, Sendable {
     func pushRegister(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool) async throws
     func pushUnregister(device: String) async throws
     func markSeen(target: PushTarget) async throws
+    func unreadNeeds() async throws -> UnreadNeeds
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal
     func openConversation(session: String, agent: String, listener: ConversationListener) async throws -> Conversation
     func newSessionChoices(machine: String) async throws -> NewSessionChoices

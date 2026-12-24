@@ -84,6 +84,8 @@ final class PushCenter {
     @ObservationIgnored private var pendingTap: Tap?
     @ObservationIgnored private var syncing: Task<Void, Never>?
     @ObservationIgnored private var syncAgain = false
+    @ObservationIgnored private var reviewing = false
+    @ObservationIgnored private var reviewAgain = false
     @ObservationIgnored private var work: [UUID: Task<Void, Never>] = [:]
 
     init(store: HubStore, navigation: AppNavigation, system: any PushSystem, relay: any PushRelaying, keys: PushKeyStore = PushKeyStore(), defaults: UserDefaults = .standard, environment: PushEnvironment?) {
@@ -125,8 +127,7 @@ final class PushCenter {
             requestSync()
         }
         if next.active, becameActive || next.snapshots != old.snapshots || next.live != old.live, next.device != nil, next.live, next.snapshots > 0 {
-            system.setBadge(store.needsYouCount)
-            run { await self.clearAnswered() }
+            requestReview()
         }
         if !next.hasHubs, first || old.hasHubs {
             system.setBadge(0)
@@ -311,21 +312,55 @@ final class PushCenter {
         }
     }
 
-    // MARK: Delivered notes
+    // MARK: The badge and the delivered notes
 
-    /// Takes away the notes whose question no longer waits. A note that does not open, or names nothing, stays.
-    private func clearAnswered() async {
-        guard let asOf = store.asOf else { return }
-        let delivered = await system.delivered()
-        guard scene.active, scene.live, !delivered.isEmpty else { return }
-        let saved = keys.keys()
-        let answered = delivered.filter { note in
-            guard note.date < asOf.addingTimeInterval(-Self.clearingMargin), let target = note.sealed.flatMap({ PushNote.open($0, keys: saved) })?.target,
-                  target.session?.isEmpty == false || target.terminal?.isEmpty == false, canSee(machine: target.machine)
-            else { return false }
-            return pushPlace(target: target.core, items: store.needsYou).item == nil
+    /// Snapshots can come faster than the hub answers, so one review runs at a time and the last snapshot gets one.
+    private func requestReview() {
+        if reviewing {
+            reviewAgain = true
+            return
         }
-        if !answered.isEmpty { system.removeDelivered(answered.map(\.id)) }
+        reviewing = true
+        run {
+            repeat {
+                self.reviewAgain = false
+                await self.review()
+            } while self.reviewAgain
+            self.reviewing = false
+        }
+    }
+
+    private func review() async {
+        let device = scene.device
+        // Taken before the hub answers: a note that arrives meanwhile is not in the answer, and must not look read.
+        guard let asOf = store.asOf else { return }
+        let unread = try? await store.unreadNeeds()
+        let delivered = await system.delivered()
+        guard scene.active, scene.live, scene.device == device else { return }
+        system.setBadge(store.needsYouCount + Int(unread?.withoutItem ?? 0))
+        let saved = keys.keys()
+        let settled = delivered.filter { note in
+            guard note.date < asOf.addingTimeInterval(-Self.clearingMargin), let target = note.sealed.flatMap({ PushNote.open($0, keys: saved) })?.target else { return false }
+            return isSettled(target, unread: unread)
+        }
+        if !settled.isEmpty { system.removeDelivered(settled.map(\.id)) }
+    }
+
+    /// Whether what a note is about no longer waits. A pull request has no Needs you item, so only the hub's history can tell.
+    private func isSettled(_ target: PushNoteTarget, unread: UnreadNeeds?) -> Bool {
+        if target.namesPart {
+            return canSee(machine: target.machine) && pushPlace(target: target.core, items: store.needsYou).item == nil
+        }
+        guard let row = target.notification, let unread else { return false }
+        return !unread.ids.contains(row)
+    }
+
+    /// Whether a note that arrives while the app is open shows as a notification. The in-app banner covers what has a Needs you item.
+    func shows(arriving sealed: String?) -> Bool {
+        guard !scene.demo, let target = sealed.flatMap({ PushNote.open($0, keys: keys.keys()) })?.target, !target.namesPart else { return false }
+        let machine = target.machine.isEmpty ? "local" : target.machine
+        if target.session == nil { return !store.needsYou.contains { $0.machine == machine && $0.session == nil } }
+        return pushPlace(target: target.core, items: store.needsYou).item == nil
     }
 
     /// An unreachable machine's questions are not in the snapshot, which does not mean that someone answered them.
@@ -416,5 +451,5 @@ final class PushCenter {
 }
 
 extension PushNoteTarget {
-    var core: PushTarget { PushTarget(machine: machine, session: session, agent: agent, terminal: terminal) }
+    var core: PushTarget { PushTarget(machine: machine, session: session, agent: agent, terminal: terminal, notification: notification) }
 }

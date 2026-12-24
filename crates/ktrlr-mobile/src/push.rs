@@ -3,12 +3,13 @@
 
 use crate::hub::Hub;
 use crate::model::HubError;
-use crate::needs_you::NeedsYouItem;
+use crate::needs_you::{NeedsYouItem, NeedsYouSource};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 const LOCAL: &str = "local";
 /// What `HubError` says for a ktrl without the push ops, so that the app hides push instead of showing a failure.
@@ -38,6 +39,17 @@ pub struct PushTarget {
     pub session: Option<String>,
     pub agent: Option<String>,
     pub terminal: Option<String>,
+    /// The row of the hub's history that the note is about.
+    #[uniffi(default = None)]
+    pub notification: Option<i64>,
+}
+
+/// The rows of the hub's history that ask for the person and that nobody has read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct UnreadNeeds {
+    pub ids: Vec<i64>,
+    /// How many things they are about that never have a Needs you item, such as a pull request.
+    pub without_item: u32,
 }
 
 /// A note's target in the snapshot's ids.
@@ -71,6 +83,10 @@ pub fn push_place(target: PushTarget, items: Vec<NeedsYouItem>) -> PushPlace {
             return false;
         }
         let same_session = session.is_none() || item.session == session;
+        // The item of a blocked session whose question could not be read names no agent and guesses the terminal.
+        if item.source == NeedsYouSource::Blocked && item.agent.is_none() && session.is_some() {
+            return same_session;
+        }
         match (&terminal, &item.terminal) {
             (Some(wanted), Some(found)) => wanted == found && same_session,
             _ => session.is_some() && same_session && (agent.is_none() || item.agent == agent),
@@ -80,9 +96,12 @@ pub fn push_place(target: PushTarget, items: Vec<NeedsYouItem>) -> PushPlace {
     PushPlace { machine, session, agent, terminal, item }
 }
 
-/// The `notification.read` params for exactly this target. None when the note targets nothing that the op can name, such as a
-/// test note.
+/// The `notification.read` params for exactly this target. A target with a session alone is read by its row, since a read of the
+/// session would take the rows of its agents that still wait. None when the op can name nothing, as for a test note.
 fn read_params(target: &PushTarget) -> Option<Value> {
+    if present(&target.agent).is_none() && present(&target.terminal).is_none() {
+        return target.notification.map(|id| json!({"machine": LOCAL, "ids": [id]}));
+    }
     let mut params = Map::new();
     if let Some(session) = present(&target.session) {
         params.insert("session".into(), json!(bare(session)));
@@ -99,6 +118,16 @@ fn read_params(target: &PushTarget) -> Option<Value> {
     }
     params.insert("machine".into(), json!(if target.machine.is_empty() { LOCAL } else { &target.machine }));
     Some(Value::Object(params))
+}
+
+/// What a `notification.list` of the unread rows says. An agent, an ask and a plugin's approval each have a Needs you item.
+fn unread_needs(reply: &Value) -> UnreadNeeds {
+    let rows: Vec<&Value> = reply["notifications"].as_array().into_iter().flatten().filter(|row| row["level"] == "needs").collect();
+    let has_item = |row: &Value| row["event"] == "needs_you" || row["source"] == "ask" || row["kind"] == "mod";
+    // Counted as the hub counts its badge: once per session, and once per title for a row about none.
+    let about = |row: &Value| if row["session"].is_null() { format!("{}{}", row["source"], row["title"]) } else { row["session"].to_string() };
+    let without_item: BTreeSet<String> = rows.iter().filter(|row| !has_item(row)).map(|row| format!("{}{}", row["machine"], about(row))).collect();
+    UnreadNeeds { ids: rows.iter().filter_map(|row| row["id"].as_i64()).collect(), without_item: without_item.len() as u32 }
 }
 
 fn failed(error: RpcError) -> HubError {
@@ -129,6 +158,10 @@ impl Hub {
         Ok(())
     }
 
+    pub async fn unread_needs(&self) -> Result<UnreadNeeds, HubError> {
+        Ok(unread_needs(&self.push_call("notification.list", json!({"unread": true, "limit": 1000})).await?))
+    }
+
     /// Marks the hub's notifications about this target as read.
     pub async fn mark_seen(&self, target: PushTarget) -> Result<(), HubError> {
         match read_params(&target) {
@@ -152,7 +185,7 @@ mod tests {
 
     fn target(machine: &str, session: Option<&str>, agent: Option<&str>, terminal: Option<&str>) -> PushTarget {
         let owned = |id: Option<&str>| id.map(str::to_owned);
-        PushTarget { machine: machine.into(), session: owned(session), agent: owned(agent), terminal: owned(terminal) }
+        PushTarget { machine: machine.into(), session: owned(session), agent: owned(agent), terminal: owned(terminal), notification: None }
     }
 
     fn item(id: &str, machine: &str, session: Option<&str>, agent: Option<&str>, terminal: Option<&str>, at_ms: i64) -> NeedsYouItem {
@@ -210,6 +243,32 @@ mod tests {
             let found = push_place(target.clone(), items()).item;
             assert_eq!(found.as_ref().map(|item| item.id.as_str()), want, "{target:?}");
         }
+    }
+
+    #[test]
+    fn a_blocked_session_whose_question_could_not_be_read_still_waits_for_every_agent_of_it() {
+        let blocked = vec![item("session", "local", Some("local/s-1"), None, Some("t1"), 1)];
+        for (session, agent, terminal, waits) in [("s-1", Some("claude"), None, true), ("s-1", Some("claude"), Some("t7"), true), ("s-2", Some("claude"), None, false)] {
+            assert_eq!(push_place(target("local", Some(session), agent, terminal), blocked.clone()).item.is_some(), waits, "{session} {agent:?} {terminal:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_alone_is_read_by_its_row_so_its_waiting_agents_keep_theirs() {
+        let reaction = PushTarget { notification: Some(7), ..target("box", Some("s-1"), None, None) };
+        assert_eq!(read_params(&reaction), Some(json!({"machine": "local", "ids": [7]})), "the ids are the hub's own");
+        assert_eq!(read_params(&target("box", Some("s-1"), None, None)), None);
+    }
+
+    #[test]
+    fn unread_rows_with_no_needs_you_item_are_counted_once_per_session() {
+        let row = |id: i64, event: &str, source: Option<&str>, session: Option<&str>| json!({"id": id, "machine": "local", "level": "needs", "kind": "agent", "event": event, "source": source, "session": session, "title": "t"});
+        let mut info = row(9, "raised", Some("ship"), Some("s-9"));
+        info["level"] = json!("info");
+        let mut approval = row(5, "raised", Some("orchestration"), None);
+        approval["kind"] = json!("mod");
+        let rows = json!({"notifications": [info, approval, row(4, "raised", Some("ship"), Some("s-2")), row(3, "raised", Some("ship"), Some("s-1")), row(2, "raised", Some("ship"), Some("s-1")), row(1, "needs_you", None, Some("s-1")), row(6, "raised", Some("ask"), Some("s-1"))]});
+        assert_eq!(unread_needs(&rows), UnreadNeeds { ids: vec![5, 4, 3, 2, 1, 6], without_item: 2 });
     }
 
     #[test]

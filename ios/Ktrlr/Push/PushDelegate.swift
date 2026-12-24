@@ -21,9 +21,9 @@ final class PushDelegate: NSObject, UIApplicationDelegate {
 }
 
 extension PushDelegate: @preconcurrency UNUserNotificationCenterDelegate {
-    /// The in-app banner covers what arrives while the app is open.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([])
+        let shows = Self.push?.shows(arriving: notification.request.content.userInfo["note"] as? String) == true
+        completionHandler(shows ? [.banner, .list, .sound] : [])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {

@@ -93,7 +93,11 @@ async fn a_phone_registers_is_listed_leaves_and_marks_a_target_read() {
     let raise = |session: &str| cli(&["notification", "raise", "--title", "Fix login", "--level", "needs", "--session", session]);
     raise("s-seen");
     raise("s-other");
-    hub.mark_seen(PushTarget { machine: "local".into(), session: Some("s-seen".into()), ..PushTarget::default() }).await.unwrap();
+    let raised = hub.unread_needs().await.unwrap();
+    assert_eq!((raised.ids.len(), raised.without_item), (2, 2));
+    let seen = raised.ids.iter().copied().min();
+    hub.mark_seen(PushTarget { machine: "local".into(), session: Some("s-seen".into()), notification: seen, ..PushTarget::default() }).await.unwrap();
+    assert_eq!(hub.unread_needs().await.unwrap().ids, raised.ids.iter().copied().filter(|id| Some(*id) != seen).collect::<Vec<_>>());
     let unread = cli(&["notification", "list", "--unread"]);
     let sessions: Vec<&str> = unread["notifications"].as_array().unwrap().iter().filter_map(|row| row["target"]["session"].as_str().or(row["session"].as_str())).collect();
     assert_eq!(sessions.len(), 1, "{unread}");
