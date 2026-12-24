@@ -14,6 +14,7 @@ use crate::terminal_question::{self, TerminalQuestion};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum NeedsYouSource {
@@ -160,13 +161,26 @@ pub struct Evidence {
     pub screens: HashMap<String, Reading<Option<String>>>,
     /// A blocked conversation agent's pending requests by session id and agent name.
     pub requests: HashMap<(String, String), Reading<Vec<ConversationRequest>>>,
+    /// The turn of the last read of every conversation. A reading with an earlier turn is older and changes nothing.
+    pub requests_turn: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading<T> {
     /// What the reading was taken under: when it changes, read again.
     pub key: String,
+    /// The turn of the read. It does not replace a reading with a later one.
+    pub turn: u64,
     pub value: T,
+}
+
+/// Adds the readings that are newer than the ones held.
+pub fn keep_newer<K: Eq + Hash, T>(held: &mut HashMap<K, Reading<T>>, read: Vec<(K, Reading<T>)>) {
+    for (key, reading) in read {
+        if held.get(&key).is_none_or(|r| r.turn < reading.turn) {
+            held.insert(key, reading);
+        }
+    }
 }
 
 fn is_needing(status: Option<&str>) -> bool {
@@ -632,7 +646,7 @@ mod tests {
     }
 
     fn requests(session: &str, name: &str, reply: &Value) -> ((String, String), Reading<Vec<ConversationRequest>>) {
-        ((session.to_owned(), name.to_owned()), Reading { key: "1".into(), value: decode_requests(reply) })
+        ((session.to_owned(), name.to_owned()), Reading { key: "1".into(), turn: 0, value: decode_requests(reply) })
     }
 
     fn permission(request: &str, command: &str) -> Value {
@@ -640,7 +654,7 @@ mod tests {
     }
 
     fn screen(text: &str) -> Reading<Option<String>> {
-        Reading { key: String::new(), value: Some(text.to_owned()) }
+        Reading { key: String::new(), turn: 0, value: Some(text.to_owned()) }
     }
 
     const MENU: &str = "Which lands first: PR #88 or the catalog?
@@ -667,7 +681,7 @@ mod tests {
     fn without_a_menu_on_screen_the_report_gives_words_and_no_blind_keys() {
         let snap = snapshot(vec![session("local/s-1", "a", "blocked", vec![terminal("t1", "blocked", Some("answer: Tabs or spaces? (Tabs · Spaces)"))], 1)]);
         let mut evidence = Evidence::default();
-        evidence.screens.insert("t1".into(), Reading { key: String::new(), value: None });
+        evidence.screens.insert("t1".into(), Reading { key: String::new(), turn: 0, value: None });
         let item = &derive(&snap, &evidence)[0];
         assert_eq!(item.question, "Tabs or spaces?");
         assert_eq!(item.options.iter().map(|o| (o.label.as_str(), o.answer.is_some())).collect::<Vec<_>>(), [("Tabs", false), ("Spaces", false)]);
@@ -686,7 +700,7 @@ mod tests {
             {"id": "i3", "kind": "tool", "started_at": 8_700, "tool": {"name": "AskUserQuestion", "status": "asking", "request": "r2", "input": {"questions": [{"question": "Which db?", "options": [{"label": "Postgres", "description": "boring"}, {"label": "SQLite"}], "multiSelect": false}]}}},
             {"id": "i4", "kind": "tool", "tool": {"name": "Bash", "status": "done", "request": "r0", "input": {}}}]});
         let mut evidence = Evidence::default();
-        evidence.requests.insert(("local/s-3".into(), "claude".into()), Reading { key: "9000".into(), value: decode_requests(&reply) });
+        evidence.requests.insert(("local/s-3".into(), "claude".into()), Reading { key: "9000".into(), turn: 0, value: decode_requests(&reply) });
         let items = derive(&snap, &evidence);
         assert_eq!(
             items.iter().map(|i| (i.id.as_str(), i.source)).collect::<Vec<_>>(),
@@ -865,7 +879,7 @@ mod tests {
         let mut evidence = Evidence::default();
         let wanted = screens_to_read(&snap, &evidence);
         assert_eq!(wanted.len(), 1);
-        evidence.screens.insert(wanted[0].0.clone(), Reading { key: wanted[0].1.clone(), value: None });
+        evidence.screens.insert(wanted[0].0.clone(), Reading { key: wanted[0].1.clone(), turn: 0, value: None });
         assert!(screens_to_read(&snap, &evidence).is_empty(), "the same report is not read twice");
         snap.sessions[0].terminals[0].report_msg = Some("answer: Next? (c · d)".into());
         assert_eq!(screens_to_read(&snap, &evidence).len(), 1, "a new question is read");
@@ -900,7 +914,7 @@ mod tests {
         }]);
         let mut evidence = Evidence::default();
         for (session, name, key) in conversations_to_read(&snap, &evidence) {
-            evidence.requests.insert((session, name), Reading { key, value: Vec::new() });
+            evidence.requests.insert((session, name), Reading { key, turn: 0, value: Vec::new() });
         }
         assert!(conversations_to_read(&snap, &evidence).is_empty(), "each agent is read once per change of the session");
         snap.sessions[0].updated_ms = 8;

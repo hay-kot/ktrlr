@@ -18,6 +18,7 @@ use crate::transport::{CoreStream, CoreStreams, LinkFactory};
 use core_client::{ConnectOptions, Core};
 use ktrlr_proto::Topic;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -122,8 +123,18 @@ impl Drop for CoreLease {
     }
 }
 
+/// Which of the session rows on show are newer than a read of the lists that is still under way. The turns are the ones of `Evidence`.
+#[derive(Default)]
+struct RowTurns {
+    /// The turn of the lists the rows come from.
+    listed: u64,
+    /// The turn of each session that an event changed since, also one that it deleted.
+    sessions: HashMap<String, u64>,
+}
+
 struct State {
     snapshot: Snapshot,
+    rows: RowTurns,
     link: LinkState,
     client: Option<Arc<RpcClient>>,
 }
@@ -157,7 +168,7 @@ impl Hub {
     /// A hub over any link. `cores` opens the terminal channel when a terminal is opened; without it terminals are unsupported.
     pub fn new_with(links: Arc<dyn LinkFactory>, cores: Option<Arc<dyn CoreStreams>>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
         let snapshot = cache.as_deref().and_then(read_cache).unwrap_or_default();
-        let state = State { snapshot, link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
+        let state = State { snapshot, rows: RowTurns::default(), link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
         let inner = Inner {
             links,
             cores,
@@ -197,8 +208,9 @@ impl Hub {
     /// Reads sessions, machines and loose terminals again. Fails with `unavailable` while the hub is not connected.
     pub async fn refresh(&self) -> Result<(), HubError> {
         let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        let turn = self.inner.next_turn();
         let mut snapshot = read_all(&client).await?;
-        self.inner.complete(&client, &mut snapshot, Dirty::ALL).await;
+        self.inner.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
         self.inner.publish(snapshot);
         self.inner.unnamed.notify_one();
         Ok(())
@@ -389,8 +401,9 @@ impl Inner {
                 *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), turns: evidence.turns, asks_turn: evidence.asks_turn, ..Evidence::default() };
             }
             self.ask_retry.send_replace(AskRetry::default());
+            let turn = self.next_turn();
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
-            self.complete(&client, &mut snapshot, Dirty::ALL).await;
+            self.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
             drop(call_notices);
             Ok::<_, String>((client, events, notices, snapshot))
         };
@@ -420,13 +433,14 @@ impl Inner {
                 _ = self.asks_due() => {
                     self.ask_retry.send_modify(|retry| retry.due = None);
                     let mut snapshot = self.snapshot();
-                    self.complete(&client, &mut snapshot, Dirty { asks: true, ..Dirty::default() }).await;
+                    self.complete(&client, &mut snapshot, Dirty { asks: true, ..Dirty::default() }, None).await;
                     self.publish(snapshot);
                 }
                 _ = self.wake.notified() => {
+                    let turn = self.next_turn();
                     let Ok(read) = timeout(self.options.probe_timeout, read_all(&client)).await else { return Err(self.unanswered("the hub did not answer".into()).await) };
                     let mut snapshot = read.map_err(|e| e.to_string())?;
-                    self.complete(&client, &mut snapshot, Dirty::ALL).await;
+                    self.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
                     deadline = Instant::now() + self.options.silence_limit;
                     self.publish(snapshot);
                     self.unnamed.notify_one();
@@ -476,6 +490,7 @@ impl Inner {
         while let Some(notice) = next.take() {
             self.conversations.route(&notice);
             self.take_ask(&notice);
+            self.take_row_turn(&notice);
             lost_events |= matches!(notice.method.as_str(), "missed" | "snapshot");
             match apply_notice(&mut snapshot, &notice, &mut dirty) {
                 Applied::Unchanged => {}
@@ -488,13 +503,15 @@ impl Inner {
         if lost_events {
             self.conversations.reload();
         }
+        let mut listed = None;
         if reread {
+            listed = Some(self.next_turn());
             snapshot = read_all(client).await.map_err(|e| e.to_string())?;
             dirty = Dirty::ALL;
             changed = true;
         }
         if changed {
-            self.complete(client, &mut snapshot, dirty).await;
+            self.complete(client, &mut snapshot, dirty, listed).await;
             self.publish(snapshot);
         }
         Ok(())
@@ -513,9 +530,50 @@ impl Inner {
         evidence.asks.extend(needs_you::decode_asks(&json!({"asks": [data]})));
     }
 
+    fn next_turn(&self) -> u64 {
+        let mut evidence = self.evidence.lock().unwrap();
+        evidence.turns += 1;
+        evidence.turns
+    }
+
+    /// The row a session event carries is newer than the one of a read that started before it.
+    fn take_row_turn(&self, notice: &Notice) {
+        if notice.method != "event" || !matches!(notice.params["type"].as_str(), Some("session.created" | "session.updated" | "session.deleted")) {
+            return;
+        }
+        if let Some(id) = notice.params["data"]["id"].as_str() {
+            let turn = self.next_turn();
+            self.state.lock().unwrap().rows.sessions.insert(id.to_owned(), turn);
+        }
+    }
+
+    /// Puts the rows on show that are newer than the lists of `turn` in place of what those lists say.
+    fn keep_newer_rows(&self, snapshot: &mut Snapshot, turn: u64) {
+        let mut state = self.state.lock().unwrap();
+        let State { snapshot: shown, rows, .. } = &mut *state;
+        if rows.listed > turn {
+            snapshot.sessions = shown.sessions.clone();
+            snapshot.machines = shown.machines.clone();
+            snapshot.loose_terminals = shown.loose_terminals.clone();
+            return;
+        }
+        rows.listed = turn;
+        rows.sessions.retain(|_, changed| *changed > turn);
+        for id in rows.sessions.keys() {
+            let listed = snapshot.sessions.iter().position(|s| &s.id == id);
+            match (listed, shown.sessions.iter().find(|s| &s.id == id)) {
+                (Some(at), Some(row)) => snapshot.sessions[at] = row.clone(),
+                (None, Some(row)) => snapshot.sessions.push(row.clone()),
+                (Some(at), None) => drop(snapshot.sessions.remove(at)),
+                (None, None) => {}
+            }
+        }
+    }
+
     /// Fills what the lists do not say, the workspace names and `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
-    /// the items. A read that fails or times out keeps what the hub had; the next change tries it again.
-    async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty) {
+    /// the items. A read that fails or times out keeps what the hub had; the next change tries it again. `rows` is the turn of the lists
+    /// that `snapshot` was read from, None when it holds the rows on show.
+    async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty, rows: Option<u64>) {
         let patience = self.options.probe_timeout;
         let call = |method: &'static str, params: Value| async move { timeout(patience, client.call(method, params)).await.ok() };
         let mut evidence = {
@@ -549,22 +607,25 @@ impl Inner {
             _ if dirty.asks => self.ask_retry.send_modify(|retry| retry.listed(true)),
             _ => {}
         }
-        needs_you::prune(snapshot, &mut evidence);
+        let (mut screens, mut requests) = (Vec::new(), Vec::new());
         for (address, key) in needs_you::screens_to_read(snapshot, &evidence) {
             if let Some(Ok(reply)) = call("terminal.read", json!({"terminal": address, "lines": 0})).await {
-                evidence.screens.insert(address, Reading { key, value: reply["text"].as_str().map(str::to_owned) });
+                screens.push((address, Reading { key, turn, value: reply["text"].as_str().map(str::to_owned) }));
             }
         }
         for (session, agent, key) in needs_you::conversations_to_read(snapshot, &evidence) {
             match call("conversation.show", json!({"session": session, "agent": agent})).await {
-                Some(Ok(reply)) => drop(evidence.requests.insert((session, agent), Reading { key, value: needs_you::decode_requests(&reply) })),
+                Some(Ok(reply)) => requests.push(((session, agent), Reading { key, turn, value: needs_you::decode_requests(&reply) })),
                 // An agent that moved to its terminal has no conversation to read: that answer is final until the session changes.
-                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => drop(evidence.requests.insert((session, agent), Reading { key, value: Vec::new() })),
+                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => requests.push(((session, agent), Reading { key, turn, value: Vec::new() })),
                 _ => {}
             }
         }
-        // An event, or a list of another `complete`, can have changed the asks and the approvals while this one read.
+        // An event, or another `complete`, can have changed the rows and the evidence while this one read.
         let mut held = self.evidence.lock().unwrap();
+        if let Some(turn) = rows {
+            self.keep_newer_rows(snapshot, turn);
+        }
         if let Some((silent, asks)) = listed.filter(|_| held.asks_turn < turn) {
             let silent: Vec<String> = silent;
             held.asks.retain(|ask| silent.contains(&ask.machine));
@@ -575,11 +636,16 @@ impl Inner {
             held.approvals = needs_you::decode_approvals(&reply);
             held.approvals_turn = turn;
         }
-        evidence.asks = std::mem::take(&mut held.asks);
-        evidence.approvals = std::mem::take(&mut held.approvals);
-        (evidence.turns, evidence.asks_turn, evidence.approvals_turn) = (held.turns, held.asks_turn, held.approvals_turn);
-        snapshot.needs_you = needs_you::derive(snapshot, &evidence);
-        *held = evidence;
+        needs_you::keep_newer(&mut held.screens, screens);
+        if held.requests_turn < turn {
+            if dirty.requests {
+                held.requests.retain(|_, reading| reading.turn > turn);
+                held.requests_turn = turn;
+            }
+            needs_you::keep_newer(&mut held.requests, requests);
+        }
+        needs_you::prune(snapshot, &mut held);
+        snapshot.needs_you = needs_you::derive(snapshot, &held);
     }
 }
 

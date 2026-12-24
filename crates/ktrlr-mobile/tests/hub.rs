@@ -134,10 +134,11 @@ impl Daemon {
         seen
     }
 
-    /// Answers the six reads of a refresh except `held`, and returns the id of that one.
+    /// Answers the six reads of a refresh except `held`, and returns the id of that one. `held` can also be the read of a blocked
+    /// conversation or terminal, which follows the six.
     async fn reads_except(&mut self, replies: &Replies, held: &str) -> Value {
         let mut id = None;
-        for _ in 0..6 {
+        for _ in 0..6 + usize::from(matches!(held, "conversation.show" | "terminal.read")) {
             let request = self.request().await;
             let result = match request["method"].as_str().unwrap() {
                 method if method == held => {
@@ -155,6 +156,14 @@ impl Daemon {
             self.send(reply(request["id"].clone(), Ok(result))).await;
         }
         id.expect("the refresh reads it")
+    }
+
+    /// Answers the next call, which must be `method`, and returns its params.
+    async fn answer(&mut self, method: &str, result: Value) -> Value {
+        let request = self.request().await;
+        assert_eq!(request["method"], method);
+        self.send(reply(request["id"].clone(), Ok(result))).await;
+        request["params"].clone()
     }
 }
 
@@ -955,6 +964,138 @@ async fn a_read_of_the_asks_alone_keeps_the_approvals_that_a_refresh_brought_mea
     daemon.calls.send(reply(asks["id"].clone(), Ok(json!({"asks": []})))).await;
     let snapshot = rig.heard.snapshot(|_| true).await;
     assert_eq!(snapshot.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["approval:local:12"]);
+}
+
+fn conversation(id: &str, status: &str, updated_at: &str) -> Value {
+    json!({"id": id, "name": id, "machine": "local", "kind": "chat", "state": "active", "status": status, "repo": "acme/api", "tags": [], "updated_at": updated_at, "terminals": [],
+        "agents": [{"name": "claude", "driver": "claude", "view": "conversation", "state": "running", "status": status}]})
+}
+
+fn permission(request: &str) -> Value {
+    json!({"items": [{"id": request, "kind": "tool", "tool": {"name": "Bash", "status": "asking", "request": request, "input": {"command": "make"}}}]})
+}
+
+const BEFORE: &str = "2026-12-11T09:41:00Z";
+const AFTER: &str = "2026-12-11T09:42:00Z";
+
+fn waiting(snapshot: &Snapshot) -> Vec<&str> {
+    snapshot.needs_you.iter().map(|i| i.id.as_str()).collect()
+}
+
+/// A hub that shows the permission request r1 of the conversation local/s-1, and a refresh of it that waits for `conversation.show`.
+async fn refresh_that_reads_a_request() -> (Rig, Pipes, tokio::task::JoinHandle<Result<(), HubError>>, Value) {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let first = replies(vec![conversation("local/s-1", "blocked", BEFORE)]);
+    daemon.handshake(&first).await;
+    daemon.calls.answer("conversation.show", permission("r1")).await;
+    rig.heard.snapshot(|s| waiting(s) == ["request:local/s-1:claude:r1"]).await;
+    rig.heard.connected().await;
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let held = daemon.calls.reads_except(&first, "conversation.show").await;
+    (rig, daemon, refreshing, held)
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_a_request_that_the_next_one_replaced() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-1", "status": "blocked"})).await;
+    daemon.calls.answer("conversation.show", permission("r2")).await;
+    rig.heard.snapshot(|s| waiting(s) == ["request:local/s-1:claude:r2"]).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    assert_eq!(waiting(&rig.hub.snapshot()), ["request:local/s-1:claude:r2"]);
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_the_request_of_a_session_that_went_on() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    daemon.events.event("session.updated", conversation("local/s-1", "working", AFTER)).await;
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    let snapshot = rig.hub.snapshot();
+    assert_eq!((waiting(&snapshot), snapshot.sessions[0].status.as_deref()), (vec![], Some("working")));
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_the_request_of_a_session_that_is_gone() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    daemon.events.event("session.deleted", json!({"id": "local/s-1"})).await;
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    let snapshot = rig.hub.snapshot();
+    assert_eq!((waiting(&snapshot), snapshot.sessions.len()), (vec![], 0));
+}
+
+/// A session that stops makes the hub read every list again, and that read is newer than the one of the refresh.
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_what_a_later_read_of_the_lists_replaced() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    let mut stopped = conversation("local/s-1", "idle", AFTER);
+    stopped["state"] = json!("stopped");
+    daemon.events.event("session.updated", stopped.clone()).await;
+    daemon.calls.handshake_reads(&replies(vec![stopped])).await;
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    let snapshot = rig.hub.snapshot();
+    assert_eq!((waiting(&snapshot), snapshot.sessions[0].state.as_str()), (vec![], "stopped"));
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_keeps_a_request_that_came_meanwhile() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    daemon.events.event("session.created", conversation("local/s-2", "blocked", AFTER)).await;
+    let read = daemon.calls.answer("conversation.show", permission("r2")).await;
+    assert_eq!(read["session"], "local/s-2");
+    rig.heard.snapshot(|s| s.needs_you.len() == 2).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    assert_eq!(waiting(&rig.hub.snapshot()), ["request:local/s-2:claude:r2", "request:local/s-1:claude:r1"]);
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_the_old_question_of_a_terminal() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    // The hub has no screen yet, so the refresh reads it.
+    daemon.handshake(&replies(vec![session("local/s-1", "a", "idle")])).await;
+    rig.heard.connected().await;
+    let asking = |question: &str, updated_at: &str| {
+        let mut row = session("local/s-1", "a", "blocked");
+        row["updated_at"] = json!(updated_at);
+        row["terminals"][0]["report"] = json!({"state": "blocked", "kind": "question", "msg": format!("answer: {question} (a · b)")});
+        row
+    };
+    let screen = |question: &str| json!({"address": "t1", "text": format!("{question}\n❯ 1. a\n  2. b\n"), "complete": true});
+
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let held = daemon.calls.reads_except(&replies(vec![asking("First?", BEFORE)]), "terminal.read").await;
+
+    daemon.events.event("session.updated", asking("Second?", AFTER)).await;
+    daemon.calls.answer("terminal.read", screen("Second?")).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+
+    daemon.calls.send(reply(held, Ok(screen("First?")))).await;
+    refreshing.await.unwrap().unwrap();
+    let item = &rig.hub.snapshot().needs_you[0];
+    assert_eq!((item.question.as_str(), item.options.iter().filter(|o| o.answer.is_some()).count()), ("Second?", 2));
 }
 
 #[tokio::test(start_paused = true)]
