@@ -78,8 +78,9 @@ pub struct LiveSessions {
     pub(crate) ship: BTreeMap<String, sessions::ship::ShipState>,
     /// The remote each session in `ship` was resolved for, so a config edit can resolve it again without git.
     pub(crate) ship_remotes: BTreeMap<String, String>,
-    /// The status word each agent in the conversation view last had, by session and agent name, for its alerts (`agent_alerts::view_agent_moved`).
-    pub(crate) view_agent_words: BTreeMap<(String, String), &'static str>,
+    /// The status word each agent in the conversation view last had, and whether it then waited for an answer no turn asked for, by
+    /// session and agent name, for its alerts (`agent_alerts::view_agent_moved`).
+    pub(crate) view_agent_words: BTreeMap<(String, String), (&'static str, bool)>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }

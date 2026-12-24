@@ -1577,7 +1577,7 @@ impl ConversationView {
         if moved {
             self.clear_timeout_notice();
         }
-        if moved | self.sync_name() | self.sync_share() | self.sync_proposals() | self.sync_chat() {
+        if moved | self.close_empty_widgets() | self.sync_name() | self.sync_share() | self.sync_proposals() | self.sync_chat() {
             cx.notify();
         }
     }

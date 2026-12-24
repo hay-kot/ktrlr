@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, QUESTION_TOOL, ToolKind, ToolStatus};
 use ktrlr_ops::agent::sessions::SessionReadOut;
 use ktrlr_proto::RpcError;
 
@@ -81,6 +81,8 @@ fn entry(item: &Item, out: &mut Vec<String>) {
                 ToolStatus::Done => "",
                 ToolStatus::Failed => " (failed)",
                 ToolStatus::Denied => " (declined)",
+                // An expired question: its output says so, and its agent went on.
+                ToolStatus::Lost if tool.name == QUESTION_TOOL && !tool.output.is_empty() => "",
                 ToolStatus::Lost => " (ended with its agent)",
             };
             out.push(format!("* {}{state}", tool_step(&tool.name, &tool.input)));
@@ -98,6 +100,13 @@ fn entry(item: &Item, out: &mut Vec<String>) {
 mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::ToolCall;
+
+    #[test]
+    fn an_expired_question_does_not_read_as_ended_with_its_agent() {
+        let read = |output: &str| render(&[tool("ask_person", json!({"questions": [{"question": "Quick?"}]}), output, ToolStatus::Lost)], ConversationStatus::Idle, None, None, 200).0;
+        assert!(!read("Expired: nobody answered in time").contains("ended with its agent"));
+        assert!(read("").contains("ended with its agent"));
+    }
     use serde_json::json;
 
     fn item(kind: ItemKind, text: &str) -> Item {

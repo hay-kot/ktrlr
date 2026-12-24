@@ -688,11 +688,17 @@ impl Conversation {
                 ExtensionUi::Widget { key, text } => (&mut self.widgets, key, text),
             };
             moved |= match text {
+                Some(_) if shown.len() >= MAX_EXTENSION_TEXTS && !shown.contains_key(&key) => false,
                 Some(text) => shown.insert(key, text.clone()).as_ref() != Some(&text),
                 None => shown.remove(&key).is_some(),
             };
         }
         moved
+    }
+
+    /// Whether it waits for an answer that no turn asked for, such as an extension's dialog at the start.
+    fn asks_outside_turn(&self) -> bool {
+        self.status == ConversationStatus::Blocked && self.turn_started_at.is_none()
     }
 
     /// The status once nothing waits for an answer: the turn that asked goes on, and what asked outside a turn leaves none.
@@ -884,6 +890,9 @@ fn now_ms() -> u64 {
 
 /// The mark a turn gets when the agent's process ended inside it: a restart, a crash or a stop.
 const CUT_OFF: &str = "Interrupted: the agent stopped before its turn ended";
+
+/// The most statuses, and the most widgets, a conversation holds: each change goes to every client with all of them.
+const MAX_EXTENSION_TEXTS: usize = 32;
 
 /// What a question says that the agent stopped waiting on.
 const EXPIRED: &str = "Expired: nobody answered in time";
@@ -1231,6 +1240,11 @@ impl Conversations {
             ConversationStatus::Starting => Some("idle"),
             status => status.session_status(),
         }
+    }
+
+    /// Whether the agent `agent` waits for an answer that no turn asked for, so that none has finished once it is given.
+    pub(crate) fn asks_outside_turn(&self, session: &str, agent: &str) -> bool {
+        self.by_key.get(&ConvKey::new(session, agent)).is_some_and(Conversation::asks_outside_turn)
     }
 
     /// What the agent `agent` waits for the person to answer, in words: its questions, or the tool it wants to run.
@@ -3649,10 +3663,11 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
     if conversation.asking.remove(&answered).is_none() {
         return;
     }
+    let refused = conversation.driver.as_ref().is_some_and(|driver| driver.refused(record));
     if let Some(tool) = conversation.transcript.items.iter_mut().filter_map(|i| i.tool.as_mut()).find(|t| t.request.as_deref() == Some(answered.as_str())) {
         tool.request = None;
         if tool.status == ToolStatus::Asking {
-            tool.status = if record["cancelled"] == true { ToolStatus::Denied } else { allowed(tool) };
+            tool.status = if refused { ToolStatus::Denied } else { allowed(tool) };
         }
     }
     if conversation.asking.is_empty() && conversation.status == ConversationStatus::Blocked {
@@ -3827,6 +3842,14 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 queue_ready = true;
             }
             adopted = Some(id);
+        }
+        // The run goes on once the question is answered, which came before it and belongs to no turn.
+        Signal::TurnBegan if conversation.asks_outside_turn() => {
+            began_unsent = !conversation.replaying;
+            conversation.turn_started_at = Some(wall);
+            time_moved = true;
+            conversation.error = None;
+            status_moved = true;
         }
         // A turn nobody sent: the view shows it working until its result, as a terminal does.
         Signal::TurnBegan if conversation.status == ConversationStatus::Idle => {
@@ -4813,6 +4836,16 @@ mod tests {
         let mut asking = item(ItemKind::Tool, false, tool("Bash", json!({}), ToolStatus::Asking));
         stamp(&mut asking, 5);
         assert_eq!(asking.ended_at, None, "a tool that waits for an answer has not ended");
+    }
+
+    #[test]
+    fn an_extension_that_makes_a_key_each_time_fills_only_so_many_places() {
+        let status = |n: usize, text: &str| ExtensionUi::Status { key: format!("k{n}"), text: Some(text.into()) };
+        let mut conversation = Conversation::default();
+        assert!(conversation.show_extension_ui((0..MAX_EXTENSION_TEXTS).map(|n| status(n, "a")).collect()));
+        assert!(!conversation.show_extension_ui(vec![status(MAX_EXTENSION_TEXTS, "a")]));
+        assert!(conversation.show_extension_ui(vec![status(0, "b")]), "one that shows still changes");
+        assert_eq!((conversation.statuses.len(), conversation.statuses["k0"].as_str()), (MAX_EXTENSION_TEXTS, "b"));
     }
 
     #[test]

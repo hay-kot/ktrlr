@@ -241,7 +241,9 @@ impl QuestionCard {
             // Enter answers and Shift+Enter breaks the line, as in the composer.
             let field = cx.new(|cx| {
                 let mut field = TextareaState::new(window, cx).auto_grow(3, 12).submit_on_enter(true);
+                let end = prefill.len();
                 field.set_value(prefill, window, cx);
+                field.set_selected_range(end..end, cx);
                 field
             });
             cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
@@ -642,6 +644,33 @@ mod tests {
             card.update_in(cx, |card, window, cx| card.type_other(text, window, cx)).unwrap();
             assert_eq!(answer(cx), is(text));
         }
+    }
+
+    #[gpui::test]
+    fn enter_answers_a_text_to_edit_and_shift_enter_breaks_its_line(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let questions =
+            from_agent_tool(&json!({"name": "ask_person", "input": {"questions": [{"id": "answer", "question": "Edit", "options": [], "isOther": true, "multiline": true, "prefill": "one"}]}}));
+        let (card, cx) = cx.add_window_view(|_, _| QuestionCard::new("d1", questions, Place::Transcript));
+        let answered = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = answered.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&card, move |_, event: &super::QuestionCardEvent, _| {
+                if matches!(event, super::QuestionCardEvent::Answered(_)) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        card.update_in(cx, |card, window, cx| card.key(&gpui::Keystroke::parse("1").unwrap(), window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(answered.get(), 0, "shift-enter breaks the line");
+        let text = card.read_with(cx, |card, cx| card.answers(cx).merged()["answer"][0].clone());
+        assert_eq!(text, "one!\n", "the caret starts after the text");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(answered.get(), 1);
     }
 
     #[test]

@@ -860,6 +860,10 @@ impl FoldApi for Fold {
         !self.running && self.streaming.is_none() && self.dialogs.is_empty()
     }
 
+    fn refused(&self, record: &Value) -> bool {
+        record["cancelled"] == true
+    }
+
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         self.note_prompt(record);
         // pi's answer to it is in the log too, and counts it down again.

@@ -266,6 +266,11 @@ pub(crate) trait Fold: Send {
         Vec::new()
     }
 
+    /// Whether `record`, an answer an earlier daemon sent to a question, declined or cancelled it.
+    fn refused(&self, _record: &Value) -> bool {
+        false
+    }
+
     /// A record an earlier daemon sent this process, replayed in its place among what the process said: the fold takes
     /// back what the record set up, such as a request whose reply it waits for. Answers the approval request the record
     /// answered, so the replay does not leave it open.

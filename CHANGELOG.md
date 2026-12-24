@@ -27,6 +27,7 @@
 - A pick in the subagents list goes to the subagent's card also while the conversation follows its end. Before, it opened the card but stayed at the end.
 - A question from a pi extension that waits only for a while closes when its time is over, and the session stops asking for you. Before, the card stayed, and your answer went nowhere.
 - A question from a pi extension or an ACP agent's form is done once you answer it. Before, its row stayed as running.
+- A form of an ACP agent that you declined still reads as declined after the daemon starts again.
 - **Stop** also closes the open question of a pi extension. Before, its card stayed.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.

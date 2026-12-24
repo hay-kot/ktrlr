@@ -73,6 +73,17 @@ impl ConversationView {
         json!({ "shown": show, "widgets": list("extension_widgets"), "statuses": list("extension_statuses") })
     }
 
+    /// Closes the popover once no widget is left. Not drawing it is not enough: an open menu takes the window's keys, and it
+    /// would be back with the next widget. Answers whether it closed.
+    pub(super) fn close_empty_widgets(&mut self) -> bool {
+        let empty = || daemon::with_conversation(&self.session, &self.agent, |c| c.is_none_or(|c| widgets(&c.view).is_empty()));
+        let close = self.chip_menu == Some(ChipMenu::Widgets) && empty();
+        if close {
+            self.chip_menu = None;
+        }
+        close
+    }
+
     /// The widgets popover, hung from its chip: each widget's lines as the extension wrote them, under its key when there are several.
     /// None once no widget is left.
     pub(super) fn widgets_popover(&self, view: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -198,5 +209,41 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("conversation-widgets-menu").is_none());
         assert_eq!(view.update(cx, |view, cx| view.widgets_act(Some(true), cx))["shown"], json!(false), "nothing to show");
+    }
+
+    #[gpui::test]
+    fn a_popover_whose_widgets_went_takes_no_keys_and_stays_shut(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let session = "s-widgets-stale";
+        let shown = |widgets: Value| {
+            daemon::set_conversation(
+                session,
+                "pi",
+                json!({"view": "conversation", "agent": "pi", "status": "idle", "extension_widgets": widgets, "items": [{"id": "u1", "kind": "user", "text": "Go"}]}),
+            )
+        };
+        shown(json!([{"key": "todo", "text": "a"}]));
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane(cx.new(|cx| ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx))));
+        let view = pane.read_with(cx, |pane, _| pane.0.clone());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        view.update(cx, |view, cx| view.widgets_act(Some(true), cx));
+        draw(cx);
+        shown(json!([]));
+        view.update(cx, |view, cx| view.follow_daemon(cx));
+        draw(cx);
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus_target(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("h i");
+        let typed = view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string());
+        shown(json!([{"key": "todo", "text": "b"}]));
+        draw(cx);
+        assert_eq!((typed.as_str(), cx.debug_bounds("conversation-widgets-menu").is_some()), ("hi", false));
     }
 }

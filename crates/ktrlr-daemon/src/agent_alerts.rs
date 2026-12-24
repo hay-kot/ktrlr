@@ -259,15 +259,17 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
     let key = (session.to_owned(), agent.to_owned());
     let in_view = state.sessions.agent(session, agent).is_ok_and(|row| crate::agent_rows::in_conversation(&row) && row.state == sessions::AgentState::Running);
     let word = in_view.then(|| state.conversations.alert_status(session, agent)).flatten();
+    let outside_turn = state.conversations.asks_outside_turn(session, agent);
     let prev = match word {
-        Some(word) => state.live.view_agent_words.insert(key, word),
+        Some(word) => state.live.view_agent_words.insert(key, (word, outside_turn)),
         None => state.live.view_agent_words.remove(&key),
     };
     // Whatever was known before: a queued note can be from before this daemon started.
     if !waits(word) {
         crate::push::agent_answered(state, LOCAL_MACHINE, session, agent);
     }
-    let Some(found) = word.and_then(|word| alert(prev, Some(word))) else { return };
+    let (prev, asked_outside_turn) = prev.unzip();
+    let Some(found) = word.and_then(|word| alert(prev, Some(word))).filter(|found| *found != Alert::Finished || asked_outside_turn != Some(true)) else { return };
     let Ok(record) = state.sessions.get(session) else { return };
     let raised = Raised {
         alert: found,
@@ -305,7 +307,7 @@ pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, ag
         if state.conversations.is_replaying(session, agent) {
             return Some(true);
         }
-        return state.live.view_agent_words.get(&key).map(|word| waits(Some(word)));
+        return state.live.view_agent_words.get(&key).map(|(word, _)| waits(Some(word)));
     }
     state.linked_agents.agents.get(machine)?.get(&key).map(|known| known.replaying || waits(known.word.as_deref()))
 }
@@ -346,6 +348,8 @@ struct LinkedAgent {
     wait: Option<String>,
     /// Its session shows a starting conversation as working, which must not end with a "finished".
     starting: bool,
+    /// What it last waited for came from no turn, so its answer finishes none.
+    asked_outside_turn: bool,
     /// Its daemon started again and cannot tell yet if it waits (`SessionAgent::replaying`). The rest is from before.
     replaying: bool,
 }
@@ -405,9 +409,9 @@ impl Linked {
         dropped
     }
 
-    /// Forgets which conversations were starting: the event that ends a start may have come while the link was down.
+    /// Forgets which conversations were starting or asked outside a turn: the event that ends either may have come while the link was down.
     pub(crate) fn forget_starts(&mut self, machine: &str) {
-        self.agents.get_mut(machine).into_iter().flat_map(|agents| agents.values_mut()).for_each(|known| known.starting = false);
+        self.agents.get_mut(machine).into_iter().flat_map(|agents| agents.values_mut()).for_each(|known| (known.starting, known.asked_outside_turn) = (false, false));
     }
 
     /// The hub took the machine's pull request notification `id` from an event.
@@ -425,12 +429,19 @@ impl Linked {
         rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
     }
 
-    /// A `conversation.changed` of the machine, which alone tells a start from work.
+    /// A `conversation.changed` of the machine, which alone tells a start from work and whether a turn asked.
     pub(crate) fn conversation(&mut self, machine: &str, view: &Value) {
         let agent = view["agent_name"].as_str().or_else(|| view["terminal"].as_str());
         let (Some(session), Some(agent)) = (view["session"].as_str(), agent) else { return };
         let key = (session.to_owned(), agent.to_owned());
-        self.agents.entry(machine.to_owned()).or_default().entry(key).or_default().starting = view["status"] == "starting";
+        let known = self.agents.entry(machine.to_owned()).or_default().entry(key).or_default();
+        known.starting = view["status"] == "starting";
+        // The session row that ends the wait can come after the event that does, so an idle view leaves this as it was.
+        match view["status"].as_str() {
+            Some("blocked") => known.asked_outside_turn = view["turn_started_at"].is_null(),
+            Some("working") => known.asked_outside_turn = false,
+            _ => {}
+        }
     }
 }
 
@@ -451,13 +462,16 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
         let word = in_view.then(|| view["status"].as_str().map(|word| if known.starting { "idle" } else { word }.to_owned())).flatten();
         let prev = std::mem::replace(&mut known.word, word.clone());
         let wait = view["wait"].as_str().map(str::to_owned);
+        let no_turn_ended = known.asked_outside_turn && prev.as_deref() == Some("blocked");
         let asks_anew = is_another_wait(known.wait.as_deref(), wait.as_deref());
         known.wait.clone_from(&wait);
         // Whatever was known before: a queued note can be about an agent this hub no longer knew.
         if !waits(word.as_deref()) {
             crate::push::agent_answered(state, machine, session, name);
         }
-        let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref().filter(|_| !asks_anew), Some(word))).filter(|_| !quiet) else { continue };
+        let Some(found) = word.as_deref().and_then(|word| alert(prev.as_deref().filter(|_| !asks_anew), Some(word))).filter(|found| !quiet && (*found != Alert::Finished || !no_turn_ended)) else {
+            continue;
+        };
         let raised = Raised {
             alert: found,
             machine: machine.to_owned(),
@@ -547,6 +561,23 @@ mod tests {
 
     fn status(state: &str) -> Option<Status> {
         Some(Status { state: state.into(), ..Status::default() })
+    }
+
+    /// The hub sees only the status word in a machine's session row, so the machine's conversation event says whether a turn waits.
+    #[test]
+    fn a_linked_agent_that_asked_outside_a_turn_has_not_finished_once_answered() {
+        for (turn, expected) in [(Value::Null, vec![NotificationEvent::NeedsYou]), (json!(5), vec![NotificationEvent::Finished, NotificationEvent::NeedsYou])] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = crate::Daemon::open_for_test(dir.path());
+            let mut state = daemon.inner.state();
+            for (status, wait) in [("blocked", json!("w1")), ("idle", Value::Null)] {
+                let started = if status == "blocked" { turn.clone() } else { Value::Null };
+                state.linked_agents.conversation("box", &json!({"session": "s-1", "agent_name": "pi", "status": status, "turn_started_at": started}));
+                linked_session(&mut state, "box", &json!({"id": "s-1", "name": "Fix login", "agents": [{"name": "pi", "view": "conversation", "status": status, "wait": wait}]}), false);
+            }
+            let events: Vec<_> = state.sessions.notifications(None, 10, false, None, None).unwrap().into_iter().map(|row| row.event).collect();
+            assert_eq!(events, expected);
+        }
     }
 
     fn terminal(address: &str, pid: u64, word: Option<&str>) -> Terminal {

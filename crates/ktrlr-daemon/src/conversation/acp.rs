@@ -868,6 +868,10 @@ impl FoldApi for Fold {
         json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "options": tool_input["acpOptions"] })
     }
 
+    fn refused(&self, record: &Value) -> bool {
+        matches!(record["result"]["action"].as_str(), Some("decline" | "cancel"))
+    }
+
     /// The earlier daemon's request is pending again, as it was there. `session/new` or `session/load` replays before
     /// the `initialize` answer that made it, so that answer takes the same path again. A record with an id and no
     /// method is that daemon's answer to the agent's request of that id.

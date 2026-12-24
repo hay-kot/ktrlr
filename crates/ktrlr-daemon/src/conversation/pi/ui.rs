@@ -8,7 +8,8 @@ use super::super::ExtensionUi;
 /// Widgets an extension fills with data for a program that reads the stream, not with lines for a person.
 const DATA_WIDGETS: [&str; 2] = ["subagent-async", "ktrlr-subagents"];
 
-/// The longest status text and widget a view carries: every change of them goes to every client whole.
+/// The longest key, status text and widget a view carries: every change of them goes to every client whole.
+const MAX_KEY: usize = 80;
 const MAX_STATUS: usize = 200;
 const MAX_WIDGET: usize = 16 * 1024;
 
@@ -49,17 +50,18 @@ pub(super) fn notice(request: &Value) -> Option<String> {
 
 /// What a `setStatus` or `setWidget` changes; None for any other request and for a widget that is data.
 pub(super) fn shown(request: &Value) -> Option<ExtensionUi> {
+    let key = |name: &str| Some(super::super::clip_words(&plain(request[name].as_str()?), MAX_KEY));
     let text = |text: String, max: usize| Some(super::super::clip_words(&text, max)).filter(|t| !t.is_empty());
     match request["method"].as_str()? {
         "setStatus" => {
             let words = plain(request["statusText"].as_str().unwrap_or_default());
-            Some(ExtensionUi::Status { key: request["statusKey"].as_str()?.to_owned(), text: text(words.split_whitespace().collect::<Vec<_>>().join(" "), MAX_STATUS) })
+            Some(ExtensionUi::Status { key: key("statusKey")?, text: text(words.split_whitespace().collect::<Vec<_>>().join(" "), MAX_STATUS) })
         }
         "setWidget" => {
-            let key = request["widgetKey"].as_str().filter(|key| !DATA_WIDGETS.contains(key))?;
+            let key = key("widgetKey").filter(|key| !DATA_WIDGETS.contains(&key.as_str()))?;
             let lines: Vec<String> = request["widgetLines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|line| plain(line).trim_end().to_owned()).collect();
             let body = lines.join("\n");
-            Some(ExtensionUi::Widget { key: key.to_owned(), text: Some(super::clip(body.trim_matches('\n'), MAX_WIDGET)).filter(|t| !t.trim().is_empty()) })
+            Some(ExtensionUi::Widget { key, text: Some(super::clip(body.trim_matches('\n'), MAX_WIDGET)).filter(|t| !t.trim().is_empty()) })
         }
         _ => None,
     }
@@ -122,6 +124,14 @@ mod tests {
         assert_eq!(notice(&json!({"message": "Blocked", "notifyType": "warning"})).as_deref(), Some("Warning: Blocked"));
         assert_eq!(notice(&json!({"message": "No key", "notifyType": "error"})).as_deref(), Some("Error: No key"));
         assert_eq!(notice(&json!({"message": " \u{1b}[0m"})), None);
+    }
+
+    #[test]
+    fn a_key_is_short_and_plain() {
+        let key = format!("\u{1b}[31m{}", "k".repeat(500));
+        let short = format!("{}\u{2026}", "k".repeat(MAX_KEY));
+        assert_eq!(shown(&json!({"method": "setStatus", "statusKey": key, "statusText": "a"})), Some(ExtensionUi::Status { key: short.clone(), text: Some("a".into()) }));
+        assert_eq!(shown(&json!({"method": "setWidget", "widgetKey": key, "widgetLines": ["a"]})), Some(ExtensionUi::Widget { key: short, text: Some("a".into()) }));
     }
 
     #[test]
