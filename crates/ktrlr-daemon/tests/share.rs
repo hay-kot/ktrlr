@@ -4089,7 +4089,9 @@ fn a_host_approve_racing_the_worker_sends_once() {
     let second = s.conn.call("share.approve", json!({"share": s.share, "proposal": "p1"})).unwrap_err();
     assert_eq!(kind(&second), "conflict", "a second approve finds it not waiting: {second}");
     s.host_says("after both");
-    assert_eq!(s.reads_of("only once please"), 1, "{}", s.codex_input());
+    let reads = s.reads_of("only once please");
+    let decided = s.proposal("p1", "approved");
+    assert_eq!(reads, 1, "codex read the approved message {reads} times, 1 expected. The proposal: {decided}. codex read:\n{}", s.codex_input());
 }
 
 #[test]
