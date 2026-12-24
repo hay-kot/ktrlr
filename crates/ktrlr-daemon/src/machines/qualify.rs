@@ -73,10 +73,12 @@ fn qualify_ids(machine: &str, object: &mut Value, key: &str) {
     }
 }
 
-/// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names a machine stays.
+/// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names `machine` stays. One that names another
+/// machine becomes `box/other/t7`, which reaches nothing: a remote speaks only for its own terminals.
 /// The hub's own addresses stay bare: core routes `t7` as its own.
 fn qualify_address(machine: &str, address: &mut String) {
-    if machine != LOCAL && !address.contains('/') {
+    let is_its_own = address.split_once('/').is_some_and(|(prefix, _)| prefix == machine);
+    if machine != LOCAL && !is_its_own {
         *address = qualify(machine, address);
     }
 }
@@ -1448,6 +1450,20 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_cannot_name_a_terminal_of_another_machine() {
+        let named = |address: &str| {
+            let mut view = json!({"id": "s-1", "machine": "local", "terminals": [{"address": address, "machine": "local"}], "agents": [{"terminal": address}]});
+            session_view("box", &mut view);
+            assert_eq!(view["terminals"][0]["address"], view["agents"][0]["terminal"]);
+            view["terminals"][0]["address"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(named("t7"), "box/t7");
+        assert_eq!(named("box/t7"), "box/t7", "an address the hub has qualified already");
+        assert_eq!(named("local/t7"), "box/t7", "local is the remote itself, never this computer");
+        assert_eq!(named("other/t7"), "box/other/t7", "no terminal has this address");
+    }
+
+    #[test]
     fn every_op_that_answers_ids_is_qualified() {
         let catalog: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/ktrl-ops.json")).unwrap()).unwrap();
         let mut missing = Vec::new();
@@ -1540,7 +1556,7 @@ mod tests {
         session_view("box", &mut view);
         assert_eq!(
             view,
-            json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}], "agents": [{"name": "claude", "terminal": "box/t7"}, {"name": "pi"}]})
+            json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "box/x/t9", "machine": "box"}], "agents": [{"name": "claude", "terminal": "box/t7"}, {"name": "pi"}]})
         );
     }
 

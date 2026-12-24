@@ -222,6 +222,10 @@ impl Validate for MachineAddIn {
         if self.target.trim().is_empty() {
             return Err(invalid("give the machine's ssh target"));
         }
+        // hc takes the target as an argument, where this is one of its options.
+        if self.target.trim_start().starts_with('-') {
+            return Err(invalid(format!("{:?} is an option, not an ssh target", self.target)));
+        }
         match &self.name {
             Some(name) => check_new_name(name),
             None => Ok(()),
@@ -519,4 +523,20 @@ impl Op for MachineRename {
     };
     type In = MachineRenameIn;
     type Out = MachineRenameOut;
+}
+
+#[cfg(test)]
+mod add_tests {
+    use super::*;
+
+    #[test]
+    fn a_target_that_reads_as_an_option_is_refused() {
+        let add = |target: &str| MachineAddIn { target: target.into(), name: None, wait: false }.validate();
+        for option in ["--via", "-x", " --via=touch /tmp/x"] {
+            assert!(add(option).is_err(), "{option}");
+        }
+        for target in ["vps", "me@10.0.0.7:2222", "my-host"] {
+            assert!(add(target).is_ok(), "{target}");
+        }
+    }
 }

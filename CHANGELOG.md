@@ -65,6 +65,13 @@
 - The notification of an agent in the conversation view shows what it asks, or the command or file it wants to use. The desktop bell and the notification history show it too, as they do for an agent in a terminal.
 - An agent in the conversation view on a linked machine that asks something while the connection is down raises its notification when the connection is back, also when it already waited on an earlier question.
 
+### Machines
+
+#### Fixes
+
+- `ktrl machine add` refuses a target that starts with `-`, which `hc` would read as an option.
+- A linked machine can name only its own terminals. An address of another machine, or of this computer, in its answers no longer leads to a terminal there.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins
