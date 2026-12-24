@@ -32,6 +32,7 @@ pub(crate) mod read;
 pub(crate) mod rollout;
 pub(crate) mod shell;
 pub(crate) mod skills;
+pub(crate) mod starts;
 pub(crate) mod store;
 pub(crate) mod swap;
 pub(crate) mod task_output;
@@ -3310,8 +3311,19 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
 /// The running process's stdin, starting the process when none runs.
 fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input, RpcError> {
     let (key, session, command) = (&slot.key, &slot.session, slot.command.as_str());
-    if let Some(stdin) = inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
+    let running = || inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin)));
+    if let Some(stdin) = running() {
         return Ok(stdin);
+    }
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    let _starting = inner.conversation_starts.begin(key);
+    if let Some(stdin) = running() {
+        return Ok(stdin);
+    }
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Launching);
     }
     // The caller checked the session before a stop landed: a stopped session's agent must not start behind the stop.
     if let Ok(stored) = inner.state().sessions.get(&key.session)

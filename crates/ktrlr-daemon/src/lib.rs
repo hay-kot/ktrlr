@@ -211,6 +211,18 @@ pub type RoleWriteHook = Arc<dyn Fn() + Send + Sync>;
 /// See [`DaemonOptions::replay_hook`].
 pub type ReplayHook = Arc<dyn Fn(&serde_json::Value) + Send + Sync>;
 
+/// See [`DaemonOptions::agent_start_hook`].
+pub type AgentStartHook = Arc<dyn Fn(AgentStartStep) + Send + Sync>;
+
+/// Where the start of a conversation's agent process stands when [`DaemonOptions::agent_start_hook`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentStartStep {
+    /// A caller found no process, before it waits for another caller's start of the same agent.
+    Wanted,
+    /// The one caller that starts the process, before it launches anything.
+    Launching,
+}
+
 pub struct DaemonOptions {
     pub paths: Paths,
     /// Lines a subscriber may have queued before it counts as behind.
@@ -285,6 +297,9 @@ pub struct DaemonOptions {
     /// Called on the share worker after an Editor's proposal was found waiting and before the worker decides it, with no lock held.
     /// Production: unset. Tests let the host approve in this gap, to prove the worker backs off and the agent gets the message once.
     pub before_role_decide: Option<RoleWriteHook>,
+    /// Called where a conversation's agent process is started (`AgentStartStep`), on the caller's thread with no lock held.
+    /// Production: unset. Tests hold a start in it, to prove a second caller waits for that start instead of starting another.
+    pub agent_start_hook: Option<AgentStartHook>,
     /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the
     /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make
     /// it sooner. Tests turn them off to prove the look alone sees a change, because a loaded macOS can deliver FSEvents minutes late.
@@ -336,6 +351,7 @@ impl DaemonOptions {
             replay_hook: None,
             before_role_write: None,
             before_role_decide: None,
+            agent_start_hook: None,
             file_events: true,
             share_clock: None,
             push_clock: None,
@@ -433,6 +449,8 @@ struct Inner {
     forwards: forwards::Forwards,
     /// The process groups of running conversation agents, which the daemon's stop ends.
     conversation_groups: conversation::group::Groups,
+    /// The conversation agents whose process a caller is starting now (`conversation::starts`).
+    conversation_starts: conversation::starts::Starts,
     /// What each ACP agent's `initialize` said it can do, by program and command line (`conversation::acp_list`).
     acp_capabilities: conversation::acp_list::CapabilityCache,
     agent_drivers: agent_drivers::Runtime,
@@ -619,6 +637,7 @@ impl Daemon {
             config_watcher: Mutex::new(None),
             forwards: Default::default(),
             conversation_groups: Default::default(),
+            conversation_starts: Default::default(),
             acp_capabilities: Default::default(),
             agent_drivers: Default::default(),
         };

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Status, Terminal};
 use core_client::watch::{Change, Event, EventKind};
 use jiff::ZonedDateTime;
-use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, ReleaseSource, Terminals};
+use ktrlr_daemon::{AgentStartStep, ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, ReleaseSource, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
@@ -74,6 +74,13 @@ struct Fake {
     panic_on: Mutex<Option<String>>,
     /// The replay record (`DaemonOptions::replay_hook`) at which the next replay waits, once.
     replay_hold: Mutex<Option<ReplayHold>>,
+    /// The next agent start that launches waits here (`DaemonOptions::agent_start_hook`), once: `held` says it got there, and it goes on
+    /// when `release` gets a message.
+    start_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// How many callers found a conversation's agent with no process (`AgentStartStep::Wanted`).
+    starts_wanted: AtomicUsize,
+    /// How many of them went on to launch one (`AgentStartStep::Launching`).
+    starts_launched: AtomicUsize,
 }
 
 /// A replay waits right after the first record `matches` accepts is applied: `held` says it got there, and it goes on
@@ -97,6 +104,27 @@ impl Fake {
             hold.held.send(()).ok();
             hold.release.recv().ok();
         }
+    }
+
+    fn agent_start(&self, step: AgentStartStep) {
+        if step == AgentStartStep::Wanted {
+            self.starts_wanted.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
+        self.starts_launched.fetch_add(1, Ordering::SeqCst);
+        let hold = self.start_hold.lock().unwrap().take();
+        if let Some((held, release)) = hold {
+            held.send(()).ok();
+            release.recv().ok();
+        }
+    }
+
+    /// Holds the next agent start before it launches: answers where the start says it is held, and where the test lets it go on.
+    fn hold_agent_start(&self) -> (Receiver<()>, Sender<()>) {
+        let (held, is_held) = channel();
+        let (release, released) = channel();
+        *self.start_hold.lock().unwrap() = Some((held, released));
+        (is_held, release)
     }
 }
 
@@ -129,6 +157,9 @@ impl Fake {
                 echo: Mutex::new(tx.clone()),
                 panic_on: Mutex::default(),
                 replay_hold: Mutex::default(),
+                start_hold: Mutex::default(),
+                starts_wanted: AtomicUsize::new(0),
+                starts_launched: AtomicUsize::new(0),
             }),
             tx,
         )
@@ -346,6 +377,8 @@ impl Harness {
         }));
         let replay = Arc::clone(fake);
         options.replay_hook = Some(Arc::new(move |record| replay.hold_replay(record)));
+        let starts = Arc::clone(fake);
+        options.agent_start_hook = Some(Arc::new(move |step| starts.agent_start(step)));
         options.machines = catalog.clone();
         // The tests against real agents drop this marker in `prepare`: a real agent keeps its conversations in its own folders.
         if !paths.data_home.join("real-agents").exists() {
@@ -14041,6 +14074,32 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let error = conn.call("session.send", json!({"session": id, "text": "x", "terminal": "nope"})).unwrap_err();
     assert_eq!(kind(&error), "not_found", "a named terminal other than the agent still goes to the terminals");
+}
+
+/// t-ru9k9zgn: the view's load and the first message both found claude with no process. Each started one, the later start replaced the
+/// earlier in the slot, and the message could go to the process nothing read: the turn stayed open with no answer. The message waits for
+/// the start under way and goes to the one process.
+#[test]
+fn a_message_sent_while_the_agent_starts_waits_for_that_start_and_reaches_the_one_process() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("conv-start");
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "conv-start", "path": folder, "agent": claude.to_string_lossy()}));
+
+    let (held, release) = h.fake.hold_agent_start();
+    let (socket, session) = (h.paths.socket.clone(), id.clone());
+    let switching = std::thread::spawn(move || Conn::greeted(&socket).call("conversation.switch", json!({"session": session, "view": "conversation"})));
+    held.recv_timeout(test_support::PATIENCE).expect("the switch starts the agent");
+    let (socket, session) = (h.paths.socket.clone(), id.clone());
+    let sending = std::thread::spawn(move || Conn::greeted(&socket).call("conversation.send", json!({"session": session, "text": "make a file"})));
+    wait_until("the message finds the agent with no process yet", || h.fake.starts_wanted.load(Ordering::SeqCst) >= 2);
+    release.send(()).unwrap();
+    switching.join().unwrap().unwrap();
+    sending.join().unwrap().unwrap();
+    assert_eq!(h.fake.starts_launched.load(Ordering::SeqCst), 1, "the message took the process the switch started");
+
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
 }
 
 #[test]
