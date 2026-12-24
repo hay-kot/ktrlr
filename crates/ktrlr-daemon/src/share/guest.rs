@@ -281,8 +281,25 @@ fn proposal_of(proposal: Proposal) -> Option<JoinedProposal> {
     Some(JoinedProposal { id: proposal.id, author: proposal.author.0, author_name, text: proposal.text[..end].to_owned(), at: proposal.at, state, mine: false, item })
 }
 
+/// What a JSON value holds on the heap, rounded up. Small values take many times their text: an object of one entry is a few bytes of JSON
+/// and over 600 of memory.
+fn heap_of(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => text.len(),
+        Value::Array(items) if items.is_empty() => 0,
+        // A list that was read grew by doubling.
+        Value::Array(items) => items.len().next_power_of_two().max(4) * size_of::<Value>() + items.iter().map(heap_of).sum::<usize>(),
+        // A map node has room for eleven entries and holds five at least, but for a map of fewer.
+        Value::Object(entries) => {
+            let nodes = entries.len().div_ceil(5) * 11 * (size_of::<String>() + size_of::<Value>());
+            nodes + entries.iter().map(|(key, value)| key.len() + heap_of(value)).sum::<usize>()
+        }
+    }
+}
+
 fn weight(item: &Item) -> usize {
-    let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + tool.input.to_string().len());
+    let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + heap_of(&tool.input));
     let event = item.event.as_ref().map_or(0, |event| event.summary.len());
     let images: usize = item.images.iter().map(|image| 64 + image.id.len() + image.name.len() + image.media_type.len() + image.note.as_ref().map_or(0, String::len)).sum();
     128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
@@ -1611,6 +1628,32 @@ mod tests {
         };
         let event = item_of(event).event.expect("the event");
         assert_eq!((event.kind, event.summary.as_str(), event.failed), (EventKind::Task, "Background command failed", true));
+    }
+
+    fn tool_row(input: Value) -> Row {
+        Row { kind: RowKind::Tool, tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done }), ..row("t", "") }
+    }
+
+    #[test]
+    fn a_structured_tool_input_weighs_what_it_takes_in_memory_and_not_its_text() {
+        const COUNT: usize = 100_000;
+        let node = std::mem::size_of::<Value>();
+        for (input, least) in [
+            (Value::Array(vec![json!({"": 0}); COUNT]), COUNT * node * 2),
+            (Value::Array(vec![json!([0]); COUNT]), COUNT * node * 2),
+            (Value::Array(vec![json!(0); COUNT]), COUNT * node),
+            (Value::Object((0..COUNT).map(|n| (n.to_string(), json!(0))).collect()), COUNT * (node + std::mem::size_of::<String>())),
+        ] {
+            let text = input.to_string().len();
+            let weight = Held::of(tool_row(input)).weight;
+            assert!(weight >= least, "{text} bytes of JSON weigh {weight} and take at least {least}");
+        }
+    }
+
+    #[test]
+    fn a_tool_input_of_plain_text_weighs_about_its_text() {
+        let weight = Held::of(tool_row(json!({"command": "x".repeat(20_000)}))).weight;
+        assert!((20_000..24_000).contains(&weight), "{weight}");
     }
 
     fn image_row(id: &str, image: &str) -> Row {
