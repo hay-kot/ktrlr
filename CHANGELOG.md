@@ -9,6 +9,19 @@
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.
 - **Stop** in a pi conversation takes back the messages pi has not read yet. They wait first in the queue above the box. Before, pi could still read them after the stop, or together with your next message.
 
+### Plugins
+
+#### Improvements
+
+- The trust request for a plugin shows the commit it was read from.
+
+#### Fixes
+
+- Trusting a plugin source installs the version the request showed, also when something newer was pushed since. If the source no longer has that version, nothing is installed and the request shows what it would add now.
+- The trust request lists mods, skills and workspaces that a plugin links to inside its own folder. A plugin with a link that leads out of its folder no longer installs or updates. Copies you already installed keep working.
+- A plugin source with an `http://` or `git://` URL asks for trust on its own, separate from the https and ssh URLs of the same repository. If you trusted the https URL, a plugin installed over `http://` or `git://` keeps running and asks once before its next update.
+- A plugin source URL with a malformed user part is refused. Users and tokens in a URL work as before.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins

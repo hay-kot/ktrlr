@@ -5845,7 +5845,7 @@ use as a release.
   "Installed" with no switch, and a source with one installable plugin starts with it on. A folder source
   has a switch, Follow edits in this folder: on calls `plugin_collection.add` for the folder on that
   machine, off installs copies. The primary is "Install N", or "Trust and install N" when the machine does
-  not trust the source: it calls `plugin.install {spec, trust: true}` once per plugin, one after the other
+  not trust the source: it calls `plugin.install {spec, trust: true, digest}` once per plugin, one after the other
   (an agent's call is never refused; the daemon records who made it). A failure goes in the error band and
   the plugin stays picked; the dialog closes when every call went through. Esc goes back from step two and
   closes from step one; Enter and Cmd+Enter (Ctrl+Enter off macOS) run the primary. Review... on a source
@@ -5905,13 +5905,18 @@ use as a release.
   trusts the source and installs in the same call, so nothing waits; any other installs
   that waited on that source run too.
   `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
-  pending installs (`failed` lists any that did not go through, and they stay pending).
+  pending installs, each at the commit its request shows (`failed` lists any that did not
+  go through, and they stay pending). When the source no longer has what a request shows,
+  nothing is trusted or installed and the request shows what is there now: read it, then
+  trust again. An `http://` or `git://` URL is a source of its own, apart from the https
+  and ssh URLs of the same repository. A plugin with a symlink that leads out of its
+  folder is refused.
   Either way the machine records who trusted it, the person or the agent session, as
   `trusted_by: {kind, by}` on the `plugin source list` row.
   `ktrl plugin source untrust <source>` drops the trust and the pending installs;
   installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
   with `trusted`, `trusted_by`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
-  install with its `spec` and the `adds` of its trust prompt. An installed row's
+  install with its `spec`, the `adds` of its trust prompt and the `commit` it was read from. An installed row's
   `installed.live_chats` lists its chats that are live on the machine.
   `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches
   again: a pinned plugin moves to the newest tag, an unpinned one to the default branch.

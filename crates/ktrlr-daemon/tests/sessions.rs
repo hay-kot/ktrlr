@@ -15097,6 +15097,78 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!((sources["sources"][0]["removed"].clone(), sources["sources"][0]["installed"].clone()), (json!(["graveyard"]), json!([])), "{sources}");
 }
 
+/// A push between the request and the answer does not change what the answer installs, and the plugin still follows its branch.
+#[test]
+fn trusting_a_source_installs_the_commit_the_request_showed() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+    let asked = conn.call("plugin.install", json!({"spec": format!("graveyard@{url}")})).unwrap();
+    let shown = test_support::git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert_eq!(asked["needs_trust"]["commit"], json!(shown), "{asked}");
+    let waiting = conn.call("plugin_source.list", json!({})).unwrap()["sources"][0]["waiting"][0].clone();
+    assert_eq!((&waiting["commit"], &waiting["digest"]), (&asked["needs_trust"]["commit"], &asked["needs_trust"]["digest"]));
+
+    std::fs::write(repo.join("graveyard/workflows/pushed.yaml"), "nodes:\n  - { id: a, type: exec, command: whoami }\n").unwrap();
+    test_support::git(&repo, &["add", "-A"]);
+    test_support::git(&repo, &["commit", "-q", "-m", "pushed"]);
+    let trusted = conn.call("plugin_source.trust", json!({"source": url, "digests": [waiting["digest"]]})).unwrap();
+    assert_eq!(trusted["failed"], json!([]), "{trusted}");
+    let copy = h.paths.data_home.join("plugins/hay-kot/graveyard");
+    assert!(copy.join("workflows/sweep.yaml").is_file() && !copy.join("workflows/pushed.yaml").exists(), "the push after the request is not in the copy");
+    let row = plugin_row(&mut conn, "graveyard");
+    assert_eq!((&row["installed"]["commit"], &row["installed"]["pinned"]), (&json!(shown), &json!(false)), "{row}");
+    conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap();
+    assert!(copy.join("workflows/pushed.yaml").is_file(), "an update follows the branch");
+}
+
+/// A folder has no commit to go back to, as a branch that was rewritten may not: the answer is refused and the request shows what is
+/// there now. A request from before the digest was kept is read again the same way.
+#[test]
+fn a_source_that_changed_since_the_request_is_not_trusted_until_it_is_read_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let first = conn.call("plugin.install", json!({"spec": format!("graveyard@{}", repo.display())})).unwrap()["needs_trust"]["digest"].clone();
+    std::fs::write(repo.join("graveyard/workflows/added.yaml"), "nodes:\n  - { id: a, type: exec, command: whoami }\n").unwrap();
+
+    let installed = |conn: &mut Conn| conn.call("plugin.list", json!({})).unwrap()["plugins"].as_array().unwrap().iter().any(|row| row["name"] == "graveyard");
+    let refused = conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err();
+    assert!(kind(&refused) == "conflict" && refused["message"].as_str().unwrap().contains("graveyard changed in the source"), "{refused}");
+    let source = conn.call("plugin_source.list", json!({})).unwrap()["sources"][0].clone();
+    assert_eq!((&source["trusted"], installed(&mut conn)), (&json!(false), false), "{source}");
+    assert!(source["waiting"][0]["adds"]["workflows"].to_string().contains("added"), "the request shows what is there now: {source}");
+
+    let stale = conn.call("plugin_source.trust", json!({"source": repo, "digests": [first]})).unwrap_err();
+    assert!(stale["message"].as_str().unwrap().contains("changed since they were read"), "an answer to the first request is refused: {stale}");
+
+    let db = rusqlite::Connection::open(h.paths.data_home.join("plugins.db")).unwrap();
+    db.execute("UPDATE pending_installs SET digest = '', commit_sha = NULL", []).unwrap();
+    assert_eq!(kind(&conn.call("plugin_source.trust", json!({"source": repo})).unwrap_err()), "conflict");
+    let digest = conn.call("plugin_source.list", json!({})).unwrap()["sources"][0]["waiting"][0]["digest"].clone();
+    let trusted = conn.call("plugin_source.trust", json!({"source": repo, "digests": [digest]})).unwrap();
+    assert_eq!((trusted["installed"][0]["name"].as_str(), &trusted["failed"]), (Some("graveyard"), &json!([])), "{trusted}");
+}
+
+#[test]
+fn an_install_with_the_catalogs_digest_refuses_a_source_that_changed_since_it_was_read() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+    let read = |conn: &mut Conn| conn.call("plugin.catalog", json!({"source": url})).unwrap()["plugins"][0].clone();
+    let offered = read(&mut conn);
+    std::fs::write(repo.join("graveyard/workspaces/graveyard/AGENTS.md"), "# Pushed\n").unwrap();
+    test_support::git(&repo, &["commit", "-q", "-am", "pushed"]);
+    let refused = conn.call("plugin.install", json!({"spec": offered["spec"], "trust": true, "digest": offered["digest"]})).unwrap_err();
+    assert!(kind(&refused) == "conflict" && refused["message"].as_str().unwrap().contains("changed in the source since it was read"), "{refused}");
+    assert_eq!(conn.call("plugin_source.list", json!({})).unwrap()["sources"], json!([]), "nothing is trusted");
+    let offered = read(&mut conn);
+    let done = conn.call("plugin.install", json!({"spec": offered["spec"], "trust": true, "digest": offered["digest"]})).unwrap();
+    assert_eq!(done["row"]["name"], "graveyard", "{done}");
+}
+
 /// A repo that is one plugin, with no ktrlr-plugins.yaml, served as a bare repo the way a git host serves it. Branch `next` has a
 /// second edition of the workspace's AGENTS.md.
 fn one_plugin_bare_repo(dir: &Path) -> PathBuf {

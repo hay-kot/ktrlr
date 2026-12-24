@@ -48,3 +48,17 @@ ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE trusted_sources ADD COLUMN trusted_by_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE trusted_sources ADD COLUMN trusted_by TEXT NOT NULL DEFAULT '';
 
+-- ktrlr migration 7
+
+ALTER TABLE pending_installs ADD COLUMN commit_sha TEXT;
+ALTER TABLE pending_installs ADD COLUMN digest TEXT NOT NULL DEFAULT '';
+UPDATE pending_installs SET source_key = substr(source, 1, instr(source, '://') + 2) || source_key WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+UPDATE installs SET source_key = substr(source, 1, instr(source, '://') + 2) || source_key WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+INSERT INTO trusted_sources (machine, source_key, source, name, trusted_at, trusted_by_kind, trusted_by)
+  SELECT machine, substr(source, 1, instr(source, '://') + 2) || source_key, source, name, trusted_at, trusted_by_kind, trusted_by
+  FROM trusted_sources WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+DELETE FROM trusted_sources WHERE (source LIKE 'http://%' OR source LIKE 'git://%') AND instr(source_key, '://') = 0
+  AND NOT EXISTS (SELECT 1 FROM installs WHERE installs.machine = trusted_sources.machine AND installs.source_key = trusted_sources.source_key);
+UPDATE trusted_sources SET source = (SELECT installs.source FROM installs WHERE installs.machine = trusted_sources.machine AND installs.source_key = trusted_sources.source_key ORDER BY installs.id LIMIT 1)
+  WHERE (source LIKE 'http://%' OR source LIKE 'git://%') AND instr(source_key, '://') = 0;
+

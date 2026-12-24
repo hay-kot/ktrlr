@@ -54,6 +54,21 @@ ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE trusted_sources ADD COLUMN trusted_by_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE trusted_sources ADD COLUMN trusted_by TEXT NOT NULL DEFAULT '';
 ",
+    // http:// and git:// sources get keys of their own (`plugins::fetch::source_key`). Trust given to such a source moves to its new key;
+    // the old key stays trusted only where an https or ssh install still uses it.
+    "
+ALTER TABLE pending_installs ADD COLUMN commit_sha TEXT;
+ALTER TABLE pending_installs ADD COLUMN digest TEXT NOT NULL DEFAULT '';
+UPDATE pending_installs SET source_key = substr(source, 1, instr(source, '://') + 2) || source_key WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+UPDATE installs SET source_key = substr(source, 1, instr(source, '://') + 2) || source_key WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+INSERT INTO trusted_sources (machine, source_key, source, name, trusted_at, trusted_by_kind, trusted_by)
+  SELECT machine, substr(source, 1, instr(source, '://') + 2) || source_key, source, name, trusted_at, trusted_by_kind, trusted_by
+  FROM trusted_sources WHERE source LIKE 'http://%' OR source LIKE 'git://%';
+DELETE FROM trusted_sources WHERE (source LIKE 'http://%' OR source LIKE 'git://%') AND instr(source_key, '://') = 0
+  AND NOT EXISTS (SELECT 1 FROM installs WHERE installs.machine = trusted_sources.machine AND installs.source_key = trusted_sources.source_key);
+UPDATE trusted_sources SET source = (SELECT installs.source FROM installs WHERE installs.machine = trusted_sources.machine AND installs.source_key = trusted_sources.source_key ORDER BY installs.id LIMIT 1)
+  WHERE (source LIKE 'http://%' OR source LIKE 'git://%') AND instr(source_key, '://') = 0;
+",
 ];
 
 /// One plugin this machine installed from a source.
@@ -119,6 +134,9 @@ pub struct Pending {
     pub collection: String,
     /// What the plugin adds, as JSON: the trust prompt's `adds`.
     pub adds: String,
+    /// The commit and the tree digest the prompt was read from. The digest is empty in a row from before they were kept.
+    pub commit: Option<String>,
+    pub digest: String,
     pub requested_at: i64,
 }
 
@@ -364,9 +382,20 @@ impl PluginDb {
     }
 
     pub fn pending(&self) -> rusqlite::Result<Vec<Pending>> {
-        let mut statement = self.conn.prepare("SELECT id, spec, source, source_key, collection, adds, requested_at FROM pending_installs WHERE machine = ? ORDER BY requested_at, id")?;
+        let mut statement =
+            self.conn.prepare("SELECT id, spec, source, source_key, collection, adds, requested_at, commit_sha, digest FROM pending_installs WHERE machine = ? ORDER BY requested_at, id")?;
         let rows = statement.query_map(params![LOCAL], |row| {
-            Ok(Pending { id: row.get(0)?, spec: row.get(1)?, source: row.get(2)?, source_key: row.get(3)?, collection: row.get(4)?, adds: row.get(5)?, requested_at: row.get(6)? })
+            Ok(Pending {
+                id: row.get(0)?,
+                spec: row.get(1)?,
+                source: row.get(2)?,
+                source_key: row.get(3)?,
+                collection: row.get(4)?,
+                adds: row.get(5)?,
+                requested_at: row.get(6)?,
+                commit: row.get(7)?,
+                digest: row.get(8)?,
+            })
         })?;
         rows.collect()
     }
@@ -375,10 +404,11 @@ impl PluginDb {
     pub fn put_pending(&self, pending: &Pending) -> rusqlite::Result<()> {
         self.conn
             .execute(
-                "INSERT INTO pending_installs (machine, id, spec, source, source_key, collection, adds, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                "INSERT INTO pending_installs (machine, id, spec, source, source_key, collection, adds, requested_at, commit_sha, digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT (machine, id) DO UPDATE SET spec = excluded.spec, source = excluded.source, source_key = excluded.source_key, \
-                 collection = excluded.collection, adds = excluded.adds, requested_at = excluded.requested_at",
-                params![LOCAL, pending.id, pending.spec, pending.source, pending.source_key, pending.collection, pending.adds, pending.requested_at],
+                 collection = excluded.collection, adds = excluded.adds, requested_at = excluded.requested_at, \
+                 commit_sha = excluded.commit_sha, digest = excluded.digest",
+                params![LOCAL, pending.id, pending.spec, pending.source, pending.source_key, pending.collection, pending.adds, pending.requested_at, pending.commit, pending.digest],
             )
             .map(drop)
     }
@@ -483,6 +513,8 @@ mod tests {
             source_key: "github.com/o/r".into(),
             collection: "o".into(),
             adds: "{}".into(),
+            commit: None,
+            digest: String::new(),
             requested_at: 1,
         })
         .unwrap();
@@ -509,6 +541,28 @@ mod tests {
         assert!(db.is_trusted("github.com/o/r").unwrap());
         assert!(db.untrust("github.com/o/r").unwrap());
         assert!(!db.untrust("github.com/o/r").unwrap());
+    }
+
+    #[test]
+    fn trust_from_before_http_had_its_own_key_moves_to_what_was_trusted() {
+        const BEFORE: usize = 6;
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..BEFORE] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", BEFORE as u32).unwrap();
+        for (id, source, key) in [("open", "http://h/both", "h/both"), ("safe", "https://h/both", "h/both"), ("rides", "http://h/tls", "h/tls")] {
+            conn.execute("INSERT INTO installs VALUES ('local', ?1, ?2, ?3, 'c', 'p', 'f', 'default', NULL, NULL, NULL, 0, 'd', '/p', '', '{}', 1, 1)", params![id, source, key]).unwrap();
+        }
+        for (source, key) in [("http://h/both", "h/both"), ("https://h/tls", "h/tls"), ("git://h/alone", "h/alone")] {
+            conn.execute("INSERT INTO trusted_sources VALUES ('local', ?1, ?2, 'c', 1, 'person', 'hay')", params![key, source]).unwrap();
+        }
+        let db = PluginDb::configure(conn).unwrap();
+        let trusted: Vec<(String, String)> = db.trusted().unwrap().into_iter().map(|t| (t.source_key, t.source)).collect();
+        let expected = [("git://h/alone", "git://h/alone"), ("h/both", "https://h/both"), ("h/tls", "https://h/tls"), ("http://h/both", "http://h/both")];
+        assert_eq!(trusted, expected.map(|(key, source)| (key.to_owned(), source.to_owned())));
+        let asks: Vec<(String, bool)> = db.installs().unwrap().into_iter().map(|i| (i.id, !db.is_trusted(&i.source_key).unwrap())).collect();
+        assert_eq!(asks, [("open".to_owned(), false), ("rides".to_owned(), true), ("safe".to_owned(), false)], "only http under trust given to https asks again");
     }
 
     #[test]

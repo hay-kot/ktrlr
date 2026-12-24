@@ -108,6 +108,10 @@ pub struct InstallIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
     pub trust: bool,
+    /// The `digest` plugin.catalog gave for the plugin: install only what was read there. Refused when the source has changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub digest: Option<String>,
 }
 
 impl Validate for InstallIn {
@@ -126,6 +130,12 @@ pub struct TrustRequest {
     /// The source's collection name.
     pub collection: String,
     pub adds: PluginAdds,
+    /// The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The digest of the files `adds` was read from, for plugin_source.trust.
+    #[serde(default)]
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -216,6 +226,12 @@ pub struct WaitingInstall {
     /// What was asked for: `<plugin>@<source>[:<version>|#<ref>]`.
     pub spec: String,
     pub adds: PluginAdds,
+    /// The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The digest of the files `adds` was read from, for plugin_source.trust.
+    #[serde(default)]
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -258,6 +274,27 @@ impl Validate for SourceRef {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TrustIn {
+    /// The machine whose trust changes. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.
+    #[arg(index = 1)]
+    pub source: String,
+    /// The `digest` of each waiting install that was read before the answer. Refused when other installs or other files wait now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "digest")]
+    pub digests: Vec<String>,
+}
+
+impl Validate for TrustIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "source", &self.source)
+    }
+}
+
 /// An install a trust released that did not go through.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FailedInstall {
@@ -286,10 +323,11 @@ impl Op for PluginSourceTrust {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Trust a plugin source on a machine and run the installs that waited for it",
-        guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. \
+        guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there, at the commit its request was read from. An install that fails stays pending and shows in failed. \
+                   When a source no longer has what a request showed (a rewritten branch, an edited folder), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. \
                    Later installs and updates from the source run without asking.",
     };
-    type In = SourceRef;
+    type In = TrustIn;
     type Out = TrustOut;
 }
 
@@ -349,6 +387,9 @@ pub struct CatalogRow {
     pub description: String,
     #[serde(default)]
     pub version: Option<String>,
+    /// The digest of the plugin's files as read here, for plugin.install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     /// The id it is installed as on the machine, if it is.
     #[serde(default)]
     pub installed: Option<String>,

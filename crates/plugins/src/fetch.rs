@@ -5,6 +5,7 @@
 //! one plugin folder. Nothing here clones a whole collection.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -150,7 +151,7 @@ impl Location {
 /// Where a source is. The caller resolves bare names (`hay-kot`) first; one here is an error.
 pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
     if SCHEMES.iter().any(|scheme| source.starts_with(scheme)) || is_scp_like(source) {
-        return Ok(Location::Git(source.to_owned()));
+        return git_location(source.to_owned());
     }
     // Absolute on this machine (`C:\plugins` on Windows), where the daemon reads the folder.
     if source.starts_with('/') || Path::new(source).is_absolute() || source == "~" || source.starts_with("~/") {
@@ -158,9 +159,42 @@ pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
     }
     let parts: Vec<&str> = source.split('/').collect();
     if parts.len() >= 3 && parts[0].contains('.') && parts.iter().all(|part| !part.is_empty()) {
-        return Ok(Location::Git(format!("https://{source}")));
+        return git_location(format!("https://{source}"));
     }
     Err(format!("{source:?} is not a git URL or an absolute folder: write https://host/owner/repo, host.tld/owner/repo or /path/to/folder"))
+}
+
+/// A git URL whose host git and `source_key` read the same. Trust goes by the key, so a user part that git's parser ends early
+/// (`https://evil.example?@github.com/o/r` connects to evil.example) must not reach it. A plain user or token stays.
+fn git_location(url: String) -> Result<Location, String> {
+    let (scheme, authority) = match url.split_once("://") {
+        Some(("file", _)) => return Ok(Location::Git(url)),
+        Some((scheme, rest)) => (scheme, rest.split('/').next().unwrap_or_default()),
+        None => ("scp", url.split(':').next().unwrap_or_default()),
+    };
+    let user = authority.rsplit_once('@').map_or("", |(user, _)| user);
+    let hides_host = |text: &str| text.contains(['/', '\\', '?', '#', '[', ']']) || text.contains(|c: char| c.is_whitespace() || c.is_control());
+    let refused = match scheme {
+        "http" | "https" => hides_host(user) || user.contains('@'),
+        // git decodes an ssh:// or git:// URL before it looks for the host.
+        "ssh" | "git" => hides_host(user) || hides_host(&percent_decoded(user)),
+        _ => hides_host(user),
+    };
+    if refused {
+        return Err("the part before the '@' hides which host git connects to: write https://host/owner/repo or git@host:owner/repo".to_owned());
+    }
+    Ok(Location::Git(url))
+}
+
+fn percent_decoded(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let code = (byte == b'%').then(|| after.get(..2)).flatten().and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(code.unwrap_or(byte));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn is_scp_like(source: &str) -> bool {
@@ -173,7 +207,8 @@ fn is_scp_like(source: &str) -> bool {
     }
 }
 
-/// The key trust is recorded under, so one repo reached by https, ssh or scp syntax is one source.
+/// The key trust is recorded under, so one repo reached by https, ssh or scp syntax is one source. `http://` and `git://` keep their
+/// scheme in the key: anyone on the network can change what they answer, so trust in the https repo does not cover them.
 pub fn source_key(location: &Location) -> String {
     match location {
         Location::Folder(dir) => canonical(dir).display().to_string(),
@@ -196,7 +231,9 @@ pub fn source_key(location: &Location) -> String {
             };
             let path = path.trim_matches('/');
             let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
-            if path.is_empty() { host.to_lowercase() } else { format!("{}/{path}", host.to_lowercase()) }
+            let open = ["http://", "git://"].into_iter().find(|scheme| url.starts_with(scheme)).unwrap_or_default();
+            let host = host.to_lowercase();
+            if path.is_empty() { format!("{open}{host}") } else { format!("{open}{host}/{path}") }
         }
     }
 }
@@ -364,7 +401,7 @@ fn index_of(location: &Location, names: &[String], home: &Path, read_own: impl F
 
 pub fn read_index(location: &Location, plugin: &str, want: &Want, scratch: &Path, home: &Path) -> Result<IndexAt, String> {
     match remote_url(location, want)? {
-        Some(url) => with_checkout(&url, plugin, want, scratch, |tmp, commit| {
+        Some(url) => with_checkout(&url, plugin, want, None, scratch, |tmp, commit| {
             let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
             Ok(IndexAt { index, text, commit: Some(commit.to_owned()), kind })
         }),
@@ -383,7 +420,7 @@ pub fn with_offer<T>(location: &Location, want: &Want, scratch: &Path, home: &Pa
         return Err(format!("version {version} names one plugin's tag: read a source at its default branch or a ref"));
     }
     match remote_url(location, want)? {
-        Some(url) => with_checkout(&url, "", want, scratch, |tmp, commit| {
+        Some(url) => with_checkout(&url, "", want, None, scratch, |tmp, commit| {
             let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
             let mut specs: Vec<String> = index
                 .entries
@@ -437,18 +474,24 @@ pub struct Fetched {
 
 /// Fetches `spec_plugin` into `dest`, which must not exist. A failure leaves nothing at `dest`.
 pub fn fetch(location: &Location, spec_plugin: &str, want: &Want, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
+    fetch_at(location, spec_plugin, want, None, dest, scratch, home)
+}
+
+/// [`fetch`] at `commit`, one that `want` named earlier. A source that no longer hands out that commit, and a folder, are read as they
+/// are now: compare `Fetched::digest` with the earlier one.
+pub fn fetch_at(location: &Location, spec_plugin: &str, want: &Want, commit: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
     if dest.exists() {
         return Err(format!("{} already exists", dest.display()));
     }
     fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
-    let result = fetch_into(location, spec_plugin, want, dest, scratch, home);
+    let result = fetch_into(location, spec_plugin, want, commit, dest, scratch, home);
     if result.is_err() {
         let _ = fs::remove_dir_all(dest);
     }
     result
 }
 
-fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
+fn fetch_into(location: &Location, plugin: &str, want: &Want, at: Option<&str>, dest: &Path, scratch: &Path, home: &Path) -> Result<Fetched, String> {
     let source = location.describe();
     let git_ref = match want {
         Want::Default => None,
@@ -456,7 +499,7 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
         Want::Ref(r) => Some(r.clone()),
     };
     let (commit, (entry_folder, entry_version, description, title), collection) = match remote_url(location, want)? {
-        Some(url) => with_checkout(&url, plugin, want, scratch, |tmp, commit| {
+        Some(url) => with_checkout(&url, plugin, want, at, scratch, |tmp, commit| {
             let (index, _, _) = fetched_index(tmp, &url, location, home)?;
             let picked = pick(&index, plugin, &url, want, git_ref.as_deref())?;
             let folder = picked.0.clone();
@@ -482,6 +525,9 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
             (folder_commit(dir), picked, index.name.clone())
         }
     };
+    if let Some(link) = link_out(dest).map_err(|e| format!("cannot read {} back: {e}", dest.display()))? {
+        return Err(format!("{plugin} in {source} has a link that leaves the plugin's folder: {link}"));
+    }
     let digest = tree_digest(dest).map_err(|e| format!("cannot read {} back: {e}", dest.display()))?;
     Ok(Fetched { commit, version: entry_version, git_ref, folder: folder_text(&entry_folder), digest, collection, description, title })
 }
@@ -571,8 +617,9 @@ impl Drop for Scratch {
     }
 }
 
-/// Fetches the wanted ref into a fresh repo under `scratch` and hands `f` its path and the commit.
-fn with_checkout<T>(url: &str, plugin: &str, want: &Want, scratch: &Path, f: impl FnOnce(&Path, &str) -> Result<T, String>) -> Result<T, String> {
+/// Fetches the wanted ref, or the commit `at` while the source still hands it out, into a fresh repo under `scratch` and hands `f` its
+/// path and the commit.
+fn with_checkout<T>(url: &str, plugin: &str, want: &Want, at: Option<&str>, scratch: &Path, f: impl FnOnce(&Path, &str) -> Result<T, String>) -> Result<T, String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = scratch.join(format!("fetch-{}-{nanos}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
@@ -588,7 +635,10 @@ fn with_checkout<T>(url: &str, plugin: &str, want: &Want, scratch: &Path, f: imp
     let purpose = format!("fetch {refspec} from {url}");
     let filtered = ["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", &refspec];
     let plain = ["fetch", "-q", "--depth", "1", "origin", &refspec];
-    if git(Some(tmp), &filtered, &purpose).is_err()
+    // One try, so a fetch stays within the network calls OP_LIMIT counts.
+    let at_commit = at.is_some_and(|commit| git(Some(tmp), &["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit], "fetch the commit").is_ok());
+    if !at_commit
+        && git(Some(tmp), &filtered, &purpose).is_err()
         && let Err(second) = git(Some(tmp), &plain, &purpose)
     {
         return Err(match want {
@@ -658,6 +708,58 @@ fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn copy_symlink(from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, format!("{} is a symlink, which this platform cannot install", from.display())))
+}
+
+/// The first symlink under `dir`, by path, that leads out of it: what it points at is not part of the plugin, so nobody can say what it
+/// adds. `.hive` is left alone: it is a workspace's Drive link, always points outside, and no loader reads it.
+pub fn link_out(dir: &Path) -> io::Result<Option<String>> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(root.join(at))? {
+            let entry = entry?;
+            let path = at.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                if entry.file_name() != ".hive" && leaves(root, &path) {
+                    out.push(folder_text(&path));
+                }
+            } else if kind.is_dir() && entry.file_name() != ".git" {
+                walk(root, &path, out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, Path::new(""), &mut out)?;
+    Ok(out.into_iter().min())
+}
+
+/// Whether `path`, relative to `root`, leads out of `root`, followed link by link as the system does. `canonicalize` fails on a link
+/// whose target is not there yet.
+fn leaves(root: &Path, path: &Path) -> bool {
+    const MAX_LINKS: usize = 40;
+    let parts = |path: &Path| -> Vec<OsString> { path.components().rev().map(|part| part.as_os_str().to_owned()).collect() };
+    let (mut at, mut todo, mut links) = (PathBuf::new(), parts(path), 0);
+    while let Some(part) = todo.pop() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            if !at.pop() {
+                return true;
+            }
+            continue;
+        }
+        at.push(part);
+        if let Ok(target) = fs::read_link(root.join(&at)) {
+            links += 1;
+            if target.has_root() || links > MAX_LINKS {
+                return true;
+            }
+            at.pop();
+            todo.extend(parts(&target));
+        }
+    }
+    false
 }
 
 /// Relative path -> (type marker, bytes). A symlink holds its target text.
@@ -861,6 +963,45 @@ mod tests {
         assert!(locate("relative/dir", &home()).is_err());
     }
 
+    #[test]
+    fn a_url_that_hides_its_host_is_refused_and_never_gets_another_repos_key() {
+        for url in [
+            "https://evil.example?@github.com/o/r",
+            "https://evil.example#@github.com/o/r",
+            r"https://evil.example\@github.com/o/r",
+            "https://x@evil.example:1@github.com/o/r",
+            "evil.example?@github.com/o/r",
+            "ssh://evil.example%2Fx@github.com/o/r",
+            "ssh://[evil.example]@github.com/o/r",
+            "[evil.example]@github.com:o/r.git",
+        ] {
+            let error = locate(url, &home()).map(|location| source_key(&location)).unwrap_err();
+            assert!(error.contains("hides which host"), "{url}: {error}");
+        }
+        for spec in ["graveyard@https://evil.example?@github.com/o/r", "graveyard@https://evil.example#@github.com/o/r"] {
+            let key = locate(&parse_spec(spec).unwrap().source, &home()).map(|location| source_key(&location));
+            assert_ne!(key.as_deref(), Ok("github.com/o/r"), "{spec}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_a_user_or_a_token_still_works() {
+        let key = |source: &str| source_key(&locate(source, &home()).unwrap());
+        for url in ["https://me:tok3n@github.com/o/r", "https://me:p%40ss%2Fword@github.com/o/r", "ssh://me%40corp@github.com/o/r", "ssh://git@github.com/o/r"] {
+            assert_eq!(key(url), "github.com/o/r", "{url}");
+        }
+        assert_eq!(key("https://host/git.cgi?repo=x"), "host/git.cgi?repo=x");
+    }
+
+    #[test]
+    fn trust_in_the_https_repo_does_not_cover_its_unencrypted_urls() {
+        let key = |source: &str| source_key(&locate(source, &home()).unwrap());
+        assert_eq!(key("http://GitHub.com/o/r.git"), "http://github.com/o/r");
+        assert_eq!(key("git://github.com/o/r"), "git://github.com/o/r");
+        assert_eq!(key(&key("http://github.com/o/r")), "http://github.com/o/r", "a key names its own source");
+        assert_eq!(one_plugin_name(&Location::Git("http://github.com/o/r".into())), "r");
+    }
+
     /// t-lj6my60b: a Windows user could not give `C:\plugins` as a source. It is a folder only on Windows; elsewhere
     /// it stays an error, as any relative name is.
     #[test]
@@ -956,6 +1097,52 @@ mod tests {
         let at = read_index(&loc, "graveyard", &Want::Version("0.1.0".into()), &f.scratch, &f.home).unwrap();
         assert!(at.text.contains("0.1.0") && at.commit.is_some() && at.index.name == "fixture");
         assert_eq!(leftovers(&f.scratch), 0);
+    }
+
+    #[test]
+    fn a_fetch_at_an_earlier_commit_gets_it_while_the_source_has_it() {
+        let f = fixture();
+        let loc = Location::Git(format!("file://{}", f.repo.display()));
+        let into = |name: &str| f.dest.with_file_name(name);
+        let read = fetch(&loc, "graveyard", &Want::Default, &into("read"), &f.scratch, &f.home).unwrap();
+        fs::write(f.repo.join("graveyard/plugin.yaml"), "pushed\n").unwrap();
+        sh(&f.repo, &f.home, &["commit", "-q", "--amend", "-a", "-m", "pushed"]);
+
+        let same = fetch_at(&loc, "graveyard", &Want::Default, read.commit.as_deref(), &into("same"), &f.scratch, &f.home).unwrap();
+        assert_eq!((&same.commit, &same.digest, same.git_ref), (&read.commit, &read.digest, None));
+
+        for args in [["tag", "-d", "graveyard-v0.2.0", "other-v9.0.0", "graveyard-vbad"].as_slice(), &["reflog", "expire", "--expire=now", "--all"], &["gc", "-q", "--prune=now"]] {
+            sh(&f.repo, &f.home, args);
+        }
+        let gone = fetch_at(&loc, "graveyard", &Want::Default, read.commit.as_deref(), &into("gone"), &f.scratch, &f.home).unwrap();
+        assert_eq!(fs::read_to_string(into("gone").join("plugin.yaml")).unwrap(), "pushed\n");
+        assert_ne!(gone.digest, read.digest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_with_a_link_that_leaves_its_folder_is_refused() {
+        use std::os::unix::fs::symlink;
+        let f = fixture();
+        let loc = Location::Folder(f.repo.clone());
+        let mods = f.repo.join("graveyard/mods");
+        fs::create_dir_all(f.repo.join("graveyard/lib/board")).unwrap();
+        fs::create_dir_all(&mods).unwrap();
+        symlink("../lib/board", mods.join("board")).unwrap();
+        symlink("/somewhere/drive", f.repo.join("graveyard/.hive")).unwrap();
+        fetch(&loc, "graveyard", &Want::Default, &f.dest, &f.scratch, &f.home).unwrap();
+        assert!(f.dest.join("mods/board").is_dir());
+
+        // `up` is the plugin's folder itself, so `up/..` is outside though the text of the path stays inside.
+        symlink("..", mods.join("up")).unwrap();
+        for target in ["/tmp", "../../other", "../../not-there-yet", "up/../other", "../.hive/x", "loop"] {
+            symlink(target, mods.join("loop")).unwrap();
+            let into = f.dest.with_file_name("refused");
+            let error = fetch(&loc, "graveyard", &Want::Default, &into, &f.scratch, &f.home).unwrap_err();
+            assert!(error.contains("leaves the plugin's folder: mods/loop"), "{target}: {error}");
+            assert!(!into.exists());
+            fs::remove_file(mods.join("loop")).unwrap();
+        }
     }
 
     #[test]

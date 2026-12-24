@@ -2189,16 +2189,17 @@ export default class Settings extends View {
   // Review... starts at the pick step with what the waiting source would add. Its installs wait as one unit on the daemon, so
   // every one is listed with no switch and Trust and install takes them together.
   reviewSource(s, cx) {
-    const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
-    const plugins = waiting.map((w) => ({ name: w.plugin, spec: w.spec, adds: w.adds, description: "", version: null, installed: null }));
     this.addToken++;
-    this.addPlugin = this.freshAdd(s.machine, {
-      step: "pick", source: s.source, review: s, chosen: new Set(plugins.map((p) => p.name)),
-      catalog: { source: s.source, name: s.name || s.key, trusted: false, commit: null, plugins },
-    });
+    this.addPlugin = this.freshAdd(s.machine, { step: "pick", source: s.source, ...this.reviewOf(s) });
     this.picking = null;
     this.handle.focus();
     cx.notify();
+  }
+
+  reviewOf(s) {
+    const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
+    const plugins = waiting.map((w) => ({ name: w.plugin, spec: w.spec, adds: w.adds, commit: w.commit, digest: w.digest, description: "", version: null, installed: null }));
+    return { review: s, chosen: new Set(plugins.map((p) => p.name)), catalog: { source: s.source, name: s.name || s.key, trusted: false, commit: null, plugins } };
   }
 
   closeAddPlugin() {
@@ -2324,7 +2325,7 @@ export default class Settings extends View {
 
   async installOne(machine, catalog, entry, trust) {
     const label = entry.title || entry.name;
-    const answer = await daemonCall("plugin.install", { machine, spec: entry.spec || `${entry.name}@${catalog.source}`, ...(trust ? { trust: true } : {}) });
+    const answer = await daemonCall("plugin.install", { machine, spec: entry.spec || `${entry.name}@${catalog.source}`, ...(trust ? { trust: true, ...(entry.digest ? { digest: entry.digest } : {}) } : {}) });
     if (!answer.ok) return `${label}: ${this.addErrorText(answer.error)}`;
     if (answer.result?.needs_trust) return `${label}: ${catalog.source} is not trusted on ${this.machineInText(machine)} yet.`;
     return null;
@@ -2386,9 +2387,14 @@ export default class Settings extends View {
     this.addPlugin = { ...d, busy: true, error: null };
     cx.notify();
     cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin_source.trust", { machine: s.machine, source: s.key });
+      // What the dialog shows is what the person says yes to: the daemon refuses when anything else waits by now.
+      // A request from before digests were kept has none; without the list the daemon reads that request again and refuses once.
+      const digests = d.catalog.plugins.map((p) => p.digest);
+      const answer = await daemonCall("plugin_source.trust", { machine: s.machine, source: s.key, ...(digests.every(Boolean) ? { digests } : {}) });
       await this.refreshPlugins();
       if (token === this.addToken && this.addPlugin) {
+        const now = (this.pluginData?.sources ?? []).find((row) => row.machine === s.machine && row.key === s.key);
+        if (now?.waiting?.length) this.addPlugin = { ...this.addPlugin, ...this.reviewOf(now) };
         const failed = answer.ok ? answer.result?.failed ?? [] : [];
         if (!answer.ok) this.addPlugin = { ...this.addPlugin, busy: false, error: `Couldn't trust the source: ${this.addErrorText(answer.error)}` };
         else if (failed.length) this.addPlugin = { ...this.addPlugin, busy: false, error: failed.map((f) => `Couldn't install ${f.plugin}: ${f.error}. It still waits; trust the source again to retry.`).join("\n") };
@@ -2460,6 +2466,7 @@ export default class Settings extends View {
       .child(div().text_size(TEXT.field).text_color(t.foreground).child(entry.title || entry.name))
       .when(Boolean(entry.title) && entry.title !== entry.name, (el) => el.child(div().font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(entry.name)))
       .when(Boolean(entry.version), (el) => el.child(div().id(`st-add-ver-${key}`).text_size(TEXT.body).text_color(t.dim).child(entry.version)))
+      .when(Boolean(entry.commit), (el) => el.child(div().id(`st-add-commit-${key}`).font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(entry.commit.slice(0, 12))))
       .when(Boolean(entry.installed), (el) => el.child(div().id(`st-add-installed-${key}`).text_size(TEXT.body).text_color(t.dim).child("Installed")));
     const about = v_flex().gap(2)
       .when(Boolean(entry.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(entry.description)))

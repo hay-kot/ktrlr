@@ -1952,6 +1952,58 @@ test("a source that waits for trust is one Needs-you line, and Review... opens t
   }
 });
 
+test("the trust prompt answers for what it shows: it sends the digests it read, and a refused answer shows what waits now", async () => {
+  const waitingWith = (digest: string, commit: string, line: string) => ({ ...hayKot, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@" + hayKot.source, digest, commit, adds: { ...labAdds, summary: { lines: [line], risks: [], commands: [] } } }] });
+  const lists = (source: any) => { daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [source], machines: boxMachines } }; };
+  record = true;
+  try {
+    const view = await addView();
+    lists(waitingWith("d1", "aaaaaaaaaaaaaaaa", "1 skill: sweep."));
+    view.loadPlugins(plainCx);
+    await drain();
+    control(view.pluginsSection({}, plainCx), "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    expect(texts(control(dialog(view), "st-add-commit-graveyard")!)).toEqual(["aaaaaaaaaaaa"]);
+
+    lists(waitingWith("d2", "bbbbbbbbbbbbbbbb", "1 mod: board."));
+    daemonAnswers["plugin_source.trust"] = { ok: false, error: { message: "graveyard changed in the source since the request was read; nothing was trusted or installed" } };
+    daemonCalls.length = 0;
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    const answers = () => daemonCalls.filter(([m]) => m === "plugin_source.trust").map(([, input]: any) => input.digests);
+    expect(answers()).toEqual([["d1"]]);
+    expect(texts(control(dialog(view), "st-add-error")!)[0]).toContain("graveyard changed in the source");
+    expect(dialogText(view)).toEqual(expect.arrayContaining(["1 mod: board.", "bbbbbbbbbbbb"]));
+
+    daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["graveyard"], failed: [] } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(answers()).toEqual([["d1"], ["d2"]]);
+
+    const mixed = waitingWith("d2", "bbbbbbbbbbbbbbbb", "1 mod: board.");
+    mixed.waiting.push({ ...mixed.waiting[0], plugin: "older", digest: "" });
+    lists(mixed);
+    view.loadPlugins(plainCx);
+    await drain();
+    control(view.pluginsSection({}, plainCx), "st-need-review-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(answers().at(-1), "a partial list would never match what waits").toBeUndefined();
+
+    view.openAddPlugin(plainCx);
+    daemonAnswers["plugin.catalog"] = { ok: true, result: catalogOf({ plugins: [{ ...catalogOf().plugins[1], digest: "d3" }] }) };
+    view.addSourceField.set_value(hayKot.source);
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab", row: {} } };
+    control(dialog(view), "st-add-primary")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.install")).toEqual([["plugin.install", { machine: "local", spec: "lab@" + hayKot.source, trust: true, digest: "d3" }]]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("Esc goes back from the pick step and closes from the source step, Enter and Cmd+Enter run the primary, and a busy dialog ignores Esc", async () => {
   record = true;
   try {

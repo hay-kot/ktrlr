@@ -15,7 +15,7 @@ use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
     AddedWorkflow, AddedWorkspace, CatalogIn, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList,
-    PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, TrustedBy, UpdateIn,
+    PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustIn, TrustOut, TrustRequest, TrustedBy, UpdateIn,
     UpdateOut, VersionsIn, VersionsOut, WaitingInstall,
 };
 use ktrlr_ops::agent::plugins::PluginRow;
@@ -210,7 +210,7 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
             rows[at].name.get_or_insert_with(|| p.collection.clone());
         }
         let adds = crate::plugin_trust::summarized(serde_json::from_str(&p.adds).unwrap_or_default());
-        rows[at].waiting.push(WaitingInstall { plugin: p.id.clone(), spec: p.spec.clone(), adds });
+        rows[at].waiting.push(WaitingInstall { plugin: p.id.clone(), spec: p.spec.clone(), adds, commit: p.commit.clone(), digest: p.digest.clone() });
     }
     for (key, id) in tombstones {
         if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
@@ -256,37 +256,97 @@ fn truster(inner: &Inner, caller: Option<&Caller>) -> (&'static str, String) {
     }
 }
 
-/// Installs every request that waited on the source, now that it is trusted. The caller holds `Inner::installing`.
-fn release_waiting(inner: &Arc<Inner>, resolved: &Resolved) -> Result<(Vec<PluginRow>, Vec<FailedInstall>), RpcError> {
-    let waiting: Vec<Pending> = with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == resolved.key).collect();
-    let (mut installed, mut failed) = (Vec::new(), Vec::new());
-    for pending in waiting {
-        let done = fetch::parse_spec(&pending.spec).map_err(invalid).and_then(|spec| {
-            usable_id(inner, &pending.id)?;
-            install_now(inner, &spec, &pending.id, resolved)
-        });
-        match done {
-            Ok(row) => installed.push(row),
-            Err(e) => failed.push(FailedInstall { plugin: pending.id, error: e.message }),
-        }
-    }
-    Ok((installed, failed))
+/// Why a waiting install was not fetched for a trust.
+enum Unstaged {
+    /// The source no longer has what the request showed. The request now shows what it has.
+    Changed,
+    Failed(RpcError),
 }
 
-fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<TrustOut, RpcError> {
+/// Fetches what a waiting install showed, from the source it named: the caller may name the same repository by another URL.
+fn stage_waiting(inner: &Inner, pending: &Pending) -> Result<Staged, Unstaged> {
+    let stage = || {
+        usable_id(inner, &pending.id)?;
+        let spec = fetch::parse_spec(&pending.spec).map_err(invalid)?;
+        let location = fetch::locate(&pending.source, &home()).map_err(invalid)?;
+        let resolved = Resolved { key: fetch::source_key(&location), source: pending.source.clone(), location };
+        if resolved.key != pending.source_key {
+            return Err(invalid(format!("{} is not {}", resolved.key, pending.source_key)));
+        }
+        stage(inner, spec, &pending.id, resolved, pending.commit.as_deref())
+    };
+    stage().map_err(Unstaged::Failed)
+}
+
+/// Refuses a fetched copy that is not what the request showed, and shows what it is now in the request's place.
+fn as_shown(inner: &Inner, pending: &Pending, staged: Staged) -> Result<Staged, Unstaged> {
+    if staged.fetched.digest == pending.digest {
+        return Ok(staged);
+    }
+    let now = pending_of(&staged, pending.spec.clone(), &adds_of(&staged.folder.0));
+    with_db(inner, |db| db.put_pending(&now)).map_err(|e| Unstaged::Failed(db_error(e)))?;
+    Err(Unstaged::Changed)
+}
+
+fn waiting_on(inner: &Inner, key: &str) -> Result<Vec<Pending>, RpcError> {
+    Ok(with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == key).collect())
+}
+
+fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &TrustIn) -> Result<TrustOut, RpcError> {
     check_this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
+    let _one = lock(&inner.installing);
+    let waiting = waiting_on(inner, &resolved.key)?;
+    let changed = |what: String| RpcError::new(ErrorKind::Conflict, format!("{what}; nothing was trusted or installed")).hint(format!("read what waits on {} now, then trust it again", resolved.key));
+    if !input.digests.is_empty() {
+        let mut read: Vec<&str> = input.digests.iter().map(String::as_str).collect();
+        let mut waits: Vec<&str> = waiting.iter().map(|p| p.digest.as_str()).collect();
+        read.sort_unstable();
+        waits.sort_unstable();
+        if read != waits {
+            return Err(changed("the waiting installs changed since they were read".to_owned()));
+        }
+    }
+    let (mut ready, mut failed, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+    for pending in &waiting {
+        match stage_waiting(inner, pending).and_then(|staged| as_shown(inner, pending, staged)) {
+            Ok(staged) => ready.push(staged),
+            Err(Unstaged::Changed) => moved.push(pending.id.as_str()),
+            Err(Unstaged::Failed(e)) => failed.push(FailedInstall { plugin: pending.id.clone(), error: e.message }),
+        }
+    }
+    if !moved.is_empty() {
+        return Err(changed(format!("{} changed in the source since the request was read", moved.join(", "))));
+    }
     let name = source_row(inner, &resolved)?.name.unwrap_or_default();
     let (kind, by) = truster(inner, caller);
     with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name, Truster { kind, by: &by })).map_err(db_error)?;
-    let _one = lock(&inner.installing);
-    let (installed, failed) = release_waiting(inner, &resolved)?;
+    let mut installed = Vec::new();
+    for staged in ready {
+        let plugin = staged.id.clone();
+        match place(inner, staged) {
+            Ok(row) => installed.push(row),
+            Err(e) => failed.push(FailedInstall { plugin, error: e.message }),
+        }
+    }
     if name.is_empty()
         && let Some(collection) = with_db(inner, |db| db.installs()).map_err(db_error)?.into_iter().find(|i| i.source_key == resolved.key).map(|i| i.collection)
     {
         with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
     }
     Ok(TrustOut { source: source_row(inner, &resolved)?, installed, failed })
+}
+
+/// Installs what waited on a source that an install with `trust` just trusted. Nobody answered these requests: the trust in the source
+/// covers them as it covers any later install, so a source that moved on installs what it has now. The caller holds `Inner::installing`.
+fn release_waiting(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {
+    for pending in waiting_on(inner, key)? {
+        let placed = stage_waiting(inner, &pending).and_then(|staged| place(inner, staged).map_err(Unstaged::Failed));
+        if let Err(Unstaged::Failed(e)) = placed {
+            tracing::warn!(plugin = %pending.id, error = %redact_source(&e.message, &pending.source, &pending.source_key), "a waiting install failed after its source was trusted");
+        }
+    }
+    Ok(())
 }
 
 fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError> {
@@ -330,14 +390,18 @@ fn catalog(inner: &Arc<Inner>, input: &CatalogIn) -> Result<CatalogOut, RpcError
                         ::plugins::Location::Folder(folder) => Some(root.join(folder)),
                         ::plugins::Location::Path(_) => None,
                     };
-                    let problem = match &folder {
-                        None => Some("an outside path: only a folder of the collection can be installed".to_owned()),
-                        Some(folder) => too_new(folder).err().map(|e| e.message.trim_end_matches("; nothing changed").to_owned()),
+                    let link = folder.as_deref().and_then(|folder| fetch::link_out(folder).ok().flatten());
+                    let problem = match (&folder, &link) {
+                        (None, _) => Some("an outside path: only a folder of the collection can be installed".to_owned()),
+                        (_, Some(link)) => Some(format!("it has a link that leaves the plugin's folder: {link}")),
+                        (Some(folder), None) => too_new(folder).err().map(|e| e.message.trim_end_matches("; nothing changed").to_owned()),
                     };
+                    let readable = folder.as_deref().filter(|_| link.is_none());
                     CatalogRow {
                         name: entry.name.clone(),
                         spec: spec_of(&entry.name),
-                        adds: folder.as_deref().map(adds_of).map(crate::plugin_trust::summarized),
+                        adds: readable.map(adds_of).map(crate::plugin_trust::summarized),
+                        digest: readable.and_then(|folder| fetch::tree_digest(folder).ok()),
                         title: entry.title.clone(),
                         description: entry.description.clone(),
                         version: entry.version.clone(),
@@ -349,6 +413,7 @@ fn catalog(inner: &Arc<Inner>, input: &CatalogIn) -> Result<CatalogOut, RpcError
                     name: bad.label.clone(),
                     spec: spec_of(&bad.label),
                     adds: None,
+                    digest: None,
                     title: bad.title.clone(),
                     description: bad.description.clone().unwrap_or_default(),
                     version: None,
@@ -466,44 +531,48 @@ fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Re
     let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
     let _one = lock(&inner.installing);
     usable_id(inner, &id)?;
-    if with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)? {
-        let row = install_now(inner, &spec, &id, &resolved)?;
-        return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
+    let trusted = with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)?;
+    let (source, key) = (resolved.source.clone(), resolved.key.clone());
+    let spec_text = format!("{}@{source}{}", spec.plugin, spec_suffix(&spec.want));
+    let staged = stage(inner, spec, &id, resolved, None)?;
+    if input.digest.as_ref().is_some_and(|read| *read != staged.fetched.digest) {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("{id} changed in the source since it was read; nothing changed")).hint("read the source again, then install it"));
     }
-    if input.trust {
-        let row = install_now(inner, &spec, &id, &resolved)?;
-        let collection = with_db(inner, |db| db.install(&id)).map_err(db_error)?.map(|install| install.collection).unwrap_or_default();
+    if !trusted && !input.trust {
+        let adds = adds_of(&staged.folder.0);
+        let pending = pending_of(&staged, spec_text, &adds);
+        with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
+        tracing::info!(plugin = %id, source = %key, "plugin install waits for the person to trust its source");
+        let request = TrustRequest { source, source_key: key, collection: pending.collection, adds: crate::plugin_trust::summarized(adds), commit: pending.commit, digest: pending.digest };
+        return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) });
+    }
+    let collection = staged.fetched.collection.clone();
+    let row = place(inner, staged)?;
+    if !trusted {
         let (kind, by) = truster(inner, caller);
-        with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
-        tracing::info!(plugin = %id, source = %resolved.key, kind, by = %by, "plugin install trusted its source");
-        // Installs that waited on this source are released as plugin_source.trust would. A failure of one of them is not this call's.
-        match release_waiting(inner, &resolved) {
-            Ok((_, failed)) => failed.iter().for_each(|f| tracing::warn!(plugin = %f.plugin, error = %f.error, "a waiting install failed after its source was trusted")),
-            Err(e) => tracing::warn!(error = %e.message, "waiting installs of a trusted source could not be read"),
+        with_db(inner, |db| db.trust(&key, &source, &collection, Truster { kind, by: &by })).map_err(db_error)?;
+        tracing::info!(plugin = %id, source = %key, kind, by = %by, "plugin install trusted its source");
+        // A failure of an install that waited is not this call's.
+        if let Err(e) = release_waiting(inner, &key) {
+            tracing::warn!(error = %e.message, "waiting installs of a trusted source could not be read");
         }
-        return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
     }
-    let trail = Trail { plugin: &id, source: &resolved.source, key: &resolved.key };
-    let probe = scratch(inner)?.join(format!("probe-{id}-{}", unique()));
-    let fetched = trail.check("fetch", fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &probe, &scratch(inner)?, &home()).map_err(unavailable));
-    let refused = too_new(&probe);
-    let adds = adds_of(&probe);
-    let _ = std::fs::remove_dir_all(&probe);
-    let fetched = fetched?;
-    refused?;
-    let pending = Pending {
-        id: id.clone(),
-        spec: format!("{}@{}{}", spec.plugin, resolved.source, spec_suffix(&spec.want)),
-        source: resolved.source.clone(),
-        source_key: resolved.key.clone(),
-        collection: fetched.collection.clone(),
-        adds: serde_json::to_string(&adds).unwrap_or_default(),
+    Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None })
+}
+
+/// The request that waits for trust in the source of a fetched copy, with what the copy adds.
+fn pending_of(staged: &Staged, spec: String, adds: &PluginAdds) -> Pending {
+    Pending {
+        id: staged.id.clone(),
+        spec,
+        source: staged.resolved.source.clone(),
+        source_key: staged.resolved.key.clone(),
+        collection: staged.fetched.collection.clone(),
+        adds: serde_json::to_string(adds).unwrap_or_default(),
+        commit: staged.fetched.commit.clone(),
+        digest: staged.fetched.digest.clone(),
         requested_at: now(),
-    };
-    with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
-    tracing::info!(plugin = %id, source = %resolved.key, "plugin install waits for the person to trust its source");
-    let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds: crate::plugin_trust::summarized(adds) };
-    Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) })
+    }
 }
 
 fn spec_suffix(want: &Want) -> String {
@@ -514,18 +583,41 @@ fn spec_suffix(want: &Want) -> String {
     }
 }
 
-/// Fetches the plugin into its folder, records it, and switches it and its jobs on. The caller holds `Inner::installing` and checked the id
-/// and the trust.
-fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -> Result<PluginRow, RpcError> {
+/// A fetched copy that is not installed yet, deleted unless `place` moves it.
+struct StagingFolder(PathBuf);
+
+impl Drop for StagingFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Staged {
+    id: String,
+    spec: Spec,
+    resolved: Resolved,
+    folder: StagingFolder,
+    fetched: fetch::Fetched,
+}
+
+/// Fetches the plugin beside the installed ones, at `commit` when the source still has it, and installs nothing. The caller holds
+/// `Inner::installing` and checked the id.
+fn stage(inner: &Inner, spec: Spec, id: &str, resolved: Resolved, commit: Option<&str>) -> Result<Staged, RpcError> {
     let root = installed_dir(inner);
     std::fs::create_dir_all(&root).map_err(|e| unavailable(format!("cannot make {}: {e}", root.display())))?;
     let trail = Trail { plugin: id, source: &resolved.source, key: &resolved.key };
-    let staging = root.join(format!(".staging-{id}-{}", unique()));
-    let fetched = trail.check("fetch", fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &staging, &scratch(inner)?, &home()).map_err(unavailable))?;
-    if let Err(e) = too_new(&staging) {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
-    }
+    let folder = StagingFolder(root.join(format!(".staging-{id}-{}", unique())));
+    let fetched = trail.check("fetch", fetch::fetch_at(&resolved.location, &spec.plugin, &spec.want, commit, &folder.0, &scratch(inner)?, &home()).map_err(unavailable))?;
+    too_new(&folder.0)?;
+    Ok(Staged { id: id.to_owned(), spec, resolved, folder, fetched })
+}
+
+/// Moves a fetched copy into its folder, records it, and switches it and its jobs on. The caller holds `Inner::installing` and checked the
+/// trust.
+fn place(inner: &Arc<Inner>, staged: Staged) -> Result<PluginRow, RpcError> {
+    let Staged { id, spec, resolved, folder: staging, fetched } = staged;
+    let (id, root) = (id.as_str(), installed_dir(inner));
+    let trail = Trail { plugin: id, source: &resolved.source, key: &resolved.key };
     let folder = root.join(&fetched.collection).join(id);
     if folder.join(RETIRED).exists() {
         let _ = std::fs::remove_dir_all(&folder);
@@ -533,12 +625,13 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
     let placed = if folder.exists() {
         Err(invalid(format!("{} exists already", folder.display())).hint("remove the folder, or install with --as"))
     } else {
-        folder.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&staging, &folder)).map_err(|e| unavailable(format!("cannot put the copy at {}: {e}", folder.display())))
+        folder
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::rename(&staging.0, &folder))
+            .map_err(|e| unavailable(format!("cannot put the copy at {}: {e}", folder.display())))
     };
-    if let Err(e) = trail.check("install", placed) {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
-    }
+    trail.check("install", placed)?;
     let entry = install_entry(&spec.plugin, &fetched);
     let at = now();
     let install = Install {
@@ -640,10 +733,9 @@ fn adds_of(folder: &Path) -> PluginAdds {
     adds
 }
 
+/// The folders in `dir`, links to folders too: the loaders follow them.
 fn dir_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .map(|entries| entries.flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|e| e.file_name().into_string().ok()).collect())
-        .unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(dir).map(|entries| entries.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
     names.sort();
     names
 }
@@ -944,6 +1036,24 @@ mod tests {
             (vec!["ops#daily".to_owned()], vec!["ops/grafana".to_owned(), "loki".to_owned()], vec!["board".to_owned()], vec!["sweep".to_owned()], vec!["bin/lab-ctl".to_owned()])
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_plugin_adds_lists_linked_workspaces_mods_and_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path();
+        for folder in ["workspaces", "mods", "skills", "lib/ops"] {
+            std::fs::create_dir_all(plugin.join(folder)).unwrap();
+        }
+        std::fs::write(plugin.join("lib/ops/agent-workspace.yaml"), "version: 7\nname: Ops\npermission: full\n").unwrap();
+        for link in ["workspaces/ops", "mods/board", "skills/sweep"] {
+            std::os::unix::fs::symlink("../lib/ops", plugin.join(link)).unwrap();
+        }
+        let adds = adds_of(plugin);
+        let workspaces: Vec<(&str, &str)> = adds.workspaces.iter().map(|w| (w.name.as_str(), w.permission.as_str())).collect();
+        assert_eq!((workspaces, adds.mods, adds.skills), (vec![("ops", "full")], vec!["board".to_owned()], vec!["sweep".to_owned()]));
+    }
+
     fn folder_with(root: &Path, name: &str, file: &str) -> PathBuf {
         let folder = root.join(name);
         std::fs::create_dir_all(&folder).unwrap();

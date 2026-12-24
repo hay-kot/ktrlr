@@ -40457,6 +40457,13 @@
               "description": {
                 "type": "string"
               },
+              "digest": {
+                "description": "The digest of the plugin's files as read here, for plugin.install.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "installed": {
                 "default": null,
                 "description": "The id it is installed as on the machine, if it is.",
@@ -41498,6 +41505,13 @@
               "null"
             ]
           },
+          "digest": {
+            "description": "The `digest` plugin.catalog gave for the plugin: install only what was read there. Refused when the source has changed since.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "machine": {
             "default": "local",
             "description": "The machine that installs it. Default: local, the daemon's own machine.",
@@ -41927,6 +41941,18 @@
               },
               "collection": {
                 "description": "The source's collection name.",
+                "type": "string"
+              },
+              "commit": {
+                "description": "The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "default": "",
+                "description": "The digest of the files `adds` was read from, for plugin_source.trust.",
                 "type": "string"
               },
               "source": {
@@ -46332,6 +46358,18 @@
               "adds": {
                 "$ref": "#/$defs/PluginAdds"
               },
+              "commit": {
+                "description": "The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "default": "",
+                "description": "The digest of the files `adds` was read from, for plugin_source.trust.",
+                "type": "string"
+              },
               "plugin": {
                 "description": "The id it installs as.",
                 "type": "string"
@@ -46376,10 +46414,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. Later installs and updates from the source run without asking.",
+      "guidance": "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there, at the commit its request was read from. An install that fails stays pending and shows in failed. When a source no longer has what a request showed (a rewritten branch, an edited folder), nothing is trusted or installed: the request is read again, and the call is a conflict until the source is trusted with what it shows now. Later installs and updates from the source run without asking.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "digests": {
+            "description": "The `digest` of each waiting install that was read before the answer. Refused when other installs or other files wait now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "machine": {
             "default": "local",
             "description": "The machine whose trust changes. Default: local, the daemon's own machine.",
@@ -46393,7 +46438,7 @@
         "required": [
           "source"
         ],
-        "title": "SourceRef",
+        "title": "TrustIn",
         "type": "object"
       },
       "layer": "agent",
@@ -46940,6 +46985,18 @@
               "adds": {
                 "$ref": "#/$defs/PluginAdds"
               },
+              "commit": {
+                "description": "The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "default": "",
+                "description": "The digest of the files `adds` was read from, for plugin_source.trust.",
+                "type": "string"
+              },
               "plugin": {
                 "description": "The id it installs as.",
                 "type": "string"
@@ -47208,6 +47265,18 @@
             "properties": {
               "adds": {
                 "$ref": "#/$defs/PluginAdds"
+              },
+              "commit": {
+                "description": "The commit `adds` was read from, which trust installs. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "default": "",
+                "description": "The digest of the files `adds` was read from, for plugin_source.trust.",
+                "type": "string"
               },
               "plugin": {
                 "description": "The id it installs as.",

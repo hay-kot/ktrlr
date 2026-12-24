@@ -85,7 +85,9 @@ An untrusted source answers `needs_trust`. To trust it and run the waiting insta
 ktrl plugin source trust github.com/acme/plugins
 ```
 
-Trust is per machine and per source. `ktrl plugin catalog <source> [--ref <ref>]` lists what a source offers and what each plugin adds. Update and remove use the URL and ref that the install recorded.
+This installs the commit the request was read from. If the source no longer has it, nothing is trusted or installed, and the request shows what it would add now. Read it and trust the source again.
+
+Trust is per machine and per source. The https and ssh URLs of a repository are one source. An `http://` or `git://` URL asks on its own. `ktrl plugin catalog <source> [--ref <ref>]` lists what a source offers and what each plugin adds. Update and remove use the URL and ref that the install recorded.
 
 ## Update or roll back a plugin
 
