@@ -5,15 +5,16 @@
 //! ended, live and in pi's session file. The run's own `status.json` has it too when the widget is turned off, and once pi is gone.
 //! All three land on the call that started the run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ktrlr_ops::agent::conversation::{Item, ItemKind, Subagent, SubagentStatus, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::{CONTRACT_VERSION, Children, MAX_ID, MAX_TITLE, Report, UNTITLED, first_line, last_step, merge, model_of, one_line, rows, session_title, starts_foreground_children, status_of, text};
 use crate::conversation::{Transcript, adapter, record_time};
+use crate::platform;
 
 const SNAPSHOT_WIDGET: &str = "subagent-async";
 const SNAPSHOT_LINE: &str = "PI_SUBAGENT_ASYNC_JSON:";
@@ -26,6 +27,8 @@ const NOTICE: &str = "subagent-notify";
 /// The package keeps each run in a folder of its own under one with this name.
 const RUNS_FOLDER: &str = "async-subagent-runs";
 const MAX_STATUS_FILE: u64 = 8 * 1024 * 1024;
+/// The system gives the start of a process in whole seconds, and its clock can be set back a little.
+const CLOCK_SLACK: Duration = Duration::from_secs(5);
 /// An extension decides how many runs it lists, and each one no call started is a row.
 const MAX_RUNS: usize = 4096;
 
@@ -46,6 +49,8 @@ struct Run {
     item: String,
     /// The subagent it is of a call that waits for it. The call itself reports that one, so nothing here does.
     waited_for_as: Option<String>,
+    /// The subagent it is of a workflow that is over while this one goes on. Until then the workflow reports it.
+    part: Option<String>,
     folder: Option<PathBuf>,
     standing: Standing,
     /// When a snapshot last listed it.
@@ -53,6 +58,7 @@ struct Run {
     /// When its status file was last read, and whether that was after its end.
     looked_at: Option<Instant>,
     end_read: bool,
+    ended_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,15 +78,27 @@ pub(in crate::conversation) struct Seen {
     paused: bool,
     ended_at: Option<u64>,
     steps: Vec<Step>,
+    /// It has one agent, which is the run itself.
+    single: bool,
+    /// It can have agents at work that `steps` does not name.
+    leaves_out: bool,
 }
 
 /// One agent of a run.
 #[derive(Default)]
 struct Step {
     id: String,
+    /// Its run, for an agent of a workflow. It is a process of its own, which can outlive the workflow.
+    run: Option<String>,
     report: Report,
     started_at: Option<u64>,
     ended_at: Option<u64>,
+}
+
+/// The subagents of an item that one run speaks for.
+struct Share {
+    part: Option<String>,
+    others: Vec<String>,
 }
 
 /// A run whose status file is due.
@@ -186,15 +204,23 @@ fn snapshot(items: &mut Transcript, request: &Value) -> Vec<String> {
     changed
 }
 
-/// Gives each run that no call started a row of its own. While a call runs, a run can still turn out to be that call's.
+/// Gives each run that no call started a row of its own. While a call runs, a run can still turn out to be that call's, and it can be an
+/// agent of a workflow that has just ended: the package lists that one by itself, with nothing that names the workflow.
 pub(in crate::conversation) fn adopt(items: &mut Transcript) -> Vec<String> {
     let call_runs = || items.items.iter().any(|item| item.tool.as_ref().is_some_and(|tool| matches!(tool.status, ToolStatus::Running | ToolStatus::Asking)));
-    if items.runs.unclaimed.is_empty() || call_runs() {
+    if items.runs.unclaimed.is_empty() || call_runs() || an_end_leaves_agents_open(items) {
         return Vec::new();
     }
     let mut changed = Vec::new();
     for node in std::mem::take(&mut items.runs.unclaimed) {
         let (Some(id), seen) = (node["id"].as_str(), Seen::listed(&node)) else { continue };
+        if let Some((item, part)) = outlived_part(items, &node, &seen) {
+            let (folder, now) = (items.runs.folder_of(id), Some(Instant::now()));
+            if items.runs.add(id, Run { folder, part: Some(part), heard_at: now, looked_at: now, ..Run::of(&item) }) {
+                changed.extend(see(items, id, &seen));
+            }
+            continue;
+        }
         if !seen.steps.is_empty() && own_row(items, id) {
             items.runs.by_id.get_mut(id).expect("just added").heard_at = Some(Instant::now());
             see(items, id, &seen);
@@ -202,6 +228,33 @@ pub(in crate::conversation) fn adopt(items: &mut Transcript) -> Vec<String> {
         }
     }
     changed
+}
+
+/// Whether a run has ended and an agent of it still shows as open. Its status file or its message will say which run that agent is.
+fn an_end_leaves_agents_open(items: &Transcript) -> bool {
+    let ended = items.runs.by_id.iter().filter(|(_, run)| run.standing == Standing::Ended && run.waited_for_as.is_none() && !run.end_read);
+    ended.into_iter().any(|(id, run)| {
+        let share = items.runs.share_of(id);
+        items.get(&run.item).and_then(|item| item.tool.as_ref()).is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open() && share.holds(&child.id)))
+    })
+}
+
+/// The item and the subagent of an ended workflow that a lone run is, when neither the workflow's status file nor its message said so.
+/// The package lists it with the same agent and words as before, and it started while the workflow ran. A run that fits none is another one.
+fn outlived_part(items: &Transcript, node: &Value, seen: &Seen) -> Option<(String, String)> {
+    let ([step], Some(started)) = (seen.steps.as_slice(), node["startedAt"].as_u64()) else { return None };
+    let title = step.report.title.as_ref()?;
+    let ended = items.runs.by_id.iter().filter(|(_, run)| run.standing == Standing::Ended && run.waited_for_as.is_none() && run.ended_at.is_some_and(|end| started <= end));
+    let fits = ended.flat_map(|(id, run)| {
+        let share = items.runs.share_of(id);
+        let subagents = items.get(&run.item).and_then(|item| item.tool.as_ref()).map_or(&[][..], |tool| &tool.subagents);
+        let same = subagents.iter().filter(move |child| {
+            let unsettled = child.status.open() || child.status == SubagentStatus::Lost;
+            unsettled && share.holds(&child.id) && child.title == *title && child.kind == step.report.kind && child.started_at.is_some_and(|at| at <= started)
+        });
+        same.map(|child| (child.started_at, run.item.clone(), child.id.clone()))
+    });
+    fits.max_by_key(|(at, ..)| *at).map(|(_, item, part)| (item, part))
 }
 
 fn row_id(run: &str) -> String {
@@ -236,7 +289,8 @@ pub(in crate::conversation) fn notice(items: &mut Transcript, message: &Value) -
             changed.extend(let_go(items, &item, &child, status, ended_at));
             continue;
         }
-        let steps = if row["workflowRunId"] == id {
+        let workflow = row["workflowRunId"] == id;
+        let steps = if workflow {
             rows(&row["childRuns"]).filter_map(Step::noticed).collect()
         } else {
             vec![Step {
@@ -251,7 +305,7 @@ pub(in crate::conversation) fn notice(items: &mut Transcript, message: &Value) -
         if !items.runs.by_id.contains_key(id) && (is_step || steps.is_empty() || !own_row(items, id)) {
             continue;
         }
-        changed.extend(see(items, id, &Seen { status: Some(status), paused: row["status"] == "paused", ended_at, steps }));
+        changed.extend(see(items, id, &Seen { status: Some(status), paused: row["status"] == "paused", ended_at, steps, single: !workflow, leaves_out: false }));
     }
     changed
 }
@@ -277,10 +331,15 @@ fn see(items: &mut Transcript, run: &str, seen: &Seen) -> Option<String> {
         false if seen.paused => Standing::Paused,
         false => Standing::Ended,
     };
-    let id = known.item.clone();
+    known.ended_at = seen.ended_at.or(known.ended_at);
+    let (id, will_be_read) = (known.item.clone(), known.folder.is_some());
+    if !open {
+        items.runs.go_on_without(run, &seen.steps);
+    }
+    let share = items.runs.share_of(run);
     let tool = items.get_mut(&id)?.tool.as_mut()?;
     let before = tool.subagents.clone();
-    seen.put(&mut tool.subagents);
+    seen.put(&mut tool.subagents, &share, seen.leaves_out && will_be_read);
     (tool.subagents != before).then_some(id)
 }
 
@@ -295,7 +354,8 @@ impl Seen {
             // What a subagent started itself is listed beside its step.
             steps.extend(rows(&node["children"]).filter(|child| child["kind"] == "step").filter_map(|child| Step::listed(child, "")));
         }
-        Seen::of(&node["state"], node, workflow, steps)
+        // An agent that outlives its workflow is not among the workflow's, but a run beside it.
+        Seen { leaves_out: workflow, ..Seen::of(&node["state"], node, workflow, steps) }
     }
 
     /// A run as its own status file has it. Gates are not among its steps.
@@ -309,7 +369,8 @@ impl Seen {
         let ended_at = run["endedAt"].as_u64().filter(|_| status.is_some_and(|status| !status.open()));
         // The step of a single run can still read as queued or running when the run has ended.
         let first = |step: &Step| step.id.parse::<usize>().map_or(true, |at| at == 0);
-        if !workflow && steps.len() <= 1 && steps.first().is_none_or(first) {
+        let single = !workflow && steps.len() <= 1 && steps.first().is_none_or(first);
+        if single {
             let mut only = steps.pop().unwrap_or_default();
             only.id = "0".to_owned();
             only.report.status = status;
@@ -318,15 +379,20 @@ impl Seen {
             only.ended_at = ended_at;
             steps.push(only);
         }
-        Seen { status, paused: state == "paused", ended_at, steps }
+        Seen { status, paused: state == "paused", ended_at, steps, single, leaves_out: false }
     }
 
-    fn put(&self, subagents: &mut Vec<Subagent>) {
+    /// `some_left`: agents that `steps` does not name stay as they are when the run is over.
+    fn put(&self, subagents: &mut Vec<Subagent>, share: &Share, some_left: bool) {
+        let named: Vec<String> = self.steps.iter().map(|step| share.name(&step.id, self.single)).collect();
         let mut children = Children::of(subagents);
-        for step in &self.steps {
-            let Some(child) = children.child(&step.id) else { continue };
-            // The words of the call that started it say more than what the package calls its session.
-            let title = step.report.title.clone().filter(|_| child.title == UNTITLED);
+        for (step, id) in self.steps.iter().zip(&named) {
+            if !share.holds(id) && children.at.contains_key(id) {
+                continue;
+            }
+            let Some(child) = children.child(id) else { continue };
+            // The words of the call that started it say more than what the package calls its session, and that more than a key.
+            let title = step.report.title.clone().filter(|_| child.title == UNTITLED || child.title == step.id);
             merge(child, Report { title, ..step.report.clone() });
             child.started_at = step.started_at.or(child.started_at);
             if !child.status.open() {
@@ -334,7 +400,8 @@ impl Seen {
             }
         }
         let Some(end) = self.status.filter(|status| !status.open()) else { return };
-        for child in subagents.iter_mut().filter(|child| child.status.open() || child.status == SubagentStatus::Lost) {
+        let is_over = |child: &Subagent| (child.status.open() || child.status == SubagentStatus::Lost) && share.holds(&child.id) && (!some_left || named.contains(&child.id));
+        for child in subagents.iter_mut().filter(|child| is_over(child)) {
             let never_ran = child.status == SubagentStatus::Queued && end == SubagentStatus::Failed;
             merge(child, Report { status: Some(if never_ran { SubagentStatus::Stopped } else { end }), ..Report::default() });
             child.ended_at = self.ended_at.or(child.ended_at);
@@ -367,15 +434,18 @@ impl Step {
         };
         // Named as the status file names it: by its place, when it has no key.
         let id = format!("{inside}{}", id.strip_prefix("step:").unwrap_or(id));
-        Some(Step { id, report, started_at: node["startedAt"].as_u64(), ended_at: node["endedAt"].as_u64() })
+        Some(Step { id, run: None, report, started_at: node["startedAt"].as_u64(), ended_at: node["endedAt"].as_u64() })
     }
 
     fn filed(row: &Value, at: usize) -> Step {
-        let agent = text(&row["agent"]);
+        let (agent, key) = (text(&row["agent"]), text(&row["workflowKey"]));
+        let label = text(&row["label"]).filter(|label| Some(*label) != agent);
+        let labelled = |label: &str| one_line(label, MAX_TITLE);
         let tokens = &row["tokens"];
         let used = tokens["input"].as_u64().zip(tokens["output"].as_u64()).map(|(input, output)| input.saturating_add(output));
         let report = Report {
-            title: text(&row["label"]).filter(|label| Some(*label) != agent).map(|label| one_line(label, MAX_TITLE)).or_else(|| session_title(row, agent)),
+            // A label that only repeats the key says less than the session's name, which starts with the task.
+            title: label.filter(|label| Some(*label) != key).map(labelled).or_else(|| session_title(row, agent)).or_else(|| label.map(labelled)),
             kind: agent.map(|agent| one_line(agent, MAX_TITLE)),
             status: row["status"].as_str().and_then(status_of),
             last: last_step(row),
@@ -383,19 +453,23 @@ impl Step {
             tokens: used.filter(|tokens| *tokens > 0),
             model: model_of(row),
         };
-        let id = text(&row["workflowKey"]).or_else(|| text(&row["runId"])).map_or_else(|| at.to_string(), str::to_owned);
-        Step { id, report, started_at: row["startedAt"].as_u64(), ended_at: row["endedAt"].as_u64() }
+        let run = text(&row["runId"]);
+        let id = key.or(run).map_or_else(|| at.to_string(), str::to_owned);
+        Step { id, run: run.map(str::to_owned), report, started_at: row["startedAt"].as_u64(), ended_at: row["endedAt"].as_u64() }
     }
 
     fn noticed(row: &Value) -> Option<Step> {
-        let id = text(&row["workflowKey"]).or_else(|| text(&row["runId"]))?;
+        let run = text(&row["runId"]);
+        let id = text(&row["workflowKey"]).or(run)?;
+        let status = row["status"].as_str().and_then(status_of).filter(|status| *status != SubagentStatus::Lost);
         let report = Report {
             title: Some(one_line(id, MAX_TITLE)),
-            kind: text(&row["agent"]).map(|agent| one_line(agent, MAX_TITLE)),
-            status: row["status"].as_str().and_then(status_of).filter(|status| *status != SubagentStatus::Lost),
+            // The package gives one that still runs the name "workflow".
+            kind: text(&row["agent"]).filter(|_| status.is_some_and(|status| !status.open())).map(|agent| one_line(agent, MAX_TITLE)),
+            status,
             ..Report::default()
         };
-        Some(Step { id: id.to_owned(), report, ..Step::default() })
+        Some(Step { id: id.to_owned(), run: run.map(str::to_owned), report, ..Step::default() })
     }
 }
 
@@ -465,22 +539,46 @@ pub(in crate::conversation) fn agent_gone(items: &mut Transcript) -> bool {
     changed
 }
 
+/// Ends the subagents `run` speaks for, when nothing says how they did. Answers the item when one was open.
 fn lose(items: &mut Transcript, run: &str) -> Option<String> {
     let known = items.runs.by_id.get_mut(run)?;
-    known.standing = Standing::Lost;
-    let id = known.item.clone();
-    lose_later(items, &id).then_some(id)
+    if known.standing == Standing::Live {
+        known.standing = Standing::Lost;
+    }
+    let (id, share) = (known.item.clone(), items.runs.share_of(run));
+    let tool = items.get_mut(&id)?.tool.as_mut()?;
+    let mut lost = false;
+    for child in tool.subagents.iter_mut().filter(|child| child.status.open() && share.holds(&child.id)) {
+        (child.status, lost) = (SubagentStatus::Lost, true);
+    }
+    lost.then_some(id)
+}
+
+impl Share {
+    /// What the item calls the agent `id` of the run.
+    fn name(&self, id: &str, single: bool) -> String {
+        match &self.part {
+            None => id.to_owned(),
+            Some(part) if single => part.clone(),
+            Some(part) => format!("{part}/{id}"),
+        }
+    }
+
+    fn holds(&self, child: &str) -> bool {
+        let is_of = |part: &String| child.strip_prefix(part.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.part.as_ref().is_none_or(is_of) && !self.others.iter().any(is_of)
+    }
 }
 
 /// Whether a subagent is at work that no call waits for. The records that say how it does would be lost on a replay from here on.
 pub(in crate::conversation) fn at_work(items: &Transcript) -> bool {
     let open = |call: &String| items.get(call).and_then(|item| item.tool.as_ref()).is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open()));
-    items.runs.by_id.values().any(|run| run.standing == Standing::Live) || items.runs.reported.keys().any(open)
+    items.runs.by_id.values().any(|run| run.standing == Standing::Live || open(&run.item)) || items.runs.reported.keys().any(open)
 }
 
 impl Run {
     fn of(item: &str) -> Run {
-        Run { item: item.to_owned(), waited_for_as: None, folder: None, standing: Standing::Live, heard_at: None, looked_at: None, end_read: false }
+        Run { item: item.to_owned(), waited_for_as: None, part: None, folder: None, standing: Standing::Live, heard_at: None, looked_at: None, end_read: false, ended_at: None }
     }
 
     fn is_due(&self, every: Duration) -> bool {
@@ -504,13 +602,30 @@ impl Runs {
         room
     }
 
+    /// The run `id` is over. An agent of it that is still at work is followed as the run it is.
+    fn go_on_without(&mut self, id: &str, steps: &[Step]) {
+        let Some(over) = self.by_id.get(id).cloned() else { return };
+        for step in steps.iter().filter(|step| step.report.status.is_some_and(SubagentStatus::open)) {
+            let Some(run) = &step.run else { continue };
+            let part = over.part.as_ref().map_or_else(|| step.id.clone(), |part| format!("{part}/{}", step.id));
+            let folder = self.folder_of(run);
+            self.add(run, Run { folder, part: Some(part), ..Run::of(&over.item) });
+        }
+    }
+
+    fn share_of(&self, id: &str) -> Share {
+        let Some(run) = self.by_id.get(id) else { return Share { part: None, others: Vec::new() } };
+        let others = self.by_id.values().filter(|other| other.item == run.item && other.part != run.part);
+        Share { part: run.part.clone(), others: others.filter_map(|other| other.part.clone()).collect() }
+    }
+
     /// Where the package keeps `run`, for one whose call did not say: beside the others, else in its usual place.
     fn folder_of(&self, run: &str) -> Option<PathBuf> {
         if !run.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
             return None;
         }
         let beside = self.by_id.values().find_map(|other| Some(other.folder.as_ref()?.parent()?.to_owned()));
-        let usual = || Some(std::env::temp_dir().join(format!("pi-subagents-uid-{}", crate::platform::user_id()?)).join(RUNS_FOLDER));
+        let usual = || Some(std::env::temp_dir().join(format!("pi-subagents-uid-{}", platform::user_id()?)).join(RUNS_FOLDER));
         Some(beside.or_else(usual)?.join(run))
     }
 
@@ -529,47 +644,67 @@ impl Runs {
 impl Look {
     /// Reads the status file. The path came from an extension, so only a run's own folder of the package counts, one that this user owns.
     pub(in crate::conversation) fn read(&self) -> Found {
-        let Some(file) = self.file() else { return Found::Nothing };
-        let runner = |file: &Value| file["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0);
+        let Some((file, written)) = self.file() else { return Found::Nothing };
         let seen = Seen::filed(&file);
-        // How old the file is says nothing: a quiet run writes nothing for long.
-        match runner(&file).map(crate::platform::alive) {
+        match runner_lives(&file, written) {
             // The runner writes the end before it goes, which can be between the two looks.
-            Some(false) if seen.status.is_none_or(SubagentStatus::open) => Found::Status(self.file().as_ref().map_or(seen, Seen::filed), Some(false)),
+            Some(false) if seen.status.is_none_or(SubagentStatus::open) => Found::Status(self.file().map_or(seen, |(file, _)| Seen::filed(&file)), Some(false)),
             alive => Found::Status(seen, alive),
         }
     }
 
-    fn file(&self) -> Option<Value> {
+    /// The status file and when it was last written.
+    fn file(&self) -> Option<(Value, SystemTime)> {
         let folder = dunce::canonicalize(&self.folder).ok()?;
-        if folder.parent()?.file_name()? != RUNS_FOLDER || !crate::platform::is_own(&std::fs::metadata(&folder).ok()?) {
+        if folder.parent()?.file_name()? != RUNS_FOLDER || !platform::is_own(&std::fs::metadata(&folder).ok()?) {
             return None;
         }
         let path = folder.join("status.json");
         let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_STATUS_FILE || !crate::platform::is_own(&meta) {
+        if !meta.is_file() || meta.len() > MAX_STATUS_FILE || !platform::is_own(&meta) {
             return None;
         }
         let file: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (file["runId"] == self.run.as_str()).then_some(file)
+        (file["runId"] == self.run.as_str()).then_some((file, meta.modified().ok()?))
     }
 }
 
-/// Takes in what the status file of a run said. `agent_gone`: no process of the agent is left that could say more. Answers the item when it changed.
-pub(in crate::conversation) fn found(items: &mut Transcript, look: &Look, found: &Found, agent_gone: bool) -> Option<String> {
-    let run = items.runs.by_id.get_mut(&look.run)?;
+/// Whether the process that a status file names still runs. None when the file names none, or one that this daemon cannot see. How old
+/// the file is says nothing by itself: a quiet run writes nothing for long.
+fn runner_lives(file: &Value, written: SystemTime) -> Option<bool> {
+    let pid = file["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)?;
+    let (theirs, ours) = (text(&file["pidNamespaceScope"]), platform::pid_namespace());
+    if theirs.is_some() && theirs != ours.as_deref() {
+        return None;
+    }
+    let before_a_reboot = theirs == ours.as_deref() && text(&file["bootId"]).zip(platform::boot_id()).is_some_and(|(then, now)| then != now);
+    // The runner was there when the file was written, so a process that started later only has its id.
+    let reused = || platform::started_at(pid).is_some_and(|started| started > written + CLOCK_SLACK);
+    Some(!before_a_reboot && platform::alive(pid) && !reused())
+}
+
+/// Takes in what the status file of a run said. `agent_gone`: no process of the agent is left that could say more. Answers the items that changed.
+pub(in crate::conversation) fn found(items: &mut Transcript, look: &Look, found: &Found, agent_gone: bool) -> Vec<String> {
+    let Some(run) = items.runs.by_id.get_mut(&look.run) else { return Vec::new() };
     run.looked_at = Some(Instant::now());
     run.end_read = look.ended;
+    let mut changed: Vec<String> = Vec::new();
     match found {
         Found::Status(seen, alive) => {
             let open = seen.status.is_none_or(SubagentStatus::open);
             let over = open && run.standing != Standing::Ended && alive.map_or(agent_gone, |alive| !alive);
-            let changed = see(items, &look.run, seen);
-            if over { lose(items, &look.run).or(changed) } else { changed }
+            changed.extend(see(items, &look.run, seen));
+            if over {
+                items.runs.go_on_without(&look.run, &seen.steps);
+                changed.extend(lose(items, &look.run));
+            }
         }
-        Found::Nothing if agent_gone && run.standing == Standing::Live => lose(items, &look.run),
-        Found::Nothing => None,
+        // Only its file tells of an agent that outlived its workflow, and of what a snapshot left out of an ended one.
+        Found::Nothing if look.ended || run.part.is_some() || agent_gone && run.standing == Standing::Live => changed.extend(lose(items, &look.run)),
+        Found::Nothing => {}
     }
+    changed.extend(adopt(items));
+    changed
 }
 
 /// Finds how the background runs of a conversation read back from its file did. That file has their start, and their end only when pi heard of it.
@@ -578,16 +713,24 @@ pub(in crate::conversation) fn look_up(items: &mut Transcript) {
     for run in folderless {
         lose(items, &run);
     }
-    for look in items.runs.due(Duration::ZERO) {
-        let status = look.read();
-        found(items, &look, &status, true);
+    // A workflow's file can name agents that outlived it, and those have files too.
+    let mut read = BTreeSet::new();
+    loop {
+        let due: Vec<Look> = items.runs.due(Duration::ZERO).into_iter().filter(|look| read.insert((look.run.clone(), look.ended))).collect();
+        if due.is_empty() {
+            return;
+        }
+        for look in due {
+            let status = look.read();
+            found(items, &look, &status, true);
+        }
     }
 }
 
 /// The rows a replay from here on could not build again: pi's session file does not have what a widget or a status file said.
 pub(in crate::conversation) fn kept(items: &Transcript) -> Vec<Item> {
     let runs = items.runs.by_id.values().filter(|run| run.waited_for_as.is_none()).map(|run| &run.item);
-    let ids: std::collections::BTreeSet<&String> = runs.chain(items.runs.reported.keys()).collect();
+    let ids: BTreeSet<&String> = runs.chain(items.runs.reported.keys()).collect();
     items.items.iter().filter(|item| ids.contains(&item.id)).cloned().collect()
 }
 
@@ -742,6 +885,104 @@ mod tests {
         assert_eq!(children(&items), [("a", "a", SubagentStatus::Failed), ("b", "b", SubagentStatus::Stopped), ("in/a", "a", SubagentStatus::Done)]);
     }
 
+    /// The records of a real run of 0.90.0, trimmed: a workflow starts "slow" without waiting for it, then waits for "quick" and ends.
+    /// From then on the widget lists "slow" by itself.
+    #[test]
+    fn a_subagent_that_outlives_its_workflow_stays_on_the_call_and_gets_no_row() {
+        let step = |id: &str, state: &str| json!({"id": id, "kind": "step", "label": format!("The {id} one"), "state": state, "agent": "delegate", "startedAt": 10});
+        let run = |state: &str, steps: Value| json!({"id": "w", "kind": "workflow", "label": "delegate", "state": state, "startedAt": 5, "endedAt": 50, "children": steps});
+        let alone = |state: &str| json!({"id": "s", "kind": "subagent", "label": "delegate", "state": state, "startedAt": 12, "endedAt": 90, "children": [{"id": "step:0", "kind": "step", "label": "The slow one", "state": state, "agent": "delegate"}]});
+        let started = || {
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({"workflow": "./wf.js"}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+            list(&mut items, json!([run("running", json!([step("slow", "running"), step("quick", "running")]))]));
+            items
+        };
+        let is = |items: &Transcript, slow: SubagentStatus| {
+            assert_eq!(children(items), [("slow", "The slow one", slow), ("quick", "The quick one", SubagentStatus::Done)]);
+            assert_eq!(items.items.len(), 1, "no row of its own");
+        };
+        let over = |items: &mut Transcript| list(items, json!([alone("running"), run("complete", json!([step("quick", "complete")]))]));
+        let steps = json!([{"agent": "delegate", "label": "The slow one", "workflowKey": "slow", "runId": "s", "status": "running"}, {"agent": "delegate", "label": "The quick one", "workflowKey": "quick", "runId": "q", "status": "completed"}]);
+        let filed = Found::Status(Seen::filed(&json!({"runId": "w", "mode": "workflow", "state": "complete", "endedAt": 50, "steps": steps})), Some(true));
+        let end_look = Look { run: "w".into(), folder: PathBuf::new(), ended: true };
+
+        let mut items = started();
+        over(&mut items);
+        is(&items, LIVE);
+        assert!(at_work(&items));
+        found(&mut items, &end_look, &filed, false);
+        over(&mut items);
+        is(&items, LIVE);
+        assert!(at_work(&items) && items.runs.to_watch());
+        list(&mut items, json!([alone("complete")]));
+        is(&items, SubagentStatus::Done);
+        assert_eq!(items.items[0].tool.as_ref().unwrap().subagents[0].ended_at, Some(90));
+
+        let mut told = started();
+        let row = json!({"agent": "workflow", "status": "completed", "runId": "w", "workflowRunId": "w", "childRuns": [{"runId": "s", "workflowKey": "slow", "agent": "workflow", "status": "running"}, {"runId": "q", "workflowKey": "quick", "agent": "delegate", "status": "completed"}]});
+        notify(&mut told, row);
+        is(&told, LIVE);
+        assert_eq!(told.items[0].tool.as_ref().unwrap().subagents[0].kind.as_deref(), Some("delegate"));
+        notify(&mut told, json!({"agent": "delegate", "status": "failed", "runId": "s"}));
+        is(&told, SubagentStatus::Failed);
+
+        let mut unread = started();
+        over(&mut unread);
+        found(&mut unread, &end_look, &Found::Nothing, false);
+        is(&unread, LIVE);
+        list(&mut unread, json!([alone("complete")]));
+        is(&unread, SubagentStatus::Done);
+    }
+
+    /// With no status file to read, only its agent, words and start tell whose a lone run is. One that differs in any of them is not a
+    /// subagent the call shows, so on the call it would overwrite another's status, and with no row nobody would see it.
+    #[test]
+    fn a_lone_run_that_is_no_subagent_of_an_ended_workflow_gets_a_row() {
+        let step = |id: &str, title: &str, agent: &str| json!({"id": id, "kind": "step", "label": title, "state": "running", "agent": agent, "startedAt": 10});
+        for (title, agent, started) in [("Other words", "delegate", 12), ("The slow one", "scout", 12), ("The slow one", "delegate", 60)] {
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+            let workflow = |state: &str, steps: Value| json!({"id": "w", "kind": "workflow", "state": state, "startedAt": 5, "endedAt": 50, "children": steps});
+            list(&mut items, json!([workflow("running", json!([step("slow", "The slow one", "delegate")]))]));
+            let lone = json!({"id": "s", "kind": "subagent", "label": agent, "state": "running", "startedAt": started, "children": [step("step:0", title, agent)]});
+            list(&mut items, json!([lone, workflow("complete", json!([]))]));
+            found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: true }, &Found::Nothing, false);
+            assert_eq!(children(&items), [("slow", "The slow one", SubagentStatus::Lost), ("0", title, LIVE)]);
+            assert_eq!(items.items.len(), 2);
+        }
+    }
+
+    /// A workflow runs in pi's own process, and its agents do not.
+    #[test]
+    fn the_subagents_of_a_workflow_go_on_when_pi_is_gone() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        let steps = json!([{"agent": "scout", "workflowKey": "map", "runId": "m", "status": "running"}, {"agent": "worker", "workflowKey": "fix", "status": "pending"}]);
+        let look = |run: &str| Look { run: run.into(), folder: PathBuf::new(), ended: false };
+        let filed = Found::Status(Seen::filed(&json!({"runId": "w", "mode": "workflow", "state": "running", "steps": steps})), Some(false));
+        assert!(agent_gone(&mut items) || at_work(&items));
+        found(&mut items, &look("w"), &filed, true);
+        let states = |items: &Transcript| children(items).iter().map(|(id, _, status)| format!("{id} {status:?}")).collect::<Vec<_>>();
+        assert_eq!(states(&items), ["map Running", "fix Lost"]);
+        let own = json!({"runId": "m", "mode": "single", "state": "complete", "endedAt": 9, "steps": [{"agent": "scout", "status": "complete"}]});
+        found(&mut items, &look("m"), &Found::Status(Seen::filed(&own), Some(false)), true);
+        assert_eq!(states(&items), ["map Done", "fix Lost"]);
+    }
+
+    #[test]
+    fn a_key_for_a_label_gives_way_to_what_the_subagent_was_asked() {
+        let mut items = Transcript::default();
+        list(&mut items, json!([{"id": "w", "kind": "workflow", "state": "running", "children": [{"id": "run", "kind": "step", "label": "run", "state": "running", "agent": "worker"}]}]));
+        assert_eq!(children(&items)[0].1, "run");
+        let file = json!({"runId": "w", "mode": "workflow", "state": "running", "steps": [{"agent": "worker", "label": "run", "workflowKey": "run", "sessionName": "worker: Find the limiter", "status": "running"}]});
+        found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: false }, &Found::Status(Seen::filed(&file), Some(true)), false);
+        assert_eq!(children(&items)[0].1, "Find the limiter");
+    }
+
     #[test]
     fn a_status_file_names_a_run_as_the_widget_does() {
         let mut items = Transcript::default();
@@ -752,7 +993,7 @@ mod tests {
         let steps = json!([{"agent": "scout", "workflowKey": "map", "status": "complete", "tokens": {"input": 5, "output": 2}}, {"agent": "worker", "sessionName": "worker: Fix it", "status": "failed", "error": "rate limited\nretry"}]);
         let file = json!({"runId": "w", "mode": "workflow", "state": "failed", "endedAt": 90, "steps": steps});
         let look = Look { run: "w".into(), folder: PathBuf::new(), ended: true };
-        assert_eq!(found(&mut items, &look, &Found::Status(Seen::filed(&file), Some(false)), false).as_deref(), Some("run-w"));
+        assert_eq!(found(&mut items, &look, &Found::Status(Seen::filed(&file), Some(false)), false), ["run-w"]);
         assert_eq!(children(&items), [("map", "Map it", SubagentStatus::Done), ("1", "Fix it", SubagentStatus::Failed)]);
         let rows = &items.items[0].tool.as_ref().unwrap().subagents;
         assert_eq!((rows[0].tokens, rows[1].error.as_deref()), (Some(7), Some("rate limited")));
@@ -779,6 +1020,25 @@ mod tests {
         assert_eq!((lost, at_work(&items)), (SubagentStatus::Lost, false));
         notify(&mut items, json!({"agent": "worker", "status": "failed", "runId": "r"}));
         assert_eq!(children(&items)[0].2, SubagentStatus::Failed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_id_from_before_a_reboot_or_of_a_later_process_is_not_the_runner() {
+        let pid = std::process::id();
+        let started = platform::started_at(pid).expect("the system tells when this test started");
+        let here = json!({"pid": pid, "bootId": platform::boot_id().expect("the system names this boot"), "pidNamespaceScope": platform::pid_namespace()});
+        let with = |key: &str, value: Value| {
+            let mut file = here.clone();
+            file[key] = value;
+            file
+        };
+        assert_eq!(runner_lives(&here, started), Some(true), "however long ago it wrote");
+        assert_eq!(runner_lives(&with("bootId", Value::Null), started), Some(true), "an older package names no boot");
+        assert_eq!(runner_lives(&with("bootId", json!("another")), started), Some(false));
+        assert_eq!(runner_lives(&here, started - Duration::from_secs(3_600)), Some(false), "it started after the file was written");
+        assert_eq!(runner_lives(&with("pidNamespaceScope", json!("pid:[1]")), started), None, "a container's process");
+        assert_eq!(runner_lives(&with("pid", Value::Null), started), None);
     }
 
     #[test]

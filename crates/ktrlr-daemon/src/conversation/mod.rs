@@ -3130,7 +3130,7 @@ fn look_at_background_runs(inner: &Arc<Inner>, key: &ConvKey) -> bool {
         return true;
     }
     let gone = conversation.process.is_none();
-    let changed: BTreeSet<String> = read.iter().filter_map(|(found, look)| pi::background::found(&mut conversation.transcript, look, found, gone)).collect();
+    let changed: BTreeSet<String> = read.iter().flat_map(|(found, look)| pi::background::found(&mut conversation.transcript, look, found, gone)).collect();
     let mut items = Vec::new();
     for id in &changed {
         let Some(item) = conversation.transcript.get_mut(id) else { continue };

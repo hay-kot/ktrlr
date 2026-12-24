@@ -18442,7 +18442,7 @@ struct Runner(std::process::Child);
 #[cfg(unix)]
 impl Runner {
     fn start() -> Runner {
-        Runner(std::process::Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap())
+        Runner(spawn::spawn(std::process::Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null())).unwrap())
     }
 
     fn end(&mut self) {
@@ -18497,7 +18497,7 @@ fn a_background_run_of_pi_goes_on_past_its_turn_and_a_restart_and_ends_on_its_la
 }
 
 /// With the package's widget turned off, and once pi is gone, the run's own status file says how it goes: an end in it is the end,
-/// and until then its runner's process decides, however old the file is.
+/// and until then its runner's process decides.
 #[cfg(unix)]
 #[test]
 fn a_background_run_without_a_widget_or_a_pi_is_followed_in_its_status_file() {
@@ -18506,8 +18506,6 @@ fn a_background_run_without_a_widget_or_a_pi_is_followed_in_its_status_file() {
     let (runner, mut doomed) = (Runner::start(), Runner::start());
     script.status("r1", "running", runner.0.id(), json!({"currentTool": "bash", "currentToolArgs": "sleep 9"}));
     script.status("r2", "running", doomed.0.id(), json!({}));
-    let hour_old = std::time::SystemTime::now() - Duration::from_secs(3_600);
-    std::fs::File::options().write(true).open(script.runs.join("r1/status.json")).unwrap().set_modified(hour_old).unwrap();
     let records = [&script.launch("call_1", "r1", "One")[..], &script.launch("call_2", "r2", "Two")[..], &[settled()]].concat();
     script.say(&records);
     let mut conn = h.conn();
@@ -18571,6 +18569,43 @@ fn a_background_run_no_call_started_gets_a_row_and_a_workflow_counts_only_its_ag
     script.say(&[run("complete", steps("complete", "complete"))]);
     let done = conversation_until(&mut h.conn(), &id, |v| children(v) == [child_row("Map it", "done"), child_row("Fix it", "done")]);
     assert_eq!(done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count(), 1, "{done}");
+}
+
+/// A workflow can end before an agent that it did not wait for. The widget then lists that agent by itself, and only the workflow's
+/// status file says whose it is. It stays on the call that started the workflow, over a restart and without pi.
+#[cfg(unix)]
+#[test]
+fn a_subagent_that_outlives_its_workflow_stays_on_the_launch_call() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-outlives");
+    let runner = Runner::start();
+    let step = |key: &str, state: &str| json!({"id": key, "kind": "step", "label": format!("The {key} one"), "state": state, "agent": "worker"});
+    let workflow = |state: &str, steps: Value| json!({"id": "w1", "kind": "workflow", "label": "worker", "state": state, "children": steps});
+    let details = json!({"mode": "workflow", "runId": "w1", "results": [], "asyncId": "w1", "asyncDir": script.runs.join("w1")});
+    script.say(&[
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "subagent", "args": {"workflow": "./wf.js"}}),
+        json!({"type": "tool_execution_end", "toolCallId": "call_1", "toolName": "subagent", "result": {"content": [], "details": details}, "isError": false}),
+        async_widget(json!([workflow("running", json!([step("slow", "running"), step("quick", "running")]))])),
+        settled(),
+    ]);
+    let is = |slow: &'static str, quick: &'static str| move |v: &Value| children(v) == [child_row("The slow one", slow), child_row("The quick one", quick)];
+    conversation_until(&mut h.conn(), &id, is("running", "running"));
+    script.status("s1", "running", runner.0.id(), json!({"currentTool": "bash"}));
+    let alone =
+        json!({"id": "s1", "kind": "subagent", "label": "worker", "state": "running", "children": [{"id": "step:0", "kind": "step", "label": "The slow one", "state": "running", "agent": "worker"}]});
+    let steps = json!([{"agent": "worker", "label": "The slow one", "workflowKey": "slow", "runId": "s1", "status": "running"}, {"agent": "worker", "label": "The quick one", "workflowKey": "quick", "runId": "q1", "status": "completed"}]);
+    std::fs::create_dir_all(script.runs.join("w1")).unwrap();
+    write_whole(&script.runs.join("w1/status.json"), &json!({"runId": "w1", "mode": "workflow", "state": "complete", "pid": runner.0.id(), "endedAt": 5_000, "steps": steps}).to_string());
+    script.say(&[async_widget(json!([alone, workflow("complete", json!([step("quick", "complete")]))]))]);
+    let followed = |v: &Value| is("running", "done")(v) && last_steps(v)[0] == "bash";
+    conversation_until(&mut h.conn(), &id, followed);
+    h.restart();
+    conversation_until(&mut h.conn(), &id, followed);
+    script.exit();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "stopped" && is("running", "done")(v));
+    script.status("s1", "complete", runner.0.id(), json!({}));
+    let ended = conversation_until(&mut h.conn(), &id, is("done", "done"));
+    assert_eq!(ended["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count(), 1, "{ended}");
 }
 
 /// Any extension can go on reporting its subagents after their call has ended. A replay must not start past a call whose subagents

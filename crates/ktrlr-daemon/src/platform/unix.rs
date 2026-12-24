@@ -1,5 +1,6 @@
 use std::io;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 
@@ -104,15 +105,64 @@ fn is_zombie(pid: libc::pid_t) -> bool {
 
 #[cfg(target_os = "macos")]
 fn is_zombie(pid: libc::pid_t) -> bool {
+    match bsd_info(pid) {
+        Ok(info) => info.pbi_status == libc::SZOMB,
+        // Signal 0 still reaches a zombie, but its info is gone: the call fails with ESRCH.
+        Err(error) => error == Some(libc::ESRCH),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: libc::pid_t) -> Result<libc::proc_bsdinfo, Option<i32>> {
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: proc_bsdinfo is plain data, and proc_pidinfo writes at most `size` bytes into it.
-    let (read, error, status) = unsafe {
+    unsafe {
         let mut info: libc::proc_bsdinfo = std::mem::zeroed();
         let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, std::ptr::addr_of_mut!(info).cast(), size);
-        (read, io::Error::last_os_error().raw_os_error(), info.pbi_status)
-    };
-    // Signal 0 still reaches a zombie, but its info is gone: the call fails with ESRCH.
-    if read == size { status == libc::SZOMB } else { error == Some(libc::ESRCH) }
+        if read == size { Ok(info) } else { Err(io::Error::last_os_error().raw_os_error()) }
+    }
+}
+
+/// When the process that has `pid` now started. None when the system does not tell.
+#[cfg(target_os = "macos")]
+pub(crate) fn started_at(pid: u32) -> Option<SystemTime> {
+    let info = bsd_info(libc::pid_t::try_from(pid).ok()?).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec))
+}
+
+/// When the process that has `pid` now started. None when the system does not tell.
+#[cfg(target_os = "linux")]
+pub(crate) fn started_at(pid: u32) -> Option<SystemTime> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 22, counted from the state, which is field 3.
+    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    // SAFETY: sysconf only reads a setting.
+    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|n| *n > 0)?;
+    let boot: u64 = std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(boot + ticks / per_second))
+}
+
+/// Names this start of the machine: a process id that a program saved under another one means nothing now.
+#[cfg(target_os = "macos")]
+pub(crate) fn boot_id() -> Option<String> {
+    let mut id = [0u8; 64];
+    let mut len = id.len();
+    // SAFETY: sysctlbyname writes at most `len` bytes into `id` and sets `len` to what it wrote.
+    let ok = unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), id.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+    let id = std::ffi::CStr::from_bytes_until_nul(ok.then_some(&id[..])?).ok()?.to_str().ok()?;
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Names this start of the machine: a process id that a program saved under another one means nothing now.
+#[cfg(target_os = "linux")]
+pub(crate) fn boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
+/// Names the processes that the daemon's process ids are about: a container on the same machine has its own. None where there is one set.
+pub(crate) fn pid_namespace() -> Option<String> {
+    if cfg!(target_os = "linux") { std::fs::read_link("/proc/self/ns/pid").ok()?.into_os_string().into_string().ok() } else { None }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

@@ -57,6 +57,21 @@ pub(crate) fn alive(pid: u32) -> bool {
     running
 }
 
+/// Not asked for here, so a process id counts as the process that a program saved it for.
+pub(crate) fn started_at(_pid: u32) -> Option<std::time::SystemTime> {
+    None
+}
+
+/// Windows has no name for one start of the machine.
+pub(crate) fn boot_id() -> Option<String> {
+    None
+}
+
+/// Windows has one set of process ids.
+pub(crate) fn pid_namespace() -> Option<String> {
+    None
+}
+
 /// The process at the other end of a connection. `uds_windows` gives no peer credentials, so `debug.stats` lists no app on Windows.
 pub(crate) fn peer_pid(_stream: &Stream) -> Option<u32> {
     None
