@@ -276,6 +276,7 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
         // The hub's own rows stand for them.
         ship: None,
         inbox_notify: None,
+        newest_notification: None,
         asks: None,
     }
 }
@@ -304,12 +305,12 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
         }
     }
     if let Some(rows) = &snapshot.ship {
-        for row in state.linked_agents.ship_rows.missed(machine, rows) {
+        for row in state.linked_agents.ship_rows.missed(machine, rows, snapshot.newest_notification) {
             append_ship_row(&mut state, machine, &row);
         }
     }
     if let Some(rows) = &snapshot.inbox_notify {
-        for row in state.linked_agents.notify_rows.missed(machine, rows) {
+        for row in state.linked_agents.notify_rows.missed(machine, rows, snapshot.newest_notification) {
             append_notify_row(&mut state, machine, &row);
         }
     }
@@ -527,5 +528,84 @@ mod tests {
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")]}));
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")]}));
         assert_eq!(rows(), after, "a row one list left out is not new in the next");
+    }
+
+    fn hub_of_box() -> (tempfile::TempDir, crate::Daemon) {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        daemon.inner.state().links.entries.insert("box".into(), super::super::Entry::new(None, false));
+        (dir, daemon)
+    }
+
+    fn from_box(daemon: &crate::Daemon, method: &str, mut snapshot: Value) {
+        snapshot["machine"] = json!("local");
+        apply_snapshot(&daemon.inner, "box", 1, serde_json::from_value(snapshot).unwrap(), method);
+    }
+
+    fn titles_of_box(daemon: &crate::Daemon) -> Vec<String> {
+        daemon.inner.state().sessions.notifications(None, 100, false, None, Some("box")).unwrap().into_iter().rev().map(|row| row.title).collect()
+    }
+
+    fn row_of_box(id: i64, title: &str) -> Value {
+        json!({"machine": "local", "title": title, "level": "info", "notification": id})
+    }
+
+    fn ask_of_box(id: &str) -> Value {
+        json!({"id": id, "machine": "local", "question": "Ship it?", "options": [], "multi": false, "other": true, "status": "pending", "created_at": "2026-12-24T10:00:00Z"})
+    }
+
+    #[test]
+    fn a_link_that_comes_back_brings_what_was_raised_while_it_was_down() {
+        let (_dir, daemon) = hub_of_box();
+        from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(1, "Old")], "asks": []}));
+        from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(1, "Old"), row_of_box(2, "New")], "asks": [ask_of_box("ask-1")]}));
+        assert_eq!(titles_of_box(&daemon), ["New", "An agent asks: a question"]);
+    }
+
+    #[test]
+    fn a_machine_whose_ids_started_again_loses_no_new_notification_and_repeats_no_old_one() {
+        let (_dir, daemon) = hub_of_box();
+        let listed = |rows: &[(i64, &str)], newest: i64| json!({"inbox_notify": rows.iter().map(|(id, title)| row_of_box(*id, title)).collect::<Vec<_>>(), "newest_notification": newest});
+        from_box(&daemon, "snapshot", listed(&[(30, "Had"), (50, "Had too")], 50));
+        from_box(&daemon, "snapshot", listed(&[(30, "Had")], 30));
+        assert_eq!(titles_of_box(&daemon), [""; 0], "a restored backup lists what the hub had");
+        from_box(&daemon, "missed", listed(&[(30, "Had"), (31, "After a restore")], 31));
+        from_box(&daemon, "snapshot", listed(&[], 0));
+        from_box(&daemon, "missed", listed(&[(1, "After a rebuild")], 1));
+        assert_eq!(titles_of_box(&daemon), ["After a restore", "After a rebuild"]);
+    }
+
+    #[test]
+    fn an_ask_that_waits_is_raised_once_also_when_its_row_left_the_history() {
+        let (_dir, daemon) = hub_of_box();
+        from_box(&daemon, "snapshot", json!({"asks": [ask_of_box("ask-1")]}));
+        for n in 0..1000 {
+            let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Agent, NotificationLevel::Info, format!("n{n}"), None, None, NotificationTarget::default());
+            crate::notifications::append(&mut daemon.inner.state(), &new).unwrap();
+        }
+        assert_eq!(titles_of_box(&daemon), [""; 0], "the history dropped the row");
+        from_box(&daemon, "missed", json!({"asks": [ask_of_box("ask-1")]}));
+        assert_eq!(titles_of_box(&daemon), [""; 0], "the ask alerted again");
+    }
+
+    #[test]
+    fn a_list_longer_than_the_history_raises_only_its_newest_rows() {
+        let (_dir, daemon) = hub_of_box();
+        let last_row = || daemon.inner.state().sessions.newest_notification().unwrap();
+        from_box(&daemon, "snapshot", json!({"asks": (0..1200).map(|n| ask_of_box(&format!("ask-{n}"))).collect::<Vec<_>>()}));
+        assert_eq!(last_row(), 1000);
+        from_box(&daemon, "snapshot", json!({"inbox_notify": [], "asks": []}));
+        from_box(&daemon, "missed", json!({"inbox_notify": (1..=1200).map(|n| row_of_box(n, &format!("n{n}"))).collect::<Vec<_>>()}));
+        assert_eq!(last_row(), 2000);
+        assert_eq!(titles_of_box(&daemon).last().unwrap(), "n1200");
+    }
+
+    #[test]
+    fn an_ask_listed_by_its_id_alone_waits_and_raises_nothing() {
+        let (_dir, daemon) = hub_of_box();
+        from_box(&daemon, "snapshot", json!({"asks": [ask_of_box("ask-1")]}));
+        from_box(&daemon, "missed", json!({"asks": [{"id": "ask-1", "machine": "local"}, {"id": "ask-2", "machine": "local"}]}));
+        let rows = daemon.inner.state().sessions.notifications(None, 100, true, None, Some("box")).unwrap();
+        assert_eq!(rows.len(), 1, "the ask still waits, and its row stays unread");
     }
 }

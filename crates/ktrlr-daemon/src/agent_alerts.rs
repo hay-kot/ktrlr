@@ -11,6 +11,7 @@ use std::time::Duration;
 use core_client::startup::is_startup_prompt;
 use core_client::types::{Labels, Terminal};
 use core_client::watch::{Change, EventKind};
+use ktrlr_kernel::notifications::KEEP;
 use ktrlr_ops::agent::conversation::AgentView;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
@@ -363,6 +364,8 @@ pub(crate) struct Linked {
     seen: BTreeSet<String>,
     pub(crate) ship_rows: Taken,
     pub(crate) notify_rows: Taken,
+    /// The waiting asks of each machine that raised a row here. The history can drop the row while the ask still waits.
+    pub(crate) raised_asks: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The newest notification of one kind that this hub took from each machine, by its id there.
@@ -379,15 +382,16 @@ impl Taken {
         };
     }
 
-    /// Of the unread notifications a snapshot of the machine lists, the ones that came while the hub did not hear it. None of them the
-    /// first time: the hub cannot tell which are old.
-    pub(crate) fn missed(&mut self, machine: &str, rows: &[Value]) -> Vec<Value> {
+    /// Of the unread notifications a snapshot of the machine lists, the ones that came while the hub did not hear it, at most as many as the
+    /// history keeps. None of them the first time: the hub cannot tell which are old. `newest` is the last id the machine gave out: below the
+    /// one the hub had, the machine's ids started again, and that is a first time too.
+    pub(crate) fn missed(&mut self, machine: &str, rows: &[Value], newest: Option<i64>) -> Vec<Value> {
         let id = |row: &Value| row["notification"].as_i64().unwrap_or_default();
-        let last = self.0.get(machine).copied();
-        // Never back: a machine with many rows lists only some, and one left out now can be in a later list.
-        let newest = rows.iter().map(id).chain(last).max().unwrap_or_default();
-        self.0.insert(machine.to_owned(), newest);
-        rows.iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
+        let last = self.0.get(machine).copied().filter(|last| newest.is_none_or(|newest| *last <= newest));
+        // Not below `last`: a machine with many rows lists only some, and one left out now can be in a later list.
+        let mark = rows.iter().map(id).chain(last).chain(newest).max().unwrap_or_default();
+        self.0.insert(machine.to_owned(), mark);
+        newest_kept(rows).iter().filter(|row| last.is_some_and(|last| id(row) > last)).cloned().collect()
     }
 
     fn rename(&mut self, from: &str, to: &str) {
@@ -395,6 +399,11 @@ impl Taken {
             self.0.insert(to.to_owned(), id);
         }
     }
+}
+
+/// The end of a linked machine's list, oldest first: as many rows as the history keeps. The machine sets the length of its list.
+pub(crate) fn newest_kept(rows: &[Value]) -> &[Value] {
+    &rows[rows.len().saturating_sub(KEEP as usize)..]
 }
 
 impl Linked {
@@ -413,6 +422,7 @@ impl Linked {
         self.seen.remove(machine);
         self.ship_rows.0.remove(machine);
         self.notify_rows.0.remove(machine);
+        self.raised_asks.remove(machine);
     }
 
     fn rename(&mut self, from: &str, to: &str) {
@@ -424,6 +434,9 @@ impl Linked {
         }
         self.ship_rows.rename(from, to);
         self.notify_rows.rename(from, to);
+        if let Some(asks) = self.raised_asks.remove(from) {
+            self.raised_asks.insert(to.to_owned(), asks);
+        }
     }
 
     /// Keeps the machine's agents that `keep` accepts by session and name. Answers the others.

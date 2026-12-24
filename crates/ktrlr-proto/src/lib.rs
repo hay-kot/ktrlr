@@ -479,7 +479,11 @@ pub struct Snapshot {
     /// has not had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_notify: Option<Vec<Value>>,
-    /// The asks of this machine that still wait, each as an `ask.changed` event carries it.
+    /// The id of the last notification this machine made. A hub that had a higher one knows that the machine's database was replaced and its ids
+    /// started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_notification: Option<i64>,
+    /// The asks of this machine that still wait, each as an `ask.changed` event carries it. One that does not fit has only its id and machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Vec<Value>>,
 }

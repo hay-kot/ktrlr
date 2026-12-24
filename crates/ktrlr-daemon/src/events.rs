@@ -101,6 +101,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
         snapshot.ship = Some(crate::ship::unread(state)?);
         snapshot.asks = Some(crate::asks::pending(state));
     }
+    if snapshot.ship.is_some() || topics.contains(&Topic::Inbox) {
+        snapshot.newest_notification = Some(state.sessions.newest_notification().map_err(store_error)?);
+    }
     if topics.is_empty() || topics.contains(&Topic::Config) {
         snapshot.config = Some(serde_json::json!({ "file": crate::config::FILE, "error": state.config_error }));
     }

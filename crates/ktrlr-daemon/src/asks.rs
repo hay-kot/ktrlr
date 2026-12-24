@@ -3,11 +3,12 @@
 //! sessions topic. A pending ask raises a `needs` notification here; the hub raises its own for a linked machine's ask
 //! when the event comes in (`remote_event`), so the bell of the app the person sits at shows it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
+use ktrlr_kernel::notifications::KEEP;
 use ktrlr_ops::agent::asks::{
     Ask, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait, DEFAULT_WAIT_S,
     question_id,
@@ -119,20 +120,43 @@ pub(crate) fn end_lost(state: &mut State) {
     mark_read(state, &lost);
 }
 
-/// This machine's asks that still wait, oldest first, for a hub that did not hear of them.
+/// What the waiting asks may take of a snapshot: an option's text has no limit, and a line over the protocol's limit ends the link.
+const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
+
+/// This machine's asks that still wait, oldest first, for a hub that did not hear of them. The newest go in first. One that no longer fits
+/// goes in by its id alone, since a hub takes an ask that is not listed for ended.
 pub(crate) fn pending(state: &State) -> Vec<Value> {
     let mut asks: Vec<&Ask> = state.asks.by_id.values().map(|entry| &entry.ask).filter(|ask| ask.status == AskStatus::Pending).collect();
-    asks.sort_by_key(|ask| ask.created_at.0);
-    asks.into_iter().map(|ask| serde_json::to_value(ask).expect("an ask is JSON")).collect()
+    asks.sort_by_key(|ask| std::cmp::Reverse(ask.created_at.0));
+    let mut left = MAX_SNAPSHOT_BYTES;
+    let listed = |ask: &Ask| {
+        let row = serde_json::to_value(ask).expect("an ask is JSON");
+        let size = row.to_string().len();
+        if size > left {
+            return serde_json::json!({ "id": ask.id, "machine": ask.machine });
+        }
+        left -= size;
+        row
+    };
+    let mut rows: Vec<Value> = asks.into_iter().map(listed).collect();
+    rows.reverse();
+    rows
 }
 
 /// The asks a snapshot of a linked machine lists as waiting: one this hub has no row for raises it, and the unread row of one that is not listed is
 /// marked read, since that ask ended.
 pub(crate) fn remote_snapshot(state: &mut State, machine: &str, waiting: &[Value]) {
-    let ended: Vec<i64> = rows_of(state, machine).into_iter().filter(|(_, id, unread)| *unread && !waiting.iter().any(|ask| ask["id"].as_str() == Some(id.as_str()))).map(|(row, ..)| row).collect();
+    let waits: HashSet<&str> = waiting.iter().filter_map(|ask| ask["id"].as_str()).collect();
+    let known = rows_of(state, machine);
+    let ended: Vec<i64> = known.iter().filter(|(_, id, unread)| *unread && !waits.contains(id.as_str())).map(|(row, ..)| *row).collect();
     mark_read(state, &ended);
-    for ask in waiting {
-        remote_event(state, machine, ask);
+    if let Some(raised) = state.linked_agents.raised_asks.get_mut(machine) {
+        raised.retain(|id| waits.contains(id.as_str()));
+    }
+    let row_of: HashMap<&str, i64> = known.iter().map(|(row, id, _)| (id.as_str(), *row)).collect();
+    for ask in crate::agent_alerts::newest_kept(waiting) {
+        let row = ask["id"].as_str().and_then(|id| row_of.get(id)).copied();
+        take_remote(state, machine, ask, row);
     }
 }
 
@@ -426,10 +450,22 @@ fn cancel_pending(inner: &Inner, session: &str, agent: Option<&str>, note: &str)
 /// A linked machine's `ask.changed`, before the hub qualifies it: a new pending ask raises a row in this hub's history,
 /// and a settled one marks it read.
 pub(crate) fn remote_event(state: &mut State, machine: &str, data: &Value) {
+    let row = rows_of(state, machine).into_iter().find(|(_, id, _)| data["id"].as_str() == Some(id)).map(|(row, ..)| row);
+    take_remote(state, machine, data, row);
+}
+
+/// `row` is the ask's row in this hub's history.
+fn take_remote(state: &mut State, machine: &str, data: &Value, row: Option<i64>) {
     let Ok(ask) = serde_json::from_value::<Ask>(data.clone()) else { return };
-    let row = rows_of(state, machine).into_iter().find(|(_, id, _)| *id == ask.id).map(|(row, ..)| row);
+    let raised = state.linked_agents.raised_asks.entry(machine.to_owned()).or_default();
+    let known = match ask.status {
+        // The machine names the ids, so what the hub remembers of them has an end.
+        AskStatus::Pending if raised.len() < KEEP as usize => !raised.insert(ask.id.clone()),
+        AskStatus::Pending => raised.contains(&ask.id),
+        AskStatus::Answered | AskStatus::Cancelled => raised.remove(&ask.id),
+    };
     match ask.status {
-        AskStatus::Pending if row.is_none() => {
+        AskStatus::Pending if row.is_none() && !known => {
             let asker = ask.session.as_deref().and_then(|id| crate::machines::cached_session_name(state, machine, id)).unwrap_or_else(|| "An agent".to_owned());
             raise(state, machine, &ask, &asker);
         }
@@ -588,5 +624,19 @@ mod tests {
         wake.wait_past(seen, Instant::now() + Duration::from_secs(60));
         notifier.join().unwrap();
         assert!(wake.generation() > seen);
+    }
+
+    #[test]
+    fn the_asks_a_snapshot_lists_fit_a_protocol_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let input: AskCreateIn = serde_json::from_value(json!({"question": "Go?", "options": [{"label": "Yes", "description": "x".repeat(9 << 20)}, {"label": "No"}], "wait": 0})).unwrap();
+        let huge = create(&daemon.inner, None, input).unwrap();
+        let later = create(&daemon.inner, None, serde_json::from_value(json!({"question": "And?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0})).unwrap()).unwrap();
+        let listed = pending(&daemon.inner.state());
+        let size = serde_json::to_string(&listed).unwrap().len();
+        assert!(size <= ktrlr_proto::MAX_LINE, "{size} bytes: a hub cannot read this snapshot");
+        assert_eq!(listed[0], json!({"id": huge.id, "machine": "local"}));
+        assert_eq!(listed[1], serde_json::to_value(later).unwrap());
     }
 }

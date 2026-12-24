@@ -148,6 +148,11 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The id of the last notification this store ever made, 0 for none. It goes down only when the database was replaced.
+    pub fn newest_notification(&self) -> Result<i64, SessionError> {
+        Ok(self.conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'notifications'", [], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
     /// The row with this id, unless the history dropped it.
     pub fn notification(&self, id: i64) -> Result<Option<Notification>, SessionError> {
         Ok(self.conn.query_row(&format!("SELECT {COLUMNS} FROM notifications WHERE id = ?"), [id], row).optional()?)
@@ -348,9 +353,11 @@ mod tests {
     #[test]
     fn the_history_keeps_the_newest_rows_and_ids_never_repeat() {
         let mut store = store();
+        assert_eq!(store.newest_notification().unwrap(), 0);
         for n in 0..KEEP + 5 {
             store.append_notification(&raised("local", &format!("n{n}"), NotificationTarget::default()), Timestamp(n)).unwrap();
         }
+        assert_eq!(store.newest_notification().unwrap(), KEEP + 5);
         let all = store.notifications(None, 5000, false, None, None).unwrap();
         assert_eq!(all.len() as i64, KEEP);
         assert_eq!((all[0].id, all.last().unwrap().id), (KEEP + 5, 6), "the five oldest went");
