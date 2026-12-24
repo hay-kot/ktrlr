@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use ::share::wire::{Can, ChatLine, HostMsg, MAX_CHAT_BYTES, is_blank, valid_proposal_id};
+use ::share::wire::{Can, ChatLine, HostMsg, MAX_CHAT_BYTES, clean_chat_text, is_blank, valid_proposal_id};
 use ktrlr_ops::agent::share::{ChatLineView, ShareGuestState};
 
 use super::proposals::shown_name;
@@ -14,8 +14,9 @@ use super::{Hosted, roles};
 /// Lines a share keeps for the host's view, and a joined share for its guest's.
 pub(crate) const KEPT_LINES: usize = 200;
 
-/// The most lines one sender may add in `RATE_WINDOW_MS`.
-pub(crate) const MAX_LINES_IN_WINDOW: usize = 20;
+/// The most lines one sender may add in `RATE_WINDOW_MS`: one a second. With a typing ping on top this stays under the link's frame
+/// refill (`gateway::Timing::refill`, two a second), so a guest that chats as fast as it may never breaks its own link (audit A54).
+pub(crate) const MAX_LINES_IN_WINDOW: usize = 10;
 pub(crate) const RATE_WINDOW_MS: u64 = 10_000;
 
 /// When one sender's recent lines were added, on the share clock.
@@ -42,6 +43,12 @@ pub(crate) fn valid_text(text: &str) -> bool {
     !is_blank(text) && text.len() <= MAX_CHAT_BYTES
 }
 
+/// Why the host's own line was not kept.
+pub(crate) enum HostChatRefused {
+    Invalid,
+    TooFast,
+}
+
 pub(crate) fn view_of(line: &ChatLine) -> ChatLineView {
     ChatLineView { id: line.id.clone(), from: line.from, name: line.name.clone(), text: line.text.clone(), at: line.at }
 }
@@ -60,23 +67,29 @@ impl Hosted {
             return false;
         }
         let name = shown_name(&sender.name);
-        if !self.chat_rates.entry(guest).or_default().allow(now) {
+        let text = clean_chat_text(&text);
+        if is_blank(&text) || !self.chat_rates.entry(guest).or_default().allow(now) {
             return false;
         }
         self.add_line(ChatLine { id, from: guest, name, text, at: now });
         true
     }
 
-    /// The host's own line, as `share.chat` sends it. `user` is the host's user name, which the guests read. Answers whether it was kept.
-    pub(super) fn host_chat(&mut self, now: u64, user: &str, text: String) -> bool {
+    /// The host's own line, as `share.chat` sends it. `user` is the host's user name, which the guests read. The host has the same rate
+    /// as a guest: an agent that calls `share.chat` in a loop must not fill the guests' queues (audit A58).
+    pub(super) fn host_chat(&mut self, now: u64, user: &str, text: String) -> Result<(), HostChatRefused> {
+        let text = clean_chat_text(&text);
         if !valid_text(&text) {
-            return false;
+            return Err(HostChatRefused::Invalid);
+        }
+        if !self.chat_rates.entry(0).or_default().allow(now) {
+            return Err(HostChatRefused::TooFast);
         }
         self.host_lines += 1;
         let id = format!("h-{}-{}", now, self.host_lines);
         let name = ::share::wire::clean_name(user).unwrap_or_else(|| HOST_NAME.to_owned());
         self.add_line(ChatLine { id, from: 0, name, text, at: now });
-        true
+        Ok(())
     }
 
     fn add_line(&mut self, line: ChatLine) {

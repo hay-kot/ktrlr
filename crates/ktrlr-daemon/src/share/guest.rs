@@ -634,7 +634,11 @@ fn clean_chat_line(line: ChatLine) -> Option<ChatLine> {
         return None;
     }
     let name = ::share::wire::clean_name(&line.name).unwrap_or_else(|| "Someone".to_owned());
-    Some(ChatLine { name: shown(name), ..line })
+    let text = ::share::wire::clean_chat_text(&line.text);
+    if ::share::wire::is_blank(&text) {
+        return None;
+    }
+    Some(ChatLine { name: shown(name), text, ..line })
 }
 
 fn shown(text: String) -> String {
@@ -2276,9 +2280,9 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_sends_at_most_twenty_chat_lines_in_ten_seconds() {
+    fn a_guest_sends_at_most_ten_chat_lines_in_ten_seconds() {
         let mut joined = chat_joined();
-        for n in 0..20 {
+        for n in 0..chat::MAX_LINES_IN_WINDOW as u64 {
             assert!(joined.chat_frame("x".into(), 10_000 + n).is_ok());
         }
         assert_eq!(joined.chat_frame("x".into(), 10_100).unwrap_err().data.kind, ErrorKind::Conflict);
@@ -2304,6 +2308,7 @@ mod tests {
     #[test]
     fn a_chat_frame_with_a_text_or_id_a_guest_would_not_hold_or_a_bad_name_is_cleaned_or_skipped() {
         assert!(clean_chat_line(line("c1", 0, "ok")).is_some());
+        assert_eq!(clean_chat_line(line("c1", 0, "o\u{202e}k\u{1b}\nnext")).map(|l| l.text).as_deref(), Some("ok\nnext"), "an older host's line is cleaned here too");
         assert!(clean_chat_line(line("c1", 0, " ")).is_none());
         assert!(clean_chat_line(line("c1", 0, &"x".repeat(::share::wire::MAX_CHAT_BYTES + 1))).is_none());
         assert!(clean_chat_line(line("bad id", 0, "ok")).is_none());

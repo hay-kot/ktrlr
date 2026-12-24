@@ -29,6 +29,27 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
 }
 
+/// Chat text as the host keeps it and a guest shows it: line breaks and tabs stay, every other control character and every
+/// text-direction or zero-width mark goes. A chat line sits next to the agent's replies and the host's own lines, so it must not be
+/// able to move the cursor, reorder its neighbours or hide words.
+pub fn clean_chat_text(text: &str) -> String {
+    let mut breaks = 0;
+    text.chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')))
+        .map(|c| match c {
+            '\n' if breaks >= MAX_CHAT_BREAKS => ' ',
+            '\n' => {
+                breaks += 1;
+                c
+            }
+            c => c,
+        })
+        .collect()
+}
+
+/// The most line breaks a chat line keeps; later ones read as spaces, so one line cannot fill a screen with empty rows.
+pub const MAX_CHAT_BREAKS: usize = 10;
+
 /// A guest's place in a share: from 1, counting up. A share never gives an id to a second guest, so a proposal or a row never changes owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GuestId(pub u8);
@@ -603,6 +624,15 @@ mod tests {
         assert_eq!(chat("a b", "hi").validate(), Err(WireError::Chat));
         assert_eq!(chat("a\u{202e}b", "hi").validate(), Err(WireError::Chat));
         assert!(chat("A_z-9", "hi").validate().is_ok());
+    }
+
+    #[test]
+    fn chat_text_keeps_line_breaks_and_loses_control_direction_and_invisible_marks() {
+        assert_eq!(clean_chat_text("a\nb\tc"), "a\nb\tc");
+        assert_eq!(clean_chat_text("x\u{1b}[2Jy\r"), "x[2Jy");
+        assert_eq!(clean_chat_text("ab\u{202e}cd\u{2066}e\u{200b}f\u{feff}"), "abcdef");
+        let many = clean_chat_text(&"x\n".repeat(50));
+        assert_eq!(many.matches('\n').count(), MAX_CHAT_BREAKS, "later breaks read as spaces");
     }
 
     #[test]

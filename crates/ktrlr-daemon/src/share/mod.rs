@@ -1778,7 +1778,7 @@ mod tests {
     fn a_guest_sees_only_chat_sent_after_it_joined() {
         let (mut shares, _key, mut first) = shares_with_a_late_guest();
         assert_eq!(shares.apply(chat_report(1, "c1", "before")), vec!["sh-1".to_owned()]);
-        assert!(shares.hosted.get_mut("sh-1").unwrap().host_chat(10, "Priya", "from the host".into()));
+        assert!(shares.hosted.get_mut("sh-1").unwrap().host_chat(10, "Priya", "from the host".into()).is_ok());
         assert_eq!(chat_heard(&mut first), ["1:before", "0:from the host"], "every allowed guest hears a line, the sender included");
 
         let mut second = let_in_a_second_guest(&mut shares, false);
@@ -1791,7 +1791,7 @@ mod tests {
 
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         hosted.guests[1].state = ShareGuestState::Lost;
-        assert!(hosted.host_chat(20, "Priya", "while away".into()));
+        assert!(hosted.host_chat(20, "Priya", "while away".into()).is_ok());
         hosted.guests[1].state = ShareGuestState::Allowed;
         hosted.tell_all_to(2);
         assert!(chat_heard(&mut second).is_empty(), "a guest that comes back gets no replay either");
@@ -1807,7 +1807,7 @@ mod tests {
         assert!(chat_heard(&mut queue).is_empty());
 
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
-        assert!(hosted.host_chat(5, "Priya", "to a viewer".into()));
+        assert!(hosted.host_chat(5, "Priya", "to a viewer".into()).is_ok());
         assert_eq!(chat_heard(&mut queue), ["0:to a viewer"], "a viewer still reads chat");
 
         hosted.guests[0].role = ShareRole::Participant;
@@ -1821,7 +1821,7 @@ mod tests {
         let (mut shares, _key, _queue) = shares_with_a_late_guest();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         for n in 0..205u64 {
-            assert!(hosted.host_chat(n, "Priya", format!("line {n}")));
+            assert!(hosted.host_chat(n * 1_000, "Priya", format!("line {n}")).is_ok());
         }
         let kept = hosted.view(0).chat;
         assert_eq!(kept.len(), 200);
@@ -1838,20 +1838,45 @@ mod tests {
         let read = clock.clone();
         shares.now = Arc::new(move || read.load(Ordering::SeqCst));
         let mut heard = 0;
-        for n in 0..20 {
+        let limit = chat::MAX_LINES_IN_WINDOW as u64;
+        for n in 0..limit {
             clock.store(10_000 + n * 100, Ordering::SeqCst);
             assert_eq!(shares.apply(chat_report(1, &format!("c{n}"), "x")), vec!["sh-1".to_owned()], "line {n} is inside the rate");
             heard += chat_heard(&mut queue).len();
         }
-        clock.store(12_000, Ordering::SeqCst);
-        assert!(shares.apply(chat_report(1, "c20", "too many")).is_empty(), "the 21st line in ten seconds is dropped");
+        clock.store(10_000 + limit * 100, Ordering::SeqCst);
+        assert!(shares.apply(chat_report(1, "over", "too many")).is_empty(), "one line over the rate in ten seconds is dropped");
         let hosted = &shares.hosted["sh-1"];
         assert!(hosted.guests[0].state == ShareGuestState::Allowed && hosted.guests[0].out.is_some(), "and the link stays");
-        assert_eq!(hosted.chat.len(), 20);
-        assert_eq!((heard, chat_heard(&mut queue).len()), (20, 0), "nobody heard the dropped line");
+        assert_eq!(hosted.chat.len(), chat::MAX_LINES_IN_WINDOW);
+        assert_eq!((heard, chat_heard(&mut queue).len()), (chat::MAX_LINES_IN_WINDOW, 0), "nobody heard the dropped line");
 
         clock.store(10_000 + 10_000, Ordering::SeqCst);
-        assert_eq!(shares.apply(chat_report(1, "c21", "later")), vec!["sh-1".to_owned()], "the window moves on");
+        assert_eq!(shares.apply(chat_report(1, "later", "later")), vec!["sh-1".to_owned()], "the window moves on");
+    }
+
+    #[test]
+    fn chat_and_typing_at_their_limits_stay_under_the_hosts_frame_refill() {
+        let chat_per_sec = chat::MAX_LINES_IN_WINDOW as f64 / (chat::RATE_WINDOW_MS as f64 / 1000.0);
+        let typing_per_sec = 0.5;
+        let refill_per_sec = 1.0 / gateway::Timing::default().refill.as_secs_f64();
+        assert!(chat_per_sec + typing_per_sec < refill_per_sec, "{chat_per_sec} chat + {typing_per_sec} typing frames a second against a refill of {refill_per_sec}");
+    }
+
+    #[test]
+    fn the_host_has_the_chat_rate_too_and_its_lines_are_cleaned() {
+        let (mut shares, _key, mut queue) = shares_with_a_late_guest();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        for n in 0..chat::MAX_LINES_IN_WINDOW as u64 {
+            assert!(hosted.host_chat(n, "Priya", "x".into()).is_ok());
+        }
+        assert!(matches!(hosted.host_chat(100, "Priya", "x".into()), Err(chat::HostChatRefused::TooFast)), "an agent in a loop cannot fill the guests' queues");
+        assert!(matches!(hosted.host_chat(20_000, "Priya", "\u{202e}\u{200b}".into()), Err(chat::HostChatRefused::Invalid)), "a line of only marks is blank");
+        assert!(hosted.host_chat(20_001, "Priya", "a\u{1b}[2Jb\u{2066}c".into()).is_ok());
+        assert_eq!(hosted.chat.back().map(|l| l.text.as_str()), Some("a[2Jbc"));
+        let _ = chat_heard(&mut queue);
+        assert!(shares.apply(chat_report(1, "g1", "x\u{202e}y")).len() == 1);
+        assert_eq!(shares.hosted["sh-1"].chat.back().map(|l| l.text.as_str()), Some("xy"), "a guest's line is cleaned before anyone reads it");
     }
 
     #[test]
@@ -1884,6 +1909,26 @@ mod tests {
         let chat = include_str!("chat.rs");
         assert!(non_test_code(chat).find("conversation").is_none(), "chat.rs names no conversation function");
         assert!(conversation_uses(chat).is_empty());
+        let allowed_uses = [
+            "use std::collections::VecDeque;",
+            "use ::share::wire::{",
+            "use ktrlr_ops::agent::share::{ChatLineView, ShareGuestState};",
+            "use super::proposals::shown_name;",
+            "use super::typing::HOST_NAME;",
+            "use super::{Hosted, roles};",
+        ];
+        for line in non_test_code(chat).lines().filter(|l| l.starts_with("use ")) {
+            assert!(allowed_uses.iter().any(|ok| line.starts_with(ok)), "chat.rs takes in {line}: a new import needs a look at where chat text can go");
+        }
+        for word in ["propose", "approve", "plain_for_agent", "send_approved", "decide", "used_ids", "proposals."] {
+            assert!(!non_test_code(chat).contains(word), "chat.rs names {word}");
+        }
+        let module = include_str!("mod.rs");
+        let start = module.find("Report::Chat {").expect("the chat report arm");
+        let arm = &module[start..][..module[start..].find("}\n").unwrap() + 1];
+        for word in ["conversation", "propos", "approve", "plain_for_agent"] {
+            assert!(!arm.contains(word), "the chat report arm names {word}");
+        }
         let ops = include_str!("ops.rs");
         let start = ops.find("fn chat(state").expect("the host's chat handler");
         let body = &ops[start..][..ops[start..].find("\n}\n").unwrap()];

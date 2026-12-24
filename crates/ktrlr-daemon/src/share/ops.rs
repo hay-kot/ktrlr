@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::invites::InviteLink;
 use super::roles::RoleWork;
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, roles, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, gateway, guest, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -712,8 +712,10 @@ fn chat(state: &mut State, input: ShareChatIn) -> Result<ShareView, RpcError> {
     if hosted.ended.is_some() {
         return Err(conflict(format!("share {id} has ended")));
     }
-    if !hosted.host_chat(now, &host, input.text) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("the line is empty or over {} bytes", ::share::wire::MAX_CHAT_BYTES)));
+    match hosted.host_chat(now, &host, input.text) {
+        Ok(()) => {}
+        Err(chat::HostChatRefused::Invalid) => return Err(RpcError::new(ErrorKind::Invalid, format!("the line is empty or over {} bytes", ::share::wire::MAX_CHAT_BYTES))),
+        Err(chat::HostChatRefused::TooFast) => return Err(conflict("the host sends chat lines too fast").hint("wait a few seconds")),
     }
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
