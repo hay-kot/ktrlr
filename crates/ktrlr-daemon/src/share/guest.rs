@@ -91,6 +91,10 @@ pub(crate) struct GuestTiming {
     /// from a real host goes over this rate, so it must slow the host, not end the link.
     pub frame_burst: u32,
     pub frames_per_sec: u64,
+    /// Snapshots the host may send in a burst, then per second. The app reads and draws the whole conversation again for each. A real host
+    /// sends one when it lets the guest in and one each time the guest fell behind.
+    pub snapshot_burst: u32,
+    pub snapshots_per_sec: u64,
     /// Bytes the host may send per second, after a burst. Past it the reader waits, which slows the host's sends.
     pub read_bytes_per_sec: u64,
     pub read_burst_bytes: u64,
@@ -111,6 +115,8 @@ impl Default for GuestTiming {
             stable_ms: 30_000,
             frame_burst: 400,
             frames_per_sec: 500,
+            snapshot_burst: 4,
+            snapshots_per_sec: 1,
             read_bytes_per_sec: 8 << 20,
             read_burst_bytes: 16 << 20,
         }
@@ -1362,12 +1368,14 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     let (tx, mut frames) = mpsc::channel(READ_AHEAD);
     let mut bytes = RateBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
     let mut frame_rate = RateBucket::new(timing.frames_per_sec, u64::from(timing.frame_burst));
+    let mut snapshot_rate = RateBucket::new(timing.snapshots_per_sec, u64::from(timing.snapshot_burst));
     let _reader = Reader(tokio::spawn(async move {
         loop {
             let frame = match reader.recv_counted::<Value>().await {
                 Ok((value, size)) => {
                     let now = tokio::time::Instant::now();
-                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1))).await;
+                    let snapshots = u64::from(value.get("type").and_then(Value::as_str) == Some("snapshot"));
+                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1)).max(snapshot_rate.charge(now, snapshots))).await;
                     Ok(value)
                 }
                 Err(e) => Err(e),
@@ -2366,6 +2374,28 @@ mod tests {
         // timing: a lower bound only. Past the burst of 20, 100 more frames at 100 a second take about a second, so the guest
         // handled no more than the rate allows.
         assert!(started.elapsed() >= ms(800), "{SENT} frames took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_host_that_sends_the_whole_conversation_again_and_again_is_slowed_and_keeps_the_link() {
+        const SENT: usize = 12;
+        let timing = GuestTiming { snapshot_burst: 2, snapshots_per_sec: 10, ..fast() };
+        let started = std::time::Instant::now();
+        let rig = Rig::start(true, timing, |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            for _ in 0..SENT {
+                link.send(&HostMsg::Snapshot { rows: vec![row("a", "x")], status: Status { working: false }, more: 0 }).await.unwrap();
+            }
+            until_the_guest_closes(link).await;
+        });
+        assert!(matches!(rig.event(), Event::Welcomed { .. }));
+        for _ in 0..SENT {
+            let event = rig.event();
+            assert!(matches!(event, Event::Snapshot { .. }), "every snapshot arrives on a link that stays up: {event:?}");
+        }
+        // timing: a lower bound only. Past the burst of 2, 10 more snapshots at 10 a second take about a second.
+        assert!(started.elapsed() >= ms(800), "{SENT} snapshots took {:?}", started.elapsed());
     }
 
     #[test]
