@@ -6,6 +6,7 @@
 #                                        <file.ts> or <folder>     copied into the lab
 #                                        <page.md>                 the first ts block of a docs page
 #                                        own                       copies of your own pi's extensions and packages
+#   scripts/pi-lab up --no-login ...   without your login: enough for the checks that ask no model (screen, form, expiry)
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
 #   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
 #   scripts/pi-lab check [name]...     the checks of scripts/pi-lab-checks.ts, all by default
@@ -104,12 +105,14 @@ add_own_packages() {
 }
 
 up() {
+  local login=1
+  [[ ${1:-} != --no-login ]] || { login=; shift; }
   [[ -z $(pids) ]] || fail "it is up already: scripts/pi-lab down first"
-  check_login
+  [[ -z $login ]] || check_login
   "$here/cargo" build --locked -q -p ktrl
   rm -rf "$root"
   (umask 077 && mkdir -p "$root" "$root"/{home,tmp,repos,ktrlr} "$agent/extensions")
-  ln -s "$own/auth.json" "$agent/auth.json"
+  [[ -z $login ]] || ln -s "$own/auth.json" "$agent/auth.json"
   jq -n --arg model "$model" --arg level "${KTRLR_PI_THINKING:-low}" \
     '{defaultProvider: ($model | split("/")[0]), defaultModel: ($model | split("/")[1:] | join("/")), defaultThinkingLevel: $level, enableInstallTelemetry: false, quietStartup: true}' >"$agent/settings.json"
   # No shells: there is no core to run them.
