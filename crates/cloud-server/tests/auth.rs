@@ -54,6 +54,10 @@ impl Env {
         mail.body.split_whitespace().find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit())).expect("an 8-digit code").to_owned()
     }
 
+    fn count(&self, table: &str) -> i64 {
+        self.store.with(|c| c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))).unwrap()
+    }
+
     fn sign_in(&self, email: &str) -> String {
         let code = self.code(email);
         self.auth.verify(email, &code, "1.1.1.1").unwrap()
@@ -93,6 +97,56 @@ fn every_failed_code_check_answers_the_same() {
     for answer in [&pending, &unknown, &expired] {
         assert_eq!(answer, WRONG_CODE);
     }
+}
+
+/// The time of an answer follows its writes, and a code is pending only for an email that may sign in.
+#[test]
+fn a_wrong_code_costs_the_same_writes_whether_a_code_is_pending_spent_or_absent() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    env.code("expired@example.com");
+    env.advance(CODE_TTL_MS);
+    env.code("pending@example.com");
+    env.auth.start_sign_in("refused@elsewhere.org").unwrap();
+    let writes = |email: &str| -> Vec<u64> {
+        let done = || env.store.with(|c| Ok(c.total_changes())).unwrap();
+        let strangers = (0..CODE_MAX_TOTAL_ATTEMPTS + 2 * CODE_MAX_ATTEMPTS).map(|n| (format!("6.6.6.{}", n / (CODE_MAX_ATTEMPTS + 1)), false));
+        let known = (0..CODE_MAX_ATTEMPTS + 2).map(|_| ("7.7.7.7".to_owned(), true));
+        strangers
+            .chain(known)
+            .map(|(client, known)| {
+                let before = done();
+                let answer = if known { env.auth.verify_known(email, "00000000", "laptop", &client) } else { env.auth.verify(email, "00000000", &client) };
+                assert_eq!(unauthenticated(answer), WRONG_CODE);
+                done() - before
+            })
+            .collect()
+    };
+    for email in ["pending@example.com", "refused@elsewhere.org", "never-asked@example.com", "expired@example.com"] {
+        let writes = writes(email);
+        assert_eq!(writes, vec![2; writes.len()], "{email}");
+    }
+}
+
+#[test]
+fn wrong_codes_for_made_up_emails_do_not_grow_the_database() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    for n in 0..200 {
+        unauthenticated(env.auth.verify(&format!("made-up{n}@elsewhere.org"), "00000000", &format!("6.6.6.{n}")));
+    }
+    assert!(env.count("sign_in_codes") <= 1 && env.count("sign_in_attempts") <= 1);
+    env.advance(CODE_TTL_MS);
+    env.auth.sweep().unwrap();
+    unauthenticated(env.auth.verify("", "00000000", "1.1.1.1"));
+    assert!(env.count("sign_in_codes") <= 1 && env.count("sign_in_attempts") <= 1);
+}
+
+#[test]
+fn a_try_before_a_code_was_asked_for_takes_nothing_from_the_code() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    for _ in 0..CODE_MAX_ATTEMPTS + 1 {
+        unauthenticated(env.auth.verify("ada@example.com", "00000000", "1.1.1.1"));
+    }
+    env.sign_in("ada@example.com");
 }
 
 #[test]
@@ -422,13 +476,15 @@ fn isolation_a_locked_account_does_not_lock_out_another() {
 }
 
 #[test]
-fn sweep_deletes_expired_codes_sessions_and_mail() {
+fn sweep_deletes_expired_codes_with_their_tries_sessions_and_mail() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     env.code("ada@example.com");
+    unauthenticated(env.auth.verify("ada@example.com", "00000000", "1.1.1.1"));
     let session = env.sign_in("bob@example.com");
     env.advance(SESSION_TTL_MS);
     env.auth.sweep().unwrap();
-    let count = |table: &str| env.store.with(|c| c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))).unwrap();
-    assert_eq!((count("sign_in_codes"), count("web_sessions"), count("mail_outbox")), (0, 0, 0), "unsent mail goes once its code has expired");
+    assert_eq!((env.count("web_sessions"), env.count("mail_outbox")), (0, 0), "unsent mail goes once its code has expired");
+    let left = |table: &str| env.store.with(|c| c.query_row(&format!("SELECT count(*) FROM {table} WHERE email = 'ada@example.com'"), [], |r| r.get::<_, i64>(0))).unwrap();
+    assert_eq!((left("sign_in_codes"), left("sign_in_attempts")), (0, 0), "tries go with their code");
     unauthenticated(env.auth.resolve_session(&session));
 }

@@ -63,6 +63,7 @@
 - Strangers who keep asking for sign-in codes for your address, or guess at them, can no longer lock you out of Ktrlr Cloud in a browser you signed in with before. The server remembers the last account of that browser with a second cookie for 180 days.
 - A Ktrlr Cloud server takes at most 1,024 connections at once. The next one waits until another ends, so a client that opens many cannot use up the server's memory. An open page holds one for its live updates, and at most 512 of those are open at once, so sign-in and the rest keep working.
 - A Ktrlr Cloud server warns in its log, at start and on an edit of `cloud.json`, when `smtp.url` does not require TLS and names another machine. The sign-in codes go through that mail.
+- A Ktrlr Cloud server takes the same time to refuse a wrong sign-in code for every email. Before, an email that can sign in took slightly longer.
 - Reading your cloud documents, links or comments stops with an error when the server's list never ends. Before, ktrl kept asking for pages.
 
 ### Notifications

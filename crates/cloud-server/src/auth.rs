@@ -28,6 +28,10 @@ pub const CODE_MAX_ATTEMPTS: i64 = 5;
 pub const CODE_MAX_TOTAL_ATTEMPTS: i64 = 25;
 /// Starts the `client` of a known browser's tries. No address does.
 const KNOWN_CLIENT: &str = "browser ";
+/// The email and client of the placeholder row that a wrong code writes when it counts at no pending code. No address is empty.
+const NO_EMAIL: &str = "";
+/// The placeholder's hash: as long as a code's, and the hash of no code.
+const NO_CODE: &str = "----------------------------------------------------------------";
 /// How long a session lives past its last use.
 pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
 /// How long a session lives at most, used or not: a stolen cookie in daily use still ends (audit L5).
@@ -259,6 +263,8 @@ impl Auth {
         self.trade_code(email, code, client, Some(&format!("{KNOWN_CLIENT}{browser}")))
     }
 
+    /// Only an email that may sign in has a code pending, so a wrong code must take the same time without one, and once its tries are spent.
+    /// Each writes the same rows: a try that counts writes its own, and any other writes the one placeholder that every email shares.
     fn trade_code(&self, email: &str, code: &str, client: &str, known: Option<&str>) -> Result<String> {
         let email = normalize_email(email);
         let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
@@ -267,11 +273,9 @@ impl Auth {
             let tx = c.unchecked_transaction()?;
             let row: Option<(String, i64, i64)> =
                 tx.query_row("SELECT code_hash, attempts, expires_at FROM sign_in_codes WHERE email = ?1", [&email], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-            let forget = |tx: &rusqlite::Transaction| -> rusqlite::Result<()> {
-                tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
-                tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
-                Ok(())
-            };
+            let pending = row.filter(|(hash, _, expires_at)| hash != NO_CODE && now < *expires_at);
+            let is_pending = pending.is_some();
+            let (hash, attempts, _) = pending.unwrap_or_else(|| (NO_CODE.to_owned(), 0, 0));
             let tries_of = |client: &str| -> rusqlite::Result<i64> {
                 Ok(tx.query_row("SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2", params![email, client], |r| r.get(0)).optional()?.unwrap_or(0))
             };
@@ -283,30 +287,27 @@ impl Auth {
             };
             let client = known.unwrap_or(client);
             let mine = tries_of(client)?;
-            let matched = match row {
-                None => false,
-                Some((_, _, expires_at)) if now >= expires_at => {
-                    forget(&tx)?;
-                    false
-                }
-                Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
-                Some((_, attempts, _)) if known.is_none() && attempts >= CODE_MAX_TOTAL_ATTEMPTS => false,
-                Some((hash, _, _)) if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) => {
-                    forget(&tx)?;
-                    true
-                }
-                Some(_) => {
-                    if known.is_none() {
-                        tx.execute("UPDATE sign_in_codes SET attempts = attempts + 1 WHERE email = ?1", [&email])?;
-                    }
-                    tx.execute(
-                        "INSERT INTO sign_in_attempts (email, client, attempts) VALUES (?1, ?2, 1)
-                         ON CONFLICT(email, client) DO UPDATE SET attempts = attempts + 1",
-                        params![email, client],
-                    )?;
-                    false
-                }
-            };
+            let spent = mine >= CODE_MAX_ATTEMPTS || (known.is_none() && attempts >= CODE_MAX_TOTAL_ATTEMPTS);
+            let same = constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes());
+            let matched = is_pending && !spent && same;
+            if matched {
+                tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
+            } else {
+                let (email, client) = if is_pending && !spent { (email.as_str(), client) } else { (NO_EMAIL, NO_EMAIL) };
+                tx.execute(
+                    "INSERT INTO sign_in_codes (email, code_hash, attempts, expires_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(email) DO UPDATE SET attempts = attempts + excluded.attempts",
+                    params![email, NO_CODE, i64::from(known.is_none()), i64::MAX],
+                )?;
+                // Writes the same pages for a client's first try and its later ones: an upsert leaves the index alone on the later ones, and a
+                // plain replace moves the row to another page. The placeholder is written for both kinds of try, so they must not differ.
+                tx.execute(
+                    "INSERT OR REPLACE INTO sign_in_attempts (rowid, email, client, attempts)
+                     SELECT MAX(rowid), ?1, ?2, COALESCE(MAX(attempts), 0) + 1 FROM sign_in_attempts WHERE email = ?1 AND client = ?2",
+                    params![email, client],
+                )?;
+            }
             tx.commit()?;
             Ok(matched)
         })?;
@@ -519,6 +520,7 @@ impl Auth {
         let now = self.now();
         self.store.with(|c| {
             c.execute("DELETE FROM sign_in_codes WHERE expires_at <= ?1", [now])?;
+            c.execute("DELETE FROM sign_in_attempts WHERE email NOT IN (SELECT email FROM sign_in_codes)", [])?;
             c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])?;
             c.execute("DELETE FROM mail_outbox WHERE created_at <= ?1", [now - CODE_TTL_MS])
         })?;
