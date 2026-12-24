@@ -57,8 +57,12 @@ const MAX_SHOWN_CHARS: usize = 128;
 /// frame is at most 1 MiB; the task waits for the daemon to catch up before it reports more.
 const MAX_IN_FLIGHT: usize = 4 * 1024 * 1024;
 
-/// Frames read but not yet handled, per link. Small on purpose: each can carry a megabyte and decodes to several.
+/// Frames read but not yet handled, per link. They wait as the bytes that came, so they take at most this many times `MAX_FRAME`.
 const READ_AHEAD: usize = 4;
+
+/// The longest JSON of a tool input that stays structured. A real host sends a longer one as clipped text (`MAX_ROW_INPUT` in
+/// `gateway.rs`), so only a host that does not keep to that has it clipped here.
+const MAX_INPUT_JSON: usize = 32 * 1024;
 
 /// The furthest ahead a host's `ends_at` may lie: a host that sends more means nothing by it. The host's clock is not this one, so
 /// the check is loose.
@@ -229,6 +233,19 @@ fn word<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_value(Value::String(text.to_owned())).ok()
 }
 
+/// A tool input as the host sent it, or as clipped text when it is structured and long: small JSON values take many times their text.
+fn bounded_input(input: Value) -> Value {
+    if input.is_string() {
+        return input;
+    }
+    let text = input.to_string();
+    if text.len() <= MAX_INPUT_JSON {
+        return input;
+    }
+    let end = text.floor_char_boundary(MAX_INPUT_JSON);
+    Value::String(format!("{}\n[... {} more bytes not shown]", &text[..end], text.len() - end))
+}
+
 /// A wire row as the conversation item the app already draws. Only what the wire carries: no times, paths, requests or todo
 /// lists. An image is not available until its bytes arrive; one the host gave a note for carries the note and keeps its own name. A kind or status this build does not know shows as a notice or a lost call, whose text still reads.
 pub(super) fn item_of(row: Row) -> Item {
@@ -242,7 +259,7 @@ pub(super) fn item_of(row: Row) -> Item {
     };
     let tool = row.tool.map(|tool| ToolCall {
         name: tool.name,
-        input: tool.input,
+        input: bounded_input(tool.input),
         output: tool.output,
         status: match tool.status {
             RowToolStatus::Running => ToolStatus::Running,
@@ -1126,8 +1143,8 @@ impl Session {
     /// the daemon applies; nothing queues without bound and no runtime thread blocks.
     async fn emit(&self, event: Event) {
         let bytes = event.weight();
-        while bytes > 0 && self.in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        if bytes > 0 {
+            room_in_flight(&self.in_flight).await;
         }
         self.in_flight.fetch_add(bytes, Ordering::SeqCst);
         let flight = Flight { counter: self.in_flight.clone(), bytes };
@@ -1141,6 +1158,13 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+/// Waits until what was reported and not yet applied weighs less than `MAX_IN_FLIGHT`.
+async fn room_in_flight(in_flight: &AtomicUsize) {
+    while in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -1355,6 +1379,23 @@ fn unreadable() -> Event {
     Event::Failed("The host sent something this version of ktrlr can't read.".to_owned())
 }
 
+/// Reads one frame. A message type this build does not know is skipped before the rest of the frame is decoded.
+fn read_frame(bytes: &[u8]) -> Result<Option<HostMsg>, serde_json::Error> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(rename = "type")]
+        name: Option<String>,
+    }
+    if let Ok(Named { name }) = serde_json::from_slice(bytes) {
+        // A frame that is only a type reads as none when the type is unknown, and as a message or an error when it is known.
+        let known = name.is_some_and(|name| !matches!(HostMsg::from_frame(json!({ "type": name })), Ok(None)));
+        if !known {
+            return Ok(None);
+        }
+    }
+    HostMsg::from_frame(serde_json::from_slice(bytes)?)
+}
+
 /// One link: the hello, then the host's frames until it closes or the share ends. The frames are read on a task of their own, since
 /// a read cut off by another branch would lose the bytes it had taken.
 async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Over {
@@ -1372,14 +1413,11 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     let mut snapshot_rate = RateBucket::new(timing.snapshots_per_sec, u64::from(timing.snapshot_burst));
     let _reader = Reader(tokio::spawn(async move {
         loop {
-            let frame = match reader.recv_counted::<Value>().await {
-                Ok((value, size)) => {
-                    let now = tokio::time::Instant::now();
-                    tokio::time::sleep(bytes.charge(now, size).max(frame_rate.charge(now, 1))).await;
-                    Ok(value)
-                }
-                Err(e) => Err(e),
-            };
+            let frame = reader.recv_bytes().await;
+            if let Ok(body) = &frame {
+                let now = tokio::time::Instant::now();
+                tokio::time::sleep(bytes.charge(now, 4 + body.len() as u64).max(frame_rate.charge(now, 1))).await;
+            }
             let last = frame.is_err();
             if tx.send(frame).await.is_err() || last {
                 return;
@@ -1390,20 +1428,23 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     let mut pending: Option<Backlog> = None;
     // Past the snapshot limit the frames after a snapshot wait, and the person's own messages still go out.
     let mut resume_at = tokio::time::Instant::now();
+    let in_flight = session.in_flight.clone();
     let mut path_tick = tokio::time::interval(timing.path_every);
     path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let end = loop {
         tokio::select! {
             frame = async {
                 tokio::time::sleep_until(resume_at).await;
+                // One decoded frame at a time: the next is decoded once the daemon thread took the last heavy one.
+                room_in_flight(&in_flight).await;
                 frames.recv().await
             } => {
-                let value = match frame {
+                let body = match frame {
                     None | Some(Err(LinkError::Closed)) => break Over::Lost,
                     Some(Err(_)) => break Over::Event(unreadable()),
-                    Some(Ok(value)) => value,
+                    Some(Ok(body)) => body,
                 };
-                match HostMsg::from_frame(value) {
+                match read_frame(&body) {
                     Err(_) => break Over::Event(unreadable()),
                     Ok(None) => {}
                     Ok(Some(message)) => {
@@ -1662,8 +1703,34 @@ mod tests {
             (Value::Object((0..COUNT).map(|n| (n.to_string(), json!(0))).collect()), COUNT * (node + std::mem::size_of::<String>())),
         ] {
             let text = input.to_string().len();
-            let weight = Held::of(tool_row(input)).weight;
+            let weight = heap_of(&input);
             assert!(weight >= least, "{text} bytes of JSON weigh {weight} and take at least {least}");
+        }
+    }
+
+    #[test]
+    fn a_tool_input_larger_than_a_host_shares_as_it_is_becomes_text() {
+        let item = item_of(tool_row(Value::Array(vec![json!({"": 0}); 100_000])));
+        let input = &item.tool.as_ref().unwrap().input;
+        assert!(input.as_str().is_some_and(|text| text.starts_with(r#"[{"":0},"#) && text.contains("more bytes")), "{:.80}", input.to_string());
+        assert!(weight(&item) < 40_000, "{}", weight(&item));
+    }
+
+    #[test]
+    fn a_tool_input_a_real_host_shares_reaches_the_guest_as_the_host_sent_it() {
+        for size in [10, 32 * 1024 - 4, 32 * 1024 - 3, 500_000] {
+            let on_the_host = Item { tool: Some(ToolCall { input: json!(["\"".repeat(size / 2)]), ..item_of(tool_row(Value::Null)).tool.unwrap() }), ..item_of(row("t", "")) };
+            let sent = super::super::gateway::row_of(&on_the_host);
+            let input = sent.tool.as_ref().unwrap().input.clone();
+            assert_eq!(item_of(sent).tool.unwrap().input, input, "{size}");
+        }
+    }
+
+    #[test]
+    fn colored_and_crlf_output_reaches_the_guest_uncut() {
+        for line in ["\u{1b}[32m   Compiling\u{1b}[0m ktrlr v0.1.0\r\n", "\u{1b}[38;5;196m#", "a\r\n", "\r\n"] {
+            let text = line.repeat(192 * 1024 / line.len());
+            assert_eq!(super::super::gateway::row_of(&item_of(row("a", &text))).text, text, "{line:?}");
         }
     }
 
@@ -2549,6 +2616,35 @@ mod tests {
         drop(first);
         let Ok(Report::Guest { event: Event::Row(second), .. }) = reports.recv_timeout(test_support::PATIENCE) else { panic!("the second row, once the first was applied") };
         assert_eq!(second.item.id, "b");
+    }
+
+    #[test]
+    fn a_guest_can_leave_while_the_daemon_thread_is_behind_on_heavy_rows() {
+        let rig = Rig::start(true, fast(), |host, _guest| async move {
+            let mut link = accepted(&host).await;
+            link.send(&welcome()).await.unwrap();
+            let text = "x".repeat(::share::MAX_FRAME as usize - 1024);
+            for n in 0..8 {
+                link.send(&HostMsg::Row { row: row(&format!("r{n}"), &text) }).await.unwrap();
+            }
+            assert!(matches!(link.recv::<GuestMsg>().await, Ok(GuestMsg::Leave)));
+            link.close("host closes after the leave");
+        });
+        // The reports are kept, not applied, until they weigh more than may be in flight.
+        let mut kept = Vec::new();
+        let mut weight = 0;
+        while weight < MAX_IN_FLIGHT {
+            let report = rig.reports.recv_timeout(test_support::PATIENCE).expect("the rows up to the budget");
+            if let Report::Guest { event, .. } = &report {
+                weight += event.weight();
+            }
+            kept.push(report);
+        }
+        // timing: the task takes its next step, which is to wait for room
+        std::thread::sleep(ms(300));
+        let (done, signalled) = sync_channel(1);
+        rig.commands.send(Command::Leave(done)).unwrap();
+        signalled.recv_timeout(test_support::PATIENCE).expect("the goodbye goes out while the rows wait");
     }
 
     fn flapping_host(gate: Arc<tokio::sync::Notify>) -> impl FnOnce(Arc<ShareEndpoint>, Arc<ShareEndpoint>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + 'static {
