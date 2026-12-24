@@ -1338,7 +1338,7 @@ pub(crate) use braking::brake;
 /// Whether codex, started as `command` in `cwd`, still asks the host. It reads files, so no caller holds the state lock.
 fn codex_host_check(inner: &Inner, command: &str, cwd: &Path) -> codex_host::HostCheck {
     let home = codex_home(inner);
-    codex_host::check(command, &codex_host::Places { home: home.as_deref(), cwd, system: Path::new(codex_host::SYSTEM_DIR) })
+    codex_host::check(command, &codex_host::Places { home: home.as_deref(), cwd, system: &inner.options.codex_system_dir, ceiling: inner.options.codex_project_ceiling.as_deref() })
 }
 
 /// Checks the host's codex settings again for the process of `generation`, when a turn begins: a settings file can change between turns.
@@ -2430,6 +2430,30 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, brak
         return Err(refused);
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, item_id))
+}
+
+/// A codex conversation under `key` whose brake holds (Read only chosen and confirmed, settings locked to the host, host check clean) and
+/// whose protocol cannot steer, so a message sent while `working` would wait for the turn to end. No codex steers that way today, which is
+/// why only a test can reach the refusal for it.
+#[cfg(test)]
+pub(crate) fn install_a_braked_conversation_that_cannot_steer(state: &mut State, key: &ConvKey, working: bool) {
+    use std::os::unix::net::UnixStream;
+    let session = sessions::new_session(key.session.clone(), "one".into(), "/w".into(), String::new(), false, Default::default(), ktrlr_kernel::Timestamp(1));
+    state.sessions.save(&session).unwrap();
+    let identity = Identity::of("codex");
+    let row = AgentRecord { mode: Some("read-only".into()), ..agent_rows::new_row(&key.session, &key.agent, "codex", Some(&identity), AgentView::Conversation) };
+    state.sessions.upsert_agent(&row).unwrap();
+    let (ours, _agents) = UnixStream::pair().unwrap();
+    let limits = Limits { reads: Duration::from_secs(60), starts: Duration::from_secs(60) };
+    let stdin = Arc::new(AgentInput::new(Pipe::new(ours).unwrap(), None, false, limits).unwrap());
+    let conversation = state.conversations.by_key.entry(key.clone()).or_default();
+    conversation.agent = Some(Agent::Codex);
+    conversation.status = if working { ConversationStatus::Working } else { ConversationStatus::Idle };
+    conversation.process = Some(Process { stdin, child: None, pid: 1, generation: 1, run: "r".into(), host: None });
+    conversation.driver = Some(Box::new(acp::Fold::new("gemini", None, "/w")));
+    conversation.reported_mode = Some("read-only".into());
+    conversation.approval = Some(codex_host::Approval::of_reply(&json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalsReviewer": "user"})));
+    conversation.host_check = Some(Ok(()));
 }
 
 /// Refuses an Editor's message when the brake no longer holds or the message would wait for a turn to end.
@@ -4050,6 +4074,21 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_editors_message_is_refused_while_a_turn_runs_in_an_agent_that_cannot_steer_and_goes_once_it_ends() {
+        let mut state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        let key = ConvKey::new("s-1", "codex");
+        install_a_braked_conversation_that_cannot_steer(&mut state, &key, true);
+        assert_eq!(braking::brake(&state, &key), Ok(()), "the brake alone holds, so only the turn check can refuse");
+        assert!(send_would_wait(&state, &key));
+        let refused = still_braked(&state, &key).unwrap_err();
+        assert!(refused.message.contains("hold the message until its turn ends"), "{refused}");
+
+        install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+        assert!(!send_would_wait(&state, &key));
+        assert!(still_braked(&state, &key).is_ok(), "with no turn running the message is written at once");
+    }
 
     #[test]
     fn a_slot_that_moved_to_another_conversation_takes_no_approved_message() {

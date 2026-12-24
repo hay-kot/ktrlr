@@ -236,6 +236,11 @@ pub struct DaemonOptions {
     pub claude_config_dir: Option<PathBuf>,
     /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
     pub codex_home: Option<PathBuf>,
+    /// Where an administrator keeps codex's rules and requirements, which the Editor brake reads. Default: `/etc/codex`. Tests put a temp folder here.
+    pub codex_system_dir: PathBuf,
+    /// The last folder above a codex conversation's folder whose `.codex` the Editor brake reads. Default: none, so every parent counts.
+    /// Tests set a temp folder, so a `.codex` elsewhere on the machine does not change a verdict.
+    pub codex_project_ceiling: Option<PathBuf>,
     /// Where pi keeps its sessions, for the conversation view. Unset: `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in
     /// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. Set, pi's `settings.json` is read from its parent folder.
     pub pi_sessions_dir: Option<PathBuf>,
@@ -273,6 +278,9 @@ pub struct DaemonOptions {
     /// Called on the share worker after an Editor's message passed the brake and the state lock is dropped, right before the message is
     /// written to the agent. Production: unset. Tests switch the agent's mode in it, to prove the write checks the brake again.
     pub before_role_write: Option<RoleWriteHook>,
+    /// Called on the share worker after an Editor's proposal was found waiting and before the worker decides it, with no lock held.
+    /// Production: unset. Tests let the host approve in this gap, to prove the worker backs off and the agent gets the message once.
+    pub before_role_decide: Option<RoleWriteHook>,
     /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the
     /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make
     /// it sooner. Tests turn them off to prove the look alone sees a change, because a loaded macOS can deliver FSEvents minutes late.
@@ -306,6 +314,8 @@ impl DaemonOptions {
             local_bin: std::env::home_dir().unwrap_or_default().join(".local/bin"),
             claude_config_dir: None,
             codex_home: None,
+            codex_system_dir: PathBuf::from(conversation::codex_host::SYSTEM_DIR),
+            codex_project_ceiling: None,
             pi_sessions_dir: None,
             trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)),
             clock: scheduler::system_clock(),
@@ -320,6 +330,7 @@ impl DaemonOptions {
             before_job: None,
             replay_hook: None,
             before_role_write: None,
+            before_role_decide: None,
             file_events: true,
             share_clock: None,
             push_clock: None,

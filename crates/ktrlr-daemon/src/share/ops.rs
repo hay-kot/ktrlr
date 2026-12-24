@@ -857,7 +857,7 @@ fn stop_by_role(inner: &Arc<Inner>, share: &str, guest: u8) {
 
 /// What the role worker may send for proposal `proposal`, checked under the state lock: the Editor is still allowed in, and the agent asks
 /// before it changes anything and would take the message now.
-fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<ShareDecider, RpcError> {
+pub(super) fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<ShareDecider, RpcError> {
     let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
     let by = hosted.role_decider(proposal)?;
     if let Err(why) = crate::conversation::brake(state, key) {
@@ -878,6 +878,11 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         (hosted.session.clone(), hosted.agent.clone(), hosted.conversation.clone())
     };
     crate::conversation::can_take_message(inner, &session, &agent)?;
+    if matches!(by, Decide::Role)
+        && let Some(hook) = &inner.options.before_role_decide
+    {
+        hook();
+    }
     let text = {
         let mut state = inner.state();
         let (decided_by, on_behalf_of) = match by {

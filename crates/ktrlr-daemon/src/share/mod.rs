@@ -2066,6 +2066,20 @@ mod tests {
     }
 
     #[test]
+    fn the_role_worker_leaves_an_editors_message_waiting_when_the_agent_would_hold_it_until_its_turn_ends() {
+        let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        state.shares = shares;
+        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, true);
+        let refused = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap_err();
+        assert!(refused.message.contains("hold the message until its turn ends"), "{refused}");
+
+        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+        assert_eq!(ops::role_may_send(&state, "sh-1", "p1", &key).unwrap().name, "Editor Alex");
+    }
+
+    #[test]
     fn the_role_decision_names_the_editor_and_a_host_that_won_the_race_leaves_the_worker_nothing_to_send() {
         let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
         shares.apply(propose_report("p1", "one"));

@@ -6,7 +6,7 @@
 #![cfg(unix)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -213,15 +213,18 @@ impl Host {
 
         let fake = Arc::new(Fake::default());
         let clock = Arc::new(AtomicU64::new(T0));
-        let daemon = Self::serve(&paths, &fake, &clock, relay.is_some());
+        let daemon = Self::serve(&paths, dir.path(), &fake, &clock, relay.is_some());
         Host { dir, paths, daemon, fake, clock, world, closed_seen: AtomicUsize::new(0) }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<AtomicU64>, over_relay: bool) -> Daemon {
+    fn serve(paths: &Paths, root: &Path, fake: &Arc<Fake>, clock: &Arc<AtomicU64>, over_relay: bool) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         options.codex_home = Some(paths.data_home.join("codex"));
+        // The Editor brake reads codex's system folder and every parent folder's .codex: keep both inside the test's own folder.
+        options.codex_system_dir = paths.data_home.join("codex-system");
+        options.codex_project_ceiling = Some(root.canonicalize().unwrap());
         options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
@@ -248,6 +251,14 @@ impl Host {
             std::fs::remove_file(&gap).unwrap();
             common::Conn::greeted(&socket).call("conversation.mode", json!({"session": session, "mode": "auto"})).unwrap();
         }));
+        // The host approves in the gap between the worker finding an Editor's proposal waiting and deciding it (the marker holds "share proposal").
+        let (decide_gap, socket) = (paths.data_home.join("role-decide-gap"), paths.socket.clone());
+        options.before_role_decide = Some(Arc::new(move || {
+            let Ok(marker) = std::fs::read_to_string(&decide_gap) else { return };
+            std::fs::remove_file(&decide_gap).unwrap();
+            let (share, proposal) = marker.split_once(' ').unwrap();
+            common::Conn::greeted(&socket).call("share.approve", json!({"share": share, "proposal": proposal})).unwrap();
+        }));
         let daemon = Daemon::open(options).unwrap();
         common::serve(&daemon, paths);
         daemon
@@ -263,7 +274,7 @@ impl Host {
     fn restart(&mut self) {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
-        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, false);
+        self.daemon = Self::serve(&self.paths, self.dir.path(), &self.fake, &self.clock, false);
     }
 
     fn conn(&self) -> Conn {
@@ -3797,10 +3808,14 @@ fn settings_widened_after_the_turn_started_make_the_editors_next_message_wait_as
 fn a_host_approve_racing_the_worker_sends_once() {
     let mut s = EditorShare::start(false);
     s.raise_to_editor();
+    std::fs::write(s.host.paths.data_home.join("role-decide-gap"), format!("{} p1", s.share)).unwrap();
     s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "only once please".into() });
-    s.proposal("p1", "approved");
+    let sent = s.proposal("p1", "approved");
+    assert_eq!(sent["decided_by"]["kind"], "person", "the host's Approve landed first, so the daemon's own rule did not decide it: {sent}");
+    assert_ne!(sent["by_role"], true, "{sent}");
+    assert!(!s.host.paths.data_home.join("role-decide-gap").exists(), "the host approved inside the gap");
     let second = s.conn.call("share.approve", json!({"share": s.share, "proposal": "p1"})).unwrap_err();
-    assert_eq!(kind(&second), "conflict", "the host that lost the race is told it is not waiting: {second}");
+    assert_eq!(kind(&second), "conflict", "a second approve finds it not waiting: {second}");
     s.host_says("after both");
     assert_eq!(s.reads_of("only once please"), 1, "{}", s.codex_input());
 }

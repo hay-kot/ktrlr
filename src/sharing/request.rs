@@ -41,8 +41,8 @@ pub fn editor_note_toast(note: &EditorNote) -> Value {
     }
 }
 
-/// The question before a person makes a guest an Editor (R4): what an Editor gets, in the words the daemon wrote for this guest (`effect`,
-/// `Guest::editor_effect_line`). `waits_now` is the daemon's reason when an Editor of the share waits already, so the host reads that nothing
+/// The question before a person makes a guest an Editor (.hive/design-docs/2026-12-21-sharing-roles-and-invites.html): what an Editor gets,
+/// in the words the daemon wrote for this guest (`effect`, `Guest::editor_effect_line`). `waits_now` is the daemon's reason when an Editor of the share waits already, so the host reads that nothing
 /// skips approval yet. The words name no program: the daemon says which modes ask.
 pub fn editor_question(guest: &str, effect: &str, waits_now: Option<&str>) -> (String, String) {
     let guest = shown_name(guest);

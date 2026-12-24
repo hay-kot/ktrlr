@@ -48,6 +48,9 @@ pub(crate) struct Places<'a> {
     pub(crate) cwd: &'a Path,
     /// Where an administrator puts codex's rules and requirements.
     pub(crate) system: &'a Path,
+    /// The last folder of `cwd`'s ancestors the walk reads. Production: none, so the walk goes to the root. A test sets its own folder, so no
+    /// `.codex` above it on the real machine counts.
+    pub(crate) ceiling: Option<&'a Path>,
 }
 
 pub(crate) const SYSTEM_DIR: &str = "/etc/codex";
@@ -59,6 +62,9 @@ pub(crate) fn check(command: &str, places: &Places) -> HostCheck {
     check_folder(home)?;
     for folder in places.cwd.ancestors() {
         check_folder(&folder.join(".codex"))?;
+        if places.ceiling == Some(folder) {
+            break;
+        }
     }
     check_system(places.system)
 }
@@ -258,7 +264,7 @@ mod tests {
         }
 
         fn verdict(&self) -> HostCheck {
-            check(KTRLR_LINE, &Places { home: Some(self.home.path()), cwd: self.project.path(), system: self.system.path() })
+            check(KTRLR_LINE, &Places { home: Some(self.home.path()), cwd: self.project.path(), system: self.system.path(), ceiling: None })
         }
 
         fn refused(&self) -> String {
@@ -343,7 +349,6 @@ mod tests {
         assert!(fixture.refused().contains("rules"), "a project's rules count, trusted or not");
 
         let fixture = Fixture::new();
-        let fixture = Fixture::new();
         std::fs::create_dir_all(fixture.home.path().join("rules")).unwrap();
         assert_eq!(fixture.verdict(), Ok(()), "an empty rules folder holds no rule");
     }
@@ -358,7 +363,7 @@ mod tests {
         write(fixture.project.path(), ".codex/config.toml", "approvals_reviewer = \"auto\"\n");
         let nested = fixture.project.path().join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
-        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: &nested, system: fixture.system.path() });
+        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: &nested, system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("reviewer"), "codex reads the `.codex` of each parent of its folder");
     }
 
@@ -400,14 +405,14 @@ mod tests {
             assert!(fixture.verdict().is_err(), "{name}");
         }
         let fixture = Fixture::new();
-        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there") });
+        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there"), ceiling: None });
         assert_eq!(verdict, Ok(()), "no such folder is no rules");
     }
 
     #[test]
     fn a_home_that_is_not_known_fails() {
         let fixture = Fixture::new();
-        let verdict = check(KTRLR_LINE, &Places { home: None, cwd: fixture.project.path(), system: fixture.system.path() });
+        let verdict = check(KTRLR_LINE, &Places { home: None, cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("home folder"));
     }
 
