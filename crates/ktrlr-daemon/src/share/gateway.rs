@@ -618,15 +618,29 @@ fn tool_of(tool: &ToolCall) -> RowTool {
     }
 }
 
-/// The first `max` bytes of `text`, cut on a character, with a line that says how much was left out. A row stays well under the
-/// wire's frame limit whatever the agent wrote: a tool can answer with megabytes.
-fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
+/// Where to cut `text` so that it is at most `max` bytes, and at most twice that once JSON escapes it. Quotes and line breaks double at the
+/// most, so only text with many other control characters, six bytes each on the wire, is cut before `max`.
+fn clip_at(text: &str, max: usize) -> usize {
+    let mut escaped = 0;
+    for (at, c) in text.char_indices() {
+        escaped += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..'\u{20}' => 6,
+            _ => c.len_utf8(),
+        };
+        if at + c.len_utf8() > max || escaped > 2 * max {
+            return at;
+        }
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    text.len()
+}
+
+/// The first `max` bytes of `text`, or fewer (`clip_at`), with a line that says how much was left out. A row stays under the wire's frame
+/// limit whatever the agent wrote: a tool can answer with megabytes, or with a binary file.
+fn clip(text: &str, max: usize) -> String {
+    let end = clip_at(text, max);
+    if end == text.len() {
+        return text.to_owned();
     }
     format!("{}\n[... {} more bytes not shared]", &text[..end], text.len() - end)
 }
@@ -1094,6 +1108,35 @@ mod tests {
         let tool = row.tool.unwrap();
         assert!(tool.output.contains("more bytes not shared") && tool.output.starts_with('é'), "a cut lands on a character");
         assert!(tool.input.is_string(), "a large input goes as clipped text");
+    }
+
+    #[test]
+    fn a_row_of_control_characters_is_clipped_to_fit_one_frame() {
+        let mut shell = item("t1", ItemKind::Tool);
+        shell.text = "\u{1}".repeat(MAX_ROW_TEXT);
+        shell.tool = Some(ToolCall {
+            name: "Bash".into(),
+            input: json!({"command": "\u{1b}".repeat(MAX_ROW_INPUT)}),
+            output: "\0".repeat(MAX_ROW_TEXT),
+            status: ToolStatus::Done,
+            request: None,
+            kind: None,
+            todos: Vec::new(),
+            tokens: None,
+            background: None,
+        });
+        let row = row_of(&shell);
+        let frame = serde_json::to_vec(&HostMsg::Row { row: row.clone() }).unwrap().len();
+        assert!(frame <= ::share::MAX_FRAME as usize, "{frame} bytes");
+        let output = row.tool.unwrap().output;
+        assert!(row.text.contains("more bytes not shared") && output.contains("more bytes not shared"));
+    }
+
+    #[test]
+    fn text_with_a_quote_or_a_line_break_at_every_place_keeps_the_whole_text_cap() {
+        for text in ["\"", "\n", "\\"].map(|c| c.repeat(MAX_ROW_TEXT)) {
+            assert_eq!(clip(&text, MAX_ROW_TEXT), text);
+        }
     }
 
     #[test]
