@@ -1373,7 +1373,7 @@ export default class Settings extends View {
   installedAbout(t, row) {
     const update = row.installed.update;
     const key = `${row.machine}/${row.name}`;
-    const asked = this.retrust[key];
+    const asked = row.installed.untrusted ? this.retrust[key] : null;
     const line = (id, text, color) => div().id(id).text_size(TEXT.body).line_height("17px").text_color(color).child(text);
     return v_flex().gap(2)
       .child(div().id(`st-plugin-from-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.installedFrom(row.installed)))
@@ -1457,7 +1457,7 @@ export default class Settings extends View {
     cx.notify();
     const stop = !row.installed?.untrusted && (row.installed?.live_chats?.length ?? 0) > 0;
     cx.spawn(async (cx) => {
-      const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop, ...(version ? { version } : {}) });
+      const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop, ...(version ? { version } : {}), ...(action === "update" && row.installed?.untrusted ? { review: true } : {}) });
       await this.refreshPlugins();
       delete this.installBusy[key];
       if (!answer.ok) this.refusedToast(action, answer);
@@ -1503,7 +1503,8 @@ export default class Settings extends View {
     const key = `${row.machine}/${row.name}`;
     const busy = this.installBusy[key];
     const asking = this.confirming(row);
-    const asked = this.retrust[key];
+    // A source trusted elsewhere since the review needs no card: its digest would be old.
+    const asked = row.installed?.untrusted ? this.retrust[key] : null;
     if (asked) {
       const live = row.installed?.live_chats?.length ?? 0;
       return h_flex().flex_none().gap(8).items_center()

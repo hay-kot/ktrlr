@@ -2166,7 +2166,7 @@ test("an installed plugin whose source lost its trust reviews what the update ad
     daemonAnswers["plugin.update"] = { ok: true, result: { changed: false, from: "0.1.0", to: "0.2.0", stopped: [], needs_trust: request } };
     control(tree, "st-plugin-update-local/graveyard")!.click!(null, plainCx);
     await drain();
-    expect(daemonCalls.filter(([m]) => m === "plugin.update"), "the review asks without trust and stops no chat").toEqual([["plugin.update", { machine: "local", plugin: "graveyard", stop: false }]]);
+    expect(daemonCalls.filter(([m]) => m === "plugin.update"), "the review asks without trust and stops no chat").toEqual([["plugin.update", { machine: "local", plugin: "graveyard", stop: false, review: true }]]);
     expect(disk.toasts, "a review is not an update").toEqual([]);
     tree = pageOf(view.pluginPage({}, "graveyard", plainCx));
     expect(texts(tree)).toContain("Trusting https://github.com/hay-kot/plugins on this computer updates graveyard to 0.2.0. It adds:");

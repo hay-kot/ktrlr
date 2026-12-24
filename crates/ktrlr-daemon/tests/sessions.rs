@@ -15389,8 +15389,11 @@ fn an_update_from_an_untrusted_source_shows_what_it_adds_and_trusts_only_with_th
     conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0"), "trust": true})).unwrap();
     assert_eq!(plugin_row(&mut conn, "graveyard")["installed"].get("untrusted"), None, "a trusted source says nothing");
 
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["plugins"]})).unwrap();
     conn.call("plugin_source.untrust", json!({"source": url})).unwrap();
-    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["untrusted"], true, "the row says the trust is gone");
+    events.event_matching(|method, _| method == "plugin.changed");
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["untrusted"], true, "the row says the trust is gone, and clients hear of it");
     let copy = h.paths.data_home.join("plugins/hay-kot/graveyard");
     let chat = conn.call("session.create", json!({"name": "Sweep", "workspace": "local/workspace/graveyard:graveyard"})).unwrap()["id"].as_str().unwrap().to_owned();
     retrust_and_update(&mut conn, &copy, &chat);
@@ -15398,23 +15401,32 @@ fn an_update_from_an_untrusted_source_shows_what_it_adds_and_trusts_only_with_th
 
 /// The person's side of a lost trust: ask, read, trust with the digest, and see the copy and the source change.
 fn retrust_and_update(conn: &mut Conn, copy: &Path, chat: &str) {
-    let asked = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap();
+    let refused = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("no longer trusts"), "a client that does not ask for a review is refused as before: {refused}");
+    let asked = conn.call("plugin.update", json!({"plugin": "graveyard", "review": true})).unwrap();
     let request = &asked["needs_trust"];
     assert_eq!((asked["changed"].as_bool(), asked["from"].as_str(), asked["to"].as_str()), (Some(false), Some("0.1.0"), Some("0.2.0")), "{asked}");
     assert_eq!(request["adds"]["workflows"], json!([{"name": "sweep", "nodes": ["chat", "cron"]}]), "{asked}");
     assert!(request["digest"].as_str().is_some_and(|d| !d.is_empty()), "{asked}");
     assert!(!std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"), "asking changes nothing");
     assert_eq!(plugin_row(conn, "graveyard")["installed"]["live_chats"], json!([chat]), "asking stops no chat");
+    let staging: Vec<String> = std::fs::read_dir(copy.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(".staging")).collect();
+    assert_eq!(staging, Vec::<String>::new(), "a review keeps no fetched copy");
     let sources = conn.call("plugin_source.list", json!({})).unwrap();
     let source = sources["sources"].as_array().unwrap().iter().find(|s| s["key"] == request["source_key"]).unwrap_or_else(|| panic!("{sources}"));
     assert_eq!(source["trusted"], false, "asking trusts nothing: {sources}");
 
     let stale = conn.call("plugin.update", json!({"plugin": "graveyard", "trust": true, "stop": true, "digest": "not-what-was-read"})).unwrap_err();
     assert_eq!(kind(&stale), "conflict", "{stale}");
-    assert_eq!(plugin_row(conn, "graveyard")["installed"]["untrusted"], true, "a refused update trusts nothing");
+    let blind = conn.call("plugin.update", json!({"plugin": "graveyard", "trust": true, "stop": true})).unwrap_err();
+    assert!(blind["message"].as_str().unwrap().contains("needs the digest"), "trust without a review is refused: {blind}");
+    let row = plugin_row(conn, "graveyard");
+    assert_eq!((&row["installed"]["untrusted"], &row["installed"]["live_chats"]), (&json!(true), &json!([chat])), "a refused update trusts nothing and stops nothing: {row}");
+    assert!(!std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"), "a refused update keeps the copy");
 
     let updated = conn.call("plugin.update", json!({"plugin": "graveyard", "trust": true, "stop": true, "digest": request["digest"]})).unwrap();
     assert_eq!((updated["changed"].as_bool(), updated["to"].as_str(), updated["needs_trust"].clone()), (Some(true), Some("0.2.0"), Value::Null), "{updated}");
+    assert_eq!(updated["stopped"], json!([chat]), "{updated}");
     assert!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"));
     assert_eq!(updated["plugin"]["installed"].get("untrusted"), None, "{updated}");
     let sources = conn.call("plugin_source.list", json!({})).unwrap();
@@ -15437,9 +15449,11 @@ impl GitDaemon {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("git daemon");
-        let served = GitDaemon(child, port);
+        let mut served = GitDaemon(child, port);
         let probe = served.url("hay-kot-plugins");
         wait_until("git daemon answers", || {
+            // A port taken between the probe bind and git's own shows as an exit here, not as a long wait.
+            assert!(served.0.try_wait().unwrap().is_none(), "git daemon exited, likely on a taken port {port}");
             Command::new("git").args(["ls-remote", &probe]).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null()).output().is_ok_and(|out| out.status.success())
         });
         served

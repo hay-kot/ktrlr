@@ -885,6 +885,8 @@ fn trusted_sources(db: &Mutex<PluginDb>) -> BTreeSet<String> {
 
 /// Reads the trusted sources again after a trust or an untrust, and sends `plugin.changed` when the rows read differently.
 pub(crate) fn trust_changed(inner: &Inner) {
+    // A reload in flight read the trusted set before its scan; waiting for it keeps its older set from landing after this one.
+    let _one_at_a_time = lock(&inner.plugins.reloading);
     let trusted = trusted_sources(&inner.plugins.db);
     let changed = {
         let mut view = lock(&inner.plugins.view);

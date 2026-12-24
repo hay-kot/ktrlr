@@ -7543,7 +7543,9 @@ fn two_machines_plugin_source_untrust() {
     let listed = local.json(&["plugin", "list", "--machine", REMOTE]);
     let shown = listed["plugins"].as_array().unwrap().iter().find(|p| p["name"] == "graveyard").unwrap_or_else(|| panic!("{listed}"));
     assert_eq!(shown["installed"]["untrusted"], true, "the row on the other machine says so: {listed}");
-    let asked = local.json(&["plugin", "update", "graveyard", "--machine", REMOTE]);
+    let refused = local.run(&["plugin", "update", "graveyard", "--machine", REMOTE]);
+    assert!(stderr(&refused).contains("no longer trusts"), "{}", stderr(&refused));
+    let asked = local.json(&["plugin", "update", "graveyard", "--machine", REMOTE, "--review"]);
     assert_eq!((asked["changed"].as_bool(), asked["needs_trust"]["collection"].as_str()), (Some(false), Some("hay-kot")), "the update asks for the trust again: {asked}");
     let digest = asked["needs_trust"]["digest"].as_str().unwrap();
     let updated = local.json(&["plugin", "update", "graveyard", "--machine", REMOTE, "--trust", "--digest", digest]);

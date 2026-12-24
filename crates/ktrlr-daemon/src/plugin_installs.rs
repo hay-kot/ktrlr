@@ -4,7 +4,8 @@
 //! (`<id>.<digest>` after an update that found the old copy in use), a copy nobody writes: its workspaces run in
 //! `plugin-state/<id>/workspaces/<name>`. Trust is per machine and per source (its normalized URL or canonical folder), so a source is
 //! trusted once for all its plugins. An install from a source this machine does not trust fetches the folder only to say what it adds,
-//! keeps nothing, and waits as a pending row until the person trusts the source here.
+//! keeps nothing, and waits as a pending row until the person trusts the source here. An update from a source the machine no longer
+//! trusts does the same on `review`, and trusts it again only with the digest that review answered.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -847,7 +848,15 @@ fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Resu
     let id = install.id.clone();
     let location = fetch::locate(&install.source, &home()).map_err(invalid)?;
     let trusted = with_db(inner, |db| db.is_trusted(&install.source_key)).map_err(db_error)?;
-    // Without trust the call only reads what the update would add, so live chats do not stand in its way.
+    // A client from before `review` would read a needs_trust answer as an update that found nothing new, so it gets the refusal.
+    if !trusted && !input.trust && !input.review {
+        return Err(invalid(format!("this machine no longer trusts the source of {id}"))
+            .hint(format!("see what the update adds with ktrl plugin update {id} --review, then trust it with --trust --digest <digest>")));
+    }
+    if !trusted && input.trust && input.digest.is_none() {
+        return Err(invalid(format!("trusting the source of {id} again needs the digest of what its update adds")).hint(format!("ktrl plugin update {id} --review")));
+    }
+    // A review only reads what the update would add, so live chats do not stand in its way.
     let asks_trust = !trusted && !input.trust;
     let want = match input.version.as_deref().map(str::trim) {
         Some(version) if !valid_version(version) => return Err(invalid(format!("{version:?} is not a version: use MAJOR.MINOR.PATCH"))),
@@ -922,8 +931,11 @@ fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Resu
     }
     if !trusted {
         let (kind, by) = truster(inner, caller);
-        with_db(inner, |db| db.trust(&install.source_key, &install.source, &install.collection, Truster { kind, by: &by })).map_err(db_error)?;
-        tracing::info!(plugin = %id, source = %install.source_key, kind, by = %by, "plugin update trusted its source again");
+        // The copy is in place already, so a failed write leaves the source untrusted (the row says so) and the update still finishes.
+        match with_db(inner, |db| db.trust(&install.source_key, &install.source, &install.collection, Truster { kind, by: &by })) {
+            Ok(()) => tracing::info!(plugin = %id, source = %install.source_key, kind, by = %by, "plugin update trusted its source again"),
+            Err(e) => tracing::error!(plugin = %id, source = %install.source_key, error = %e, "plugin update could not record the trust in its source"),
+        }
         crate::plugins::trust_changed(inner);
     }
     tracing::info!(plugin = %id, source = %install.source_key, from = label(&install).as_deref(), to = label(&updated).as_deref(), changed, stopped_chats = stopped.len(), "plugin updated");
