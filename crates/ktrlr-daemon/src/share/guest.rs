@@ -281,6 +281,7 @@ pub(super) fn item_of(row: Row) -> Item {
         tokens: None,
         background: None,
         subagents: Vec::new(),
+        nested_in: tool.nested_in,
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
     let images =
@@ -345,7 +346,7 @@ fn heap_of(value: &Value) -> usize {
 }
 
 fn weight(item: &Item) -> usize {
-    let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + heap_of(&tool.input));
+    let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + tool.nested_in.as_ref().map_or(0, String::len) + heap_of(&tool.input));
     let event = item.event.as_ref().map_or(0, |event| event.summary.len());
     let images: usize = item.images.iter().map(|image| size_of::<ImageRef>() + image.id.len() + image.name.len() + image.media_type.len() + image.note.as_ref().map_or(0, String::len)).sum();
     size_of::<Item>() + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
@@ -1800,7 +1801,14 @@ mod tests {
             id: "t1".into(),
             kind: RowKind::Tool,
             text: String::new(),
-            tool: Some(RowTool { name: "Bash".into(), kind: Some("shell".into()), input: json!({"command": "ls"}), output: "a.txt".into(), status: RowToolStatus::Asking }),
+            tool: Some(RowTool {
+                name: "Bash".into(),
+                kind: Some("shell".into()),
+                input: json!({"command": "ls"}),
+                output: "a.txt".into(),
+                status: RowToolStatus::Asking,
+                nested_in: Some("t0".into()),
+            }),
             event: None,
             streaming: true,
             parent: Some("agent-1".into()),
@@ -1810,7 +1818,7 @@ mod tests {
         assert_eq!((item.id.as_str(), item.kind, item.streaming, item.parent.as_deref()), ("t1", ItemKind::Tool, true, Some("agent-1")));
         let call = item.tool.expect("the tool call");
         assert_eq!((call.name.as_str(), call.kind, call.status, call.output.as_str()), ("Bash", Some(ToolKind::Shell), ToolStatus::Asking, "a.txt"));
-        assert_eq!(call.input, json!({"command": "ls"}));
+        assert_eq!((call.input, call.nested_in.as_deref()), (json!({"command": "ls"}), Some("t0")));
         assert!(call.request.is_none() && call.todos.is_empty() && call.tokens.is_none() && call.background.is_none());
         assert!(item.images.is_empty() && item.not_sent.is_none() && item.started_at.is_none() && item.ended_at.is_none());
 
@@ -1829,7 +1837,7 @@ mod tests {
     }
 
     fn tool_row(input: Value) -> Row {
-        Row { kind: RowKind::Tool, tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done }), ..row("t", "") }
+        Row { kind: RowKind::Tool, tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done, nested_in: None }), ..row("t", "") }
     }
 
     #[test]
@@ -2160,7 +2168,7 @@ mod tests {
             id: "x".into(),
             kind: RowKind::Other,
             text: "hello".into(),
-            tool: Some(RowTool { name: "Mystery".into(), kind: Some("teleport".into()), input: Value::Null, output: String::new(), status: RowToolStatus::Other }),
+            tool: Some(RowTool { name: "Mystery".into(), kind: Some("teleport".into()), input: Value::Null, output: String::new(), status: RowToolStatus::Other, nested_in: None }),
             event: Some(RowEvent { kind: "hologram".into(), summary: "s".into(), failed: false }),
             streaming: false,
             parent: None,

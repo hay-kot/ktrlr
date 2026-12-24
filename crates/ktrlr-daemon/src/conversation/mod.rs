@@ -749,9 +749,15 @@ impl Conversation {
         changed
     }
 
+    /// The live line's words for `items` in `status`: what the agent does between its steps, else its step.
+    fn live_words(&self, status: ConversationStatus, items: &[Item]) -> Option<String> {
+        let doing = self.driver.as_ref().and_then(|driver| driver.doing()).filter(|_| status == ConversationStatus::Working);
+        doing.map(str::to_owned).or_else(|| activity(status, self.agent, items))
+    }
+
     /// The live line's words now; whether they changed since they last went out.
     fn refresh_activity(&mut self) -> bool {
-        let words = activity(self.status, self.agent, &self.transcript.items);
+        let words = self.live_words(self.status, &self.transcript.items);
         if words.is_none() {
             self.stopping = None;
         }
@@ -1544,7 +1550,7 @@ fn replay_view(conversation: &Conversation) -> ReplayView {
         ConversationStatus::Blocked => ConversationStatus::Working,
         other => other,
     };
-    ReplayView { status, activity: activity(status, conversation.agent, &items), items }
+    ReplayView { status, activity: conversation.live_words(status, &items), items }
 }
 
 /// `commands` and after them the agent's terminal-only commands it does not list itself.

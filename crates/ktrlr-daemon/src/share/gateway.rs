@@ -817,6 +817,7 @@ fn tool_of(tool: &ToolCall) -> RowTool {
             ToolStatus::Denied => RowToolStatus::Denied,
             ToolStatus::Lost => RowToolStatus::Lost,
         },
+        nested_in: tool.nested_in.clone(),
     }
 }
 
@@ -935,11 +936,12 @@ mod tests {
                 output_file: Some("/home/host/b1.output".into()),
             }),
             subagents: vec![Subagent { id: "0".into(), title: "private child".into(), ..Subagent::default() }],
+            nested_in: Some("t0".into()),
         });
         let row = serde_json::to_value(row_of(&shell)).unwrap();
         assert_eq!(
             row,
-            json!({"id": "t1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "ls"}, "output": "a.txt", "status": "asking"}, "streaming": true, "parent": "agent-1"})
+            json!({"id": "t1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "ls"}, "output": "a.txt", "status": "asking", "nested_in": "t0"}, "streaming": true, "parent": "agent-1"})
         );
         let text = row.to_string();
         for private in ["r1", "private plan", "private child", "tokens", "b1.output", "/home/host"] {
@@ -1306,6 +1308,7 @@ mod tests {
             tokens: None,
             background: None,
             subagents: Vec::new(),
+            nested_in: None,
         });
         let row = row_of(&shell);
         assert!(serde_json::to_vec(&row).unwrap().len() < (::share::MAX_FRAME / 2) as usize);
@@ -1330,6 +1333,7 @@ mod tests {
             tokens: None,
             background: None,
             subagents: Vec::new(),
+            nested_in: None,
         });
         let row = row_of(&shell);
         let frame = serde_json::to_vec(&HostMsg::Row { row: row.clone() }).unwrap().len();
@@ -1399,6 +1403,7 @@ mod tests {
             tokens: None,
             background: None,
             subagents: Vec::new(),
+            nested_in: None,
         });
         items.push(tool);
         outbox.push_snapshot(items.iter().map(row_of).collect(), ::share::wire::Status { working: false });

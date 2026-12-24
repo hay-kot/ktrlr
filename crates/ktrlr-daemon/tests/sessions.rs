@@ -17784,6 +17784,64 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A script that calls three tools, one of them with a subagent, then a model call that fails and works on its second try, then a compaction.
+#[cfg(unix)]
+const STEPS_PI: &str = r#"#!/bin/bash
+wait_for() { while [ ! -e "$0.$1" ]; do sleep 0.05; done; }
+call() { printf '{"type":"tool_execution_start","toolCallId":"%s","toolName":"%s","args":{"path":"src"},"parentToolCallId":"call_1"}\n' "$1" "$2"; }
+back() { printf '{"type":"tool_execution_end","toolCallId":"%s","toolName":"%s","parentToolCallId":"call_1","result":{"content":[{"type":"text","text":"ok"}]%s},"isError":false}\n' "$1" "$2" "$3"; }
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"codemode","args":{"code":"..."}}'
+      call call_1/1 ls; back call_1/1 ls
+      call call_1/2 find; back call_1/2 find
+      call call_1/3 ask_helpers; back call_1/3 ask_helpers ',"details":{"ktrlr":{"version":1,"subagents":[{"id":"a","title":"Find the limiter","status":"done"}]}}'
+      printf '%s\n' '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"codemode","result":{"content":[{"type":"text","text":"done"}]},"isError":false}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"overloaded","timestamp":5}}'
+      printf '%s\n' '{"type":"auto_retry_start","attempt":2,"maxAttempts":5,"delayMs":10,"errorMessage":"overloaded"}'
+      wait_for retry
+      printf '%s\n' '{"type":"agent_start"}' '{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":6}}'
+      wait_for answer
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Found it."}],"stopReason":"stop","timestamp":6}}' '{"type":"auto_retry_end","success":true,"attempt":2}'
+      printf '%s\n' '{"type":"compaction_start","reason":"threshold"}' '{"type":"compaction_end","reason":"threshold","result":{"summary":"They looked for the limiter.","firstKeptEntryId":"e1","tokensBefore":900},"aborted":false,"willRetry":false}'
+      printf '%s\n' '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
+
+/// The calls a pi tool made name that tool, a retry has the live line until the model answers, and a compaction is one divider, also to a
+/// daemon that takes the pi over later.
+#[cfg(unix)]
+#[test]
+fn a_pi_turn_shows_nested_calls_a_retry_and_a_compaction_and_keeps_them_over_a_restart() {
+    let mut h = Harness::start();
+    let (id, pi) = pi_at_work(&h, "pi-steps", STEPS_PI);
+    let calls = |v: &Value| -> Vec<(String, Value, Value)> {
+        let tools = v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool");
+        tools.map(|i| (i["id"].as_str().unwrap().to_owned(), i["tool"]["nested_in"].clone(), i["tool"]["kind"].clone())).collect()
+    };
+    let expected = [
+        ("call_1".to_owned(), Value::Null, Value::Null),
+        ("call_1/1".to_owned(), json!("call_1"), json!("glob")),
+        ("call_1/2".to_owned(), json!("call_1"), json!("glob")),
+        ("call_1/3".to_owned(), json!("call_1"), json!("agent")),
+    ];
+    let mut conn = h.conn();
+    let retrying = conversation_until(&mut conn, &id, |v| v["activity"] == "Retrying 2 of 5");
+    assert_eq!((calls(&retrying), &retrying["status"]), (expected.to_vec(), &json!("working")), "{retrying}");
+    std::fs::write(format!("{}.retry", pi.display()), "").unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && v["activity"] != "Retrying 2 of 5");
+    std::fs::write(format!("{}.answer", pi.display()), "").unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let dividers = |v: &Value| v["items"].as_array().unwrap().iter().filter(|i| i["event"]["kind"] == "compacted").map(|i| i["text"].clone()).collect::<Vec<_>>();
+    assert_eq!((dividers(&done), &done["error"]), (vec![json!("They looked for the limiter.")], &Value::Null), "{done}");
+    h.restart();
+    let after = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !dividers(v).is_empty());
+    assert_eq!((calls(&after), dividers(&after)), (expected.to_vec(), dividers(&done)), "{after}");
+}
+
 /// Each child of the view's subagent call: its title, status and why it failed.
 #[cfg(unix)]
 fn children(view: &Value) -> Vec<(String, String, String)> {

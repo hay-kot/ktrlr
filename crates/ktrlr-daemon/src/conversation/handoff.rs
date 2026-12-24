@@ -261,6 +261,7 @@ mod tests {
                 tokens: None,
                 background: None,
                 subagents: Vec::new(),
+                nested_in: None,
             }),
             ..item(id, ItemKind::Tool)
         }

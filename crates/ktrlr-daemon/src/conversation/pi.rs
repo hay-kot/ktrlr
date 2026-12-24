@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ::workspaces::driver::{self, Conversation, Driver};
-use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -318,11 +318,25 @@ fn load_entries(entries: Vec<Value>) -> Transcript {
         at = entry["parentId"].as_str().and_then(|parent| by_id.get(parent).copied());
     }
     let mut items = Transcript::default();
-    for entry in branch.iter().rev().filter(|e| e["type"] == "message") {
-        message_end(&mut items, &entry["message"], true, false);
+    for entry in branch.iter().rev() {
+        match entry["type"].as_str() {
+            Some("message") => drop(message_end(&mut items, &entry["message"], true, false)),
+            Some("compaction") => drop(compacted(&mut items, entry)),
+            _ => {}
+        }
     }
     items.items.iter_mut().for_each(settle);
     items
+}
+
+/// The divider of a compaction, from the `result` of its live record or from its entry in the session file. A daemon that takes a
+/// pi over can read both, and the live record has neither the entry's id nor its time, so the summary names the item.
+fn compacted(items: &mut Transcript, compaction: &Value) -> Vec<String> {
+    let Some(summary) = compaction["summary"].as_str() else { return Vec::new() };
+    let id = format!("compacted-{}", super::write::short_hash(&format!("{} {summary}", compaction["tokensBefore"])));
+    let event = HarnessEvent { kind: EventKind::Compacted, summary: "Earlier turns were compacted into a summary".to_owned(), failed: false };
+    items.entry(&id, || Item { text: summary.to_owned(), event: Some(event), ..new_item(&id, ItemKind::Event) });
+    vec![id]
 }
 
 /// Item ids. pi's messages carry no id, but every message has a millisecond timestamp, and the live events and the
@@ -395,6 +409,10 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
                         let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
                         tool.name = block["name"].as_str().unwrap_or_default().to_owned();
                         tool.input = block["arguments"].clone();
+                        // pi runs no call of a message that failed or was cut off, so nothing will report this one.
+                        if matches!(message["stopReason"].as_str(), Some("error" | "aborted")) {
+                            tool.status = ToolStatus::Lost;
+                        }
                         changed.push(id.to_owned());
                     }
                     _ => {}
@@ -416,10 +434,46 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
             if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
                 item.images = images;
             }
-            vec![id.to_owned()]
+            let mut changed = vec![id.to_owned()];
+            changed.extend(nested_calls(items, id, &message["nestedCalls"]));
+            changed
         }
         _ => Vec::new(),
     }
+}
+
+/// The calls that call `id` made itself, once it has ended. Live, each had records of its own. The session file has only this list in
+/// the caller's result, with no outputs and at most 256 calls.
+fn nested_calls(items: &mut Transcript, id: &str, nested: &Value) -> Vec<String> {
+    let mut changed = Vec::new();
+    for call in nested["calls"].as_array().into_iter().flatten() {
+        let Some((call_id, (caller, _))) = call["id"].as_str().and_then(|id| Some((id, id.rsplit_once('/')?))) else { continue };
+        if items.get(call_id).is_some() {
+            continue;
+        }
+        let tool = ToolCall {
+            name: call["name"].as_str().unwrap_or_default().to_owned(),
+            input: call["arguments"].clone(),
+            output: call["error"].as_str().unwrap_or_default().to_owned(),
+            status: match call["status"].as_str() {
+                Some("ok") => ToolStatus::Done,
+                Some("error") => ToolStatus::Failed,
+                _ => ToolStatus::Lost,
+            },
+            nested_in: Some(caller.to_owned()),
+            ..ToolCall::default()
+        };
+        items.entry(call_id, || Item { tool: Some(tool), ..new_item(call_id, ItemKind::Tool) });
+        changed.push(call_id.to_owned());
+    }
+    let inside = format!("{id}/");
+    for item in items.items.iter_mut().filter(|item| item.id.starts_with(&inside)) {
+        let Some(tool) = item.tool.as_mut().filter(|tool| tool.nested_in.is_some() && tool.status == ToolStatus::Running) else { continue };
+        tool.status = ToolStatus::Lost;
+        adapter::lose_subagents(tool);
+        changed.push(item.id.clone());
+    }
+    changed
 }
 
 /// Folds pi's events into items and answers what pi waits on.
@@ -429,6 +483,8 @@ pub(crate) struct Fold {
     streaming: Option<Value>,
     /// The last failure of this run, reported when it settles.
     error: Option<String>,
+    /// What pi does between its steps: it waits to try the model again, or compacts.
+    doing: Option<String>,
     /// A run is going: a prompt sent now must say how pi queues it.
     running: bool,
     requests: u64,
@@ -573,6 +629,7 @@ impl FoldApi for Fold {
                 (Vec::new(), Signal::TurnBegan)
             }
             "message_start" if record["message"]["role"] == "assistant" => {
+                self.doing = None;
                 self.streaming = Some(record["message"].clone());
                 (Vec::new(), Signal::None)
             }
@@ -593,13 +650,30 @@ impl FoldApi for Fold {
                 (message_end(items, message, false, self.aborts > 0), Signal::None)
             }
             "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => (tool_execution(items, record, self.aborts > 0), Signal::None),
-            "auto_retry_end" if record["success"] == false => {
-                self.error = Some(record["finalError"].as_str().unwrap_or("pi gave up retrying").to_owned());
+            "auto_retry_start" => {
+                self.doing = Some(match (record["attempt"].as_u64(), record["maxAttempts"].as_u64()) {
+                    (Some(attempt), Some(most)) => format!("Retrying {attempt} of {most}"),
+                    _ => "Retrying".to_owned(),
+                });
+                (Vec::new(), Signal::None)
+            }
+            "auto_retry_end" => {
+                self.doing = None;
+                self.error = (record["success"] == false).then(|| record["finalError"].as_str().unwrap_or("pi gave up retrying").to_owned());
+                (Vec::new(), Signal::None)
+            }
+            "compaction_start" => {
+                self.doing = Some("Compacting the conversation".to_owned());
                 (Vec::new(), Signal::None)
             }
             "compaction_end" => {
+                self.doing = None;
+                // The context was full: pi compacted it and sends the message that failed again.
+                if record["willRetry"] == true {
+                    self.error = None;
+                }
                 replies.push(session_stats());
-                (Vec::new(), Signal::None)
+                (compacted(items, &record["result"]), Signal::None)
             }
             "response" if record["success"] == true && record["command"] == "get_session_stats" => {
                 let usage = &record["data"]["contextUsage"];
@@ -624,6 +698,7 @@ impl FoldApi for Fold {
                 self.news.stopped = self.aborts > 0 && record["aborted"] == true;
                 self.running = false;
                 self.streaming = None;
+                self.doing = None;
                 self.dialogs.clear();
                 replies.push(session_stats());
                 let error = self.error.take().filter(|_| record["aborted"] != true);
@@ -734,6 +809,10 @@ impl FoldApi for Fold {
             Some("confirm") => json!({ "type": "extension_ui_response", "id": id, "confirmed": first == "Yes" }),
             _ => json!({ "type": "extension_ui_response", "id": id, "value": first }),
         }
+    }
+
+    fn doing(&self) -> Option<&str> {
+        self.doing.as_deref()
     }
 
     fn take_news(&mut self) -> ModelNews {
@@ -935,7 +1014,7 @@ fn pi_call(call: &super::write::Call) -> (String, serde_json::Map<String, Value>
         }
         (Some(ToolKind::Shell), _) => text_field(&input, &["command"]).map(|command| ("bash", serde_json::Map::from_iter([("command".to_owned(), json!(command))]))),
         (Some(ToolKind::Grep), _) => Some(("grep", input.clone())),
-        (Some(ToolKind::Glob), _) => Some(("find", input.clone())),
+        (Some(ToolKind::Glob), _) => text_field(&input, &["pattern"]).map(|_| ("find", input.clone())),
         _ => None,
     };
     match mapped {
@@ -1011,7 +1090,7 @@ impl AgentAdapter for Adapter {
             "write" => ToolKind::Write,
             "edit" => ToolKind::Edit,
             "grep" => ToolKind::Grep,
-            "glob" => ToolKind::Glob,
+            "glob" | "find" | "ls" => ToolKind::Glob,
             _ => return None,
         })
     }
@@ -1072,6 +1151,9 @@ fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<
     if tool.input.is_null() {
         tool.input = record["args"].clone();
     }
+    if let Some(caller) = record["parentToolCallId"].as_str() {
+        tool.nested_in = Some(caller.to_owned());
+    }
     match record["type"].as_str().unwrap_or_default() {
         "tool_execution_update" => {
             subagents::report(tool, &record["partialResult"]["details"]);
@@ -1123,7 +1205,6 @@ mod tests {
         found.sort();
         assert_eq!(found, ["a", "c"]);
     }
-    use ktrlr_ops::agent::conversation::EventKind;
 
     #[test]
     fn pis_default_model_comes_from_its_settings_and_is_none_without_both_fields() {
@@ -1150,6 +1231,122 @@ mod tests {
     }
 
     const TOOL: &str = "call_1|fc_1";
+
+    fn nested(items: &Transcript) -> Vec<(&str, Option<&str>, ToolStatus, &str)> {
+        items.items.iter().filter_map(|i| i.tool.as_ref().map(|t| (i.id.as_str(), t.nested_in.as_deref(), t.status, t.output.as_str()))).collect()
+    }
+
+    /// What a script that ran four calls answers with: pi keeps no more of them in its session file.
+    fn script_result() -> Value {
+        json!({"role": "toolResult", "toolCallId": "call_1", "toolName": "codemode", "content": [{"type": "text", "text": "4 calls"}], "isError": false, "timestamp": 20, "nestedCalls": {"complete": true, "calls": [
+            {"id": "call_1/1", "name": "ls", "arguments": {"path": "src"}, "status": "ok", "durationMs": 4},
+            {"id": "call_1/2", "name": "codemode", "arguments": {}, "status": "ok"},
+            {"id": "call_1/2/1", "name": "read", "arguments": {"path": "gone.rs"}, "status": "error", "error": "no such file"},
+            {"id": "call_1/3", "name": "bash", "argumentsBytes": 90000, "status": "unfinished"},
+        ]}})
+    }
+
+    #[test]
+    fn a_call_that_a_tool_made_names_its_caller_live_and_ends_with_it() {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        let start = |id: &str, name: &str, caller: Value| json!({"type": "tool_execution_start", "toolCallId": id, "toolName": name, "args": {}, "parentToolCallId": caller});
+        for record in [
+            start("call_1", "codemode", Value::Null),
+            start("call_1/1", "ls", json!("call_1")),
+            json!({"type": "tool_execution_end", "toolCallId": "call_1/1", "toolName": "ls", "parentToolCallId": "call_1", "result": {"content": [{"type": "text", "text": "a.rs"}]}, "isError": false}),
+            start("call_1/3", "bash", json!("call_1")),
+            json!({"type": "tool_execution_end", "toolCallId": "call_1", "toolName": "codemode", "result": {"content": [{"type": "text", "text": "4 calls"}]}, "isError": false}),
+        ] {
+            fold.apply(&mut items, &record);
+        }
+        assert_eq!(nested(&items)[2], ("call_1/3", Some("call_1"), ToolStatus::Running, ""));
+        let (changed, ..) = fold.apply(&mut items, &json!({"type": "message_end", "message": script_result()}));
+        assert_eq!(changed, ["call_1", "call_1/2", "call_1/2/1", "call_1/3"], "the call that is known and over stays as it was");
+        assert_eq!(nested(&items)[..3], [("call_1", None, ToolStatus::Done, "4 calls"), ("call_1/1", Some("call_1"), ToolStatus::Done, "a.rs"), ("call_1/3", Some("call_1"), ToolStatus::Lost, "")]);
+    }
+
+    #[test]
+    fn a_session_file_gives_back_the_calls_a_tool_made_and_another_agent_gets_none_of_them() {
+        let entries = [
+            json!({"type": "session", "id": "p-1"}),
+            json!({"type": "message", "id": "a", "parentId": null, "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call_1", "name": "codemode", "arguments": {}}], "stopReason": "toolUse", "timestamp": 10}}),
+            json!({"type": "message", "id": "b", "parentId": "a", "message": script_result()}),
+        ];
+        let items = load_entries(entries.to_vec());
+        assert_eq!(
+            nested(&items),
+            [
+                ("call_1", None, ToolStatus::Done, "4 calls"),
+                ("call_1/1", Some("call_1"), ToolStatus::Done, ""),
+                ("call_1/2", Some("call_1"), ToolStatus::Done, ""),
+                ("call_1/2/1", Some("call_1/2"), ToolStatus::Failed, "no such file"),
+                ("call_1/3", Some("call_1"), ToolStatus::Lost, ""),
+            ]
+        );
+        assert_eq!(items.items[1].tool.as_ref().unwrap().input, json!({"path": "src"}));
+        let steps = |items: &[Item]| super::super::write::steps(items).len();
+        assert_eq!(steps(&items.items), steps(&items.items[..1]), "the model saw only the call it made");
+    }
+
+    #[test]
+    fn a_retry_says_which_try_it_is_until_the_model_answers_and_leaves_no_error() {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        let mut apply = |record: Value| {
+            let (_, signal, _) = fold.apply(&mut items, &record);
+            (fold.doing().map(str::to_owned), signal)
+        };
+        let failed = json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "overloaded", "timestamp": 1}});
+        let retry = json!({"type": "auto_retry_start", "attempt": 2, "maxAttempts": 5, "delayMs": 4000, "errorMessage": "overloaded"});
+        let answer = json!({"type": "message_start", "message": {"role": "assistant", "content": [], "timestamp": 2}});
+        apply(failed.clone());
+        assert_eq!(apply(retry.clone()).0.as_deref(), Some("Retrying 2 of 5"));
+        assert_eq!(apply(json!({"type": "agent_start"})).0.as_deref(), Some("Retrying 2 of 5"), "the model has not answered yet");
+        assert_eq!(apply(answer).0, None);
+        apply(json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "stopReason": "stop", "timestamp": 2}}));
+        apply(json!({"type": "auto_retry_end", "success": true, "attempt": 2}));
+        assert_eq!(apply(json!({"type": "agent_settled", "aborted": false})).1, Signal::TurnDone { error: None }, "the try that failed is over");
+
+        apply(failed);
+        apply(retry);
+        assert_eq!(apply(json!({"type": "auto_retry_end", "success": false, "attempt": 5, "finalError": "still overloaded"})).0, None);
+        assert_eq!(apply(json!({"type": "agent_settled", "aborted": false})).1, Signal::TurnDone { error: Some("still overloaded".into()) });
+    }
+
+    #[test]
+    fn a_compaction_is_one_divider_live_and_from_the_session_file() {
+        let mut fold = Fold::default();
+        let mut items = load_entries(vec![json!({"type": "compaction", "id": "c", "parentId": null, "summary": "They fixed the limiter.", "firstKeptEntryId": "c", "tokensBefore": 1200})]);
+        let [divider] = &items.items[..] else { panic!("one divider: {:?}", items.items) };
+        assert_eq!((divider.kind, divider.event.as_ref().map(|e| e.kind.clone()), divider.text.as_str()), (ItemKind::Event, Some(EventKind::Compacted), "They fixed the limiter."));
+        let mut end = |result: Value| {
+            fold.apply(&mut items, &json!({"type": "compaction_start", "reason": "threshold"}));
+            assert_eq!(fold.doing(), Some("Compacting the conversation"));
+            fold.apply(&mut items, &json!({"type": "compaction_end", "reason": "threshold", "result": result, "aborted": false, "willRetry": false}));
+            assert_eq!(fold.doing(), None);
+            items.items.len()
+        };
+        assert_eq!(end(json!({"summary": "They fixed the limiter.", "firstKeptEntryId": "b", "tokensBefore": 1200})), 1, "the live record of the same compaction");
+        assert_eq!(end(Value::Null), 1, "one that failed or was stopped");
+        assert_eq!(end(json!({"summary": "They fixed the limiter.", "firstKeptEntryId": "x", "tokensBefore": 3400})), 2, "a later one");
+    }
+
+    #[test]
+    fn a_message_sent_again_after_a_compaction_leaves_no_error() {
+        let failed = json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "context is full", "timestamp": 1}});
+        let end = |retry: bool| json!({"type": "compaction_end", "reason": "overflow", "result": {"summary": "s", "tokensBefore": 1}, "aborted": false, "willRetry": retry});
+        let settled = json!({"type": "agent_settled", "aborted": false});
+        assert_eq!(run(&[failed.clone(), end(true), settled.clone()]).1[2], Signal::TurnDone { error: None });
+        assert_eq!(run(&[failed, end(false), settled]).1[2], Signal::TurnDone { error: Some("context is full".into()) });
+    }
+
+    #[test]
+    fn a_call_in_a_message_that_failed_never_runs() {
+        let message = |stop: &str| json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "t", "name": "bash", "arguments": {}}], "stopReason": stop, "timestamp": 1}});
+        let status = |stop: &str| run(&[message(stop)]).0.items[0].tool.as_ref().unwrap().status;
+        assert_eq!([status("toolUse"), status("error"), status("aborted")], [ToolStatus::Running, ToolStatus::Lost, ToolStatus::Lost]);
+    }
 
     #[test]
     fn a_model_and_thinking_level_come_from_the_flags_the_file_and_the_replies() {

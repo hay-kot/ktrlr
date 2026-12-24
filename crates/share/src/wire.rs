@@ -289,6 +289,9 @@ pub struct RowTool {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub output: String,
     pub status: RowToolStatus,
+    /// The call that made this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_in: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

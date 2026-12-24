@@ -482,7 +482,8 @@ fn claude_call(call: &super::write::Call, cwd: &str) -> (String, serde_json::Map
         },
         (Some(ToolKind::Shell), _) => text_field(&input, &["command"]).map(|command| ("Bash", serde_json::Map::from_iter([("command".to_owned(), json!(command))]))),
         (Some(ToolKind::Grep), _) => Some(("Grep", input.clone())),
-        (Some(ToolKind::Glob), _) => Some(("Glob", input.clone())),
+        // pi's `ls` is a search too, but has no pattern.
+        (Some(ToolKind::Glob), _) => text_field(&input, &["pattern"]).map(|_| ("Glob", input.clone())),
         _ => None,
     };
     match mapped {

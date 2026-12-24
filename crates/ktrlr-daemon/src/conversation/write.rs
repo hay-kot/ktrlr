@@ -49,10 +49,10 @@ pub(super) struct Outcome {
 }
 
 /// The steps of `items` that an agent's transcript holds. Thinking, notices, harness events and a subagent's own
-/// steps are left out. A tool item is a call and its result, and a call with no output gets `NO_RESULT`.
+/// steps are left out, and so are the calls a tool made: only that tool saw their results. A tool item is a call and its result, and a call with no output gets `NO_RESULT`.
 pub(super) fn steps(items: &[Item]) -> Vec<Step> {
     let mut steps = Vec::new();
-    for item in items.iter().filter(|i| i.parent.is_none()) {
+    for item in items.iter().filter(|i| i.parent.is_none() && i.tool.as_ref().is_none_or(|t| t.nested_in.is_none())) {
         match item.kind {
             ItemKind::User if !item.text.trim().is_empty() => steps.push(Step::User(item.text.clone())),
             ItemKind::Assistant if !item.text.trim().is_empty() => steps.push(Step::Assistant(item.text.clone())),
@@ -88,8 +88,12 @@ pub(super) fn portable_id(id: &str) -> String {
     if fits {
         return id.to_owned();
     }
-    let digest = Sha256::digest(id.as_bytes());
-    format!("call_{}", digest.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>())
+    format!("call_{}", short_hash(id))
+}
+
+/// 24 hex digits that stand for `text`.
+pub(super) fn short_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// A tool's input as a JSON object: both agents refuse any other shape. A value that is not one goes under `input`.

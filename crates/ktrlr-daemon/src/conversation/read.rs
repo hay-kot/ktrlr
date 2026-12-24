@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, ToolKind, ToolStatus};
 use ktrlr_ops::agent::sessions::SessionReadOut;
 use ktrlr_proto::RpcError;
 
@@ -36,7 +36,7 @@ pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, 
 /// last `lines` lines. Answers whether it cut anything.
 fn render(items: &[Item], status: ConversationStatus, activity: Option<&str>, error: Option<&str>, lines: usize) -> (String, bool) {
     let mut out: Vec<String> = Vec::new();
-    for item in items.iter().filter(|i| i.parent.is_none()) {
+    for item in items.iter().filter(|i| i.parent.is_none() && i.tool.as_ref().is_none_or(|t| t.nested_in.is_none() || t.kind == Some(ToolKind::Agent))) {
         let before = out.len();
         entry(item, &mut out);
         if out.len() > before {
@@ -117,6 +117,7 @@ mod tests {
                 tokens: None,
                 background: None,
                 subagents: Vec::new(),
+                nested_in: None,
             }),
             ..item(ItemKind::Tool, "")
         }

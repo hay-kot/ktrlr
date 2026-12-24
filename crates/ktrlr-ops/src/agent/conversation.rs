@@ -317,6 +317,11 @@ pub struct ToolCall {
     /// that does not report them: claude's Agent call stands for its one subagent itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<Subagent>,
+    /// The id of the call that made this one: a tool can run other tools (pi's `parentToolCallId`). A view shows it under
+    /// that call, and one that started subagents in a row of its own too. Not the item's `parent`, which marks a subagent's
+    /// own record. Absent for a call the agent made itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_in: Option<String>,
 }
 
 /// Where a subagent stands.

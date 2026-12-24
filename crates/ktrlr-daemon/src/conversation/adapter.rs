@@ -238,6 +238,12 @@ pub(crate) trait Fold: Send {
         Vec::new()
     }
 
+    /// What the agent does between its steps, for the live line: it waits to try a failed model call again, or compacts. It
+    /// stands in for the step that runs. None the rest of the time.
+    fn doing(&self) -> Option<&str> {
+        None
+    }
+
     /// What the agent said about its models since the last call.
     fn take_news(&mut self) -> ModelNews;
 
@@ -505,7 +511,7 @@ mod tests {
                 ],
             ),
             (Agent::Codex, vec![("Shell", Shell), ("commandExecution", Shell), ("exec_command", Shell), ("local_shell", Shell), ("read_file", Read), ("Edit", Edit), ("WebSearch", Web)]),
-            (Agent::Pi, vec![("bash", Shell), ("read", Read), ("write", Write), ("edit", Edit), ("grep", Grep), ("glob", Glob)]),
+            (Agent::Pi, vec![("bash", Shell), ("read", Read), ("write", Write), ("edit", Edit), ("grep", Grep), ("glob", Glob), ("find", Glob), ("ls", Glob)]),
         ];
         for (agent, names) in table {
             for (name, kind) in names {
