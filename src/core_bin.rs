@@ -428,7 +428,7 @@ fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: 
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = (|| {
         let archive = work.join(if cfg!(windows) { "core.zip" } else { "core.tar.gz" });
-        crate::update::run(crate::spawn::command("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&archive).arg(&download.url))?;
+        crate::update::run(crate::spawn::command("curl").args(crate::update::HTTPS_REDIRECTS).args(["-fsSL", "--max-time", "600", "-o"]).arg(&archive).arg(&download.url))?;
         let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
         if crate::update::sha256(&bytes) != download.sha256.to_ascii_lowercase() {
             return Err("the core download is damaged (checksum mismatch)".to_owned());

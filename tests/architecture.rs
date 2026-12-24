@@ -920,3 +920,37 @@ fn tests_wait_on_a_condition_not_on_time() {
     assert!(found > 0, "found no sleep in test code: the scan is broken");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// ---- Downloads: a redirect never leaves https --------------------------------
+
+/// The curl calls of `text` that follow redirects, one line each, with the line before it, where rustfmt may put the
+/// first arguments. A command shown to a person (`curl ... | sh` in a constant) is not a call.
+fn downloads(text: &str) -> Vec<(&str, &str)> {
+    let follows =
+        |line: &&str| ["\"-fsSL\"", "\"-sSL\"", "$(curl", "curl.exe -f", "curl.exe --proto", "{ curl -", "|| curl -"].iter().any(|call| line.contains(call)) || line.trim_start().starts_with("curl -");
+    let lines: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with(['#', '/'])).collect();
+    lines.iter().enumerate().filter(|(_, line)| follows(line)).map(|(at, line)| (if at > 0 { lines[at - 1] } else { "" }, *line)).collect()
+}
+
+/// A server that answers with a redirect to plain http would hand the download to the network.
+#[test]
+fn every_download_refuses_a_redirect_to_plain_http() {
+    let mut sources = vec![root().join("distribution/install.sh"), root().join("distribution/install.ps1")];
+    for dir in ["src", "crates"] {
+        files(&root().join(dir), &["rs"], &mut sources);
+    }
+    let (mut seen, mut wrong) = (0, Vec::new());
+    for path in &sources {
+        let text = read(path);
+        for (before, line) in downloads(&text) {
+            seen += 1;
+            let calls = line.matches("curl -").count().max(1);
+            let guarded = line.matches("--proto-redir").count() + line.matches("HTTPS_REDIRECTS").count() + usize::from(before.trim() == ".args(crate::update::HTTPS_REDIRECTS)");
+            if guarded < calls {
+                wrong.push(format!("{}: {}", relative(path), line.trim()));
+            }
+        }
+    }
+    assert!(seen >= 10, "the scan found {seen} downloads and misses some");
+    assert!(wrong.is_empty(), "pass --proto-redir =https: {wrong:#?}");
+}

@@ -50,7 +50,7 @@ try {
     # One retry: a GitHub download hiccup should not end an install.
     function Get-Manifest($name) {
         foreach ($try in 1, 2) {
-            curl.exe -fsSL "$releases/download/channels/$name.json" -o $manifest
+            curl.exe --proto-redir "=https" -fsSL "$releases/download/channels/$name.json" -o $manifest
             if (-not $LASTEXITCODE) { return $true }
         }
         return $false
@@ -75,7 +75,7 @@ try {
     }
 
     Write-Host "Installing Ktrlr $($m.version) for $target..."
-    curl.exe -fsSL $t.url -o $archive
+    curl.exe --proto-redir "=https" -fsSL $t.url -o $archive
     if ($LASTEXITCODE) { Fail "download failed: $($t.url)" }
     # .NET, not Get-FileHash: that one fails when PowerShell 7 starts 5.1.
     $stream = [IO.File]::OpenRead($archive)

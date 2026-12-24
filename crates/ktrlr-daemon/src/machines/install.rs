@@ -49,7 +49,7 @@ impl ReleaseSource for GithubReleases {
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
         let mut curl = std::process::Command::new("curl");
-        curl.args(["-fsSL", "--max-time", "300", url]);
+        curl.args(["--proto-redir", "=https", "-fsSL", "--max-time", "300", url]);
         let output = capture_command(curl, None, Duration::from_secs(310)).map_err(|e| format!("curl {url}: {e}"))?;
         if output.code != 0 {
             return Err(format!("curl {url}: {}", String::from_utf8_lossy(&output.stderr).trim()));

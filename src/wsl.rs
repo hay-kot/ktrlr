@@ -429,7 +429,7 @@ pub fn version(bin: &Path) -> Result<Option<String>, String> {
 pub fn install_core(releases: &str) -> Result<PathBuf, String> {
     environment()?;
     let mut cmd = command("sh", None);
-    cmd.args(["-c", "script=$(curl -fsSL -- \"$1/core/install.sh\") && printf '%s\\n' \"$script\" | sh", "sh", releases]);
+    cmd.args(["-c", "script=$(curl --proto-redir =https -fsSL -- \"$1/core/install.sh\") && printf '%s\\n' \"$script\" | sh", "sh", releases]);
     let out = run_wsl_timed(cmd, INSTALL_TIMEOUT)?;
     if !out.status.success() {
         let err = decode_output(&out.stderr).trim().to_owned();

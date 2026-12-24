@@ -71,7 +71,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # One retry: a GitHub download hiccup should not end an install.
-manifest() { curl -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json" || curl -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json"; }
+manifest() { curl --proto-redir =https -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json" || curl --proto-redir =https -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json"; }
 if ! manifest "$channel"; then
   [ "$channel" = stable ] && [ -z "$picked" ] || fail "cannot read the $channel channel from $releases"
   say "No Stable release to read yet; installing the Dev channel's latest."
@@ -89,7 +89,7 @@ version=$(tr -d '\n ' < "$tmp/latest.json" | sed -n 's/^{"version":"\([^"]*\)".*
 [ -n "$url" ] && [ -n "$want" ] || fail "no build for $target yet"
 
 say "Installing Ktrlr ${version:-} for $target..."
-curl -fsSL "$url" -o "$tmp/app.tar.gz" || fail "download failed"
+curl --proto-redir =https -fsSL "$url" -o "$tmp/app.tar.gz" || fail "download failed"
 [ "$(sha256 "$tmp/app.tar.gz")" = "$want" ] || fail "download is damaged (checksum mismatch); try again"
 tar -xzf "$tmp/app.tar.gz" -C "$tmp"
 mkdir -p "$bin"

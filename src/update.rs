@@ -403,7 +403,7 @@ fn check_from(root: &Path, releases: &str, channel: UpdateChannel) -> Result<Opt
 /// Downloads, checks and unpacks a release into `work`; returns the app inside.
 fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let tarball = work.join("app.tar.gz");
-    run(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
+    run(crate::spawn::command(system("curl")).args(HTTPS_REDIRECTS).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
     let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
     if sha256(&bytes) != sha.to_ascii_lowercase() {
         return Err("the download is damaged (checksum mismatch)".into());
@@ -451,13 +451,16 @@ pub fn system(name: &str) -> PathBuf {
     }
 }
 
+/// For every curl that follows redirects: a server may send it on, but never to plain http.
+pub(crate) const HTTPS_REDIRECTS: [&str; 2] = ["--proto-redir", "=https"];
+
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub(crate) fn curl_text(url: &str) -> Result<String, String> {
-    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null())).map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(HTTPS_REDIRECTS).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null())).map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -466,7 +469,8 @@ pub(crate) fn curl_text(url: &str) -> Result<String, String> {
 
 /// Like `curl_text`, but a 404 is Ok(None): the file does not exist (yet), which is not a failure.
 fn curl_found(url: &str) -> Result<Option<String>, String> {
-    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null())).map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::output(crate::spawn::command(system("curl")).args(HTTPS_REDIRECTS).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()))
+        .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -864,7 +868,7 @@ mod tests {
     }
 
     /// A release server on localhost that answers `requests` requests from `routes` (path, status,
-    /// body; anything else is a 404) and returns the paths it was asked for.
+    /// body; anything else is a 404; a 302 leads to its body) and returns the paths it was asked for.
     fn serve(routes: Vec<(&'static str, u16, String)>, requests: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -882,12 +886,24 @@ mod tests {
                 }
                 let path = String::from_utf8_lossy(&request).split(' ').nth(1).unwrap_or_default().to_owned();
                 let (status, body) = routes.iter().find(|(p, ..)| *p == path).map_or((404, String::new()), |(_, status, body)| (*status, body.clone()));
-                write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let location = if status == 302 { format!("Location: {body}\r\n") } else { String::new() };
+                write!(stream, "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 asked.push(path);
             }
             asked
         });
         (url, server)
+    }
+
+    #[test]
+    fn a_download_follows_no_redirect_to_plain_http() {
+        let (url, server) = serve(vec![("/a", 302, "http://127.0.0.1:9/b".into())], 3);
+        let work = std::env::temp_dir();
+        let errors = [curl_text(&format!("{url}/a")).unwrap_err(), curl_found(&format!("{url}/a")).unwrap_err(), unpack(&format!("{url}/a"), "00", &work).unwrap_err()];
+        for error in errors {
+            assert!(error.to_lowercase().contains("protocol"), "curl tried the address: {error}");
+        }
+        assert_eq!(server.join().unwrap(), ["/a", "/a", "/a"]);
     }
 
     #[test]

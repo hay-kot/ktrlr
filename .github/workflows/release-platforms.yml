@@ -113,7 +113,7 @@ jobs:
           want='["ktrl-linux-aarch64","ktrl-linux-x86_64","ktrlr-linux-aarch64","ktrlr-linux-x86_64"]'
           deadline=$((SECONDS + 25 * 60))
           while :; do
-            runs=$(gh run list -R "$GITHUB_REPOSITORY" -w release-platforms.yml -e workflow_dispatch -L 100 \
+            runs=$(gh run list -R "$GITHUB_REPOSITORY" -w release-platforms.yml --branch main -e workflow_dispatch -L 100 \
               --json databaseId,displayTitle,status,conclusion --jq "map(select(.displayTitle == \"$title\"))")
             for id in $(jq -r '.[] | select(.conclusion == "success") | .databaseId' <<<"$runs"); do
               names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.expired | not) | .name] | sort | unique')

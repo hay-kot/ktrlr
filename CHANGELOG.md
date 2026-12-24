@@ -72,6 +72,12 @@
 - `ktrl machine add` refuses a target that starts with `-`, which `hc` would read as an option.
 - A linked machine can name only its own terminals. An address of another machine, or of this computer, in its answers no longer leads to a terminal there.
 
+### Platforms
+
+#### Fixes
+
+- Installs, updates and the downloads of ktrl and herdr-core stop when a server sends them on to a plain `http://` address.
+
 ## [0.1.339] - 2026-12-24
 
 ### Plugins
