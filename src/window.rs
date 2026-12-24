@@ -1576,6 +1576,7 @@ impl AppWindow {
                         this.toast_share_requests(window, cx);
                         this.toast_share_departures(window, cx);
                         this.toast_share_role_changes(window, cx);
+                        this.toast_share_invite_ends(window, cx);
                         this.reopen_guest_tabs(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
@@ -2545,6 +2546,7 @@ impl AppWindow {
                     crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
                     crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.guest_role_call(view.clone(), share, *guest, *role, window, cx),
+                    crate::conversation_view::ConversationViewEvent::UninviteShare { share } => this.share_call("share.uninvite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
@@ -9306,6 +9308,7 @@ impl AppWindow {
             "share.invite" => "Couldn't make a new code",
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
+            "share.uninvite" => "Couldn't turn the invite off",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9423,6 +9426,13 @@ impl AppWindow {
     fn toast_share_role_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for change in crate::daemon::take_role_changes() {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": crate::sharing::request::role_toast(&change) }), window, cx);
+        }
+    }
+
+    /// One toast for each invite link that turned itself off, so the host knows nobody can join with it any more.
+    fn toast_share_invite_ends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for end in crate::daemon::take_invite_ends() {
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": crate::sharing::request::invite_end_toast(&end) }), window, cx);
         }
     }
 

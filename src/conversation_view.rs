@@ -82,6 +82,10 @@ pub enum ConversationViewEvent {
         guest: u8,
         role: crate::sharing::state::Role,
     },
+    /// Turn off on the invite row in the share popover: `share.uninvite`.
+    UninviteShare {
+        share: String,
+    },
     /// +1 hour in the share popover: `share.extend`.
     ExtendShare {
         share: String,

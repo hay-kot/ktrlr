@@ -2641,6 +2641,11 @@ pub fn take_role_changes() -> Vec<crate::sharing::state::RoleChange> {
     shared().shares.take_role_changes()
 }
 
+/// The invite links that turned themselves off since the last call.
+pub fn take_invite_ends() -> Vec<crate::sharing::state::InviteEnd> {
+    shared().shares.take_invite_ends()
+}
+
 /// The join requests that came since the last call.
 pub fn take_join_requests() -> Vec<crate::sharing::JoinRequest> {
     shared().shares.take_requests()

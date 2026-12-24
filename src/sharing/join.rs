@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::{JoinedState, JoinedView};
-use crate::sharing::state::{clean_message, clean_text};
+use crate::sharing::state::{clean_message, clean_text, masked_link};
 use crate::ui::form::{error_band, form_field, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, sidebar_icons, tokens};
 
@@ -495,14 +495,14 @@ impl Render for JoinDialog {
         let in_form = matches!(self.step, Step::Form);
         let mut dialog = Dialog::new("join-dialog-panel", "Join a shared conversation", Icon::Share);
         if !in_form {
-            dialog = dialog.subtitle(self.code.read(cx).value().to_string());
+            dialog = dialog.subtitle(masked_link(self.code.read(cx).value().trim()));
         }
         let body: Vec<AnyElement> = if in_form {
             let code_focused = self.code.read(cx).focus_handle(cx).is_focused(window);
             let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
             let mut rows = vec![
-                text_field("Code", false, &self.code, code_focused).into_any_element(),
-                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The person sharing gives you this. It works once.").into_any_element(),
+                text_field("Code or invite link", false, &self.code, code_focused).into_any_element(),
+                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The person sharing gives you this. A code works once. An invite link works for a few guests.").into_any_element(),
                 text_field("Your name", false, &self.name, name_focused).into_any_element(),
                 div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Shown to the host. Nothing else about this computer is sent.").into_any_element(),
             ];
@@ -699,6 +699,39 @@ mod tests {
         click(cx, "join-primary");
         assert_eq!(kept.calls(), ["name local", "join 3-lemon-orbit-amber|Alex|local"], "the name the settings gave is not saved back");
         assert_eq!(step(&host, cx), Step::Joining("local/sj-1".to_owned()));
+    }
+
+    const INVITE: &str = "invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl";
+
+    #[test]
+    fn an_invite_link_gives_its_ticket_to_the_field_as_a_code_does() {
+        assert_eq!(code_from_link(&format!("ktrlr://join#{INVITE}")).as_deref(), Some(INVITE), "the daemon parses a ticket, so the field takes what follows the #");
+    }
+
+    #[gpui::test]
+    fn the_join_field_takes_an_invite_link_or_its_ticket_and_passes_the_text_to_the_daemon_as_typed(cx: &mut TestAppContext) {
+        let link = format!("ktrlr://join#{INVITE}");
+        for text in [link.as_str(), INVITE] {
+            let fake = Fake::new();
+            let (host, cx) = open(cx, &fake, Some(text));
+            assert_eq!(typed(&host, cx).0, text);
+            click(cx, "join-primary");
+            assert_eq!(fake.calls(), ["name local", format!("join {text}|Alex|local").as_str()], "an invite joins like a code: one field, one call");
+            assert_eq!(step(&host, cx), Step::Joining("local/sj-1".to_owned()));
+        }
+    }
+
+    #[gpui::test]
+    fn a_failed_invite_keeps_the_field_and_shows_the_daemons_words_in_the_error_band(cx: &mut TestAppContext) {
+        let fake = Fake::new();
+        *fake.join_error.lock().unwrap() = Some(Failure { message: "This invite is used up".into(), hint: String::new(), op_id: None });
+        let link = format!("ktrlr://join#{INVITE}");
+        let (host, cx) = open(cx, &fake, Some(link.as_str()));
+        click(cx, "join-primary");
+        assert_eq!(step(&host, cx), Step::Form);
+        let message = cx.read(|cx| host.read(cx).dialog.read(cx).failure().map(|f| f.message.clone()));
+        assert_eq!(message.as_deref(), Some("This invite is used up"));
+        assert!(typed(&host, cx).0.contains(INVITE), "what was typed stays, so another try needs no typing");
     }
 
     #[gpui::test]

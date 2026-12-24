@@ -110,6 +110,72 @@ impl Role {
     }
 }
 
+/// Why an invite link lets nobody in now. A reason this app does not know reads as `Unknown`, and the link still counts as off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteOff {
+    Expired,
+    UsedUp,
+    /// The host turned it off.
+    Off,
+    /// Five guests were turned away or failed to pair on it.
+    Denials,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The invite link of a share: one link that lets in several guests. It stays in the view after it turned off, with `off` saying why.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Invite {
+    /// `ktrlr://join#invite-...`. Its secret is the whole link, so screens show it cut (`masked_link`) and only Copy link hands it out.
+    pub link: String,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub uses: u8,
+    #[serde(default)]
+    pub used: u8,
+    /// Milliseconds the link had left on the host's clock when the daemon sent this view. `Share::anchored` turns it into `deadline`.
+    #[serde(default)]
+    pub expires_in_ms: Option<u64>,
+    #[serde(default)]
+    pub denials: u8,
+    #[serde(default)]
+    pub off: Option<InviteOff>,
+    /// When the link runs out on this app's monotonic clock, as for the code.
+    #[serde(skip)]
+    pub deadline: Option<Instant>,
+}
+
+impl Invite {
+    pub fn is_live(&self) -> bool {
+        self.off.is_none()
+    }
+
+    /// The one place the app reads the link's secret: Copy link and the code step's cut-short slot both go through it.
+    pub fn link_text(&self) -> &str {
+        &self.link
+    }
+
+    /// The time the link has left at `now`: none when it lasts as long as the share.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        self.deadline.map(|deadline| deadline.saturating_duration_since(now))
+    }
+
+    pub fn places_left(&self) -> u8 {
+        self.uses.saturating_sub(self.used)
+    }
+}
+
+/// The link with its secret cut off after a few characters, so a screen share or a photo of the dialog does not carry it.
+pub fn masked_link(link: &str) -> String {
+    const TAG: &str = "invite-";
+    const SHOWN: usize = 6;
+    let Some(at) = link.find(TAG).map(|at| at + TAG.len()) else { return link.to_owned() };
+    let secret: String = link[at..].chars().take(SHOWN).collect();
+    format!("{}{secret}\u{2026}", &link[..at])
+}
+
 /// Who set a guest's role by hand, as the daemon names the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -271,6 +337,9 @@ pub struct Share {
     pub guests: Vec<Guest>,
     #[serde(default)]
     pub proposals: Vec<super::proposals::Proposal>,
+    /// The invite link for several guests, while the share has had one.
+    #[serde(default)]
+    pub invite: Option<Invite>,
 }
 
 impl Share {
@@ -278,6 +347,9 @@ impl Share {
     pub fn anchored(mut self, arrived: Instant) -> Self {
         self.code_deadline = self.code_expires_in_ms.map(|ms| arrived + Duration::from_millis(ms));
         self.ends_deadline = self.ends_in_ms.map(|ms| arrived + Duration::from_millis(ms));
+        if let Some(invite) = &mut self.invite {
+            invite.deadline = invite.expires_in_ms.map(|ms| arrived + Duration::from_millis(ms));
+        }
         for guest in &mut self.guests {
             guest.lost_deadline = guest.back_within_ms.filter(|_| guest.state == GuestState::Lost).map(|ms| arrived + Duration::from_millis(ms));
         }
@@ -380,6 +452,16 @@ pub struct Departure {
     pub name: String,
 }
 
+/// An invite link that turned itself off: the host's "your invite is off" toast. A link the host turned off raises none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InviteEnd {
+    pub share: String,
+    pub agent: String,
+    pub why: InviteOff,
+    pub uses: u8,
+    pub denials: u8,
+}
+
 /// Every machine's shares, by qualified id.
 #[derive(Debug, Default)]
 pub struct Shares {
@@ -390,6 +472,7 @@ pub struct Shares {
     requests: Vec<JoinRequest>,
     departures: Vec<Departure>,
     role_changes: Vec<RoleChange>,
+    invite_ends: Vec<InviteEnd>,
     /// False until `share.list` answers once.
     pub loaded: bool,
     /// How many times the shares changed.
@@ -417,6 +500,7 @@ impl Shares {
         let id = share.qualified_id();
         Self::note_departures(&mut self.departures, self.items.get(&id), &share);
         Self::note_role_changes(&mut self.role_changes, self.items.get(&id), &share);
+        Self::note_invite_ends(&mut self.invite_ends, self.items.get(&id), &share);
         self.items.insert(id, share);
         self.changes += 1;
     }
@@ -454,6 +538,7 @@ impl Shares {
             let id = share.qualified_id();
             Self::note_departures(&mut self.departures, before.get(&id), &share);
             Self::note_role_changes(&mut self.role_changes, before.get(&id), &share);
+            Self::note_invite_ends(&mut self.invite_ends, before.get(&id), &share);
             self.items.insert(id, share);
         }
         self.announced.retain(|(id, _)| self.items.contains_key(id));
@@ -494,6 +579,22 @@ impl Shares {
                 changes.push(RoleChange { share: share.qualified_id(), guest: guest.shown_name(), role: guest.role, by: if who.is_empty() { "An agent".to_owned() } else { who } });
             }
         }
+    }
+
+    /// Notes a link that went from working to off by itself (it ran out, let in all its guests or met too many denials). The host
+    /// turned off a link of their own accord with Turn off, so that one is no news. A share the app did not hold before has nothing to compare.
+    fn note_invite_ends(ends: &mut Vec<InviteEnd>, before: Option<&Share>, share: &Share) {
+        let Some(before) = before.filter(|_| !share.is_over()) else { return };
+        let Some(invite) = &share.invite else { return };
+        let was_working = before.invite.as_ref().is_some_and(Invite::is_live);
+        if let Some(why) = invite.off.filter(|why| was_working && *why != InviteOff::Off) {
+            ends.push(InviteEnd { share: share.qualified_id(), agent: share.agent.clone(), why, uses: invite.uses, denials: invite.denials });
+        }
+    }
+
+    /// The links that turned themselves off since the last call, oldest first.
+    pub fn take_invite_ends(&mut self) -> Vec<InviteEnd> {
+        std::mem::take(&mut self.invite_ends)
     }
 
     /// The role changes by callers that are not a person since the last call, oldest first.
@@ -986,5 +1087,53 @@ mod tests {
         assert_eq!(ends_in_words(Duration::ZERO), "ends now");
         let manual: Share = serde_json::from_value(view("sh-1", "local", "s-1", json!([]))).unwrap();
         assert_eq!(manual.anchored(Instant::now()).ends_in(Instant::now()), None);
+    }
+
+    fn with_invite(off: Option<&str>) -> Value {
+        let mut share = view("sh-1", "local", "s-1", json!([]));
+        share["invite"] =
+            json!({ "link": "ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl", "role": "viewer", "uses": 4, "used": 2, "expires_in_ms": 60_000u64, "denials": 5, "off": off });
+        share
+    }
+
+    #[test]
+    fn an_invite_that_turns_itself_off_is_news_once_and_one_the_host_turned_off_is_not() {
+        let mut shares = Shares::default();
+        shares.apply(&with_invite(None));
+        assert!(shares.take_invite_ends().is_empty(), "a link that works is no news");
+        shares.apply(&with_invite(Some("expired")));
+        shares.apply(&with_invite(Some("expired")));
+        let ends = shares.take_invite_ends();
+        assert_eq!(ends, [InviteEnd { share: "local/sh-1".into(), agent: "claude".into(), why: InviteOff::Expired, uses: 4, denials: 5 }], "once, though the daemon said it twice");
+
+        shares.apply(&with_invite(None));
+        shares.apply(&with_invite(Some("off")));
+        assert!(shares.take_invite_ends().is_empty(), "Turn off is the host's own act");
+        shares.apply(&with_invite(None));
+        shares.apply(&with_invite(Some("used_up")));
+        shares.apply(&with_invite(None));
+        shares.apply(&with_invite(Some("denials")));
+        assert_eq!(shares.take_invite_ends().iter().map(|end| end.why).collect::<Vec<_>>(), [InviteOff::UsedUp, InviteOff::Denials], "each change raises its own");
+    }
+
+    #[test]
+    fn a_link_that_was_off_when_the_app_first_saw_the_share_is_no_news() {
+        let mut shares = Shares::default();
+        shares.apply(&with_invite(Some("expired")));
+        shares.replace(&json!({ "shares": [with_invite(Some("expired"))], "machines": [] }));
+        assert!(shares.take_invite_ends().is_empty());
+    }
+
+    #[test]
+    fn the_invite_counts_down_from_the_time_the_host_sent_and_the_link_is_cut_for_screens() {
+        let arrived = Instant::now();
+        let share = serde_json::from_value::<Share>(with_invite(None)).unwrap().anchored(arrived);
+        let invite = share.invite.unwrap();
+        assert_eq!(invite.left(arrived + Duration::from_secs(20)), Some(Duration::from_secs(40)));
+        assert_eq!(invite.places_left(), 2);
+        assert_eq!(masked_link(&invite.link), "ktrlr://join#invite-k7m2qx\u{2026}");
+        assert_eq!(masked_link("7-amber-kelp-lemon"), "7-amber-kelp-lemon", "a code is not an invite link");
+        let newer: Invite = serde_json::from_value(json!({ "link": "x", "off": "a_reason_from_later" })).unwrap();
+        assert_eq!(newer.off, Some(InviteOff::Unknown), "a reason this app does not know still reads as off");
     }
 }

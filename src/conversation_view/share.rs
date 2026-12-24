@@ -12,8 +12,8 @@ use gpui::*;
 use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
-use crate::sharing::dialog::countdown;
-use crate::sharing::state::{MAX_GUESTS, Role};
+use crate::sharing::dialog::{countdown, invite_left_words};
+use crate::sharing::state::{Invite, InviteOff, MAX_GUESTS, Role};
 use crate::sharing::typing::typing_names;
 use crate::sharing::{Guest, GuestState, Share, ShareState};
 use crate::ui::guest_avatar::guest_avatar;
@@ -30,6 +30,8 @@ const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
 const ROLE_LIST: f32 = 104.0;
 const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
+const COPY_LINK: &str = "copy-link";
+const TURN_OFF_LINK: &str = "turn-off-link";
 
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
 /// chip never changes width when a guest comes or goes.
@@ -202,7 +204,8 @@ impl ConversationView {
             .filter(|g| shown_guest(g.state))
             .map(|g| guest_row(&id, g, self.row_facts(&share, g), self.role_selects.get(&(id.clone(), g.id)).map(|(select, _)| select.clone()), cx))
             .collect();
-        let empty = rows.is_empty();
+        let invite_row = share.invite.as_ref().map(|invite| self.invite_row(&id, invite, cx));
+        let empty = rows.is_empty() && invite_row.is_none();
         let stop_id = id.clone();
         let body = div()
             .id("conversation-share-menu")
@@ -222,6 +225,7 @@ impl ConversationView {
                 let _ = this.update(cx, |this, cx| this.set_share_open(false, cx));
             })
             .child(self.share_head(&share, cx))
+            .children(invite_row)
             .children(rows)
             .when(empty, |d| d.child(div().min_h(z(tokens::size::MENU_ROW)).px(z(space::ROW)).flex().items_center().text_color(c("muted")).child("No guests yet")))
             .child(
@@ -292,6 +296,57 @@ impl ConversationView {
         }
         let selects: Vec<Entity<Select>> = self.role_selects.values().map(|(select, _)| select.clone()).collect();
         selects.iter().any(|select| select.update(cx, |select, cx| select.handle_key(keystroke, window, cx)))
+    }
+
+    /// The share's invite link as a row among the guests: its role, uses and time left while it works, or why it is off. Copy and Turn off
+    /// fade in place once it is off, so the row keeps its shape.
+    fn invite_row(&self, share: &str, invite: &Invite, cx: &mut Context<Self>) -> AnyElement {
+        let live = invite.is_live();
+        let (link, share) = (invite.link_text().to_owned(), share.to_owned());
+        let copy = Button::new("conversation-share-invite-copy", if self.share_calls.contains(COPY_LINK) { "Copied" } else { "Copy" }, ButtonKind::Secondary).in_row().disabled(!live).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if this.hold_share_call(COPY_LINK, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                }
+            }),
+        );
+        let turn_off = Button::new("conversation-share-invite-off", "Turn off", ButtonKind::Secondary).in_row().danger_ink().disabled(!live || self.share_calls.contains(TURN_OFF_LINK)).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if this.hold_share_call(TURN_OFF_LINK, cx) {
+                    cx.emit(ConversationViewEvent::UninviteShare { share: share.clone() });
+                }
+            }),
+        );
+        let tile = div().flex().flex_none().items_center().justify_center().size(z(tokens::size::GUEST_TILE)).rounded_full().bg(tokens::tint(c("foreground"), tokens::Tint::Fill)).child(ui::icon(
+            Icon::Share,
+            sidebar_icons::ROW_ICON,
+            c("foreground"),
+        ));
+        div()
+            .id("conversation-share-invite-row")
+            .debug_selector(|| "conversation-share-invite-row".into())
+            .flex()
+            .items_center()
+            .gap(z(space::ROW))
+            .min_h(z(tokens::size::LIST_ROW))
+            .px(z(space::ROW))
+            .child(tile)
+            .child(
+                div().flex().flex_col().flex_1().min_w_0().child(div().truncate().text_color(c("foreground")).child("Invite")).child(
+                    div()
+                        .id("conversation-share-invite-line")
+                        .debug_selector(|| "conversation-share-invite-line".into())
+                        .h(z(DETAIL_LINE))
+                        .truncate()
+                        .text_size(z(tokens::text::DETAIL))
+                        .line_height(z(DETAIL_LINE))
+                        .text_color(c("dim"))
+                        .child(invite_words(invite, self.share_now)),
+                ),
+            )
+            .child(copy)
+            .child(turn_off)
+            .into_any_element()
     }
 
     fn row_facts(&self, share: &Share, guest: &Guest) -> RowFacts {
@@ -373,6 +428,26 @@ fn heading(share: &Share) -> String {
     match share.state {
         ShareState::Pending if share.code.is_some() => "A code is waiting for a guest".to_owned(),
         _ => "Shared with".to_owned(),
+    }
+}
+
+/// The words under the invite row: how the link stands while it works, and why it is off when it is not.
+fn invite_words(invite: &Invite, now: Instant) -> String {
+    let role = invite.role.label();
+    match invite.off {
+        None => {
+            let used = format!("{} of {} used", invite.used, invite.uses);
+            match (invite.deadline, invite.left(now).filter(|left| !left.is_zero())) {
+                (None, _) => format!("{role} link, {used}, lasts with the share"),
+                (Some(_), Some(left)) => format!("{role} link, {used}, expires in {}", invite_left_words(left)),
+                (Some(_), None) => format!("{role} link, expired"),
+            }
+        }
+        Some(InviteOff::Expired) => format!("{role} link, expired"),
+        Some(InviteOff::UsedUp) => format!("{role} link, all {} used", invite.uses),
+        Some(InviteOff::Off) => format!("{role} link, turned off"),
+        Some(InviteOff::Denials) => format!("{role} link, off after {} denied or failed joins", invite.denials),
+        Some(InviteOff::Unknown) => format!("{role} link, off"),
     }
 }
 
@@ -483,7 +558,7 @@ fn check_words(guest: &Guest) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{guest_fade, heading, shown_guest};
+    use super::{guest_fade, heading, invite_words, shown_guest};
     use crate::conversation_view::{ConversationView, ConversationViewEvent};
     use crate::sharing::{GuestState, Share};
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
@@ -532,6 +607,7 @@ mod tests {
                 ConversationViewEvent::InviteShare { share } => this.asked.push(format!("invite {share}")),
                 ConversationViewEvent::SetGuestRole { share, guest, role } => this.asked.push(format!("role {share} {guest} {}", role.word())),
                 ConversationViewEvent::ExtendShare { share } => this.asked.push(format!("extend {share}")),
+                ConversationViewEvent::UninviteShare { share } => this.asked.push(format!("uninvite {share}")),
                 ConversationViewEvent::Typing { share, on } => this.asked.push(format!("typing {share} {on}")),
                 _ => {}
             });
@@ -1001,5 +1077,71 @@ mod tests {
         let share = view_of(&host, cx).read_with(cx, |view, _| view.live_share().expect("the share"));
         assert_eq!(super::typing_line(&share).as_deref(), Some(format!("{long} and Sam are typing").as_str()), "the tooltip and label name everyone, whole");
         assert_eq!(super::CHIP_TYPING, "typing");
+    }
+
+    const LINK: &str = "ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl";
+
+    fn invited(session: &str, id: &str, invite: serde_json::Value) -> serde_json::Value {
+        let mut share = share_of(session, id, json!([{ "id": 1, "name": "Mina Park", "state": "allowed", "words": ["a", "b"] }]));
+        share["invite"] = invite;
+        share
+    }
+
+    fn live(used: u8) -> serde_json::Value {
+        json!({ "link": LINK, "role": "viewer", "uses": 4, "used": used, "expires_in_ms": 21 * 60 * 1000u64, "denials": 0 })
+    }
+
+    #[test]
+    fn the_invite_row_says_the_role_the_uses_and_the_time_left_or_why_it_is_off() {
+        let now = std::time::Instant::now();
+        let invite = |extra: serde_json::Value| {
+            let mut raw = live(3);
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<crate::sharing::state::Invite>(raw)
+                .map(|mut invite| {
+                    invite.deadline = invite.expires_in_ms.map(|ms| now + Duration::from_millis(ms));
+                    invite
+                })
+                .unwrap()
+        };
+        assert_eq!(invite_words(&invite(json!({})), now), "Viewer link, 3 of 4 used, expires in 21:00");
+        assert_eq!(invite_words(&invite(json!({ "expires_in_ms": null })), now), "Viewer link, 3 of 4 used, lasts with the share");
+        for (off, words) in
+            [("expired", "Viewer link, expired"), ("used_up", "Viewer link, all 4 used"), ("off", "Viewer link, turned off"), ("denials", "Viewer link, off after 5 denied or failed joins")]
+        {
+            assert_eq!(invite_words(&invite(json!({ "off": off, "denials": 5 })), now), words);
+        }
+    }
+
+    #[gpui::test]
+    fn the_invite_is_a_row_in_the_guest_list_with_copy_and_turn_off_that_fade_in_place_once_it_is_off(cx: &mut TestAppContext) {
+        let (host, cx) = open_shared(cx, "invrow-s", invited("invrow-s", "sh-invrow", live(2)));
+        click(cx, "conversation-share");
+        assert!(cx.debug_bounds("conversation-share-invite-row").is_some() && cx.debug_bounds("conversation-share-row-1").is_some(), "the link is a row beside the guest");
+        let row = cx.debug_bounds("conversation-share-invite-row").unwrap();
+
+        click(cx, "conversation-share-invite-copy");
+        assert_eq!(cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some(LINK), "Copy hands out the whole link");
+
+        click(cx, "conversation-share-invite-off");
+        click(cx, "conversation-share-invite-off");
+        assert_eq!(asked(&host, cx), ["uninvite local/sh-invrow"], "Turn off is share.uninvite by the share's machine-qualified id, once while its answer is on its way");
+
+        let mut off = live(2);
+        off["off"] = json!("expired");
+        news(&host, cx, invited("invrow-s", "sh-invrow", off));
+        cx.executor().advance_clock(super::ANSWER_WAIT);
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(cx.debug_bounds("conversation-share-invite-row"), Some(row), "the row keeps its bounds when the link turns off");
+        click(cx, "conversation-share-invite-off");
+        assert_eq!(asked(&host, cx), ["uninvite local/sh-invrow"], "a link that is off has nothing to turn off");
+    }
+
+    #[gpui::test]
+    fn a_share_with_no_invite_has_no_invite_row(cx: &mut TestAppContext) {
+        let (_host, cx) = open_shared(cx, "noinv-s", share_of("noinv-s", "sh-noinv", json!([{ "id": 1, "name": "Mina", "state": "allowed", "words": ["a", "b"] }])));
+        click(cx, "conversation-share");
+        assert!(cx.debug_bounds("conversation-share-invite-row").is_none());
     }
 }
