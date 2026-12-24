@@ -2422,6 +2422,25 @@ fn request_asks() {
     let _ = ASK_REFRESH.0.try_send(());
 }
 
+const ASK_RETRY: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(10) };
+
+/// One wait at a time, however many lists came back without a machine.
+fn request_asks_later() {
+    static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let waiter = std::thread::Builder::new().name("ktrl-asks-retry".into()).spawn(|| {
+        std::thread::sleep(ASK_RETRY);
+        WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+        request_asks();
+    });
+    if let Err(e) = waiter {
+        WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+        tracing::warn!("cannot wait to list the asks again: {e}");
+    }
+}
+
 static SHARE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
 
 fn request_shares() {
@@ -2690,6 +2709,10 @@ fn ask_loop() {
                     // A machine that did not answer lists no asks, and its own still wait.
                     let silent: Vec<&str> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["error"].is_string()).filter_map(|m| m["name"].as_str()).collect();
                     s.asks.retain(|id, _| silent.contains(&machine_of_id(id)));
+                    // An offline machine sends a snapshot when it comes back. One that was only slow sends nothing.
+                    if reply["machines"].as_array().into_iter().flatten().any(|m| m["error"].is_string() && m["state"] == "connected") {
+                        request_asks_later();
+                    }
                     s.asks.extend(reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))));
                 });
             }
@@ -3341,7 +3364,8 @@ mod tests {
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
         let waiting = Arc::new(Mutex::new(json!([])));
-        let machines = Arc::new(Mutex::new(json!([])));
+        let answered = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }]);
+        let machines = Arc::new(Mutex::new(answered.clone()));
         let (stream_tx, stream_rx) = std::sync::mpsc::channel();
         let (listed_tx, listed) = std::sync::mpsc::channel();
         let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
@@ -3413,16 +3437,19 @@ mod tests {
         *machines.lock().unwrap() = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected", "error": "box did not answer in time" }]);
         send("missed", gap(15, "local"));
         list_asked("after a gap while a linked machine is slow");
+        // The fake read its reply before it said so: these are for the next list.
+        *machines.lock().unwrap() = answered;
+        *waiting.lock().unwrap() = json!([local("pending")]);
         answer.send(()).unwrap();
         shows("s-3", &["ask-3"]);
         assert_eq!(cards("box/s-1"), ["box/ask-1"], "a machine that did not answer lost its card");
-        *machines.lock().unwrap() = json!([]);
+        list_asked("again after a machine did not answer");
+        answer.send(()).unwrap();
+        shows("box/s-1", &[]);
 
-        *waiting.lock().unwrap() = json!([local("pending")]);
         send("missed", gap(20, "box"));
         list_asked("after a gap of a linked machine");
         answer.send(()).unwrap();
-        shows("box/s-1", &[]);
 
         send("missed", gap(20, "local"));
         list_asked("after a second gap");
