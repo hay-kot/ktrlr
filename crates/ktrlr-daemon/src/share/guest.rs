@@ -7,6 +7,7 @@
 //! host runs `share.approve`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -329,18 +330,47 @@ fn weight(item: &Item) -> usize {
     size_of::<Item>() + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
 }
 
+/// How the id of an image file starts. It names the file's path, so other bytes can come under the same id.
+const FILE_IMAGE: &str = "file-";
+
+/// The id the host sent for the image a row shows as `id`.
+fn wire_image_id(id: &str) -> &str {
+    match id.split_once('~') {
+        Some((wire, _)) if id.starts_with(FILE_IMAGE) => wire,
+        _ => id,
+    }
+}
+
 /// What a joined share holds of an image: its bytes, or the note the host gave in their place.
 #[derive(Debug)]
 enum StoredImage {
-    Bytes { media_type: String, data: Arc<str> },
+    Bytes {
+        media_type: String,
+        data: Arc<str>,
+        /// The id rows show it under. A view keeps a picture it loaded by its id, so an image file's id names its bytes too.
+        shown_id: String,
+        /// A snapshot came after these bytes, so the host may send others once.
+        renewable: bool,
+    },
     Missing(String),
 }
 
 impl StoredImage {
+    fn bytes(id: &str, media_type: String, data: String) -> StoredImage {
+        let shown_id = if id.starts_with(FILE_IMAGE) {
+            let mut hasher = DefaultHasher::new();
+            data.hash(&mut hasher);
+            format!("{id}~{:016x}", hasher.finish())
+        } else {
+            id.to_owned()
+        };
+        StoredImage::Bytes { media_type, data: Arc::from(data), shown_id, renewable: false }
+    }
+
     fn weight(&self, id: &str) -> usize {
         id.len()
             + match self {
-                StoredImage::Bytes { media_type, data } => media_type.len() + data.len(),
+                StoredImage::Bytes { media_type, data, shown_id, .. } => media_type.len() + data.len() + shown_id.len(),
                 StoredImage::Missing(note) => note.len(),
             }
     }
@@ -349,8 +379,8 @@ impl StoredImage {
 /// Makes the images of `held` read as the store has them, and weighs the row again: a note counts in every row that shows it. Answers
 /// whether the row changed.
 fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
-    let differs = |image: &ImageRef| match images.get(&image.id) {
-        Some(StoredImage::Bytes { .. }) => !image.available,
+    let differs = |image: &ImageRef| match images.get(wire_image_id(&image.id)) {
+        Some(StoredImage::Bytes { shown_id, .. }) => !image.available || image.id != *shown_id,
         Some(StoredImage::Missing(note)) => image.available || image.note.as_ref() != Some(note),
         None => false,
     };
@@ -358,8 +388,11 @@ fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
         return false;
     }
     for image in &mut Arc::make_mut(&mut held.item).images {
-        match images.get(&image.id) {
-            Some(StoredImage::Bytes { .. }) => image.available = true,
+        match images.get(wire_image_id(&image.id)) {
+            Some(StoredImage::Bytes { shown_id, .. }) => {
+                image.available = true;
+                image.id.clone_from(shown_id);
+            }
             Some(StoredImage::Missing(note)) => {
                 image.available = false;
                 image.note = Some(note.clone());
@@ -396,10 +429,15 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    /// The new rows replace the old; images they still name stay.
+    /// The new rows replace the old; images they still name stay, until the host sends other bytes for one.
     fn replace(&mut self, rows: Vec<Held>) {
-        let named: HashSet<&str> = rows.iter().flat_map(|held| held.item.images.iter().map(|image| image.id.as_str())).collect();
+        let named: HashSet<&str> = rows.iter().flat_map(|held| held.item.images.iter().map(|image| wire_image_id(&image.id))).collect();
         self.images.retain(|id, _| named.contains(id.as_str()));
+        for image in self.images.values_mut() {
+            if let StoredImage::Bytes { renewable, .. } = image {
+                *renewable = true;
+            }
+        }
         self.image_bytes = self.images.iter().map(|(id, image)| image.weight(id)).sum();
         self.rows.clear();
         self.bytes = 0;
@@ -436,13 +474,15 @@ impl Transcript {
 
     /// Keeps the bytes of image `id`, if a held row names it, and answers the rows that now show it as available (or with the host's
     /// note). An image no row names is dropped: its row is gone or never came. One that is settled changes only when bytes come for an
-    /// image that had a note, as after a redial: every row that names it is published again, so a host must not cause that at will.
+    /// image that had a note, or once per snapshot when other bytes come, as after a redial: every row that names it is published again, so
+    /// a host must not cause that at will.
     fn image(&mut self, id: String, stored: StoredImage) -> Vec<Arc<Item>> {
         match (self.images.get(&id), &stored) {
             (None, _) | (Some(StoredImage::Missing(_)), StoredImage::Bytes { .. }) => {}
+            (Some(StoredImage::Bytes { data: old, renewable: true, .. }), StoredImage::Bytes { data, .. }) if old != data => {}
             _ => return Vec::new(),
         }
-        if !self.rows.iter().any(|held| held.item.images.iter().any(|image| image.id == id)) {
+        if !self.rows.iter().any(|held| held.item.images.iter().any(|image| wire_image_id(&image.id) == id)) {
             return Vec::new();
         }
         self.store_image(&id, stored);
@@ -454,7 +494,7 @@ impl Transcript {
         let mut changed = Vec::new();
         for (at, held) in self.rows.iter_mut().enumerate() {
             let before = held.weight;
-            if held.item.images.iter().any(|image| image.id == id) && settle(&self.images, held) {
+            if held.item.images.iter().any(|image| wire_image_id(&image.id) == id) && settle(&self.images, held) {
                 self.bytes = self.bytes - before + held.weight;
                 changed.push((at, held.item.clone()));
             }
@@ -470,10 +510,10 @@ impl Transcript {
         }
     }
 
-    /// The bytes of image `id` and their type, to answer a view of the joined share.
+    /// The bytes of the image a row shows as `id` and their type, to answer a view of the joined share.
     pub(super) fn image_data(&self, id: &str) -> Option<(String, Arc<str>)> {
-        match self.images.get(id)? {
-            StoredImage::Bytes { media_type, data } => Some((media_type.clone(), data.clone())),
+        match self.images.get(wire_image_id(id))? {
+            StoredImage::Bytes { media_type, data, .. } => Some((media_type.clone(), data.clone())),
             StoredImage::Missing(_) => None,
         }
     }
@@ -484,9 +524,10 @@ impl Transcript {
             return;
         }
         for image in &old.item.images {
-            let still_named = self.rows.iter().any(|held| held.item.images.iter().any(|other| other.id == image.id));
-            if !still_named && let Some(gone) = self.images.remove(&image.id) {
-                self.image_bytes -= gone.weight(&image.id);
+            let id = wire_image_id(&image.id);
+            let still_named = self.rows.iter().any(|held| held.item.images.iter().any(|other| wire_image_id(&other.id) == id));
+            if !still_named && let Some(gone) = self.images.remove(id) {
+                self.image_bytes -= gone.weight(id);
             }
         }
     }
@@ -674,7 +715,7 @@ impl Joined {
                 }
                 let stored = match note {
                     Some(note) => StoredImage::Missing(shown(note)),
-                    None => StoredImage::Bytes { media_type, data: Arc::from(data) },
+                    None => StoredImage::bytes(&id, media_type, data),
                 };
                 let rows = self.transcript.image(id, stored);
                 return if rows.is_empty() { Applied::Ignored } else { Applied::Rows(rows) };
@@ -1900,6 +1941,43 @@ mod tests {
         assert!(rows[0].images[0].available);
         assert_eq!(joined.apply(note_event("img-1", "Image not available"), 7), Applied::Ignored);
         assert!(joined.transcript.image_data("img-1").is_some());
+    }
+
+    #[test]
+    fn a_picture_whose_file_changed_shows_after_a_redial_under_an_id_no_view_has_loaded() {
+        let shown = |joined: &Joined| joined.transcript.items()[0].images[0].clone();
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "file-1")], false), 4);
+        joined.apply(image_event("file-1", "AAAA"), 5);
+        let old = shown(&joined);
+
+        joined.apply(snap(vec![image_row("u1", "file-1")], false), 6);
+        assert_eq!(shown(&joined), old, "the old picture stays until the host sends it again");
+        assert_eq!(joined.apply(image_event("file-1", "AAAA"), 7), Applied::Ignored, "the same picture is no news");
+
+        joined.apply(snap(vec![image_row("u1", "file-1")], false), 8);
+        let Applied::Rows(rows) = joined.apply(image_event("file-1", "BBBB"), 9) else { panic!("the new picture shows") };
+        let new = rows[0].images[0].clone();
+        assert!(new.available && new.id != old.id, "{new:?} after {old:?}");
+        assert_eq!(joined.transcript.image_data(&new.id).map(|(_, data)| data.to_string()).as_deref(), Some("BBBB"));
+
+        joined.apply(rowev_with("u1", image_row("u1", "file-1")), 10);
+        assert_eq!(shown(&joined), new, "a row that updates keeps the new picture");
+        joined.apply(snap(vec![row("u2", "")], false), 11);
+        assert_eq!(joined.transcript.image_bytes, 0, "it goes with the last row that names it");
+    }
+
+    #[test]
+    fn a_host_changes_a_picture_once_per_snapshot() {
+        let mut joined = welcomed();
+        for _ in 0..2 {
+            joined.apply(snap(vec![image_row("u1", "file-1")], false), 4);
+        }
+        joined.apply(image_event("file-1", "AAAA"), 5);
+        let published = |joined: &mut Joined| (0..20).filter(|n| joined.apply(image_event("file-1", &format!("BB{n:02}")), 6) != Applied::Ignored).count();
+        assert_eq!(published(&mut joined), 0, "before the next snapshot");
+        joined.apply(snap(vec![image_row("u1", "file-1")], false), 7);
+        assert_eq!(published(&mut joined), 1);
     }
 
     #[test]
