@@ -447,12 +447,13 @@ impl Seen {
             let Some(child) = children.child(id) else { continue };
             // The words of the call that started it say more than what the package calls its session, and that more than a key.
             let title = step.report.title.clone().filter(|_| child.title == UNTITLED || child.title == step.id);
-            // Another run says how it did. This one can still know its name, and when it started: an agent that was at work when its
-            // workflow stopped has worked since then, and the resumed workflow gives the time of the resume.
+            // Another run says how it did. This one can still know its name, and when it started. An agent that was at work when its
+            // workflow stopped has worked since then, and the resumed workflow gives the time of the resume. An agent that outlived its
+            // workflow has the start in its own file, unless it has none to read.
             if taken {
                 merge(child, Report { title, ..Report::default() });
-                let earlier = step.started_at.filter(|_| share.taken.contains(id) && step.report.status.is_some_and(SubagentStatus::open));
-                child.started_at = child.started_at.into_iter().chain(earlier).min();
+                let start = step.started_at.filter(|_| step.report.status.is_some_and(SubagentStatus::open));
+                child.started_at = if share.taken.contains(id) { child.started_at.into_iter().chain(start).min() } else { child.started_at.or(start) };
                 continue;
             }
             if share.keeps_done && child.status == SubagentStatus::Done {
@@ -1547,6 +1548,21 @@ mod tests {
             let child = &items.items[0].tool.as_ref().unwrap().subagents[0];
             assert_eq!((child.status, child.started_at, child.ended_at), (SubagentStatus::Done, Some(12), Some(60)), "{agent} is an agent of {workflow}");
         }
+    }
+
+    /// Read back, the message comes before the workflow's file, and that file is the only one that has the start of a detached agent.
+    #[test]
+    fn a_detached_agent_of_an_ended_workflow_has_the_start_its_workflow_gives() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        let left = json!([{"runId": "s", "workflowKey": "ask", "agent": "worker", "status": "detached"}]);
+        notify(&mut items, json!({"agent": "workflow", "status": "completed", "runId": "w", "workflowRunId": "w", "childRuns": left}));
+        let steps = json!([{"agent": "worker", "workflowKey": "ask", "runId": "s", "status": "detached", "startedAt": 10}]);
+        let file = json!({"runId": "w", "mode": "workflow", "state": "complete", "endedAt": 50, "steps": steps});
+        found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: true }, &Found::Status(Seen::filed(&file), Some(false)), false);
+        let child = &items.items[0].tool.as_ref().unwrap().subagents[0];
+        assert_eq!((child.status, child.started_at), (SubagentStatus::Running, Some(10)));
     }
 
     #[test]
