@@ -128,6 +128,23 @@ fn a_wrong_code_costs_the_same_writes_whether_a_code_is_pending_spent_or_absent(
 }
 
 #[test]
+fn a_wrong_code_writes_the_same_pages_at_a_first_try_a_later_one_and_with_no_code() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    env.code("pending@example.com");
+    unauthenticated(env.auth.verify("never@example.com", "00000000", "1.1.1.1"));
+    let wal = format!("{}-wal", env.store.path().display());
+    let written = |email: &str| {
+        env.store.with(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))).unwrap();
+        unauthenticated(env.auth.verify(email, "00000000", "6.6.6.6"));
+        std::fs::metadata(&wal).unwrap().len()
+    };
+    let absent = written("never@example.com");
+    assert!(absent > 0, "a wrong code is written");
+    assert_eq!(written("pending@example.com"), absent, "a client's first try");
+    assert_eq!(written("pending@example.com"), absent, "a later try");
+}
+
+#[test]
 fn wrong_codes_for_made_up_emails_do_not_grow_the_database() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     for n in 0..200 {
