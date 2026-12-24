@@ -444,6 +444,9 @@ struct LiveStreams {
     streams: Vec<LiveStream>,
     /// When the first and the last stream heard of the latest restart.
     restart: Option<(Instant, Instant)>,
+    /// Whether all streams that will hear of that restart have. The next one that hears then hears of another restart. The time
+    /// since the last one does not tell that: a slow fseventsd can take longer than `SETTLED` for each stream.
+    settled: bool,
     checking: bool,
     /// Whether the stream that nobody watches with was started.
     kept: bool,
@@ -457,7 +460,7 @@ const QUIET_FOLDER: &str = "/private/var/empty";
 
 impl LiveStreams {
     fn with<T>(work: impl FnOnce(&mut Self) -> T) -> T {
-        static STREAMS: Mutex<LiveStreams> = Mutex::new(LiveStreams { streams: Vec::new(), restart: None, checking: false, kept: false });
+        static STREAMS: Mutex<LiveStreams> = Mutex::new(LiveStreams { streams: Vec::new(), restart: None, settled: false, checking: false, kept: false });
         work(&mut STREAMS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
@@ -504,15 +507,16 @@ impl LiveStreams {
     /// The stream `number` registered with a new fseventsd.
     fn registered_again(&mut self, number: usize) {
         let now = Instant::now();
-        let first = self.restart.filter(|(_, last)| now - *last < SETTLED).map_or(now, |(first, _)| first);
+        let first = self.restart.filter(|_| !self.settled).map_or(now, |(first, _)| first);
         self.restart = Some((first, now));
+        self.settled = false;
         if let Some(stream) = self.streams.iter_mut().find(|stream| stream.number == number) {
             stream.heard = now;
         }
-        self.check_later();
+        self.check_after(SETTLED);
     }
 
-    fn check_later(&mut self) {
+    fn check_after(&mut self, wait: Duration) {
         extern "C" fn check(_: *mut raw::c_void) {
             // The handlers run without the lock: one can hold the last reference to something that takes long to drop.
             for info in LiveStreams::with(LiveStreams::make_lost_again) {
@@ -520,7 +524,7 @@ impl LiveStreams {
             }
         }
         if !std::mem::replace(&mut self.checking, true) {
-            unsafe { dispatch_after_f(dispatch_time(0, SETTLED.as_nanos() as i64), queue(), ptr::null_mut(), check) };
+            unsafe { dispatch_after_f(dispatch_time(0, wait.as_nanos() as i64), queue(), ptr::null_mut(), check) };
         }
     }
 
@@ -530,10 +534,12 @@ impl LiveStreams {
         let Some((first, last)) = self.restart else {
             return Vec::new();
         };
-        if last.elapsed() < SETTLED {
-            self.check_later();
+        let quiet = last.elapsed();
+        if quiet < SETTLED {
+            self.check_after(SETTLED - quiet);
             return Vec::new();
         }
+        self.settled = true;
         let mut made = Vec::new();
         let mut failed = false;
         for stream in self.streams.iter_mut().filter(|stream| stream.heard < first) {
@@ -544,7 +550,7 @@ impl LiveStreams {
             }
         }
         if failed {
-            self.check_later();
+            self.check_after(SETTLED);
         }
         made
     }
@@ -731,8 +737,9 @@ unsafe fn callback_impl(
             panic!("Unable to decode StreamFlags: {}", flag);
         });
 
-        // HERDR: FSEvents makes this event up when the stream registered with a new fseventsd. One for events that were
-        // really dropped has an id.
+        // HERDR: FSEvents makes this event up, with the id 0, when the stream registered with a new fseventsd. That one for
+        // events that were really dropped always has another id is an assumption that nobody checked. If it is wrong, such a
+        // drop counts as a restart: the streams that did not get it are made again, and their handlers rescan once more.
         if flag.contains(StreamFlags::MUST_SCAN_SUBDIRS | StreamFlags::KERNEL_DROPPED) && *event_ids.add(p) == 0 {
             LiveStreams::with(|streams| streams.registered_again((*info).number));
         }

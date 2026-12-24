@@ -1,8 +1,9 @@
 // A stand-in for fseventsd, so a test can end and replace the server of an FSEvents stream without touching the real one.
 //
 // As a program (cc standin.c): a server that accepts every stream and never sends an event. It registers under the name in
-// argv[1], prints "registered" for each stream and "unregistered" for each that stops, and ends when its stdin closes. With a
-// number in argv[2] it answers that many streams, prints "held" for the next ones and leaves them without an answer.
+// argv[1], prints "registered" for each stream and "stopped" for each that stops, and ends when its stdin closes. With a
+// number in argv[2] it answers that many streams, prints "held" for the next ones and leaves them without an answer; -1 answers
+// all. With a number in argv[3] it waits that many milliseconds before each answer to a stream that registers.
 // As a library (cc -dynamiclib -DLOOKUP standin.c), loaded with DYLD_INSERT_LIBRARIES: sends the process's lookup of
 // com.apple.FSEvents to the name in FSEVENTS_STANDIN, after it refused the first FSEVENTS_REFUSALS of them. dyld ignores such a
 // replacement in a main program. Prints "waiting" when a lookup finds no server.
@@ -75,7 +76,7 @@ static void *end_with_stdin(void *unused) {
 
 int main(int argc, char **argv) {
   mach_port_t self = mach_task_self(), service, ports;
-  int answers = argc > 2 ? atoi(argv[2]) : -1;
+  int answers = argc > 2 ? atoi(argv[2]) : -1, delay_ms = argc > 3 ? atoi(argv[3]) : 0;
   pthread_t thread;
   pthread_create(&thread, NULL, end_with_stdin, NULL);
   mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &service);
@@ -100,7 +101,7 @@ int main(int argc, char **argv) {
       answer.header.msgh_remote_port = request.header.msgh_remote_port;
       answer.header.msgh_id = UNREGISTERED;
       if (mach_msg(&answer.header, MACH_SEND_MSG, sizeof answer, 0, 0, 0, 0)) return 1;
-      puts("unregistered");
+      puts("stopped");
       fflush(stdout);
       continue;
     }
@@ -114,6 +115,7 @@ int main(int argc, char **argv) {
       continue;
     }
     if (answers > 0) answers--;
+    usleep(delay_ms * 1000);
     Registered answer = {0};
     answer.header.msgh_bits = MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.header.msgh_bits), 0);
     answer.header.msgh_size = sizeof answer;

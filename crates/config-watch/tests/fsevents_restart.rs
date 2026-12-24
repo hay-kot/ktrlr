@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use notify::{RecursiveMode, Watcher};
 use test_support::PATIENCE;
@@ -53,6 +54,10 @@ fn compile(out: &Path, flags: &[&str]) -> PathBuf {
 
 /// Runs the ignored test `test` in a process whose fseventsd is the stand-in `server`, which it finds after `refusals` lookups.
 fn watcher(folder: &Path, server: &str, refusals: usize, test: &str) -> Process {
+    watcher_of(WATCHES, folder, server, refusals, test)
+}
+
+fn watcher_of(watches: usize, folder: &Path, server: &str, refusals: usize, test: &str) -> Process {
     let lookup = compile(&folder.join("lookup.dylib"), &["-dynamiclib", "-DLOOKUP"]);
     Process::start(
         Command::new(std::env::current_exe().unwrap())
@@ -60,7 +65,8 @@ fn watcher(folder: &Path, server: &str, refusals: usize, test: &str) -> Process 
             .env("DYLD_INSERT_LIBRARIES", lookup)
             .env("FSEVENTS_STANDIN", server)
             .env("FSEVENTS_REFUSALS", refusals.to_string())
-            .env("FSEVENTS_FOLDER", folder),
+            .env("FSEVENTS_FOLDER", folder)
+            .env("FSEVENTS_WATCHES", watches.to_string()),
     )
 }
 
@@ -85,26 +91,76 @@ fn every_watch_registers_with_a_new_fseventsd_without_the_main_thread() {
 /// FSEvents does not register a stream again when the new server dies before it answers, and the stream hears nothing of that.
 #[test]
 fn a_watch_comes_back_when_the_new_fseventsd_dies_while_it_registers() {
+    lose_a_stream(false);
+}
+
+/// The lost stream heard of the restart before, which must not count for the one that lost it.
+#[test]
+fn a_watch_that_is_lost_in_a_later_restart_comes_back() {
+    lose_a_stream(true);
+}
+
+fn lose_a_stream(after_a_restart: bool) {
     let dir = tempfile::tempdir().unwrap();
     let server = compile(&dir.path().join("standin"), &[]);
     // One of the streams is notify's own, so the one without an answer is a watch in at least one of the two rounds.
     for answers in ["5", "6"] {
-        let name = format!("dev.ktrlr.test.fsevents.twice.{answers}.{}", std::process::id());
-        let first = Process::start(Command::new(&server).arg(&name));
+        let name = format!("dev.ktrlr.test.fsevents.twice.{after_a_restart}.{answers}.{}", std::process::id());
+        let mut live = Process::start(Command::new(&server).arg(&name));
         let watcher = watcher(dir.path(), &name, 0, "watcher_process");
         watcher.wait_for_lines("the watches to be live", "watching", 1);
+        if after_a_restart {
+            drop(live);
+            live = Process::start(Command::new(&server).arg(&name));
+            live.wait_for_lines("every stream to register with the new server", "registered", WATCHES + 1);
+            watcher.wait_for_lines("the handlers to hear of the first restart", "rescan", WATCHES);
+            std::thread::sleep(Duration::from_secs(5)); // timing: notify takes the restart for over 2 s after the last stream heard, and tells nobody
+        }
 
-        drop(first);
+        drop(live);
         let second = Process::start(Command::new(&server).args([&name, answers]));
         second.wait_for_lines("a registration to wait for the second server", "held", 1);
         drop(second);
-        let _third = Process::start(Command::new(&server).arg(&name));
+        let third = Process::start(Command::new(&server).arg(&name));
+        third.wait_for_lines("every stream, also notify's own, to register with the third server", "registered", WATCHES + 1);
         let mut back = BTreeSet::new();
         while back.len() < WATCHES {
             let line = watcher.lines.recv_timeout(PATIENCE).unwrap_or_else(|e| panic!("{} of {WATCHES} watches came back: {e}", back.len()));
             back.extend(line.split_once("rescan ").map(|(_, watch)| watch.to_owned()));
         }
     }
+}
+
+/// Restarts the stand-in once under `watches` watches, the new one with `delay_ms` before each answer. Returns how many streams
+/// registered with the new one and how many rescans the handlers got.
+fn restart(watches: usize, delay_ms: u64) -> (usize, usize) {
+    // timing: longer than notify waits before it makes a stream again, plus the slowest answer
+    const QUIET: Duration = Duration::from_secs(8);
+    let dir = tempfile::tempdir().unwrap();
+    let server = compile(&dir.path().join("standin"), &[]);
+    let name = format!("dev.ktrlr.test.fsevents.once.{delay_ms}.{}", std::process::id());
+    let first = Process::start(Command::new(&server).arg(&name));
+    let watcher = watcher_of(watches, dir.path(), &name, 0, "watcher_process");
+    watcher.wait_for_lines("the watches to be live", "watching", 1);
+    first.wait_for_lines("every stream, also notify's own, to start", "registered", watches + 1);
+
+    drop(first);
+    let second = Process::start(Command::new(&server).args([&name, "-1", &delay_ms.to_string()]));
+    second.wait_for_lines("every stream to register with the new server", "registered", watches + 1);
+    watcher.wait_for_lines("the handlers to hear that they missed events", "rescan", watches);
+    let more = std::iter::from_fn(|| second.lines.recv_timeout(QUIET).ok()).filter(|line| line == "registered").count(); // timing: nothing may register in this window
+    (watches + 1 + more, watches + watcher.lines.try_iter().filter(|line| line.contains("rescan")).count())
+}
+
+#[test]
+fn a_plain_restart_makes_no_stream_again() {
+    assert_eq!(restart(8, 0), (9, 8));
+}
+
+/// Each answer takes longer than notify waits for the next stream to hear of the restart.
+#[test]
+fn a_slow_new_fseventsd_makes_no_stream_again() {
+    assert_eq!(restart(3, 2500), (4, 3));
 }
 
 /// Without a live stream nothing in the process hears that fseventsd is gone, and FSEvents keeps the dead port for every later start.
@@ -115,7 +171,7 @@ fn a_watch_starts_after_a_restart_that_no_other_watch_saw() {
     let name = format!("dev.ktrlr.test.fsevents.none.{}", std::process::id());
     let first = Process::start(Command::new(&server).arg(&name));
     let mut watcher = watcher(dir.path(), &name, 0, "late_watch_process");
-    first.wait_for_lines("the only watch to end", "unregistered", 1);
+    first.wait_for_lines("the only watch to end", "stopped", 1);
 
     drop(first);
     let _second = Process::start(Command::new(&server).arg(&name));
@@ -202,7 +258,8 @@ fn watcher_process() {
         watcher.watch(&folder, RecursiveMode::Recursive).unwrap();
         watcher
     };
-    let mut watchers: Vec<_> = (0..WATCHES).map(watch).collect();
+    let watches = std::env::var("FSEVENTS_WATCHES").unwrap().parse().unwrap();
+    let mut watchers: Vec<_> = (0..watches).map(watch).collect();
     println!("watching");
     for _drop in std::io::stdin().lines().map_while(Result::ok) {
         watchers.pop();
