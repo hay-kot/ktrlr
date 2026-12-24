@@ -160,10 +160,6 @@ impl Invite {
     pub fn left(&self, now: Instant) -> Option<Duration> {
         self.deadline.map(|deadline| deadline.saturating_duration_since(now))
     }
-
-    pub fn places_left(&self) -> u8 {
-        self.uses.saturating_sub(self.used)
-    }
 }
 
 /// What the invite's slot shows: the daemon's views carry no part of the link, and `share.link` answers it only to the two Copy buttons
@@ -1137,7 +1133,7 @@ mod tests {
         let share = serde_json::from_value::<Share>(with_invite(None)).unwrap().anchored(arrived);
         let invite = share.invite.unwrap();
         assert_eq!(invite.left(arrived + Duration::from_secs(20)), Some(Duration::from_secs(40)));
-        assert_eq!(invite.places_left(), 2);
+        assert_eq!(invite.uses - invite.used, 2);
         assert_eq!(masked_link("ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl"), "ktrlr://join#invite-k7m2qx\u{2026}");
         assert_eq!(masked_link("7-amber-kelp-lemon"), "7-amber-kelp-lemon", "a code is not an invite link");
         let newer: Invite = serde_json::from_value(json!({ "off": "a_reason_from_later" })).unwrap();
