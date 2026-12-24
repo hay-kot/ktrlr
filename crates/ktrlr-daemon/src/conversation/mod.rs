@@ -1333,7 +1333,7 @@ pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
 }
 
-pub(crate) use braking::{brake, brake_holds};
+pub(crate) use braking::brake;
 
 /// Whether codex, started as `command` in `cwd`, still asks the host. It reads files, so no caller holds the state lock.
 fn codex_host_check(inner: &Inner, command: &str, cwd: &Path) -> codex_host::HostCheck {
@@ -2274,6 +2274,12 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     send_item(inner, input, true).map(|(_, item)| Some(item))
 }
 
+/// Whether a message sent to conversation `key` now would wait in the queue behind a running turn instead of reaching the agent. A message
+/// that skips the host's approval never waits: the host's mode may change before the turn ends.
+pub(crate) fn send_would_wait(state: &State, key: &ConvKey) -> bool {
+    queue::waits_for_turn_end(state, key)
+}
+
 /// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on, or may be about to leave it
 /// (`Conversation::unsettled`). `share.approve` asks under the lock before it marks a proposal approved, so a moved slot leaves the
 /// proposal waiting; `send_approved` asks again for a move in between.
@@ -2688,7 +2694,8 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
     view_of(&inner.state(), &slot.key, agent.as_str(), false)
 }
 
-fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<ConversationView, RpcError> {
+/// Stops the agent's turn, as the host's own Stop does. A guest who is an Editor reaches it through the share's role worker.
+pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, reference, terminal)?;
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);

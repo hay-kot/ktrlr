@@ -76,7 +76,7 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
 
 /// Whether the conversation's agent has no steer and a turn runs, or a queued prompt is being written and starts one: a
 /// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead.
-fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
+pub(super) fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
     state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
 }
 

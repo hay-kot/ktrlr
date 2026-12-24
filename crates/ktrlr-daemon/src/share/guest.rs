@@ -856,6 +856,11 @@ impl Joined {
         Some(GuestMsg::Typing { on })
     }
 
+    /// The stop frame, or none: the host has not listed stop for this guest, or the share is not live.
+    fn stop_frame(&self) -> Option<GuestMsg> {
+        (self.state == JoinedState::Live && self.can.contains(&Can::Stop)).then_some(GuestMsg::Stop)
+    }
+
     /// A share that is over sends nothing more: what still waited was never sent.
     fn drop_waiting_proposals(&mut self) {
         for proposal in self.proposals.iter_mut().filter(|p| p.state == ProposalState::Waiting) {
@@ -1099,6 +1104,17 @@ pub(super) fn joined_typing(inner: &Arc<Inner>, input: &JoinedTypingIn) -> Resul
     let now = state.shares.now();
     let joined = state.shares.joined.get_mut(&id).ok_or_else(|| not_found(&id))?;
     if let Some(frame) = joined.typing_frame(input.on, now) {
+        let _ = joined.commands.send(Command::Send(frame));
+    }
+    Ok(ShareTypingOut {})
+}
+
+/// `share.joined_stop`: asks the host's agent to stop. Best effort like typing: a call the guest may not make answers nothing and sends nothing.
+pub(super) fn joined_stop(inner: &Arc<Inner>, input: &JoinedRef) -> Result<ShareTypingOut, RpcError> {
+    let id = own_id(&input.joined).to_owned();
+    let state = inner.state();
+    let joined = state.shares.joined.get(&id).ok_or_else(|| not_found(&id))?;
+    if let Some(frame) = joined.stop_frame() {
         let _ = joined.commands.send(Command::Send(frame));
     }
     Ok(ShareTypingOut {})
@@ -2162,6 +2178,18 @@ mod tests {
         assert_eq!(joined.typing_frame(true, 12_300), None, "an off does not reopen the two seconds");
         joined.apply(Event::Role { role: Some(ShareRole::Viewer), can: Vec::new(), note: "x".into() }, 20_000);
         assert_eq!(joined.typing_frame(true, 30_000), None, "a role that took typing away stops it");
+    }
+
+    #[test]
+    fn a_stop_frame_goes_only_while_can_lists_stop_and_the_share_is_live() {
+        let mut editor = typing_joined();
+        assert_eq!(editor.stop_frame(), None, "a participant is never sent to stop");
+        editor.apply(Event::Role { role: Some(ShareRole::Editor), can: vec![Can::Propose, Can::Stop], note: "x".into() }, 4);
+        assert_eq!(editor.stop_frame(), Some(GuestMsg::Stop));
+        editor.apply(Event::Role { role: Some(ShareRole::Participant), can: vec![Can::Propose], note: "x".into() }, 5);
+        assert_eq!(editor.stop_frame(), None, "a role that took stop away stops it");
+        let mut early = joined();
+        assert_eq!(early.stop_frame(), None, "a share that is not live sends nothing");
     }
 
     #[test]

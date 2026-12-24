@@ -181,6 +181,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("share.propose", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.withdraw", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_typing", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
+    ("share.joined_stop", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_image", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.leave", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),

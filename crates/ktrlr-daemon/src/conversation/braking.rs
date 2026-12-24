@@ -50,7 +50,9 @@ pub(super) fn decide(facts: &Facts) -> Result<(), String> {
     }
 }
 
-/// `decide` for conversation `key` as it stands. A conversation that is gone does not hold.
+/// `decide` for conversation `key` as it stands: whether an Editor's message may skip the host's approval right now. The host chose a mode in
+/// which the agent asks, the agent confirmed it, and for codex the host's own settings keep it asking. Both modes are read because either alone
+/// leaves a window: the confirmed one lags a switch, and the chosen one can be wrong when the agent moves itself. A conversation that is gone does not hold.
 pub(crate) fn brake(state: &State, key: &ConvKey) -> Result<(), String> {
     let Some(conversation) = state.conversations.by_key.get(key) else { return Err("the agent is not running".to_owned()) };
     let Some(agent) = conversation.agent else { return Err("the agent is not running".to_owned()) };
@@ -65,13 +67,6 @@ pub(crate) fn brake(state: &State, key: &ConvKey) -> Result<(), String> {
         host: conversation.host_check.as_ref(),
         label: &label,
     })
-}
-
-/// Whether an Editor's message may skip the host's approval right now: the host chose a mode in which the agent asks, the agent confirmed
-/// it, and for codex the host's own settings keep it asking. Both modes are read because either alone leaves a window: the confirmed one
-/// lags a switch, and the chosen one can be wrong when the agent moves itself.
-pub(crate) fn brake_holds(state: &State, key: &ConvKey) -> bool {
-    brake(state, key).is_ok()
 }
 
 fn mode_label(agent: Agent, mode: &str) -> String {

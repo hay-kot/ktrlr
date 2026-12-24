@@ -9,9 +9,9 @@ use ::share::{Code, EndpointConfig, Invite, Mailbox, MailboxChannel, Nameplate, 
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut,
-    ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop,
-    ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedStop, ShareJoinedTyping, ShareLeave, ShareLink, ShareLinkIn, ShareLinkOut,
+    ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow,
+    ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -19,6 +19,7 @@ use serde_json::{Map, json};
 use std::sync::Arc;
 
 use super::invites::InviteLink;
+use super::roles::RoleWork;
 use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, gateway, guest, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
@@ -82,6 +83,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareReject>(|inner, caller, input| reject(inner, caller, &input));
     router.bind_free::<SharePropose>(|inner, _, input| guest::propose(inner, input));
     router.bind_free::<ShareJoinedTyping>(|inner, _, input| guest::joined_typing(inner, &input));
+    router.bind_free::<ShareJoinedStop>(|inner, _, input| guest::joined_stop(inner, &input));
     router.bind_free::<ShareWithdraw>(|inner, _, input| guest::withdraw(inner, input));
 }
 
@@ -473,6 +475,7 @@ fn decider_kind(word: &str) -> ShareDeciderKind {
         "agent" => ShareDeciderKind::Agent,
         "unverified" => ShareDeciderKind::Unverified,
         "person" => ShareDeciderKind::Person,
+        "role" => ShareDeciderKind::Role,
         _ => ShareDeciderKind::Other,
     }
 }
@@ -761,7 +764,7 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
 pub(crate) fn forwarded_decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>, hub: &str) -> Option<ShareDecider> {
     let (by, given) = decider(state, caller, on_behalf_of);
     let name = match (by.kind, given) {
-        (ShareDeciderKind::Person | ShareDeciderKind::Other, _) => return None,
+        (ShareDeciderKind::Person | ShareDeciderKind::Role | ShareDeciderKind::Other, _) => return None,
         (ShareDeciderKind::Agent, Some(given)) => given,
         (ShareDeciderKind::Agent, None) => labelled_with_hub("", &by.name, hub).unwrap_or_else(|| format!("agent ({hub})")),
         (ShareDeciderKind::Unverified, _) => labelled_with_hub("unverified ", &by.name, hub).unwrap_or_else(|| format!("unverified ({hub})")),
@@ -791,35 +794,107 @@ fn clean_decider_name(name: &str) -> Option<String> {
 /// Only then is the text sent, off the lock, as a plain message (`conversation::send_approved`). From that moment the proposal stays
 /// approved whatever happens: an error may come after the agent got the message, and sending it again would put it there twice.
 fn approve(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareProposalRef) -> Result<ShareView, RpcError> {
-    let id = own_id(&input.share).to_owned();
+    approve_core(inner, Decide::Host { caller, on_behalf_of: input.on_behalf_of.as_ref() }, &input.share, &input.proposal, input.digest.as_deref())
+}
+
+/// Who makes an approval and what is checked for it, under the same state lock hold that turns the proposal approved.
+enum Decide<'a> {
+    /// The host or an agent of the host, by an `share.approve` call.
+    Host { caller: Option<&'a Caller>, on_behalf_of: Option<&'a ShareDecider> },
+    /// The daemon's own rule for an Editor (`approve_by_role`).
+    Role,
+}
+
+/// The second way a guest's words reach the agent, and the only one that no person or agent session asked for: the message of an allowed Editor,
+/// while the agent asks the host before it changes anything. It runs the same steps as `approve`. Under the lock it also checks, besides the guest
+/// being an Editor and allowed in, that the brake holds right now and that the message would not wait in a queue (so a mode switch cannot leave
+/// it behind). If any check fails the proposal stays waiting as an ordinary card, `by_role` is cleared and `declined` says why. A host
+/// that approved the proposal first wins: this finds it not waiting and sends nothing.
+pub(super) fn approve_by_role(inner: &Arc<Inner>, share: &str, proposal: &str) -> Result<ShareView, RpcError> {
+    let result = approve_core(inner, Decide::Role, share, proposal, None);
+    if let Err(error) = &result {
+        let id = own_id(share);
+        let mut state = inner.state();
+        if state.shares.hosted.get_mut(id).is_some_and(|hosted| hosted.decline_by_role(proposal, error.message.clone())) {
+            changed(&mut state, vec![id.to_owned()]);
+        }
+    }
+    result
+}
+
+/// What the role worker does for one item. A failure is already on the share for the host to read, so nothing is returned.
+pub(super) fn role_work(inner: &Arc<Inner>, work: RoleWork) {
+    match work {
+        RoleWork::Approve { share, proposal } => {
+            if let Err(error) = approve_by_role(inner, &share, &proposal) {
+                tracing::info!(share = %share, proposal = %proposal, "an Editor's message was not sent by role: {}", error.message);
+            }
+        }
+        RoleWork::Stop { share, guest } => stop_by_role(inner, &share, guest),
+    }
+}
+
+/// Stops the share's agent for an Editor. The guest's role is read under the lock, and the stop runs off it.
+fn stop_by_role(inner: &Arc<Inner>, share: &str, guest: u8) {
+    let target = {
+        let state = inner.state();
+        let Some(hosted) = state.shares.hosted.get(share).filter(|hosted| hosted.may_stop(guest)) else { return };
+        crate::conversation::still_holds(&state, &hosted.session, &hosted.agent, hosted.conversation.as_deref()).ok().map(|()| (hosted.session.clone(), hosted.agent.clone()))
+    };
+    if let Some((session, agent)) = target
+        && let Err(error) = crate::conversation::interrupt(inner, &session, Some(&agent))
+    {
+        tracing::info!(share = %share, guest, "an Editor's stop did not reach the agent: {}", error.message);
+    }
+}
+
+/// What the role worker may send for proposal `proposal`, checked under the state lock: the Editor is still allowed in, and the agent asks
+/// before it changes anything and would take the message now.
+fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<ShareDecider, RpcError> {
+    let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
+    let by = hosted.role_decider(proposal)?;
+    if let Err(why) = crate::conversation::brake(state, key) {
+        return Err(conflict(why));
+    }
+    if crate::conversation::send_would_wait(state, key) {
+        return Err(conflict("the agent would hold the message until its turn ends"));
+    }
+    Ok(by)
+}
+
+fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, digest: Option<&str>) -> Result<ShareView, RpcError> {
+    let id = own_id(share).to_owned();
     let (session, agent, conversation) = {
         let state = inner.state();
         let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
-        hosted.approvable(&id, &input.proposal, input.digest.as_deref())?;
+        hosted.approvable(&id, proposal, digest)?;
         (hosted.session.clone(), hosted.agent.clone(), hosted.conversation.clone())
     };
     crate::conversation::can_take_message(inner, &session, &agent)?;
     let text = {
         let mut state = inner.state();
-        let (by, on_behalf_of) = decider(&state, caller, input.on_behalf_of.as_ref());
+        let (decided_by, on_behalf_of) = match by {
+            Decide::Host { caller, on_behalf_of } => decider(&state, caller, on_behalf_of),
+            Decide::Role => (role_may_send(&state, &id, proposal, &ConvKey::new(&session, &agent))?, None),
+        };
         crate::conversation::still_holds(&state, &session, &agent, conversation.as_deref())?;
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-        let text = hosted.decide_checked(&id, &input.proposal, input.digest.as_deref(), now, ProposalState::Approved, by)?;
-        log_decision(&mut state, &id, &input.proposal, on_behalf_of.as_deref());
+        let text = hosted.decide_checked(&id, proposal, digest, now, ProposalState::Approved, decided_by)?;
+        log_decision(&mut state, &id, proposal, on_behalf_of.as_deref());
         text
     };
     let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text);
     let mut state = inner.state();
     let finished = match state.shares.hosted.get_mut(&id) {
-        Some(hosted) => hosted.finish_approval(&input.proposal, sent),
+        Some(hosted) => hosted.finish_approval(proposal, sent),
         None => sent.map(|_| ()),
     };
-    let item = state.shares.hosted.get(&id).and_then(|hosted| hosted.item_of(&input.proposal));
+    let item = state.shares.hosted.get(&id).and_then(|hosted| hosted.item_of(proposal));
     if let Some(item) = item
-        && let Err(e) = state.sessions.set_share_decision_item(LOCAL, &id, &input.proposal, &item)
+        && let Err(e) = state.sessions.set_share_decision_item(LOCAL, &id, proposal, &item)
     {
-        tracing::warn!("cannot log the row proposal {} became: {e}", input.proposal);
+        tracing::warn!("cannot log the row proposal {} became: {e}", proposal);
     }
     changed(&mut state, vec![id.clone()]);
     finished?;
@@ -962,7 +1037,8 @@ mod tests {
 
     #[test]
     fn an_unknown_decider_word_reads_as_other_not_person() {
-        assert_eq!(decider_kind("role"), ShareDeciderKind::Other);
+        assert_eq!(decider_kind("role"), ShareDeciderKind::Role, "the daemon's own rule is a kind of its own");
+        assert_eq!(decider_kind("moderator"), ShareDeciderKind::Other);
         assert_eq!(decider_kind(""), ShareDeciderKind::Other);
         assert_eq!(decider_kind("person"), ShareDeciderKind::Person);
         assert_eq!(serde_json::from_str::<ShareDeciderKind>("\"moderator\"").unwrap(), ShareDeciderKind::Other, "a newer daemon's kind decodes");

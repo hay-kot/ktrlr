@@ -55,6 +55,9 @@ pub enum GuestMsg {
     Typing {
         on: bool,
     },
+    /// The guest asks the host's agent to stop. Only a guest whose `can` lists `Stop` sends it. The host ignores it from a guest that is no Editor
+    /// when it arrives, and keeps the link.
+    Stop,
     Leave,
 }
 
@@ -528,6 +531,14 @@ mod tests {
         assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), guest);
         assert!(guest.validate().is_ok() && GuestMsg::Typing { on: false }.validate().is_ok(), "a typing frame carries nothing to check");
         assert!(serde_json::from_value::<GuestMsg>(json!({"type": "typing", "on": true, "extra": 1})).is_err(), "a guest frame still takes no unknown field");
+    }
+
+    #[test]
+    fn a_stop_frame_round_trips_and_carries_nothing_to_check() {
+        let frame = serde_json::to_value(GuestMsg::Stop).unwrap();
+        assert_eq!(frame, json!({"type": "stop"}));
+        assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), GuestMsg::Stop);
+        assert!(GuestMsg::Stop.validate().is_ok());
     }
 
     #[test]

@@ -75385,6 +75385,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -75759,6 +75764,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -75778,6 +75787,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -75800,6 +75816,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -76015,7 +76038,7 @@
     },
     {
       "effect": "write",
-      "guidance": "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: no author, no note, and never as a shell command (conversation.shell) or an agent command; every approved text gets a zero-width space in front, so a leading / or ! never reads as a command. The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. Records who approved, a person by name or an agent by its session; `person` means that no verified agent session presented itself with the call, not that a person clicked. An optional `digest` (from the proposal in `share.show`) makes the call a conflict, with nothing sent, when the text is not the text that digest names. Every approved message goes out with a zero-width space in front, so no agent reads its first character as a command. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. The call checks that the guest is still in and that the conversation can take a message before it approves; if either fails the proposal stays waiting. From the moment the send starts the proposal stays approved whatever happens, so it never goes twice: if the send then fails, the error says the proposal is approved and may not have reached the agent, and the guest has to propose it again. `item` of the proposal is the id of the row the message became. Sharing is off by default and not usable yet.",
+      "guidance": "The only way a guest's words reach the agent. The text goes through the same send as conversation.send, as the host would send it now, and arrives once as plain message text: no author, no note, and never as a shell command (conversation.shell) or an agent command; every approved text gets a zero-width space in front, so a leading / or ! never reads as a command. The proposal turns approved before anything is sent, so a second approve, a withdraw or a leave at the same moment cannot send it twice. Records who approved, a person by name or an agent by its session; `person` means that no verified agent session presented itself with the call, not that a person clicked. An optional `digest` (from the proposal in `share.show`) makes the call a conflict, with nothing sent, when the text is not the text that digest names. Every approved message goes out with a zero-width space in front, so no agent reads its first character as a command. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. The call checks that the guest is still in and that the conversation can take a message before it approves; if either fails the proposal stays waiting. From the moment the send starts the proposal stays approved whatever happens, so it never goes twice: if the send then fails, the error says the proposal is approved and may not have reached the agent, and the guest has to propose it again; the proposal's `not_sent` says why. `item` of the proposal is the id of the row the message became. The daemon itself approves, as kind `role`, the message of an Editor while the agent asks the host before it changes anything (`by_role` of the proposal); it does that through this same path and never sends anything else. Sharing is off by default and not usable yet.",
       "input_schema": {
         "$defs": {
           "ShareDecider": {
@@ -76050,6 +76073,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
                 "type": "string"
               },
               {
@@ -76190,6 +76218,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
                 "type": "string"
               },
               {
@@ -76567,6 +76600,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -76586,6 +76623,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -76608,6 +76652,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -77060,6 +77111,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -77434,6 +77490,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -77453,6 +77513,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -77475,6 +77542,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -77786,6 +77860,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -78052,6 +78131,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
                 "type": "string"
               },
               {
@@ -78429,6 +78513,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -78448,6 +78536,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -78470,6 +78565,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -78797,6 +78899,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -79171,6 +79278,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -79190,6 +79301,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -79212,6 +79330,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -79627,6 +79752,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -80001,6 +80131,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -80020,6 +80154,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -80042,6 +80183,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -82306,6 +82454,34 @@
     },
     {
       "effect": "write",
+      "guidance": "Asks the host's agent to stop what it is doing, like conversation.interrupt on the host. It sends the host a stop frame only while the host's last can for this guest lists stop, which an Editor's does; for any other role it does nothing and still answers. The host checks the role again when the frame arrives, and ignores it from a guest that is not an Editor then. Answers nothing. Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "joined": {
+            "description": "The joined share's id, `sj-1a2b3c4d`, or with its machine, `box/sj-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "joined"
+        ],
+        "title": "JoinedRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.joined_stop",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What `share.typing`, `share.joined_typing` and `share.joined_stop` answer: nothing.",
+        "title": "ShareTypingOut",
+        "type": "object"
+      },
+      "summary": "Stop the host's agent from a joined share, as an Editor",
+      "toolset": "share"
+    },
+    {
+      "effect": "write",
       "guidance": "Sends the host a typing ping only when the host's can for this guest lists typing; otherwise it does nothing and still answers. A true that comes less than two seconds after the last one sent, and a false when none is on, are dropped, so the guest's message budget stays for proposals. The host counts a true for five seconds. Answers nothing. The names of the others who type show in typing of share.joined. Sharing is off by default and not usable yet.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -82330,7 +82506,7 @@
       "name": "share.joined_typing",
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "What `share.typing` and `share.joined_typing` answer: nothing.",
+        "description": "What `share.typing`, `share.joined_typing` and `share.joined_stop` answer: nothing.",
         "title": "ShareTypingOut",
         "type": "object"
       },
@@ -84217,6 +84393,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -84591,6 +84772,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -84610,6 +84795,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -84632,6 +84824,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -86166,6 +86365,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -86303,6 +86507,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
                 "type": "string"
               },
               {
@@ -86680,6 +86889,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -86699,6 +86912,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -86721,6 +86941,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -87056,6 +87283,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -87430,6 +87662,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -87449,6 +87685,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -87471,6 +87714,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -87833,6 +88083,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -88207,6 +88462,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -88226,6 +88485,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -88248,6 +88514,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -88666,6 +88939,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -89040,6 +89318,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -89059,6 +89341,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -89081,6 +89370,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -89408,6 +89704,11 @@
                 "type": "string"
               },
               {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
+                "type": "string"
+              },
+              {
                 "const": "other",
                 "description": "A kind a newer daemon wrote that this version does not know. It is never read as a person.",
                 "type": "string"
@@ -89782,6 +90083,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -89801,6 +90106,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -89823,6 +90135,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"
@@ -90062,7 +90381,7 @@
       "name": "share.typing",
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "What `share.typing` and `share.joined_typing` answer: nothing.",
+        "description": "What `share.typing`, `share.joined_typing` and `share.joined_stop` answer: nothing.",
         "title": "ShareTypingOut",
         "type": "object"
       },
@@ -90180,6 +90499,11 @@
               {
                 "const": "unverified",
                 "description": "A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.",
+                "type": "string"
+              },
+              {
+                "const": "role",
+                "description": "The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything\n(`name` is \"Editor <guest>\"). No person and no agent session made the call.",
                 "type": "string"
               },
               {
@@ -90557,6 +90881,10 @@
               "author_name": {
                 "type": "string"
               },
+              "by_role": {
+                "description": "True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's\ncard shows \"Sending for <name> as Editor\" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).",
+                "type": "boolean"
+              },
               "decided_at": {
                 "description": "When it left `waiting`. Milliseconds since the Unix epoch.",
                 "format": "uint64",
@@ -90576,6 +90904,13 @@
                   }
                 ],
                 "description": "Who approved or rejected it. Absent while it waits and when it was withdrawn or dropped. `kind` `person` means that no verified agent session\npresented itself with the call, not that a person clicked: an agent without a verified session is recorded as a person too."
+              },
+              "declined": {
+                "description": "Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "digest": {
                 "description": "SHA-256 of `sent` (of `text` from an older daemon), as 64 lower-case hex digits. `share.approve` and `share.reject` take it as `digest`, so a decision is for the text the\ncaller saw.",
@@ -90598,6 +90933,13 @@
               },
               "item": {
                 "description": "The id of the user row the approved message became in the conversation. Absent until the message is in the conversation, and for\none that waits behind a running turn (its row has another id once it is written).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "not_sent": {
+                "description": "Why an approved message did not reach the agent. The proposal stays approved and is not sent again.",
                 "type": [
                   "string",
                   "null"

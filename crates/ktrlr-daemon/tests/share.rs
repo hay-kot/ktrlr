@@ -451,6 +451,12 @@ impl Guest {
         self.rt.block_on(link.send(&msg)).unwrap();
     }
 
+    /// Sends a frame that is no `GuestMsg`, as a guest that does not follow the protocol would.
+    fn send_value(&mut self, frame: &Value) {
+        let link = self.link.as_mut().unwrap();
+        self.rt.block_on(link.send(frame)).unwrap();
+    }
+
     /// The next frame the host sends, or why the link ended.
     fn next(&mut self) -> Result<HostMsg, LinkError> {
         let link = self.link.as_mut().unwrap();
@@ -3605,4 +3611,196 @@ fn a_code_made_for_a_viewer_lets_in_a_guest_that_reads_only() {
     assert!(live.get("can").is_none_or(|can| can.as_array().is_some_and(Vec::is_empty)), "{live}");
     let refused = gconn.call("share.propose", json!({"joined": joined, "text": "hi"})).unwrap_err();
     assert_eq!(kind(&refused), "conflict", "{refused}");
+}
+
+const STUB_CODEX_EDITOR: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]},"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n' "$id"
+      if [ ! -e "$0.hold" ]; then printf '%s\n' '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}'; fi ;;
+  esac
+done
+"#;
+
+/// A codex in Read only on the host, with a stub that reports what its real app server reports, a share of it and one guest that is let in.
+struct EditorShare {
+    host: Host,
+    conn: Conn,
+    session: String,
+    share: String,
+    guest: Guest,
+    gid: u8,
+    codex: PathBuf,
+}
+
+impl EditorShare {
+    /// `hold`: the stub never ends its turns, so the agent stays at work.
+    fn start(hold: bool) -> EditorShare {
+        let host = Host::start();
+        let mut conn = host.conn();
+        let folder = host.dir.path().join("codexwork");
+        std::fs::create_dir_all(&folder).unwrap();
+        let codex = executable(&host.paths.config_home.join("bin/codex"), STUB_CODEX_EDITOR);
+        if hold {
+            std::fs::write(codex.with_extension("hold"), "").unwrap();
+        }
+        let agent = format!("{} --ask-for-approval on-request --sandbox read-only", codex.display());
+        let created = conn.call("session.create", json!({"name": "Cx", "path": folder.canonicalize().unwrap(), "agent": agent, "wait": true})).unwrap();
+        let session = bare(created["id"].as_str().unwrap()).to_owned();
+        conn.call("conversation.switch", json!({"session": session, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": session, "text": "first"})).unwrap();
+        let settled = if hold { "working" } else { "idle" };
+        conversation_until(&mut conn, &session, |v| v["status"] == settled);
+        if hold {
+            // A message steers codex's running turn only once codex has named the turn, and a stop needs the turn's name too.
+            conn.call("conversation.send", json!({"session": session, "text": "steady"})).unwrap();
+            let input = codex.with_extension("in");
+            wait_for("codex steers its turn", || std::fs::read_to_string(&input).is_ok_and(|read| read.contains("steady")));
+        }
+        let made = conn.call("share.create", json!({"session": session})).unwrap();
+        let share = made["id"].as_str().unwrap().to_owned();
+        let (mut guest, gid) = host.join(&mut conn, &made, "Alex Kim");
+        conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+        guest.heard_until(|m| matches!(m, HostMsg::Snapshot { .. }));
+        EditorShare { host, conn, session, share, guest, gid, codex }
+    }
+
+    /// The host raises the guest to Editor, and the guest hears a `can` with `send` in it (the brake holds), or the test says why not.
+    fn raise_to_editor(&mut self) {
+        self.conn.call("share.role", json!({"share": self.share, "guest": self.gid, "role": "editor"})).unwrap();
+        // codex reports its settings a moment after it starts, and the guest hears a second `can` when the brake turns on.
+        self.guest.heard_until(|m| matches!(m, HostMsg::Role { can, .. } if can.contains(&share::wire::Can::Send)));
+        let reason = guest_row(&mut self.conn, &self.share, self.gid)["approval_on"].clone();
+        assert!(reason.is_null(), "an Editor's messages go straight to codex in Read only: {reason}");
+    }
+
+    fn codex_input(&self) -> String {
+        std::fs::read_to_string(self.codex.with_extension("in")).unwrap_or_default()
+    }
+
+    /// How many lines the agent read that hold `text`.
+    fn reads_of(&self, text: &str) -> usize {
+        self.codex_input().lines().filter(|line| line.contains(text)).count()
+    }
+
+    /// The host sends `text` and waits until codex has read it: what a guest sent before it would have reached codex first.
+    fn host_says(&mut self, text: &str) {
+        self.conn.call("conversation.send", json!({"session": self.session, "text": text})).unwrap();
+        wait_for("codex reads the host's message", || self.reads_of(text) > 0);
+    }
+
+    fn proposal(&mut self, id: &str, state: &str) -> Value {
+        let seen = share_until(&mut self.conn, &self.share, |v| listed(v).iter().any(|p| p["id"] == id && p["state"] == state));
+        proposal_in(&seen, id).clone()
+    }
+}
+
+#[test]
+fn an_editors_message_goes_without_approval_while_the_agent_asks() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "run the unit tests".into() });
+    let sent = s.proposal("p1", "approved");
+    assert_eq!(sent["decided_by"], json!({"kind": "role", "name": "Editor Alex Kim"}), "{sent}");
+    assert_eq!(sent["by_role"], true, "{sent}");
+    wait_for("codex reads the Editor's message", || s.reads_of("run the unit tests") > 0);
+    assert_eq!(s.reads_of("run the unit tests"), 1);
+    assert!(s.codex_input().contains("guest name=\\\"Alex Kim\\\""), "it arrives as the guest's own block: {}", s.codex_input());
+    let heard = s.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1" && proposal.state == share::wire::ProposalState::Approved));
+    assert!(!heard.is_empty());
+}
+
+#[test]
+fn a_role_approval_is_logged_with_kind_role_and_the_guest_role() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "log this one".into() });
+    s.proposal("p1", "approved");
+    let logged = s.conn.call("share.decisions", json!({"share": s.share})).unwrap();
+    let entry = &logged["decisions"][0];
+    assert_eq!(
+        (entry["decided_by"]["kind"].as_str(), entry["decided_by"]["name"].as_str(), entry["guest_role"].as_str(), entry["decision"].as_str()),
+        (Some("role"), Some("Editor Alex Kim"), Some("editor"), Some("approved")),
+        "{logged}"
+    );
+    assert!(entry["on_behalf_of"].is_null(), "{logged}");
+}
+
+#[test]
+fn an_editors_message_waits_as_a_card_once_the_mode_leaves_read_only() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    s.conn.call("conversation.mode", json!({"session": s.session, "mode": "auto"})).unwrap();
+    s.guest.heard_until(|m| matches!(m, HostMsg::Role { can, .. } if !can.contains(&share::wire::Can::Send)));
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "do it anyway".into() });
+    let card = s.proposal("p1", "waiting");
+    assert_eq!((card["by_role"].is_null(), card["decided_by"].is_null()), (true, true), "{card}");
+    s.host_says("host marker");
+    assert_eq!(s.reads_of("do it anyway"), 0, "it waits for the host's Approve: {}", s.codex_input());
+    s.conn.call("share.approve", json!({"share": s.share, "proposal": "p1"})).unwrap();
+    wait_for("codex reads it once the host approves", || s.reads_of("do it anyway") == 1);
+}
+
+#[test]
+fn a_host_approve_racing_the_worker_sends_once() {
+    let mut s = EditorShare::start(false);
+    s.raise_to_editor();
+    s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "only once please".into() });
+    s.proposal("p1", "approved");
+    let second = s.conn.call("share.approve", json!({"share": s.share, "proposal": "p1"})).unwrap_err();
+    assert_eq!(kind(&second), "conflict", "the host that lost the race is told it is not waiting: {second}");
+    s.host_says("after both");
+    assert_eq!(s.reads_of("only once please"), 1, "{}", s.codex_input());
+}
+
+#[test]
+fn stop_from_a_participant_is_ignored_and_keeps_the_link_and_an_editors_stops_the_agent() {
+    let mut s = EditorShare::start(true);
+    s.guest.send(GuestMsg::Stop);
+    s.guest.send(GuestMsg::Propose { id: "p0".into(), text: "still here".into() });
+    s.proposal("p0", "waiting");
+    assert_eq!(guest_state(&mut s.conn, &s.share, s.gid), "allowed", "the link stays");
+    assert_eq!(s.reads_of("turn/interrupt"), 0, "{}", s.codex_input());
+    s.conn.call("share.reject", json!({"share": s.share, "proposal": "p0"})).unwrap();
+
+    s.raise_to_editor();
+    s.guest.send(GuestMsg::Stop);
+    wait_for("codex is told to stop", || s.reads_of("turn/interrupt") > 0);
+}
+
+#[test]
+fn a_guest_frame_cannot_answer_a_permission_request_or_set_the_mode() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    for (at, frame) in [
+        json!({"type": "answer", "request": "r1", "allow": true}),
+        json!({"type": "approve", "request": "r1"}),
+        json!({"type": "mode", "mode": "bypassPermissions"}),
+        json!({"type": "set_mode", "mode": "bypassPermissions"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let created = conn.call("share.create", json!({"session": shared})).unwrap();
+        let share = created["id"].as_str().unwrap().to_owned();
+        let (mut guest, gid) = h.join(&mut conn, &created, &format!("Editor {at}"));
+        conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+        guest.welcomed_and_snapshot();
+        conn.call("share.role", json!({"share": share, "guest": gid, "role": "editor"})).unwrap();
+        guest.send_value(&frame);
+        let gone = share_until(&mut conn, &share, |v| matches!(guest_of(v, gid)["state"].as_str(), Some("left" | "lost")));
+        assert_ne!(guest_of(&gone, gid)["state"], "allowed", "{frame}: a frame that is no guest message ends the guest's link");
+        conn.call("share.stop", json!({"share": share})).unwrap();
+    }
+    let view = conn.call("conversation.show", json!({"session": shared})).unwrap();
+    assert_eq!(view["status"], "blocked", "the agent still waits for the host's answer: {view}");
+    h.marker(&mut conn, &shared, "host marker");
+    assert!(!h.agent_input().contains("\"behavior\":\"allow\"") && !h.agent_input().contains("set_permission_mode"), "{}", h.agent_input());
 }

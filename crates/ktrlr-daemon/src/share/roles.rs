@@ -1,10 +1,21 @@
 //! What each role lets a guest do. This is the one place that maps a role to the capabilities the host tells the guest.
 
 use ::share::wire::{Can, HostMsg, Role};
-use ktrlr_ops::agent::share::{ProposalState, ShareDecider, ShareGuestState, ShareRole};
+use ktrlr_ops::agent::share::{ProposalState, ShareDecider, ShareDeciderKind, ShareGuestState, ShareRole};
 use ktrlr_proto::{ErrorKind, RpcError};
 
+use super::proposals::shown_name;
 use super::{Guest, Hosted};
+
+/// What the daemon does for an Editor on its own, one item at a time and in the order the guests asked. The state lock is never held while
+/// it runs: it sends to the agent, which can wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RoleWork {
+    /// Send the waiting proposal `proposal` of `share` as the Editor's own message, if the agent still asks the host before it changes anything.
+    Approve { share: String, proposal: String },
+    /// Stop the agent of `share` for guest `guest`, if it is still an allowed Editor.
+    Stop { share: String, guest: u8 },
+}
 
 /// Whether the agent `program` asks the host before it changes anything while in `mode`. Only then may an Editor's message skip the host's
 /// approval: what the agent does on a guest's word stays what the host's own approval would have let it do.
@@ -73,7 +84,49 @@ pub(super) fn role_note(by: &str, role: Role) -> String {
     }
 }
 
+fn conflict(message: String) -> RpcError {
+    RpcError::new(ErrorKind::Conflict, message)
+}
+
 impl Hosted {
+    /// Marks proposal `id`, which `guest` just made, for the daemon to send when the guest is an allowed Editor whose messages skip approval now.
+    /// Answers whether it did. The mark is only a request: `role_decider` and the conversation check again when the message is sent.
+    pub(super) fn mark_by_role(&mut self, guest: u8, id: &str) -> bool {
+        let sends = self.guests.iter().any(|g| g.id == guest && g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor) && self.can(ShareRole::Editor).contains(&Can::Send);
+        let Some(proposal) = self.proposals.iter_mut().find(|p| sends && p.view.id == id && p.view.guest == guest && p.view.state == ProposalState::Waiting) else { return false };
+        proposal.view.by_role = true;
+        true
+    }
+
+    /// Whether a stop from `guest` may reach the agent: it is allowed in and its role lists stop, at this moment.
+    pub(super) fn may_stop(&self, guest: u8) -> bool {
+        self.ended.is_none() && self.guests.iter().any(|g| g.id == guest && g.state == ShareGuestState::Allowed && can_of(g.role, false).contains(&Can::Stop))
+    }
+
+    /// Who the log names for the message of proposal `id` that the daemon sends by its own rule: the Editor, checked now. A proposal that was
+    /// not marked, or whose guest is no longer an allowed Editor, is a conflict and stays an ordinary card.
+    pub(super) fn role_decider(&self, id: &str) -> Result<ShareDecider, RpcError> {
+        let Some(view) = self.proposals.iter().find(|p| p.view.id == id).map(|p| &p.view) else {
+            return Err(conflict(format!("share {} has no proposal {id}", self.id)));
+        };
+        let name = shown_name(&view.author_name);
+        if !view.by_role {
+            return Err(conflict(format!("{name}'s message is not marked to go without your approval")));
+        }
+        if !self.guests.iter().any(|g| g.id == view.guest && g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor) {
+            return Err(conflict(format!("{name} is no longer an Editor")));
+        }
+        Ok(ShareDecider { kind: ShareDeciderKind::Role, name: format!("Editor {name}") })
+    }
+
+    /// Takes the mark off proposal `id` when it still waits, and keeps why: it is an ordinary card now. Answers whether the proposal changed.
+    pub(super) fn decline_by_role(&mut self, id: &str, why: String) -> bool {
+        let Some(proposal) = self.proposals.iter_mut().find(|p| p.view.id == id && p.view.state == ProposalState::Waiting && p.view.by_role) else { return false };
+        proposal.view.by_role = false;
+        proposal.view.declined = Some(why);
+        true
+    }
+
     /// What a guest of `role` may do in this share right now.
     pub(super) fn can(&self, role: ShareRole) -> Vec<Can> {
         can_of(role, self.brake.is_ok())

@@ -96,7 +96,7 @@ const BY_SHARE: &[&str] = &[
     "share.reject",
 ];
 /// Ops whose target is a joined share id under `joined`: the joined share lives on the machine its id names.
-const BY_JOINED: &[&str] = &["share.joined", "share.joined_image", "share.leave", "share.propose", "share.withdraw", "share.joined_typing"];
+const BY_JOINED: &[&str] = &["share.joined", "share.joined_image", "share.leave", "share.propose", "share.withdraw", "share.joined_typing", "share.joined_stop"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[

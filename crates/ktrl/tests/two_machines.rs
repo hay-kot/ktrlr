@@ -5367,9 +5367,9 @@ fn two_machines_share_role() {
     let refused = c.f.machines.local.run(&["share", "role", id, "9", "viewer"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success() && stderr.contains("has no guest 9"), "the remote answered that nobody holds that guest: {stderr}");
-    let editor = c.f.machines.local.run(&["share", "role", id, "1", "editor"]);
+    let editor = c.f.machines.local.run(&["share", "role", id, "9", "editor"]);
     let stderr = String::from_utf8_lossy(&editor.stderr);
-    assert!(!editor.status.success() && stderr.contains("editor is not available yet"), "a role the daemon does not take is refused: {stderr}");
+    assert!(!editor.status.success() && stderr.contains("has no guest 9"), "the remote takes the editor role and answers that nobody holds that guest: {stderr}");
 }
 
 #[cfg(unix)]
@@ -5424,6 +5424,18 @@ fn two_machines_share_joined_typing() {
     let dropped = c.f.machines.local.run(&["share", "joined_typing", id, "true"]);
     assert!(dropped.status.success(), "a share that cannot send typing drops it and still answers: {}", stderr(&dropped));
     let nobody = c.f.machines.local.run(&["share", "joined_typing", "box/sj-none", "true"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no joined share sj-none"), "the remote answered that it holds no such joined share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_stop() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let dropped = c.f.machines.local.run(&["share", "joined_stop", id]);
+    assert!(dropped.status.success(), "a share that cannot send stop drops it and still answers: {}", stderr(&dropped));
+    let nobody = c.f.machines.local.run(&["share", "joined_stop", "box/sj-none"]);
     assert!(!nobody.status.success() && stderr(&nobody).contains("no joined share sj-none"), "the remote answered that it holds no such joined share: {}", stderr(&nobody));
 }
 

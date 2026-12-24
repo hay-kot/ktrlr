@@ -29,6 +29,7 @@ use serde_json::json;
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
 pub(crate) use self::ops::{forwarded_decider, share_handlers};
 use self::proposals::Proposed;
+use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
 use crate::conversation::ConvKey;
 use crate::conversation::images::Source;
@@ -496,6 +497,10 @@ pub(crate) struct Shares {
     closed: Arc<AtomicUsize>,
     /// How many times the apply thread woke, for the test that holds it to the timers when nothing happens.
     passes: Arc<AtomicUsize>,
+    /// What `apply` asked the role worker to do, in the order the guests asked. `apply_batch` hands it over before it lets go of the state lock.
+    role_work: Vec<RoleWork>,
+    /// To the `share-role` thread. None before `start` and after `shutdown`.
+    role_tx: Option<mpsc::Sender<RoleWork>>,
 }
 
 impl Default for Shares {
@@ -515,7 +520,28 @@ impl Shares {
             turned_off: 0,
             closed: Arc::new(AtomicUsize::new(0)),
             passes: Arc::new(AtomicUsize::new(0)),
+            role_work: Vec::new(),
+            role_tx: None,
         }
+    }
+
+    /// Hands the work `apply` collected to the role worker, in order. Work that cannot be handed over (the daemon is stopping) is undone: an
+    /// Editor's message stays a card that waits for the host. Answers the ids of the shares that changed.
+    fn hand_role_work_over(&mut self) -> Vec<String> {
+        let mut moved = Vec::new();
+        for work in std::mem::take(&mut self.role_work) {
+            let undelivered = match &self.role_tx {
+                Some(tx) => tx.send(work).err().map(|e| e.0),
+                None => Some(work),
+            };
+            if let Some(RoleWork::Approve { share, proposal }) = undelivered
+                && let Some(hosted) = self.hosted.get_mut(&share)
+                && hosted.decline_by_role(&proposal, "the daemon is stopping".to_owned())
+            {
+                moved.push(share);
+            }
+        }
+        moved
     }
 
     /// How many times the apply thread woke since the daemon started.
@@ -830,8 +856,14 @@ impl Shares {
             Report::Left { share, guest } => self.leave(&share, guest),
             Report::Propose { share, guest, id, text } => {
                 let now = self.now();
-                let kept = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.propose(now, guest, id, text));
-                if kept { vec![share] } else { Vec::new() }
+                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) else { return Vec::new() };
+                if !hosted.propose(now, guest, id.clone(), text) {
+                    return Vec::new();
+                }
+                if hosted.mark_by_role(guest, &id) {
+                    self.role_work.push(RoleWork::Approve { share: share.clone(), proposal: id });
+                }
+                vec![share]
             }
             Report::Withdraw { share, guest, id } => {
                 let now = self.now();
@@ -878,6 +910,14 @@ impl Shares {
                 let now = self.now();
                 let moved = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.guest_typing(now, guest, on));
                 if moved { vec![share] } else { Vec::new() }
+            }
+            Report::Stop { share, guest } => {
+                let may = self.hosted.get(&share).is_some_and(|hosted| hosted.may_stop(guest));
+                let queued = self.role_work.iter().any(|work| matches!(work, RoleWork::Stop { share: s, guest: g } if *s == share && *g == guest));
+                if may && !queued {
+                    self.role_work.push(RoleWork::Stop { share, guest });
+                }
+                Vec::new()
             }
             Report::Resync { .. } | Report::Check | Report::Guest { .. } => Vec::new(),
         }
@@ -1169,6 +1209,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         let ids = state.shares.end_all(ShareEndReason::HostShutdown);
         publish_all(&mut state, ids);
         state.shares.abort_joined();
+        state.shares.role_tx = None;
         state.shares.engine.take()
     };
     if let Some(engine) = engine {
@@ -1179,11 +1220,14 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
 /// Starts the thread that applies what the network tasks report and runs the timers.
 pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
+    let (role_tx, role_rx) = mpsc::channel();
     let passes = {
         let mut state = inner.state();
         state.shares.reports = Some(tx);
+        state.shares.role_tx = Some(role_tx);
         state.shares.passes.clone()
     };
+    start_role_worker(inner, role_rx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
         // The timers run on their own deadline, not after every report: a busy share must not rescan them for each frame.
@@ -1212,6 +1256,24 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     }
 }
 
+/// Starts the thread that does what an Editor's messages and stops ask of the agent, one item at a time. It holds only a weak reference to the
+/// daemon, and ends when the daemon drops its sender (`shutdown`).
+fn start_role_worker(inner: &Arc<Inner>, work: mpsc::Receiver<RoleWork>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("share-role".into()).spawn(move || {
+        for item in work {
+            let Some(inner) = reach.upgrade() else { return };
+            if inner.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            ops::role_work(&inner, item);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot start the share role thread: {e}");
+    }
+}
+
 /// The most reports one batch applies before the state lock is let go.
 const BATCH: usize = 256;
 
@@ -1230,6 +1292,7 @@ fn apply_batch(inner: &Arc<Inner>, first: Report, waiting: &mpsc::Receiver<Repor
             next = waiting.try_recv().ok();
         }
     }
+    changed_ids.extend(state.shares.hand_role_work_over());
     publish_all(&mut state, changed_ids);
     guest::publish_joined(&mut state, changed_joined);
 }
@@ -1902,6 +1965,147 @@ mod tests {
         assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Waiting)], "what waited still waits for the host");
         let heard = roles_heard(&mut queue);
         assert_eq!((heard[0].0, heard[0].1.contains(&::share::wire::Can::Send)), (::share::wire::Role::Participant, false));
+    }
+
+    fn propose_report(id: &str, text: &str) -> Report {
+        Report::Propose { share: "sh-1".into(), guest: 1, id: id.into(), text: text.into() }
+    }
+
+    fn by_role_of(shares: &Shares, id: &str) -> bool {
+        shares.hosted["sh-1"].proposals.iter().find(|p| p.view.id == id).unwrap().view.by_role
+    }
+
+    #[test]
+    fn an_editors_proposal_goes_to_the_role_worker_only_while_send_is_in_its_can() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        assert_eq!(shares.apply(propose_report("p1", "one")), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.role_work, [RoleWork::Approve { share: "sh-1".into(), proposal: "p1".into() }]);
+        assert!(by_role_of(&shares, "p1"), "the host's card says the daemon is sending it");
+        assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Waiting)], "nothing is approved until the worker has checked again");
+
+        let (mut shares, _key, _queue) = shares_with_an_editor(Err("codex is in Auto".into()));
+        shares.apply(propose_report("p1", "one"));
+        assert!(shares.role_work.is_empty() && !by_role_of(&shares, "p1"), "while the agent does not ask, an Editor's message is a card like any other");
+
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
+        shares.apply(propose_report("p1", "one"));
+        assert!(shares.role_work.is_empty() && !by_role_of(&shares, "p1"), "a Participant's never goes by role");
+
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Viewer;
+        assert!(shares.apply(propose_report("p1", "one")).is_empty());
+        assert!(shares.role_work.is_empty(), "a Viewer's proposal is dropped and never queued");
+    }
+
+    #[test]
+    fn work_for_the_role_worker_keeps_the_order_the_guests_asked_in_and_is_handed_over_once() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        let (tx, rx) = mpsc::channel();
+        shares.role_tx = Some(tx);
+        shares.apply(propose_report("p1", "one"));
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 });
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 });
+        shares.apply(propose_report("p2", "two"));
+        assert!(shares.hand_role_work_over().is_empty());
+        let handed: Vec<RoleWork> = rx.try_iter().collect();
+        assert_eq!(
+            handed,
+            [RoleWork::Approve { share: "sh-1".into(), proposal: "p1".into() }, RoleWork::Stop { share: "sh-1".into(), guest: 1 }, RoleWork::Approve { share: "sh-1".into(), proposal: "p2".into() },],
+            "a second stop of the same guest in the batch is one"
+        );
+        assert!(shares.role_work.is_empty());
+    }
+
+    #[test]
+    fn work_that_cannot_be_handed_over_leaves_the_editors_message_a_card_that_says_why() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        assert_eq!(shares.hand_role_work_over(), vec!["sh-1".to_owned()], "no worker is running");
+        let view = &shares.hosted["sh-1"].proposals[0].view;
+        assert_eq!((view.state, view.by_role, view.declined.as_deref()), (ProposalState::Waiting, false, Some("the daemon is stopping")));
+    }
+
+    #[test]
+    fn stop_from_a_participant_is_ignored_and_keeps_the_link() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Err("codex is in Auto".into()));
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
+        assert!(shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 }).is_empty());
+        assert!(shares.role_work.is_empty(), "no stop is queued for a Participant");
+        assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Allowed, "and its link stays");
+
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Viewer;
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 });
+        assert!(shares.role_work.is_empty());
+
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Editor;
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 });
+        assert_eq!(shares.role_work, [RoleWork::Stop { share: "sh-1".into(), guest: 1 }], "an Editor may stop the agent while it is not even skipping approval");
+        shares.role_work.clear();
+        shares.hosted.get_mut("sh-1").unwrap().guests[0].state = ShareGuestState::Lost;
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 1 });
+        shares.apply(Report::Stop { share: "sh-1".into(), guest: 7 });
+        assert!(shares.role_work.is_empty(), "a guest that is not allowed in, or that is no guest, stops nothing");
+    }
+
+    #[test]
+    fn a_lowered_editors_waiting_message_stays_a_card() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(1, ShareRole::Participant, by("hayden"), now, "Priya").unwrap();
+        let refused = hosted.role_decider("p1").unwrap_err();
+        assert!(refused.message.contains("no longer an Editor"), "{refused}");
+        assert!(hosted.decline_by_role("p1", refused.message.clone()));
+        let view = &hosted.proposals[0].view;
+        assert_eq!((view.state, view.by_role, view.decided_by.is_none()), (ProposalState::Waiting, false, true), "it waits for the host's Approve like a Participant's");
+        assert!(!hosted.decline_by_role("p1", "again".into()), "a card that is already ordinary has nothing to take off");
+        hosted.decide("sh-1", "p1", now, ProposalState::Approved, by("hayden")).unwrap();
+    }
+
+    #[test]
+    fn the_role_decision_names_the_editor_and_a_host_that_won_the_race_leaves_the_worker_nothing_to_send() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let named = hosted.role_decider("p1").unwrap();
+        assert_eq!((named.kind, named.name.as_str()), (ktrlr_ops::agent::share::ShareDeciderKind::Role, "Editor Alex"));
+
+        hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, by("hayden")).unwrap();
+        assert!(!hosted.proposals[0].view.by_role, "a person's decision takes the mark off");
+        assert_eq!(hosted.approvable("sh-1", "p1", None).unwrap_err().data.kind, ktrlr_proto::ErrorKind::Conflict, "so the worker finds nothing waiting and sends nothing");
+        assert!(!hosted.decline_by_role("p1", "x".into()), "and an approved proposal is never turned back");
+
+        let hosted_role = {
+            let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+            shares.apply(propose_report("p1", "one"));
+            let hosted = shares.hosted.get_mut("sh-1").unwrap();
+            let by_rule = hosted.role_decider("p1").unwrap();
+            hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, by_rule).unwrap();
+            hosted.proposals[0].view.clone()
+        };
+        assert!(hosted_role.by_role && hosted_role.decided_by.is_some_and(|by| by.kind == ktrlr_ops::agent::share::ShareDeciderKind::Role));
+    }
+
+    #[test]
+    fn a_failed_role_send_stays_approved_not_sent_and_the_decision_is_logged_with_kind_role_and_the_guest_role() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        let by_rule = hosted.role_decider("p1").unwrap();
+        hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, by_rule).unwrap();
+        let row = hosted.decision_row("p1", None).unwrap();
+        assert_eq!((row.decided_kind.as_str(), row.decided_by.as_str(), row.guest_role.as_deref(), row.decision.as_str()), ("role", "Editor Alex", Some("editor"), "approved"));
+        assert_eq!(row.on_behalf_of, None);
+
+        let error = hosted.finish_approval("p1", Err(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, "codex is not running"))).unwrap_err();
+        assert!(error.message.contains("p1 is approved"), "{error}");
+        let view = &hosted.proposals[0].view;
+        assert_eq!((view.state, view.not_sent.as_deref(), view.item.as_deref()), (ProposalState::Approved, Some("codex is not running"), None));
+        assert!(hosted.decline_by_role("p1", "x".into()) == false, "it is not turned back into a card");
     }
 
     #[test]
@@ -3192,7 +3396,7 @@ mod tests {
                 "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
                 "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
-                _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds", "brake", "brake_holds"],
+                _ => &["ConvKey", "items_and_status", "image_sources", "show", "send_approved", "can_take_message", "still_holds", "brake", "send_would_wait", "interrupt"],
             };
             let uses = conversation_uses(source);
             let strangers: Vec<&String> = uses.iter().filter(|used| !allowed.contains(&used.as_str())).collect();

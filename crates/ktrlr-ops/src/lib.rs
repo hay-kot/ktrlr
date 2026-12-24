@@ -367,6 +367,7 @@ impl Catalog {
                 info::<agent::share::SharePropose>(),
                 info::<agent::share::ShareWithdraw>(),
                 info::<agent::share::ShareJoinedTyping>(),
+                info::<agent::share::ShareJoinedStop>(),
                 info::<agent::driver_ops::AgentCheck>(),
                 info::<agent::driver_ops::AgentRender>(),
                 info::<agent::setup::SetupCheck>(),

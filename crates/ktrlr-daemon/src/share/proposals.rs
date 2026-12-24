@@ -4,7 +4,7 @@
 //! (`ops::approve`) is the one place that does, after it has turned a waiting proposal approved under the state lock.
 
 use ::share::wire::{Can, HostMsg, Proposal, ProposalState as Wire};
-use ktrlr_ops::agent::share::{MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareDecider, ShareGuestState, ShareProposal};
+use ktrlr_ops::agent::share::{MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareDecider, ShareDeciderKind, ShareGuestState, ShareProposal};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sha2::{Digest, Sha256};
 
@@ -187,7 +187,23 @@ impl Hosted {
         self.used_ids.insert(id.clone(), guest);
         let sent = sent_text(&author_name, &text);
         let digest = digest_of(&sent);
-        let view = ShareProposal { id, guest, author_name, text, sent, digest, at: now, state: ProposalState::Waiting, decided_by: None, decided_at: None, item: None, from_guest: true };
+        let view = ShareProposal {
+            id,
+            guest,
+            author_name,
+            text,
+            sent,
+            digest,
+            at: now,
+            state: ProposalState::Waiting,
+            decided_by: None,
+            decided_at: None,
+            item: None,
+            from_guest: true,
+            by_role: false,
+            declined: None,
+            not_sent: None,
+        };
         let proposed = Proposed { view, seq: self.next_proposal, settled: None };
         self.next_proposal += 1;
         self.tell(&proposed);
@@ -205,8 +221,23 @@ impl Hosted {
     fn echo_dropped(&self, now: u64, guest: u8, id: String, text: String) {
         let author_name = self.guests.iter().find(|g| g.id == guest).map_or_else(|| UNNAMED.to_owned(), |g| if g.name.is_empty() { UNNAMED.to_owned() } else { g.name.clone() });
         let digest = digest_of(&text);
-        let view =
-            ShareProposal { id, guest, author_name, text, sent: String::new(), digest, at: now, state: ProposalState::Dropped, decided_by: None, decided_at: Some(now), item: None, from_guest: true };
+        let view = ShareProposal {
+            id,
+            guest,
+            author_name,
+            text,
+            sent: String::new(),
+            digest,
+            at: now,
+            state: ProposalState::Dropped,
+            decided_by: None,
+            decided_at: Some(now),
+            item: None,
+            from_guest: true,
+            by_role: false,
+            declined: None,
+            not_sent: None,
+        };
         self.tell_author(guest, wire_of(&view, guest));
     }
 
@@ -294,6 +325,9 @@ impl Hosted {
         self.proposals[at].settled = Some(self.next_settled());
         let view = &mut self.proposals[at].view;
         view.state = state;
+        // Only a decision of the daemon's own rule keeps the mark: a host that won the race against the worker approved it by hand.
+        view.by_role = by.kind == ShareDeciderKind::Role;
+        view.declined = None;
         view.decided_by = Some(by);
         view.decided_at = Some(now);
         let sent = view.sent.clone();
@@ -346,8 +380,13 @@ impl Hosted {
                 }
                 Ok(())
             }
-            Err(error) => Err(RpcError::new(error.data.kind, format!("proposal {id} is approved, but sending it failed and it may not have reached the agent: {}", error.message))
-                .hint("it is not sent again; ask the guest to propose it again if the agent did not get it")),
+            Err(error) => {
+                if let Some(proposal) = self.proposals.iter_mut().find(|p| p.view.id == id && p.view.state == ProposalState::Approved) {
+                    proposal.view.not_sent = Some(error.message.clone());
+                }
+                Err(RpcError::new(error.data.kind, format!("proposal {id} is approved, but sending it failed and it may not have reached the agent: {}", error.message))
+                    .hint("it is not sent again; ask the guest to propose it again if the agent did not get it"))
+            }
         }
     }
 }

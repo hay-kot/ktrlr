@@ -495,6 +495,9 @@ pub enum ShareDeciderKind {
     Agent,
     /// A caller that named a session but gave no proof of it (no valid `KTRLR_TOKEN`), so the name is a claim and nothing more.
     Unverified,
+    /// The host's rule for an Editor: the guest's own message went to the agent because the agent was asking the host before it changes anything
+    /// (`name` is "Editor <guest>"). No person and no agent session made the call.
+    Role,
     /// A kind a newer daemon wrote that this version does not know. It is never read as a person.
     #[serde(other)]
     Other,
@@ -507,6 +510,7 @@ impl ShareDeciderKind {
             ShareDeciderKind::Person => "person",
             ShareDeciderKind::Agent => "agent",
             ShareDeciderKind::Unverified => "unverified",
+            ShareDeciderKind::Role => "role",
             ShareDeciderKind::Other => "other",
         }
     }
@@ -593,6 +597,16 @@ pub struct ShareProposal {
     /// until the host approves it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_guest: bool,
+    /// True while the daemon sends this message for an Editor without the host's approval, and after it did (then `decided_by.kind` is `role`). The host's
+    /// card shows "Sending for <name> as Editor" while it waits. Cleared when the daemon decides the message must wait for the host after all (see `declined`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_role: bool,
+    /// Why an Editor's message waits for the host as an ordinary card: the agent stopped asking before changes, the guest was lowered, or the agent was busy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<String>,
+    /// Why an approved message did not reach the agent. The proposal stays approved and is not sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<String>,
 }
 
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.
@@ -765,7 +779,7 @@ impl Validate for ShareRoleIn {
     }
 }
 
-/// What `share.typing` and `share.joined_typing` answer: nothing.
+/// What `share.typing`, `share.joined_typing` and `share.joined_stop` answer: nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ShareTypingOut {}
 
@@ -1147,7 +1161,8 @@ impl Op for ShareApprove {
                    Every approved message goes out with a zero-width space in front, so no agent reads its first character as a command. Only a waiting proposal of a guest who is still in can be approved; anything else fails with kind conflict. \
                    The call checks that the guest is still in and that the conversation can take a message before it approves; if either fails the proposal stays waiting. \
                    From the moment the send starts the proposal stays approved whatever happens, so it never goes twice: if the send then fails, the error says the proposal is approved and may not have reached the agent, \
-                   and the guest has to propose it again. `item` of the proposal is the id of the row the message became. Sharing is off by default and not usable yet.",
+                   and the guest has to propose it again; the proposal's `not_sent` says why. `item` of the proposal is the id of the row the message became. \
+                   The daemon itself approves, as kind `role`, the message of an Editor while the agent asks the host before it changes anything (`by_role` of the proposal); it does that through this same path and never sends anything else. Sharing is off by default and not usable yet.",
     };
     type In = ShareProposalRef;
     type Out = ShareView;
@@ -1535,6 +1550,23 @@ impl Op for ShareJoinedTyping {
                    Sharing is off by default and not usable yet.",
     };
     type In = JoinedTypingIn;
+    type Out = ShareTypingOut;
+}
+
+pub struct ShareJoinedStop;
+
+impl Op for ShareJoinedStop {
+    const SPEC: Spec = Spec {
+        name: "share.joined_stop",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop the host's agent from a joined share, as an Editor",
+        guidance: "Asks the host's agent to stop what it is doing, like conversation.interrupt on the host. It sends the host a stop frame only while the host's last can for this guest lists stop, which an Editor's does; \
+                   for any other role it does nothing and still answers. The host checks the role again when the frame arrives, and ignores it from a guest that is not an Editor then. Answers nothing. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = JoinedRef;
     type Out = ShareTypingOut;
 }
 
