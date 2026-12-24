@@ -122,7 +122,7 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
             let id = i["id"].as_str().unwrap_or_default();
             let children = super::subagents_of(&i["tool"]);
             if !children.is_empty() {
-                return children.iter().map(|child| listed(id, child, stopped, window, position)).collect();
+                return children.iter().map(|child| listed(id, child, stopped && is_live(i), window, position)).collect();
             }
             let input = &i["tool"]["input"];
             let kind = input["subagent_type"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
@@ -142,14 +142,15 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
         .collect()
 }
 
-/// The row of `child`, one that the call `call` lists.
-fn listed(call: &str, child: &Value, stopped: bool, window: Window, position: usize) -> Subagent {
+/// The row of `child`, one that the call `call` lists. `cut_off`: the agent's process ended while the call ran. A subagent in the
+/// background can outlive that process, so for an ended call the subagent's own status decides.
+fn listed(call: &str, child: &Value, cut_off: bool, window: Window, position: usize) -> Subagent {
     let word = |key: &str| child[key].as_str().map(str::to_owned);
     let run = match child["status"].as_str() {
         Some("done") => Run::Done,
         Some("failed") => Run::Failed,
         Some("stopped" | "lost") => Run::Stopped,
-        _ if stopped => Run::Stopped,
+        _ if cut_off => Run::Stopped,
         _ => Run::Running,
     };
     let ended_at = child["ended_at"].as_u64();
@@ -447,7 +448,9 @@ mod tests {
         assert!(rows.iter().all(|s| call_of(&s.id) == "call"), "a pick goes to the call");
         assert_eq!(rows.iter().map(|s| s.id.as_str()).collect::<std::collections::HashSet<_>>().len(), 6, "each row has an id of its own");
         assert_eq!(chip_face(&shown(rows)), Some(("2 subagents running".to_owned(), Some(RunStatus::Running))), "a queued one is not missing from the count");
-        assert!(lineage(&items, true).iter().all(|s| s.run != Run::Running), "none outlives the agent's process");
+        assert!(lineage(&items, true).iter().all(|s| s.run != Run::Running), "none outlives the agent's process while its call waits for it");
+        let left = [said("u"), parallel("done")];
+        assert_eq!(chip_face(&shown(lineage(&left, true))), Some(("2 subagents running".to_owned(), Some(RunStatus::Running))), "one in the background outlives it, and the daemon says when it ends");
         assert_eq!(call_of("toolu_1"), "toolu_1", "claude's call is its own row");
     }
 

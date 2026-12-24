@@ -84,7 +84,8 @@ fn run_of(turns: &[&ChatTurn]) -> ChatRun {
     let live = turns.iter().any(|t| is_live(t));
     let failed = tools().filter(|t| t.state == ToolState::Failed).count() as u32;
     let working: usize = turns.iter().filter(|t| is_live(t)).filter_map(|t| t.tool.as_ref()).map(|t| t.open_subagents as usize).sum();
-    let did = overview(tools());
+    let left_open: usize = if live { 0 } else { tools().map(|t| t.open_subagents as usize).sum() };
+    let did = overview(tools(), left_open);
     let text = if working > 0 {
         format!("Waiting on {}", plural(working, "subagent", "subagents"))
     } else if live {
@@ -100,9 +101,10 @@ fn run_of(turns: &[&ChatTurn]) -> ChatRun {
             (false, None, true) => "Worked".to_owned(),
             (false, None, false) => did,
         };
-        let left = tools().filter(|t| t.in_background).count();
-        if left > 0 {
-            text += &format!(" \u{b7} {} in the background", plural(left, "shell", "shells"));
+        let shells = tools().filter(|t| t.in_background).count();
+        let left: Vec<String> = [(left_open, "subagent", "subagents"), (shells, "shell", "shells")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(n, one, many)).collect();
+        if !left.is_empty() {
+            text += &format!(" \u{b7} {} in the background", left.join(", "));
         }
         text
     };
@@ -117,7 +119,8 @@ fn run_of(turns: &[&ChatTurn]) -> ChatRun {
     }
 }
 
-fn overview<'a>(tools: impl Iterator<Item = &'a ChatTool>) -> String {
+/// What the calls did, without the subagents `in_background`, which the line names by themselves.
+fn overview<'a>(tools: impl Iterator<Item = &'a ChatTool>, in_background: usize) -> String {
     let (mut files, mut searches, mut commands, mut agents) = (0, 0, 0, 0);
     let mut edited: Vec<&str> = Vec::new();
     for tool in tools {
@@ -135,6 +138,7 @@ fn overview<'a>(tools: impl Iterator<Item = &'a ChatTool>) -> String {
             _ => {}
         }
     }
+    agents = agents.saturating_sub(in_background);
     let explored: Vec<String> = [(files, "file", "files"), (searches, "search", "searches")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(n, one, many)).collect();
     let mut parts = Vec::new();
     if !explored.is_empty() {
@@ -269,9 +273,11 @@ mod tests {
             call
         };
         assert_eq!(run(&[bash("done"), children("running")]).text, "Waiting on 2 subagents", "by child, a queued one too");
-        assert_eq!(run(&[bash("done"), children("done")]).text, "Ran 1 command \u{b7} 3 subagents");
+        assert_eq!(run(&[bash("done"), children("done")]).text, "Ran 1 command \u{b7} 1 subagent \u{b7} 2 subagents in the background");
         let mut left = bash("done");
         left["tool"]["background"] = json!({"status": "running"});
+        let both = run(&[left.clone(), children("done")]);
+        assert_eq!((both.text.as_str(), both.live), ("Ran 1 command \u{b7} 1 subagent \u{b7} 2 subagents, 1 shell in the background", false));
         assert_eq!(run(&[left, bash("done")]).text, "Ran 2 commands \u{b7} 1 shell in the background");
     }
 

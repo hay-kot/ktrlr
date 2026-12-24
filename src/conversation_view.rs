@@ -505,12 +505,14 @@ fn subagents_of(tool: &Value) -> &[Value] {
     tool["subagents"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// How many subagents a call that goes on waits for. One that has not started yet counts too.
+/// How many of the subagents a call lists have not ended. One that has not started yet counts too.
+fn open_subagents(tool: &Value) -> usize {
+    subagents_of(tool).iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count()
+}
+
+/// How many subagents a call that goes on waits for.
 fn waits_on(tool: &Value) -> usize {
-    match subagents_of(tool) {
-        [] => 1,
-        children => children.iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count(),
-    }
+    if subagents_of(tool).is_empty() { 1 } else { open_subagents(tool) }
 }
 
 /// The title and hint of a subagent call: what its one subagent does, or how many it has and their names.
@@ -739,17 +741,18 @@ fn summarize_run(items: &[Value]) -> RunLine {
     let failed = items.iter().filter(|i| i["tool"]["status"] == "failed").count();
     // The status line under the feed names the live step; the run line says only what the run did so far.
     if items.iter().any(is_live) {
-        let did = run_overview(items);
+        let did = run_overview(items, 0);
         return RunLine { live: true, failed, text: if did.is_empty() { "Working".to_owned() } else { did } };
     }
     let thinking_only = items.iter().all(|i| i["kind"] == "thinking");
     let took = duration_between(items);
-    let left = shells::left_running(items).map(|l| format!(" \u{b7} {l}")).unwrap_or_default();
+    let in_background = items.iter().map(|i| open_subagents(&i["tool"])).sum();
+    let left = shells::left_running(items, in_background).map(|l| format!(" \u{b7} {l}")).unwrap_or_default();
     let text = match (thinking_only, took) {
         (true, Some(took)) => format!("Thought {took}"),
         (true, None) => "Thought".to_owned(),
         (false, took) => {
-            let did = run_overview(items);
+            let did = run_overview(items, in_background);
             // Transcripts read back from disk carry no times: then the line says only what the run did.
             match (took, did.is_empty()) {
                 (Some(took), true) => format!("Worked for {took}"),
@@ -775,8 +778,9 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// What a run did: "Explored 2 files, 1 search · edited login.ts · ran 1 command".
-fn run_overview(items: &[Value]) -> String {
+/// What a run did: "Explored 2 files, 1 search · edited login.ts · ran 1 command". The line names the subagents
+/// `in_background` by themselves, so they do not count here.
+fn run_overview(items: &[Value], in_background: usize) -> String {
     let items = &own_items(items)[..];
     let (mut files, mut searches, mut commands, mut agents) = (0, 0, 0, 0);
     let mut edited: Vec<&str> = Vec::new();
@@ -795,6 +799,7 @@ fn run_overview(items: &[Value]) -> String {
             _ => {}
         }
     }
+    agents = agents.saturating_sub(in_background);
     let mut parts = Vec::new();
     let explored: Vec<String> = [(files, "file", "files"), (searches, "search", "searches")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(n, one, many)).collect();
     if !explored.is_empty() {
@@ -4624,7 +4629,7 @@ mod tests {
         assert_eq!(run_bounds(&items, 2), 1..4, "a subagent's text stays inside the run");
         assert_eq!(summarize_run(&items[1..4]).text, "Waiting on 2 subagents");
         let done = [task("t1", "ok"), child];
-        assert_eq!(run_overview(&done), "1 subagent");
+        assert_eq!(run_overview(&done, 0), "1 subagent");
         assert_eq!(
             tool_header(&json!({"name": "Task", "input": {"description": "Find the limiter", "subagent_type": "Explore"}})),
             (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into())
@@ -4643,9 +4648,14 @@ mod tests {
         let live = call("running", &[("Find it", "running"), ("Map it", "queued"), ("Test it", "done")]);
         assert_eq!(summarize_run(std::slice::from_ref(&live)).text, "Waiting on 2 subagents");
         assert_eq!(tool_header(&live["tool"]), (ToolKind::Agent, "3 subagents  Find it, Map it, Test it".into(), String::new()));
-        assert_eq!(run_overview(&[live]), "3 subagents");
+        assert_eq!(run_overview(&[live], 0), "3 subagents");
         let between = call("running", &[("Find it", "done")]);
         assert_eq!(summarize_run(&[between.clone()]).text, "1 subagent", "the call goes on and waits on none");
+        let left = call("done", &[("Find it", "running"), ("Map it", "queued"), ("Test it", "done")]);
+        assert_eq!(summarize_run(std::slice::from_ref(&left)), RunLine { live: false, failed: 0, text: "1 subagent \u{b7} 2 subagents in the background".into() });
+        assert_eq!(summarize_run(&[call("done", &[("Find it", "running")])]).text, "Worked \u{b7} 1 subagent in the background", "it does not count twice");
+        let shell = json!({"id": "s", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "status": "done", "input": {"command": "serve"}, "background": {"id": "s", "status": "running"}}});
+        assert_eq!(summarize_run(&[left, shell]).text, "Ran 1 command \u{b7} 1 subagent \u{b7} 2 subagents, 1 shell in the background");
         assert_eq!(tool_header(&between["tool"]), (ToolKind::Agent, "Subagent  Find it".into(), "scout".into()));
         assert_eq!(tool_header(&call("done", &[("Find it", "failed")])["tool"]).2, "rate limited");
         assert_eq!(tool_header(&call("done", &[("Find it", "failed"), ("Map it", "done")])["tool"]).2, "1 failed");
@@ -4726,7 +4736,7 @@ mod tests {
         assert_eq!(depths(&["c", "c/2"]), [Some(0), Some(1), Some(1), Some(2), Some(1), Some(0)]);
         assert_eq!(depths(&["c/2"])[3], None, "the caller itself is out of sight");
         assert_eq!(depth_in_run(&run[1..], 0, |_| false), Some(0), "nothing here can open its caller");
-        assert_eq!(run_overview(&run), "Explored 2 files \u{b7} ran 1 command \u{b7} 1 subagent", "each one counts in the run's line");
+        assert_eq!(run_overview(&run, 0), "Explored 2 files \u{b7} ran 1 command \u{b7} 1 subagent", "each one counts in the run's line");
         assert_eq!(super::session_info::lineage(&run, false).len(), 1, "and its subagent in the chip");
     }
 
@@ -4772,7 +4782,7 @@ mod tests {
         done[0]["started_at"] = json!(1_000);
         done[1]["ended_at"] = json!(21_000);
         assert_eq!(summarize_run(&done), RunLine { live: false, failed: 0, text: "Explored 1 file \u{b7} ran 1 command \u{b7} 20s".into() });
-        assert_eq!(summarize_run(&[tool("Bash", json!({}), "ok")]).text, run_overview(&[tool("Bash", json!({}), "ok")]));
+        assert_eq!(summarize_run(&[tool("Bash", json!({}), "ok")]).text, run_overview(&[tool("Bash", json!({}), "ok")], 0));
         let mut thought = items(&["thinking"]);
         assert_eq!(summarize_run(&thought).text, "Thought");
         thought[0]["started_at"] = json!(0);
@@ -4834,7 +4844,7 @@ mod tests {
         assert_eq!(tool_header(&call), (ToolKind::Shell, "bun test".into(), String::new()));
         assert_eq!(tool_header(&json!({"name": "Bash", "kind": "read", "input": {"path": "a.ts"}})).0, ToolKind::Read);
         assert_eq!(tool_header(&json!({"name": "Bash", "kind": "telepathy", "input": {}})).0, ToolKind::Shell, "a kind this app does not know falls back to the name");
-        assert_eq!(run_overview(&[json!({"id": "x", "kind": "tool", "tool": {"name": "run_tests", "kind": "shell", "input": {}, "status": "ok"}})]), "Ran 1 command");
+        assert_eq!(run_overview(&[json!({"id": "x", "kind": "tool", "tool": {"name": "run_tests", "kind": "shell", "input": {}, "status": "ok"}})], 0), "Ran 1 command");
     }
 
     #[test]
@@ -4866,8 +4876,8 @@ mod tests {
             tool("Edit", json!({"file_path": "src/login.ts"}), "ok"),
             tool("Bash", json!({"command": "bun test"}), "ok"),
         ];
-        assert_eq!(run_overview(&list), "Explored 2 files, 1 search \u{b7} edited login.ts \u{b7} ran 1 command");
-        assert_eq!(run_overview(&items(&["thinking"])), "");
+        assert_eq!(run_overview(&list, 0), "Explored 2 files, 1 search \u{b7} edited login.ts \u{b7} ran 1 command");
+        assert_eq!(run_overview(&items(&["thinking"]), 0), "");
     }
 
     #[test]

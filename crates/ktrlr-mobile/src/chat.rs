@@ -375,6 +375,13 @@ pub fn tool_of(tool: &Value) -> ChatTool {
     let words = |child: &Value, key: &str| first_line(child[key].as_str().unwrap_or_default()).to_owned();
     let failed: Vec<&Value> = children.iter().filter(|c| c["status"] == "failed").collect();
 
+    let open_subagents = match children {
+        [] => usize::from(kind == Kind::Agent && matches!(state, ToolState::Running | ToolState::Asking)),
+        _ => children.iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count(),
+    };
+    // A call that stands alone has no run line to say it.
+    let left_open = open_subagents > 0 && !matches!(state, ToolState::Running | ToolState::Asking);
+
     let (name, summary, badge, body_input) = match kind {
         Kind::Shell => {
             let (command, description) = (s("command"), s("description").trim());
@@ -411,10 +418,13 @@ pub fn tool_of(tool: &Value) -> ChatTool {
         }
         Kind::Agent => match children {
             [] => ("Subagent".to_owned(), first_line(s("description")).to_owned(), s("subagent_type").to_owned(), String::new()),
+            [child] if left_open => ("Subagent".to_owned(), words(child, "title"), "in the background".to_owned(), String::new()),
             [child] => ("Subagent".to_owned(), words(child, "title"), if failed.is_empty() { words(child, "kind") } else { "failed".to_owned() }, String::new()),
             _ => {
                 let names: Vec<String> = children.iter().map(|c| words(c, "title")).collect();
-                (format!("{} subagents", children.len()), names.join(", "), if failed.is_empty() { String::new() } else { format!("{} failed", failed.len()) }, String::new())
+                let failed = (!failed.is_empty()).then(|| format!("{} failed", failed.len()));
+                let left = left_open.then(|| format!("{open_subagents} in the background"));
+                (format!("{} subagents", children.len()), names.join(", "), failed.into_iter().chain(left).collect::<Vec<_>>().join(" \u{b7} "), String::new())
             }
         },
         Kind::Skill => ("Skill".to_owned(), s("skill").to_owned(), String::new(), String::new()),
@@ -465,10 +475,7 @@ pub fn tool_of(tool: &Value) -> ChatTool {
         plan: plan.to_owned(),
         in_background: tool["background"]["status"] == "running",
         subagents: if kind == Kind::Agent { children.len().max(1) as u32 } else { 0 },
-        open_subagents: match children {
-            [] => u32::from(kind == Kind::Agent && matches!(state, ToolState::Running | ToolState::Asking)),
-            _ => children.iter().filter(|c| matches!(c["status"].as_str(), Some("queued" | "running"))).count() as u32,
-        },
+        open_subagents: open_subagents as u32,
     }
 }
 
@@ -854,11 +861,15 @@ mod tests {
         };
         let find = json!({"id": "a", "title": "Find it", "kind": "scout", "status": "done"});
         let map = json!({"id": "b", "title": "Map it", "kind": "scout", "status": "failed", "error": "rate limited"});
-        let one = with(json!([find]));
+        let one = with(json!([find.clone()]));
         assert_eq!((one.name.as_str(), one.summary.as_str(), one.badge.as_str(), one.output.as_str()), ("Subagent", "Find it", "scout", "both back"));
         let two = with(json!([find, map]));
         assert_eq!((two.name.as_str(), two.summary.as_str(), two.badge.as_str()), ("2 subagents", "Find it, Map it", "1 failed"));
         assert_eq!(two.output, "Map it: rate limited\nboth back");
+        let (mut left, mut next) = (find.clone(), find.clone());
+        (left["status"], next["status"]) = (json!("running"), json!("queued"));
+        assert_eq!(with(json!([left])).badge, "in the background", "the call is over and its subagent is not");
+        assert_eq!(with(json!([left, next, map])).badge, "1 failed \u{b7} 2 in the background");
     }
 
     #[test]

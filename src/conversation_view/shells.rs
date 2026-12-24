@@ -124,10 +124,11 @@ pub(super) fn row_words(tool: &Value) -> Option<(String, RunStatus)> {
     })
 }
 
-/// The run line's note on the shells a finished run left running: " · 1 shell in the background".
-pub(super) fn left_running(items: &[Value]) -> Option<String> {
-    let running = items.iter().filter(|i| i["tool"]["background"]["status"] == "running").count();
-    (running > 0).then(|| format!("{} in the background", plural(running, "shell", "shells")))
+/// The run line's note on what a finished run left at work: "2 subagents, 1 shell in the background".
+pub(super) fn left_running(items: &[Value], subagents: usize) -> Option<String> {
+    let shells = items.iter().filter(|i| i["tool"]["background"]["status"] == "running").count();
+    let left: Vec<String> = [(subagents, "subagent", "subagents"), (shells, "shell", "shells")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(n, one, many)).collect();
+    (!left.is_empty()).then(|| format!("{} in the background", left.join(", ")))
 }
 
 /// What `conversation.task_output` answered for a shell.
@@ -422,7 +423,7 @@ mod tests {
         assert_eq!(ended_words(&listed[1]), "Exited 0 after 1m 5s");
 
         assert_eq!(shells(&items, true)[0].run, ShellRun::Stopped, "a stopped agent took its shells with it");
-        assert_eq!(left_running(&items).as_deref(), Some("1 shell in the background"));
+        assert_eq!(left_running(&items, 0).as_deref(), Some("1 shell in the background"));
     }
 
     #[test]
