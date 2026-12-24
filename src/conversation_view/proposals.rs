@@ -263,7 +263,7 @@ impl ConversationView {
         let busy = self.proposals.busy.contains(&row.key);
         let words = row.look.words(host)?;
         let buttons: Vec<AnyElement> = match row.look {
-            GuestLook::Sent | GuestLook::NotSent => Vec::new(),
+            GuestLook::Sent | GuestLook::NotSent | GuestLook::NotDelivered => Vec::new(),
             GuestLook::Waiting => {
                 let withdraw = row.mine.then(|| {
                     let (key, id) = (row.key.clone(), row.id.clone());
@@ -315,21 +315,15 @@ impl ConversationView {
                 .debug_selector(move || selector.clone())
                 .px(self.lane_padding())
                 .pt(z(top))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(z(space::STACK))
-                        .child(bubble)
-                        .children(card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words))),
-                )
+                .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).child(bubble).children(match &card.not_sent {
+                    Some(why) => Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), format!("Not delivered to {}: {why}", crate::programs::name(&self.agent)))),
+                    None => card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words)),
+                }))
                 .into_any_element();
         }
         let gone = card.look == CardLook::Gone;
         let faded = gone || card.ghost;
-        let busy = self.proposals.busy.contains(&card.key) || card.ghost;
+        let busy = self.proposals.busy.contains(&card.key) || card.ghost || card.by_role;
         let title = card.title();
         let header = div()
             .flex()
@@ -357,7 +351,12 @@ impl ConversationView {
             let selector = format!("conversation-card-note-{slug}-{n}");
             div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("warning")).child(note.clone())
         });
-        let shell_slot = div().h(z(SHELL_SLOT)).flex_none().truncate().when_some(card.shell.clone(), |d, note| {
+        let slot_words = match (card.declined.as_deref(), card.shell.as_deref()) {
+            (Some(why), Some(shell)) => Some(format!("Waits for you: {why} {shell}")),
+            (Some(why), None) => Some(format!("Waits for you: {why}")),
+            (None, shell) => shell.map(str::to_owned),
+        };
+        let shell_slot = div().h(z(SHELL_SLOT)).flex_none().truncate().when_some(slot_words, |d, note| {
             let selector = format!("conversation-card-shell-{slug}");
             d.child(div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("warning")).child(note))
         });
@@ -379,7 +378,13 @@ impl ConversationView {
                 .on_click(cx.listener(move |this, _, window, cx| this.answer_proposal(&reject_share, &reject_key, &reject_proposal, reject_digest.clone(), false, window, cx)))
         };
         let approve_key = card.key.clone();
-        let approve_tip = if gone { format!("{} left, so this can't be sent", card.author) } else { format!("Send this to {}", crate::programs::name(&self.agent)) };
+        let approve_tip = if gone {
+            format!("{} left, so this can't be sent", card.author)
+        } else if card.by_role {
+            format!("Sent for {} as Editor, no answer needed", card.author)
+        } else {
+            format!("Send this to {}", crate::programs::name(&self.agent))
+        };
         let approve = Button::new(SharedString::from(format!("conversation-card-approve-{slug}")), "Approve", ButtonKind::Primary)
             .compact()
             .tab_stop()
@@ -490,6 +495,12 @@ impl ConversationView {
 fn approval_line(selector: &str, words: String) -> AnyElement {
     let selector = selector.to_owned();
     div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words).into_any_element()
+}
+
+/// The line that says an approved message did not reach the agent, in the colour of a failure.
+fn not_delivered_line(selector: &str, words: String) -> AnyElement {
+    let selector = selector.to_owned();
+    div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(words).into_any_element()
 }
 
 /// A proposal's words with the card's own markings (a hidden character written as its code point, a count of blank lines) in the accent
@@ -879,5 +890,63 @@ mod tests {
         });
         crate::ui::switch::tests::press(cx, "enter");
         assert_eq!(asked(&host, cx).last().map(String::as_str), Some("reject local/sh-card-tab p1"), "one more stop back is Reject");
+    }
+
+    fn with(mut proposal: Value, extra: Value) -> Value {
+        proposal.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        proposal
+    }
+
+    #[gpui::test]
+    fn a_message_the_daemon_sends_for_an_editor_keeps_its_card_where_it_was_with_both_answers_faded_and_a_declined_one_says_why(cx: &mut TestAppContext) {
+        let sam = guest(1, "Sam Ortiz", "allowed");
+        let plain = proposal("p1", 1, "Sam Ortiz", "waiting", "Print the rates");
+        let (host, cx) = open(cx, "card-role", arr(vec![sam.clone()]), arr(vec![plain.clone()]));
+        let (card, approve, reject, composer) = (
+            cx.debug_bounds("conversation-card-1-p1").unwrap(),
+            cx.debug_bounds("conversation-card-approve-1-p1").unwrap(),
+            cx.debug_bounds("conversation-card-reject-1-p1").unwrap(),
+            cx.debug_bounds("conversation-composer-area").unwrap(),
+        );
+        assert!(!drawn(cx, "conversation-card-shell-1-p1"), "an ordinary card has no line there");
+
+        news(&host, cx, arr(vec![sam.clone()]), arr(vec![with(plain.clone(), json!({ "by_role": true }))]));
+        assert_eq!(cx.debug_bounds("conversation-card-1-p1"), Some(card), "the card keeps its size");
+        let faded = cx.debug_bounds("conversation-card-approve-1-p1").unwrap();
+        assert_eq!((faded.right(), faded.origin.y, faded.size.height), (approve.right(), approve.origin.y, approve.size.height), "Approve stays under the pointer, faded");
+        assert_eq!(cx.debug_bounds("conversation-card-reject-1-p1"), Some(reject), "and Reject where it was");
+        assert_eq!(cx.debug_bounds("conversation-composer-area"), Some(composer));
+        let title = host.read_with(cx, |host, cx| host.view.read(cx).hosted_cards().first().map(|card| card.title()));
+        assert_eq!(title.as_deref(), Some("Sending for Sam Ortiz as Editor"));
+        click(cx, "conversation-card-approve-1-p1");
+        click(cx, "conversation-card-reject-1-p1");
+        assert!(asked(&host, cx).is_empty(), "the daemon is sending it: neither answer works");
+
+        let why = "the agent was busy";
+        news(&host, cx, arr(vec![sam]), arr(vec![with(plain, json!({ "by_role": false, "declined": why }))]));
+        assert_eq!(cx.debug_bounds("conversation-card-1-p1"), Some(card), "a card that waits after all keeps its size too");
+        assert!(drawn(cx, "conversation-card-shell-1-p1"), "the reason sits in the line the card always keeps");
+        let line = host.read_with(cx, |host, cx| host.view.read(cx).hosted_cards().first().map(|card| (card.title(), card.declined.clone())));
+        assert_eq!(line, Some(("Sam Ortiz wants to send".to_owned(), Some(why.to_owned()))), "it is an ordinary card with the reason");
+        click(cx, "conversation-card-approve-1-p1");
+        assert_eq!(asked(&host, cx), ["approve local/sh-card-role p1"], "and Approve works");
+    }
+
+    #[gpui::test]
+    fn a_role_approved_row_gets_the_quiet_line_and_one_that_did_not_reach_the_agent_says_so_in_place_of_it(cx: &mut TestAppContext) {
+        let sam = guest(1, "Sam Ortiz", "allowed");
+        let by_role = json!({ "kind": "role", "name": "Editor Sam Ortiz" });
+        let sent = |extra: Value| with(proposal("p1", 1, "Sam Ortiz", "approved", "Print the rates"), with(json!({ "by_role": true, "decided_by": by_role }), extra));
+        let (host, cx) = open(cx, "card-role-sent", arr(vec![sam.clone()]), arr(vec![sent(json!({ "item": "u2" }))]));
+        let captions = host.read_with(cx, |host, cx| host.view.read(cx).approval_captions());
+        assert_eq!(captions, [("u2".to_owned(), "Sent without your approval".to_owned())], "the host's transcript row says it went without Approve");
+
+        news(&host, cx, arr(vec![sam.clone()]), arr(vec![sent(json!({}))]));
+        assert!(drawn(cx, "conversation-card-approval-1-p1") && !drawn(cx, "conversation-card-not-delivered-1-p1"), "a stand-in not in the transcript yet says the same");
+        let stand_in = cx.debug_bounds("conversation-proposal-1-p1").unwrap();
+
+        news(&host, cx, arr(vec![sam]), arr(vec![sent(json!({ "not_sent": "codex is not running" }))]));
+        assert!(drawn(cx, "conversation-card-not-delivered-1-p1") && !drawn(cx, "conversation-card-approval-1-p1"), "it does not claim it was sent");
+        assert_eq!(cx.debug_bounds("conversation-proposal-1-p1"), Some(stand_in), "and the row keeps its size");
     }
 }

@@ -275,12 +275,12 @@ impl ConversationView {
             let select = cx.new(|cx| {
                 let mut select = Select::new(format!("conversation-share-role-{}", guest.id), window, cx);
                 select.set_compact(true);
-                select.set_items(Role::PICKABLE.into_iter().map(|role| SelectItem::new(role.word(), role.label()).detail(role.detail())).collect(), cx);
+                select.set_items(Role::HOSTABLE.into_iter().map(|role| SelectItem::new(role.word(), role.label()).detail(role.detail())).collect(), cx);
                 select
             });
             let (share, id) = key.clone();
             let picked = cx.subscribe(&select, move |this, _, SelectEvent::Change(item), cx| {
-                if let Some(role) = Role::from_word(&item.value) {
+                if let Some(role) = Role::from_hosted_word(&item.value) {
                     this.role_picks.insert((share.clone(), id), role);
                     cx.emit(ConversationViewEvent::SetGuestRole { share: share.clone(), guest: id, role });
                 }
@@ -295,8 +295,8 @@ impl ConversationView {
             None => {}
         }
         let select = &self.role_selects[&key].0;
-        let wanted = Role::PICKABLE.into_iter().find(|role| *role == guest.role);
-        if select.read(cx).selected().and_then(|item| Role::from_word(&item.value)) != wanted {
+        let wanted = Role::HOSTABLE.into_iter().find(|role| *role == guest.role);
+        if select.read(cx).selected().and_then(|item| Role::from_hosted_word(&item.value)) != wanted {
             select.update(cx, |select, cx| select.set_selected(wanted.map(|role| SelectItem::new(role.word(), role.label())), cx));
         }
     }
@@ -575,7 +575,7 @@ fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
         (GuestState::Allowed, _) if guest.typing => "typing a suggestion".to_owned(),
         _ => {
             let waiting = (facts.waiting > 0).then(|| format!("{} {} waiting", facts.waiting, if facts.waiting == 1 { "message" } else { "messages" }));
-            guest.path.map(|path| path.words()).into_iter().chain(waiting).collect::<Vec<_>>().join(", ")
+            guest.approval_line().into_iter().chain(guest.path.map(|path| path.words())).chain(waiting).collect::<Vec<_>>().join(", ")
         }
     }
 }
@@ -894,6 +894,42 @@ mod tests {
         news(&host, cx, share_of("role-s", "sh-role", json!([{ "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"], "role": "participant" }])));
         assert_eq!(shown(cx, 1), None, "a guest who is gone loses their list");
         assert_eq!(shown(cx, 2), Some(Some("Participant".to_owned())), "and the daemon's word is what the list shows");
+    }
+
+    #[gpui::test]
+    fn the_role_list_offers_editor_after_participant_and_a_guest_row_says_why_an_editors_messages_still_wait_without_moving_anything(cx: &mut TestAppContext) {
+        let alex = json!({ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"], "role": "editor" });
+        let (host, cx) = open_shared(cx, "editor-s", share_of("editor-s", "sh-editor", json!([alex])));
+        click(cx, "conversation-share");
+        let view = view_of(&host, cx);
+        let offered = cx.read(|cx| view.read(cx).role_selects.values().next().map(|(select, _)| select.read(cx).items_for_test().iter().map(|item| item.label.to_string()).collect::<Vec<_>>()));
+        assert_eq!(offered, Some(vec!["Viewer".to_owned(), "Participant".to_owned(), "Editor".to_owned()]), "Editor is the third choice, and there is no Admin");
+        let lines = |cx: &mut VisualTestContext| cx.read(|cx| host.read(cx).view.read(cx).share_row_lines());
+        assert_eq!(lines(cx)[0].1, "", "an Editor whose messages go straight through has nothing to explain");
+        let (row, line, role) = (cx.debug_bounds("conversation-share-row-1").unwrap(), cx.debug_bounds("conversation-share-line-1").unwrap(), cx.debug_bounds("conversation-share-role-1").unwrap());
+
+        let waiting = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"], "role": "editor", "approval_on": "approval on: codex is in Auto" }]);
+        news(&host, cx, share_of("editor-s", "sh-editor", waiting));
+        assert_eq!(lines(cx)[0].1, "approval on: codex is in Auto", "the reason shows under the name while it is set");
+        assert_eq!(
+            (cx.debug_bounds("conversation-share-row-1"), cx.debug_bounds("conversation-share-line-1"), cx.debug_bounds("conversation-share-role-1")),
+            (Some(row), Some(line), Some(role)),
+            "and nothing moves"
+        );
+
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(asked(&host, cx), ["role local/sh-editor 1 participant"], "a pick of a lower role goes to the window like any other");
+    }
+
+    #[gpui::test]
+    fn picking_editor_asks_the_window_to_set_it(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }]);
+        let (host, cx) = open_shared(cx, "pick-editor-s", share_of("pick-editor-s", "sh-pick-editor", guests));
+        click(cx, "conversation-share");
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(asked(&host, cx), ["role local/sh-pick-editor 1 editor"], "the conversation only reports the pick: the window asks the person");
     }
 
     #[gpui::test]

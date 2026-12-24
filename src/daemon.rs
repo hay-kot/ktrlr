@@ -2641,6 +2641,11 @@ pub fn take_role_changes() -> Vec<crate::sharing::state::RoleChange> {
     shared().shares.take_role_changes()
 }
 
+/// The news about Editors since the last call: messages that wait again and messages that did not reach the agent.
+pub fn take_editor_notes() -> Vec<crate::sharing::state::EditorNote> {
+    shared().shares.take_editor_notes()
+}
+
 /// The invite links that turned themselves off since the last call.
 pub fn take_invite_ends() -> Vec<crate::sharing::state::InviteEnd> {
     shared().shares.take_invite_ends()

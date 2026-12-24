@@ -135,9 +135,10 @@ impl Composer {
     }
 
     /// The box and its control row. `host` names who approves; `waiting` is how many of the guest's own messages wait.
-    pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, straight: bool, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let words = match standing {
             Standing::ReadOnly(_) => READING_ALONG.to_owned(),
+            Standing::Live if straight => format!("Write a message. It goes straight to {agent}."),
             _ => format!("Suggest a message. {host} approves it before {agent} sees it."),
         };
         if words != self.placeholder {

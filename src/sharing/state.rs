@@ -73,19 +73,24 @@ pub enum Role {
     Viewer,
     #[default]
     Participant,
+    Editor,
     #[serde(other)]
     Other,
 }
 
 impl Role {
-    /// The roles the host can pick, in the order the lists show them.
+    /// The roles a code or an invite link can carry, in the order the lists show them. Never Editor: the host raises a guest by hand.
     pub const PICKABLE: [Role; 2] = [Role::Viewer, Role::Participant];
+
+    /// The roles the host can set on a guest who is in, in the order the guest row's list shows them.
+    pub const HOSTABLE: [Role; 3] = [Role::Viewer, Role::Participant, Role::Editor];
 
     /// The word the `share.*` ops take.
     pub fn word(self) -> &'static str {
         match self {
             Role::Viewer => "viewer",
             Role::Participant | Role::Other => "participant",
+            Role::Editor => "editor",
         }
     }
 
@@ -93,8 +98,16 @@ impl Role {
         match self {
             Role::Viewer => "Viewer",
             Role::Participant => "Participant",
+            Role::Editor => "Editor",
             Role::Other => "Another role",
         }
+    }
+
+    /// The label with its article, for a sentence: "a Viewer", "an Editor".
+    pub fn phrase(self) -> String {
+        let label = self.label();
+        let article = if label.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+        format!("{article} {label}")
     }
 
     /// What the role lets a guest do, as the pickers say it.
@@ -102,11 +115,18 @@ impl Role {
         match self {
             Role::Viewer => "Reads along. Can't write anything.",
             Role::Participant | Role::Other => "Reads along and suggests messages. You approve each one.",
+            Role::Editor => "Sends without your approval while the agent asks first. Can stop the agent.",
         }
     }
 
+    /// A role a code or an invite link can carry, by its word.
     pub fn from_word(word: &str) -> Option<Role> {
         Role::PICKABLE.into_iter().find(|role| role.word() == word)
+    }
+
+    /// A role the host can set on a guest, by its word.
+    pub fn from_hosted_word(word: &str) -> Option<Role> {
+        Role::HOSTABLE.into_iter().find(|role| role.word() == word)
     }
 }
 
@@ -223,6 +243,9 @@ pub struct Guest {
     /// The guest's last typing ping is less than five seconds old.
     #[serde(default)]
     pub typing: bool,
+    /// Why this guest's messages still wait for the host, as the daemon words it ("approval on: codex is in Auto"). Only an Editor has one.
+    #[serde(default)]
+    pub approval_on: Option<String>,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -292,6 +315,11 @@ impl Guest {
     /// The line under a guest who asks: the role they join with, and the words that show the link is up.
     pub fn request_line(&self) -> String {
         format!("Joins as {}. Words: {}", self.role.label(), self.shown_words())
+    }
+
+    /// The line that says why this Editor's messages still wait, cleaned for the screen.
+    pub fn approval_line(&self) -> Option<String> {
+        self.approval_on.as_deref().map(clean_message).filter(|line| !line.is_empty())
     }
 
     /// The one or two letters of the guest's tile.
@@ -449,6 +477,15 @@ pub struct RoleChange {
     pub by: String,
 }
 
+/// News about an Editor that the host reads in a toast: nobody at the app asked for either.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorNote {
+    /// The agent stopped asking before it changes things (the host switched its mode), so this Editor's messages wait for the host again.
+    WaitsAgain { share: String, guest: String },
+    /// A message the daemon sent for an Editor did not reach the agent. `reason` is the daemon's.
+    NotReached { share: String, guest: String, agent: String, reason: String },
+}
+
 /// A guest who stayed away past the host's grace: the host's "<name> left" toast.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Departure {
@@ -476,6 +513,7 @@ pub struct Shares {
     requests: Vec<JoinRequest>,
     departures: Vec<Departure>,
     role_changes: Vec<RoleChange>,
+    editor_notes: Vec<EditorNote>,
     invite_ends: Vec<InviteEnd>,
     /// False until `share.list` answers once.
     pub loaded: bool,
@@ -504,6 +542,7 @@ impl Shares {
         let id = share.qualified_id();
         Self::note_departures(&mut self.departures, self.items.get(&id), &share);
         Self::note_role_changes(&mut self.role_changes, self.items.get(&id), &share);
+        Self::note_editor_news(&mut self.editor_notes, self.items.get(&id), &share);
         Self::note_invite_ends(&mut self.invite_ends, self.items.get(&id), &share);
         self.items.insert(id, share);
         self.changes += 1;
@@ -542,6 +581,7 @@ impl Shares {
             let id = share.qualified_id();
             Self::note_departures(&mut self.departures, before.get(&id), &share);
             Self::note_role_changes(&mut self.role_changes, before.get(&id), &share);
+            Self::note_editor_news(&mut self.editor_notes, before.get(&id), &share);
             Self::note_invite_ends(&mut self.invite_ends, before.get(&id), &share);
             self.items.insert(id, share);
         }
@@ -585,6 +625,25 @@ impl Shares {
         }
     }
 
+    /// Notes an Editor whose messages wait again (it was an Editor with none waiting on approval, and still is, and the daemon now gives a
+    /// reason) and a message that did not reach the agent. A share the app did not hold before has nothing to compare. The mode switch
+    /// itself is never blocked: the host only hears of what it did.
+    fn note_editor_news(notes: &mut Vec<EditorNote>, before: Option<&Share>, share: &Share) {
+        let Some(before) = before.filter(|_| !share.is_over()) else { return };
+        for guest in share.guests.iter().filter(|g| g.role == Role::Editor && g.state == GuestState::Allowed && g.approval_line().is_some()) {
+            if before.guest(guest.id).is_some_and(|was| was.role == Role::Editor && was.state == GuestState::Allowed && was.approval_line().is_none()) {
+                notes.push(EditorNote::WaitsAgain { share: share.qualified_id(), guest: guest.shown_name() });
+            }
+        }
+        for proposal in &share.proposals {
+            let Some(reason) = proposal.not_sent.as_deref().map(clean_message).filter(|reason| !reason.is_empty()) else { continue };
+            if before.proposals.iter().any(|was| was.id == proposal.id && was.not_sent.is_none()) {
+                let guest = share.guest(proposal.guest).map_or_else(|| proposal.author(), Guest::shown_name);
+                notes.push(EditorNote::NotReached { share: share.qualified_id(), guest, agent: share.agent.clone(), reason });
+            }
+        }
+    }
+
     /// Notes a link that went from working to off by itself (it ran out, let in all its guests or met too many denials). The host
     /// turned off a link of their own accord with Turn off, so that one is no news. A share the app did not hold before has nothing to compare.
     fn note_invite_ends(ends: &mut Vec<InviteEnd>, before: Option<&Share>, share: &Share) {
@@ -599,6 +658,11 @@ impl Shares {
     /// The links that turned themselves off since the last call, oldest first.
     pub fn take_invite_ends(&mut self) -> Vec<InviteEnd> {
         std::mem::take(&mut self.invite_ends)
+    }
+
+    /// The Editor news since the last call, oldest first.
+    pub fn take_editor_notes(&mut self) -> Vec<EditorNote> {
+        std::mem::take(&mut self.editor_notes)
     }
 
     /// The role changes by callers that are not a person since the last call, oldest first.
@@ -882,6 +946,61 @@ mod tests {
     }
 
     #[test]
+    fn editor_is_a_role_the_host_sets_by_hand_and_no_code_or_link_offers_it() {
+        assert_eq!(Role::HOSTABLE, [Role::Viewer, Role::Participant, Role::Editor], "no Admin");
+        assert!(!Role::PICKABLE.contains(&Role::Editor), "the invite and code pickers never offer it");
+        assert_eq!((Role::from_word("editor"), Role::from_hosted_word("editor")), (None, Some(Role::Editor)));
+        assert_eq!((Role::Editor.word(), Role::Editor.label(), Role::Editor.phrase(), Role::Viewer.phrase()), ("editor", "Editor", "an Editor".to_owned(), "a Viewer".to_owned()));
+        let share: Share = serde_json::from_value(role_view("editor", None)).unwrap();
+        assert_eq!(share.guests[0].role, Role::Editor);
+    }
+
+    fn editor_share(approval_on: Option<&str>, proposals: Value) -> Value {
+        let mut guest = json!({ "id": 1, "name": "Sam", "state": "allowed", "role": "editor" });
+        if let Some(why) = approval_on {
+            guest["approval_on"] = json!(why);
+        }
+        let mut raw = view("sh-1", "local", "s-1", json!([guest]));
+        raw["proposals"] = proposals;
+        raw
+    }
+
+    #[test]
+    fn an_editor_whose_messages_start_to_wait_again_is_noted_once_and_a_new_editor_or_a_repeat_is_not() {
+        let mut shares = Shares::default();
+        let reason = "approval on: codex is in Auto";
+        shares.apply(&editor_share(Some(reason), json!([])));
+        assert!(shares.take_editor_notes().is_empty(), "the first view has nothing to compare");
+        shares.apply(&editor_share(None, json!([])));
+        shares.apply(&editor_share(Some(reason), json!([])));
+        assert_eq!(shares.take_editor_notes(), [EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into() }], "the brake went from holding to not holding");
+        shares.apply(&editor_share(Some("approval on: codex is in Full access"), json!([])));
+        assert!(shares.take_editor_notes().is_empty(), "a new reason while it waits already is no news");
+        shares.apply(&role_view("participant", None));
+        shares.apply(&editor_share(Some(reason), json!([])));
+        assert!(shares.take_editor_notes().is_empty(), "a guest just made an Editor has no earlier state to lose");
+    }
+
+    #[test]
+    fn a_message_that_did_not_reach_the_agent_is_noted_once_with_the_daemons_reason() {
+        let mut shares = Shares::default();
+        let waiting = json!([{ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "waiting", "by_role": true }]);
+        shares.apply(&editor_share(None, waiting));
+        let failed = json!([{ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "approved", "not_sent": "codex is not running" }]);
+        shares.apply(&editor_share(None, failed.clone()));
+        assert_eq!(shares.take_editor_notes(), [EditorNote::NotReached { share: "local/sh-1".into(), guest: "Sam".into(), agent: "claude".into(), reason: "codex is not running".into() }]);
+        shares.apply(&editor_share(None, failed));
+        assert!(shares.take_editor_notes().is_empty(), "the daemon repeating it is not a second toast");
+    }
+
+    #[test]
+    fn the_approval_line_is_cleaned_and_an_empty_one_is_no_line() {
+        let guest = |why: &str| -> Guest { serde_json::from_value(json!({ "id": 1, "approval_on": why })).unwrap() };
+        assert_eq!(guest("approval on: codex is in Auto\u{202e}").approval_line().as_deref(), Some("approval on: codex is in Auto"));
+        assert_eq!(guest("  ").approval_line(), None);
+    }
+
+    #[test]
     fn initials_come_from_the_first_two_words() {
         let guest = |name: &str| Guest {
             id: 1,
@@ -893,6 +1012,7 @@ mod tests {
             role: Role::default(),
             role_by: None,
             typing: false,
+            approval_on: None,
             lost_deadline: None,
         };
         assert_eq!(guest("Alex Kim").initials(), "AK");
@@ -913,6 +1033,7 @@ mod tests {
             role: Role::default(),
             role_by: None,
             typing: false,
+            approval_on: None,
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };
@@ -966,7 +1087,7 @@ mod tests {
         assert_eq!(share.guests[0].role_by.as_ref().map(|by| by.kind), Some(DeciderKind::Agent));
         let bare: Share = serde_json::from_value(with_guests("sh-1", "live", &[(1, "allowed")])).unwrap();
         assert_eq!((bare.guests[0].role, bare.guests[0].role_by.clone()), (Role::Participant, None));
-        let newer: Share = serde_json::from_value(role_view("editor", Some(("role", "x")))).unwrap();
+        let newer: Share = serde_json::from_value(role_view("admin", Some(("role", "x")))).unwrap();
         assert_eq!(
             (newer.guests[0].role, newer.guests[0].role_by.as_ref().map(|by| by.kind)),
             (Role::Other, Some(DeciderKind::Other)),

@@ -67,6 +67,15 @@ pub struct Proposal {
     /// The id of the conversation row an approved proposal became. Absent while the message waits behind a running turn.
     #[serde(default)]
     pub item: Option<String>,
+    /// The daemon sends this message for an Editor without the host's Approve.
+    #[serde(default)]
+    pub by_role: bool,
+    /// Why an Editor's message waits for the host after all.
+    #[serde(default)]
+    pub declined: Option<String>,
+    /// Why an approved message did not reach the agent.
+    #[serde(default)]
+    pub not_sent: Option<String>,
 }
 
 impl Proposal {
@@ -345,6 +354,9 @@ pub fn with_shell_note(cards: Vec<Card>, waiting: u64) -> Vec<Card> {
         .collect()
 }
 
+/// What the host's row says about a message the daemon sent for an Editor under its own rule.
+pub const ROLE_SENT: &str = "Sent without your approval";
+
 /// Who answered, in words for a card or a transcript row: the kind is said, so an agent's answer never reads as a person's.
 pub fn decision_words(state: ProposalState, by: &Decider) -> Option<String> {
     let verb = match state {
@@ -354,6 +366,8 @@ pub fn decision_words(state: ProposalState, by: &Decider) -> Option<String> {
     };
     let name = by.name.trim();
     Some(match (by.kind.as_str(), name.is_empty()) {
+        ("role", _) if state == ProposalState::Approved => ROLE_SENT.to_owned(),
+        ("role", _) => return None,
         ("agent", true) => format!("{verb} by an agent"),
         ("agent", false) => format!("{verb} by agent {name}"),
         ("unverified", true) => format!("{verb} by an unverified caller"),
@@ -373,6 +387,8 @@ pub enum GuestLook {
     Rejected,
     /// The share ended first: "Not sent".
     NotSent,
+    /// The host's daemon approved it and it did not reach the agent: "Not delivered".
+    NotDelivered,
 }
 
 impl GuestLook {
@@ -382,6 +398,7 @@ impl GuestLook {
             GuestLook::Waiting => Some(format!("Waiting for {host}")),
             GuestLook::Rejected => Some(format!("{host} didn't send this")),
             GuestLook::NotSent => Some("Not sent".to_owned()),
+            GuestLook::NotDelivered => Some("Not delivered".to_owned()),
             GuestLook::Sent => None,
         }
     }
@@ -420,6 +437,7 @@ pub fn guest_rows(owner: &str, proposals: &[Proposal], over: bool, dismissed: &H
                 ProposalState::Waiting => GuestLook::Waiting,
                 ProposalState::Dropped => GuestLook::NotSent,
                 ProposalState::Approved if over || !needs_stand_in(p, &has_row) => return None,
+                ProposalState::Approved if p.not_sent.is_some() => GuestLook::NotDelivered,
                 ProposalState::Approved => GuestLook::Sent,
                 ProposalState::Rejected if p.mine => GuestLook::Rejected,
                 _ => return None,
@@ -464,6 +482,12 @@ pub struct Card {
     pub shell: Option<String>,
     /// Who approved it, for the card of an approved message that is not in the transcript yet.
     pub decided: Option<String>,
+    /// The daemon sends this message for an Editor without Approve: the card reads "Sending for <name> as Editor" and its buttons fade.
+    pub by_role: bool,
+    /// Why this Editor's message waits for the host after all.
+    pub declined: Option<String>,
+    /// Why an approved message did not reach the agent.
+    pub not_sent: Option<String>,
 }
 
 impl Card {
@@ -471,6 +495,7 @@ impl Card {
     pub fn title(&self) -> String {
         match self.look {
             CardLook::Gone => format!("{} left before this was sent", self.author),
+            CardLook::Waiting if self.by_role => format!("Sending for {} as Editor", self.author),
             _ => format!("{} wants to send", self.author),
         }
     }
@@ -511,6 +536,9 @@ pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&
                 notes: text_notes(&p.text),
                 shell: None,
                 decided: p.decision_words(),
+                by_role: p.by_role && look == CardLook::Waiting,
+                declined: p.declined.as_deref().map(super::state::clean_message).filter(|why| !why.is_empty()),
+                not_sent: p.not_sent.as_deref().map(super::state::clean_message).filter(|why| !why.is_empty()),
             })
         })
         .collect()
@@ -559,6 +587,44 @@ mod tests {
     }
 
     #[test]
+    fn a_decision_by_the_editor_rule_reads_as_sent_without_the_hosts_approval_and_never_as_a_person() {
+        let by = |kind: &str| Decider { kind: kind.into(), name: "Editor Sam".into() };
+        assert_eq!(decision_words(ProposalState::Approved, &by("role")).as_deref(), Some("Sent without your approval"));
+        assert_eq!(decision_words(ProposalState::Rejected, &by("role")), None, "the rule never rejects");
+        assert_eq!(decision_words(ProposalState::Approved, &by("person")).as_deref(), Some("Approved by Editor Sam"));
+    }
+
+    #[test]
+    fn a_card_reads_the_daemons_role_marks() {
+        let raw = |extra: serde_json::Value| {
+            let mut p = json!({ "id": "a", "guest": 1, "author_name": "Sam Ortiz", "text": "hi", "at": 1, "state": "waiting" });
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            p
+        };
+        let cards = |p: serde_json::Value| host_cards(&share_with("allowed", "allowed", json!([p])), &HashSet::new(), no_row);
+        let sending = &cards(raw(json!({ "by_role": true })))[0];
+        assert_eq!((sending.title().as_str(), sending.by_role), ("Sending for Sam Ortiz as Editor", true));
+        let declined = &cards(raw(json!({ "declined": "the agent was busy" })))[0];
+        assert_eq!((declined.title().as_str(), declined.by_role, declined.declined.as_deref()), ("Sam Ortiz wants to send", false, Some("the agent was busy")));
+        let undelivered = &cards(raw(json!({ "state": "approved", "by_role": true, "not_sent": "codex is not running", "decided_by": { "kind": "role", "name": "Editor Sam" } })))[0];
+        assert_eq!((undelivered.look, undelivered.by_role, undelivered.not_sent.as_deref()), (CardLook::Sent, false, Some("codex is not running")));
+    }
+
+    #[test]
+    fn a_guest_sees_an_approved_message_the_host_could_not_deliver_as_not_delivered() {
+        let held = |not_sent: Option<&str>| {
+            let mut raw = json!({ "id": "p", "author": 2, "author_name": "Alex", "text": "hi", "state": "approved", "mine": true });
+            if let Some(why) = not_sent {
+                raw["not_sent"] = json!(why);
+            }
+            guest_rows("sj", &[serde_json::from_value(raw).unwrap()], false, &HashSet::new(), no_row)
+        };
+        assert_eq!(held(Some("codex is not running"))[0].look, GuestLook::NotDelivered);
+        assert_eq!(held(None)[0].look, GuestLook::Sent);
+        assert_eq!(GuestLook::NotDelivered.words("Priya").as_deref(), Some("Not delivered"));
+    }
+
+    #[test]
     fn the_words_under_a_row_and_a_card_name_the_host_and_the_guest() {
         assert_eq!(GuestLook::Waiting.words("Priya").as_deref(), Some("Waiting for Priya"));
         assert_eq!(GuestLook::Rejected.words("Priya").as_deref(), Some("Priya didn't send this"));
@@ -579,6 +645,9 @@ mod tests {
             notes: Vec::new(),
             shell: None,
             decided: None,
+            by_role: false,
+            declined: None,
+            not_sent: None,
         };
         assert_eq!(card(CardLook::Waiting).title(), "Alex Kim wants to send");
         assert_eq!(card(CardLook::Gone).title(), "Alex Kim left before this was sent");
@@ -733,6 +802,9 @@ mod tests {
             notes: vec!["x".into()],
             shell: None,
             decided: None,
+            by_role: false,
+            declined: None,
+            not_sent: None,
         };
         let cards = with_shell_note(vec![card(CardLook::Waiting), card(CardLook::Sent), card(CardLook::Gone)], 2);
         assert_eq!(cards.iter().map(|c| c.shell.is_some()).collect::<Vec<_>>(), [true, false, false]);
@@ -872,6 +944,9 @@ mod tests {
             notes: Vec::new(),
             shell: None,
             decided: None,
+            by_role: false,
+            declined: None,
+            not_sent: None,
         };
         let held = vec![card("a", CardLook::Waiting), card("b", CardLook::Waiting), card("c", CardLook::Waiting)];
         let fresh = vec![card("b", CardLook::Waiting), card("c", CardLook::Waiting), card("d", CardLook::Waiting)];

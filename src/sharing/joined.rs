@@ -118,6 +118,16 @@ impl JoinedView {
         self.can.iter().any(|can| can == "propose") || (self.role.is_none() && self.can.is_empty())
     }
 
+    /// Whether the guest's messages go straight to the host's agent, with no approval. Only the list says so.
+    pub fn can_send(&self) -> bool {
+        self.can.iter().any(|can| can == "send")
+    }
+
+    /// Whether the guest may ask the host's agent to stop. Only the list says so.
+    pub fn can_stop(&self) -> bool {
+        self.can.iter().any(|can| can == "stop")
+    }
+
     /// Whether the guest's typing reaches the host. Only the list says so: no older host is assumed to take it.
     pub fn can_type(&self) -> bool {
         self.can.iter().any(|can| can == "typing")

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::state::{InviteEnd, InviteOff, JoinRequest, RoleChange, clean_text, shown_name};
+use super::state::{EditorNote, InviteEnd, InviteOff, JoinRequest, RoleChange, clean_message, clean_text, shown_name};
 
 /// The toast's overlay id, so a guest answered somewhere else takes the toast away.
 pub fn overlay_id(share: &str, guest: u8) -> String {
@@ -28,7 +28,33 @@ pub fn toast(request: &JoinRequest) -> Value {
 
 /// The notification for a guest's role that a caller other than a person changed. It is plain text, like the join toast.
 pub fn role_toast(change: &RoleChange) -> Value {
-    json!({ "title": format!("{} made {} a {}", clean_text(&change.by), shown_name(&change.guest), change.role.label()), "level": "info" })
+    json!({ "title": format!("{} made {} {}", clean_text(&change.by), shown_name(&change.guest), change.role.phrase()), "level": "info" })
+}
+
+/// The notification for news about an Editor. It is plain text, like the join toast.
+pub fn editor_note_toast(note: &EditorNote) -> Value {
+    match note {
+        EditorNote::WaitsAgain { guest, .. } => json!({ "title": format!("{}'s messages wait for your approval again", shown_name(guest)), "level": "info" }),
+        EditorNote::NotReached { guest, agent, reason, .. } => {
+            json!({ "title": format!("{}'s message did not reach {}", shown_name(guest), crate::programs::name(agent)), "body": clean_message(reason), "level": "error" })
+        }
+    }
+}
+
+/// The question before a person makes a guest an Editor (R4): what an Editor's words do, and that they wait for approval at any other time.
+/// `waits_now` is the daemon's reason when another Editor of the share waits already, so the host reads that nothing skips approval yet.
+/// The words name no program: the agent comes from the share, and which modes ask is the daemon's to decide.
+pub fn editor_question(guest: &str, agent: &str, waits_now: Option<&str>) -> (String, String) {
+    let (guest, agent) = (shown_name(guest), shown_name(&crate::programs::name(agent)));
+    let mut detail = format!(
+        "What {guest} writes goes straight to {agent} on this computer, without your approval, but only while {agent} asks before it changes anything. \
+         Then {agent} can run commands and read any file on this computer without asking, and {guest} sees what it reads. It cannot change files or reach the network. \
+         At any other time, {guest}'s messages wait for your approval."
+    );
+    if let Some(why) = waits_now.map(clean_message).filter(|why| !why.is_empty()) {
+        detail.push_str(&format!(" Right now they wait: {}.", why.trim_start_matches("approval on: ")));
+    }
+    (format!("Make {guest} an Editor?"), detail)
 }
 
 /// The notification for an invite link that turned itself off. It is plain text, like the join toast.
@@ -52,6 +78,33 @@ mod tests {
 
     fn request(name: &str) -> JoinRequest {
         JoinRequest { share: "box/sh-1".into(), guest: 2, name: name.into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into(), role: Role::Participant }
+    }
+
+    #[test]
+    fn a_role_toast_uses_the_right_article_and_editor_news_names_the_guest_and_the_reason() {
+        let change = |role| RoleChange { share: "local/sh-1".into(), guest: "Sam".into(), role, by: "claude in Fix login (s-1)".into() };
+        assert_eq!(role_toast(&change(Role::Editor))["title"], "claude in Fix login (s-1) made Sam an Editor");
+        assert_eq!(role_toast(&change(Role::Viewer))["title"], "claude in Fix login (s-1) made Sam a Viewer");
+        let again = editor_note_toast(&EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into() });
+        assert_eq!((again["title"].as_str(), again["level"].as_str()), (Some("Sam's messages wait for your approval again"), Some("info")));
+        let lost = editor_note_toast(&EditorNote::NotReached { share: "local/sh-1".into(), guest: "Sam".into(), agent: "codex".into(), reason: "codex is not running".into() });
+        assert_eq!((lost["title"].as_str(), lost["body"].as_str(), lost["level"].as_str()), (Some("Sam's message did not reach Codex"), Some("codex is not running"), Some("error")));
+    }
+
+    #[test]
+    fn the_editor_question_says_what_an_editors_words_do_and_names_no_program_of_its_own() {
+        let (title, detail) = editor_question("Sam Ortiz", "codex", None);
+        assert_eq!(title, "Make Sam Ortiz an Editor?");
+        assert!(detail.starts_with("What Sam Ortiz writes goes straight to Codex on this computer, without your approval, but only while Codex asks before it changes anything."), "{detail}");
+        assert!(
+            detail.contains("Codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network."),
+            "{detail}"
+        );
+        assert!(detail.ends_with("At any other time, Sam Ortiz's messages wait for your approval."), "{detail}");
+        let (_, waiting) = editor_question("Sam", "pi", Some("approval on: pi is in Auto"));
+        assert!(waiting.ends_with(" Right now they wait: pi is in Auto."), "another Editor's reason tells the host it would wait now: {waiting}");
+        let (_, hostile) = editor_question("Sam\u{202e}", "x", None);
+        assert!(!hostile.contains('\u{202e}'), "a guest's name is cleaned");
     }
 
     #[test]

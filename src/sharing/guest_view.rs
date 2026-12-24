@@ -34,6 +34,8 @@ pub enum GuestViewEvent {
     Withdraw { joined: String, proposal: String },
     /// The guest started or stopped typing: the window runs `share.joined_typing` and says nothing if it fails.
     Typing { joined: String, on: bool },
+    /// Stop on an Editor's bar: the window runs `share.joined_stop`.
+    Stop { joined: String },
 }
 
 impl EventEmitter<GuestViewEvent> for GuestView {}
@@ -190,6 +192,12 @@ impl GuestView {
         cx.notify();
     }
 
+    fn stop(&self, cx: &mut Context<Self>) {
+        if self.current().is_some_and(|view| view.state == JoinedState::Live && view.can_stop()) {
+            cx.emit(GuestViewEvent::Stop { joined: self.joined.clone() });
+        }
+    }
+
     fn close(&self, cx: &mut Context<Self>) {
         cx.emit(GuestViewEvent::Close(self.joined.clone()));
     }
@@ -201,6 +209,12 @@ impl GuestView {
         } else {
             Button::new("guest-leave", "Leave", ButtonKind::Secondary).compact().disabled(self.leaving).on_click(cx.listener(|this, _, _, cx| this.leave(cx)))
         };
+        let stop = (view.can_stop() && !over).then(|| {
+            let agent = view.agent_name();
+            let quiet = !view.working || view.state != JoinedState::Live;
+            let button = Button::new("guest-stop", "Stop", ButtonKind::Secondary).compact().disabled(quiet).on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
+            if quiet { button.tip(format!("{agent} is not working")) } else { button.tip(format!("Stop {agent}")) }
+        });
         let role_chip = view.role.filter(|_| !over).map(|role| div().id("guest-role").debug_selector(|| "guest-role".into()).flex_none().child(ui::chip(role.label(), None, ui::Tone::Neutral)));
         let aside = self.view_aside(view, over);
         let state_chip = if over {
@@ -228,6 +242,7 @@ impl GuestView {
             .children(role_chip)
             .children(state_chip.map(|chip| div().id("guest-state").debug_selector(|| "guest-state".into()).flex_none().child(chip)))
             .child(div().flex_1())
+            .children(stop)
             .child(leave)
     }
 
@@ -299,7 +314,13 @@ fn lead_words(view: &JoinedView) -> String {
 /// What the footer says about who decides on a guest's messages.
 fn approval_caption(view: &JoinedView) -> String {
     let host = view.host_name();
-    if view.can_propose() { format!("{host} approves each message") } else { format!("{host} lets you read along") }
+    if view.can_send() {
+        format!("Goes straight to {} on {host}'s computer", view.agent_name())
+    } else if view.can_propose() {
+        format!("{host} approves each message")
+    } else {
+        format!("{host} lets you read along")
+    }
 }
 
 /// Whether the composer can send, and the words that say why it cannot.
@@ -332,7 +353,7 @@ impl Render for GuestView {
         let standing = standing_of(&view);
         let waiting = own_waiting(&view.proposals);
         let agent = view.agent_name();
-        let composer = self.composer.update(cx, |composer, cx| composer.render_box(&host, &agent, &standing, waiting, window, cx));
+        let composer = self.composer.update(cx, |composer, cx| composer.render_box(&host, &agent, &standing, view.can_send(), waiting, window, cx));
         let lane = z(crate::markdown::reader::conversation_settings().width);
         let composer_area = div()
             .id("guest-composer-area")
@@ -747,12 +768,64 @@ mod tests {
         assert!(events(&host, cx).is_empty(), "and nothing is proposed");
     }
 
+    const EDITOR: &str = r#"{ "role": "editor", "can": ["propose", "send", "stop", "typing"], "working": true }"#;
+
+    #[gpui::test]
+    fn an_editor_gets_stop_and_the_straight_through_caption_without_moving_the_bar_and_a_participant_gets_neither(cx: &mut TestAppContext) {
+        let participant = hold("sj-stop", "live", json!({ "role": "participant", "can": ["propose", "typing"], "working": true }), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &participant);
+        assert!(!drawn(cx, "guest-stop"), "a participant has no Stop");
+        let (bar, leave, composer, transcript) =
+            (cx.debug_bounds("guest-bar").unwrap(), cx.debug_bounds("guest-leave").unwrap(), cx.debug_bounds("guest-composer-area").unwrap(), cx.debug_bounds("guest-transcript").unwrap());
+
+        news(&host, cx, "sj-stop", "live", serde_json::from_str(EDITOR).unwrap());
+        assert!(drawn(cx, "guest-stop"), "an Editor's can lists stop");
+        assert_eq!(
+            (cx.debug_bounds("guest-bar"), cx.debug_bounds("guest-leave"), cx.debug_bounds("guest-composer-area"), cx.debug_bounds("guest-transcript")),
+            (Some(bar), Some(leave), Some(composer), Some(transcript)),
+            "the bar and the box stay put"
+        );
+        click(cx, "guest-stop");
+        assert_eq!(events(&host, cx), [GuestViewEvent::Stop { joined: "local/sj-stop".to_owned() }]);
+
+        news(&host, cx, "sj-stop", "live", json!({ "role": "editor", "can": ["propose", "send", "stop", "typing"], "working": false }));
+        click(cx, "guest-stop");
+        assert_eq!(events(&host, cx).len(), 1, "while the agent is idle Stop is faded and sends nothing");
+        assert_eq!(cx.debug_bounds("guest-bar"), Some(bar));
+
+        news(&host, cx, "sj-stop", "live", json!({ "role": "participant", "can": ["propose", "typing"] }));
+        assert!(!drawn(cx, "guest-stop"), "a role that took stop away takes the button");
+    }
+
+    #[gpui::test]
+    fn a_proposal_the_host_approved_and_could_not_deliver_shows_not_delivered_in_place(cx: &mut TestAppContext) {
+        use crate::sharing::proposals::GuestLook;
+        let id = hold("sj-undelivered", "live", proposals(vec![mine("p1", "waiting", "Print the rates")]), vec![message("m1", "user", "hi")]);
+        let (host, cx) = open(cx, &id);
+        let waiting = cx.debug_bounds("conversation-bubble-proposal-2-p1").unwrap();
+        let mut failed = mine("p1", "approved", "Print the rates");
+        failed["not_sent"] = json!("codex is not running");
+        news(&host, cx, "sj-undelivered", "live", proposals(vec![failed]));
+        assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::NotDelivered)]);
+        assert!(drawn(cx, "conversation-proposal-caption-2-p1") && !drawn(cx, "conversation-withdraw-2-p1"), "the caption says so and Withdraw is gone");
+        assert_eq!(cx.debug_bounds("conversation-bubble-proposal-2-p1"), Some(waiting), "the bubble stays where it was");
+    }
+
     #[test]
     fn the_footer_says_who_decides_by_what_the_host_lets_the_guest_do() {
         let view = |raw: Value| serde_json::from_value::<crate::sharing::joined::JoinedView>(raw).unwrap();
         assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "role": "participant", "can": ["propose"] }))), "Priya approves each message");
         assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "role": "viewer", "can": [] }))), "Priya lets you read along");
         assert_eq!(super::approval_caption(&view(json!({ "id": "a", "host": "Priya" }))), "Priya approves each message", "an older host");
+        assert_eq!(
+            super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "agent": "codex", "role": "editor", "can": ["propose", "send", "stop", "typing"] }))),
+            "Goes straight to codex on Priya's computer"
+        );
+        assert_eq!(
+            super::approval_caption(&view(json!({ "id": "a", "host": "Priya", "role": "editor", "can": ["propose", "stop", "typing"] }))),
+            "Priya approves each message",
+            "an Editor whose messages wait is told the truth"
+        );
         let standing = super::standing_of(&view(json!({ "id": "a", "host": "Priya", "state": "live", "role": "viewer", "can": [] })));
         assert_eq!(standing, crate::sharing::propose::Standing::ReadOnly("Priya set you to Viewer".to_owned()));
     }
