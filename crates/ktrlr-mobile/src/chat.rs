@@ -237,6 +237,7 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
     let id = item["id"].as_str()?.to_owned();
     let text = item["text"].as_str().unwrap_or_default();
     let streaming = item["streaming"] == true;
+    let (at_ms, ended_ms) = times_of(item);
     let turn = |role, text: &str, tool| ChatTurn {
         id: id.clone(),
         role,
@@ -244,8 +245,8 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
         streaming,
         tool,
         not_sent: not_sent_of(item),
-        at_ms: item["started_at"].as_i64(),
-        ended_ms: item["ended_at"].as_i64(),
+        at_ms,
+        ended_ms,
         nested_in: item["tool"]["nested_in"].as_str().map(str::to_owned),
     };
     match item["kind"].as_str()? {
@@ -262,6 +263,20 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
         "tool" => Some(turn(ChatRole::Tool, "", Some(tool_of(&item["tool"])))),
         _ => None,
     }
+}
+
+/// When `item` started and ended. The daemon makes a row for a run that no call started, and that row starts and ends at once: its
+/// subagents have the time, once they have all ended.
+fn times_of(item: &Value) -> (Option<i64>, Option<i64>) {
+    let own = (item["started_at"].as_i64(), item["ended_at"].as_i64());
+    let subagents = item["tool"]["subagents"].as_array().map_or(&[][..], Vec::as_slice);
+    if subagents.is_empty() || own.0.is_none() || own.0 != own.1 {
+        return own;
+    }
+    if subagents.iter().any(|s| matches!(s["status"].as_str(), Some("queued" | "running"))) {
+        return (None, None);
+    }
+    (subagents.iter().filter_map(|s| s["started_at"].as_i64()).min(), subagents.iter().filter_map(|s| s["ended_at"].as_i64()).max())
 }
 
 #[derive(Clone, Copy, PartialEq)]

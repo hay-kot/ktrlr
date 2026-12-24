@@ -252,6 +252,16 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_runs_row_says_the_time_of_its_subagents() {
+        let mut row = json!({"id": "run-w", "kind": "tool", "started_at": 1_000, "ended_at": 1_000, "tool": {"name": "subagent", "kind": "agent", "status": "done", "input": {},
+            "subagents": [{"id": "0", "title": "Say late", "status": "running", "started_at": 1_000}]}});
+        assert_eq!(run(&[row.clone(), row.clone()]).text, "Worked \u{b7} 2 subagents in the background");
+        row["tool"]["subagents"][0]["status"] = json!("done");
+        row["tool"]["subagents"][0]["ended_at"] = json!(20_000);
+        assert_eq!(run(&[row.clone(), row]).text, "2 subagents \u{b7} 19s");
+    }
+
+    #[test]
     fn the_line_counts_the_calls_that_failed() {
         let bash = |id, status| call(id, "Bash", json!({"command": "x"}), status);
         assert_eq!(run(&[bash("a", "failed"), bash("b", "done"), bash("c", "failed"), bash("d", "denied")]).failed, 2);

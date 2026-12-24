@@ -709,10 +709,24 @@ fn duration_words(ms: u64) -> String {
     }
 }
 
+/// When `item` started and ended. The daemon makes a row for a run that no call started, and that row starts and ends at once: its
+/// subagents have the time, once they have all ended.
+fn times_of(item: &Value) -> (Option<u64>, Option<u64>) {
+    let own = (item["started_at"].as_u64(), item["ended_at"].as_u64());
+    let subagents = subagents_of(&item["tool"]);
+    if subagents.is_empty() || own.0.is_none() || own.0 != own.1 {
+        return own;
+    }
+    if open_subagents(&item["tool"]) > 0 {
+        return (None, None);
+    }
+    (subagents.iter().filter_map(|s| s["started_at"].as_u64()).min(), subagents.iter().filter_map(|s| s["ended_at"].as_u64()).max())
+}
+
 /// The time from the earliest start to the latest end among `items`, when the daemon sent both.
 fn duration_between<'a>(items: impl IntoIterator<Item = &'a Value> + Clone) -> Option<String> {
-    let start = items.clone().into_iter().filter_map(|i| i["started_at"].as_u64()).min()?;
-    let end = items.into_iter().filter_map(|i| i["ended_at"].as_u64()).max()?;
+    let start = items.clone().into_iter().filter_map(|i| times_of(i).0).min()?;
+    let end = items.into_iter().filter_map(|i| times_of(i).1).max()?;
     Some(duration_words(end.saturating_sub(start)))
 }
 
@@ -4428,6 +4442,16 @@ pub(crate) fn long_chat_fixture() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_slash_runs_row_says_the_time_of_its_subagents() {
+        let mut row = json!({"id": "run-w", "kind": "tool", "started_at": 1_000, "ended_at": 1_000, "tool": {"name": "subagent", "kind": "agent", "status": "done", "input": {},
+            "subagents": [{"id": "0", "title": "Say late", "status": "running", "started_at": 1_000}]}});
+        assert_eq!(summarize_run(&[row.clone()]).text, "Worked \u{b7} 1 subagent in the background");
+        row["tool"]["subagents"][0]["status"] = json!("done");
+        row["tool"]["subagents"][0]["ended_at"] = json!(20_000);
+        assert_eq!(summarize_run(&[row]).text, "1 subagent \u{b7} 19s");
+    }
+
     #[test]
     fn an_unavailable_image_reads_by_who_looks_and_whether_the_host_gave_a_note() {
         use super::{Unavailable, unavailable_look};
