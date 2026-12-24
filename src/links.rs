@@ -490,7 +490,7 @@ pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
     let shown = || url.chars().take(200).collect::<String>();
     if is_page(url) {
         match url::Url::parse(url) {
-            Err(e) => not_opened(format!("It is not a web address ({e}): {}", shown())),
+            Err(e) => not_a_page(url, e),
             Ok(page) if machine.is_some_and(crate::sharing::joined::is_hosts_machine) && names_this_computer(&page) => {
                 not_opened(format!("It points to the host's own computer: {}", shown()));
             }
@@ -504,6 +504,10 @@ pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
     } else if !url.starts_with('#') {
         not_opened(format!("Only web and mail links open from here: {}", shown()));
     }
+}
+
+fn not_a_page(url: &str, e: url::ParseError) {
+    not_opened(format!("It is not a web address ({e}): {}", url.chars().take(200).collect::<String>()));
 }
 
 fn not_opened(why: String) {
@@ -549,11 +553,22 @@ pub fn open(target: &Target) {
     {
         return crate::file_link::deliver(vec![u.clone()]);
     }
-    let arg = match target {
-        Target::Url(u) => std::ffi::OsStr::new(u),
-        Target::File(p) => p.as_os_str(),
-    };
-    open_system(arg);
+    match target {
+        Target::Url(u) => match page_as_checked(u) {
+            Ok(checked) => open_system(std::ffi::OsStr::new(&checked)),
+            Err(e) => not_a_page(u, e),
+        },
+        Target::File(p) => open_system(p.as_os_str()),
+    }
+}
+
+/// A page's address the way `Loopback::parse` read it, for the same reason as in `open_url_from`. Any other link stays as it is.
+/// A page that does not parse has no checked address: macOS still finds a host in `http://example.com:99999\@localhost`.
+fn page_as_checked(url: &str) -> Result<String, url::ParseError> {
+    if !is_page(url) {
+        return Ok(url.to_owned());
+    }
+    url::Url::parse(url).map(String::from)
 }
 
 /// Opens an existing file or folder on this computer with its default app. Something
@@ -724,6 +739,18 @@ mod loopback_tests {
         }
         for elsewhere in ["https://example.com", "http://localhost.example.com", "http://192.168.0.2:3000", "mailto:a@localhost", "ktrlr://file/x", "notes.md"] {
             assert!(!opens_on_this_computer(elsewhere), "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn a_terminals_page_goes_to_the_system_in_the_form_that_was_checked() {
+        let opened = |url| super::page_as_checked(url).ok();
+        assert_eq!(opened("http://example.com\\@localhost:3000/x").as_deref(), Some("http://example.com/@localhost:3000/x"));
+        for same in ["https://example.com/a?q=1&r=%20#top", "mailto:ada@example.com", "file:///tmp/a%20b", "vscode://file/a\\b"] {
+            assert_eq!(opened(same).as_deref(), Some(same));
+        }
+        for broken in ["http://example.com:99999\\@localhost:3000/x", "http://example.com:x\\@localhost:3000/x", "http://a^\\@localhost:3000/x", "http://"] {
+            assert_eq!(opened(broken), None, "{broken}");
         }
     }
 
