@@ -928,14 +928,14 @@ struct Download<'a> {
     guarded: bool,
 }
 
-/// How far above its flags a call may name curl: rustfmt puts long arguments on lines of their own.
-const CALL_LINES: usize = 4;
+/// How far above its flags a call may name curl: rustfmt puts long arguments on lines of their own. A longer call is not seen.
+const CALL_LINES: usize = 12;
 
 /// The curl calls of `text` that follow redirects. A command shown to a person (`curl ... | sh` in a constant) is not a call.
 fn downloads(text: &str) -> Vec<Download<'_>> {
     let words = |line: &str| line.split(|c: char| c.is_whitespace() || "\"'(),;[]{}`".contains(c)).map(str::to_owned).collect::<Vec<_>>();
     let is_curl = |word: &String| word == "curl" || word.starts_with("curl.");
-    let follows = |word: &String| word == "--location" || word.strip_prefix('-').is_some_and(|flags| flags.contains('L') && flags.chars().all(|c| c.is_ascii_alphabetic()));
+    let follows = |word: &String| word.starts_with("--location") || word.strip_prefix('-').is_some_and(|flags| flags.contains('L') && flags.chars().all(|c| c.is_ascii_alphanumeric()));
     let guards = |line: &str| line.matches("--proto-redir").count() + line.matches("HTTPS_REDIRECTS").count();
     let lines: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with(['#', '/']) && !line.contains(": &str = \"curl ")).collect();
     let mut found = Vec::new();
@@ -955,6 +955,9 @@ fn the_download_scan_knows_every_spelling_of_following_a_redirect() {
         r#"command("curl").arg("-L").arg(url)"#,
         r#"command("curl").args(["--location", url])"#,
         "command(\"curl\")\n    .args([\"-sSfL\", \"-o\"])",
+        "curl -4fsSL \"$url\"",
+        "curl --location-trusted \"$url\"",
+        "command(\"curl\")\n.arg(a)\n.arg(b)\n.arg(c)\n.arg(d)\n.arg(e)\n.arg(\"-L\")",
         "if curl -fsSL \"$url\" -o app; then",
         "cd x && curl -LO \"$url\"",
         "curl --proto-redir =https -fsSL a || curl -fsSL a",
