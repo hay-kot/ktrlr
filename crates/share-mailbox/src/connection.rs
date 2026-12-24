@@ -65,7 +65,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             let _ = self.write(&ServerMsg::Error { error }).await;
         }
         if let Some(claim) = self.claim {
-            locked(&self.shared.plates).kill(&claim, ErrorKind::Closed, false);
+            locked(&self.shared.plates).kill(&claim, ErrorKind::Closed);
         }
         match &self.room {
             Some(RoomRole::Listener(claim)) => locked(&self.shared.rooms).listener_gone(claim, Instant::now()),
@@ -115,7 +115,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     }
                     (Some(RoomRole::Knocker(_)), _) => Next::Leave(Some(ErrorKind::NoListener)),
                     (None, Some(claim)) => {
-                        locked(&self.shared.plates).kill(&claim, ErrorKind::Expired, false);
+                        locked(&self.shared.plates).kill(&claim, ErrorKind::Expired);
                         Next::Leave(Some(ErrorKind::Expired))
                     }
                     (None, None) => Next::Leave(None),
@@ -147,7 +147,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     tx.clone(),
                     self.key,
                     shared.config.plate_ttl,
-                    AllocateLimits { max_plates: shared.config.max_plates, max_per_owner: shared.config.max_plates_per_key },
+                    AllocateLimits {
+                        max_plates: shared.config.max_plates,
+                        max_per_owner: shared.config.max_plates_per_key,
+                        four_digits_at: shared.config.four_digits_at,
+                        five_digits_at: shared.config.five_digits_at,
+                    },
                     Instant::now(),
                 );
                 self.claimed(claimed, |claim| Some(ServerMsg::Allocated { nameplate: claim.nameplate }), reply)
@@ -156,7 +161,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 if !locked(&shared.limiter).allow(self.key, Instant::now()) {
                     return Next::Leave(Some(ErrorKind::RateLimited));
                 }
-                let claimed = locked(&shared.plates).open(nameplate, tx.clone());
+                let claimed = locked(&shared.plates).open(nameplate, tx.clone(), Instant::now());
                 self.claimed(claimed, |_| None, reply)
             }
             (ClientMsg::Add { phase, body }, Some(claim), None) => {
@@ -166,8 +171,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     Err(error) => Next::Leave(Some(error)),
                 }
             }
-            (ClientMsg::Close { .. }, Some(claim), None) => {
-                locked(&shared.plates).kill(&claim, ErrorKind::Closed, false);
+            (ClientMsg::Close { mood }, Some(claim), None) => {
+                locked(&shared.plates).close(&claim, mood);
                 Next::Leave(None)
             }
             (ClientMsg::Listen { room, token, ttl_s }, None, None) => {

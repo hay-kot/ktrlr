@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use share_mailbox::{MailboxConfig, MailboxServer};
+use share_mailbox::{Activity, MailboxConfig, MailboxServer};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -87,6 +87,7 @@ impl Server {
             tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()),
             tokio::spawn(sweep(auth.clone())),
             tokio::spawn(check_push(relay, config_rx.clone())),
+            tokio::spawn(watch_codes(codes.clone())),
         ];
         let task = tokio::spawn(supervise(app, listener, config_rx.clone(), addr_tx, applied_rx, stop_rx, on_log));
         tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
@@ -147,6 +148,24 @@ async fn sweep(auth: Auth) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::error!(error = %e, "sweep failed"),
             Err(e) => tracing::error!(error = %e, "sweep failed"),
+        }
+    }
+}
+
+const WATCH_CODES_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Missed opens a minute that are worth a warning: the rate at which new share codes get a fourth digit.
+const WARN_MISSES: u64 = 5;
+/// Codes a minute that a guest opened and did not pair with.
+const WARN_BURNS: u64 = 5;
+
+/// Warns, once a minute at most, that someone may be sweeping the share codes.
+async fn watch_codes(codes: MailboxServer) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_CODES_EVERY, WATCH_CODES_EVERY);
+    loop {
+        tick.tick().await;
+        let Activity { opens, misses, burns } = codes.take_activity();
+        if misses >= WARN_MISSES || burns >= WARN_BURNS {
+            tracing::warn!(opens, misses, burns, "many share codes were missed or burned in the last minute");
         }
     }
 }

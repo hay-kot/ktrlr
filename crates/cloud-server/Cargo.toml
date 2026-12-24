@@ -55,7 +55,7 @@ ktrlr-test-support = { path = "../test-support", features = ["tokio"] }
 # itself links no iroh (tests/architecture.rs checks the normal dependency graph).
 ktrlr-share = { path = "../share" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "test-util"] }
 # A bare WebSocket client, to send what WsMailbox never sends: a token, a cookie, a forwarded address.
 tokio-websockets = { version = "=0.13.4", features = ["client", "getrandom", "rand", "sha1_smol"] }
 # The migration ledger check only: the server links no domain crate.

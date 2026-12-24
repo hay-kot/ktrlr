@@ -11,9 +11,9 @@ use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::auth::Scope;
 use ktrlr_cloud_server::config::FILE;
 use share::mailbox::{Mood, Phase};
-use share::{Code, EndpointConfig, Mailbox, MailboxChannel, MailboxError, ShareEndpoint, WsMailbox, pairing};
-use share_mailbox::MailboxConfig;
+use share::{Code, EndpointConfig, Mailbox, MailboxChannel, MailboxError, Nameplate, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::proto::{ClientMsg, ErrorKind, ServerMsg};
+use share_mailbox::{MailboxConfig, WidenAt};
 use test_support::eventually;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -50,13 +50,11 @@ async fn loopback() -> ShareEndpoint {
     ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_sides_pair_through_cloud_with_no_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = start(dir.path(), "").await;
-    let mailbox = mailbox(&server);
+/// Pairs two sides through the server's `/codes`, checks what each learned, and returns the code's nameplate.
+async fn pair_through(server: &Server) -> Nameplate {
+    let mailbox = mailbox(server);
     let (nameplate, host_channel) = mailbox.allocate().await.unwrap();
-    let code = Code::generate(nameplate);
+    let code = Code::parse(&Code::generate(nameplate).to_string()).unwrap();
     let guest_channel = mailbox.open(code.nameplate).await.unwrap();
     let (host_ep, guest_ep) = (loopback().await, loopback().await);
     let (host_addr, guest_addr) = (host_ep.addr().await.unwrap(), guest_ep.addr().await.unwrap());
@@ -69,7 +67,24 @@ async fn two_sides_pair_through_cloud_with_no_account() {
     assert_eq!(host.peer.id(), guest_ep.id());
     assert_eq!(guest.peer.id(), host_ep.id());
     assert_eq!(mailbox.open(nameplate).await.err(), Some(MailboxError::Unknown), "a finished pairing frees the nameplate");
+    nameplate
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_sides_pair_through_cloud_with_no_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    pair_through(&server).await;
     assert_eq!(server.store().account_by_email("alex@example.com").unwrap(), None, "no account was made or asked for");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_sides_pair_with_a_five_digit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_with(dir.path(), MailboxConfig { five_digits_at: WidenAt { live: 0, misses: 0 }, ..MailboxConfig::default() }).await;
+    let nameplate = pair_through(&server).await;
+    assert!((10_000..=99_999).contains(&nameplate.0), "{nameplate:?}");
     server.stop().await;
 }
 

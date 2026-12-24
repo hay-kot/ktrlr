@@ -35,6 +35,26 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 pub use types::{MailboxError, Mood, Nameplate, Phase, Side};
 
+/// When new nameplates get more digits: at this many live ones, or at this many missed opens in the last ten minutes.
+/// The server counts at most 500 missed opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidenAt {
+    pub live: usize,
+    pub misses: usize,
+}
+
+/// What guests did since the last [`MailboxServer::take_activity`]. Counts only, so a log line made from it names no
+/// address and no code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    pub opens: u64,
+    /// Opens of a nameplate that was not live or already had its guest.
+    pub misses: u64,
+    /// Nameplates that a guest opened and that ended with no happy close. A hostile guest can send that close itself, so
+    /// this can read too low.
+    pub burns: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct MailboxConfig {
     /// How long a nameplate lives after it was allocated.
@@ -44,11 +64,16 @@ pub struct MailboxConfig {
     /// How long a new connection may take, from [`MailboxServer::admit`], to upgrade and ask for a nameplate. One
     /// deadline for both ([`Admission::handshake_deadline`]).
     pub handshake_timeout: Duration,
-    /// Nameplates alive at once; more allocations get `rate_limited`. Nameplates run from 1 to 999, so 999 is also the most.
+    /// Nameplates alive at once; more allocations get `rate_limited`. In the worst case each one holds about 84 KB
+    /// (a full backlog and an unfinished frame), measured on a debug build.
     pub max_plates: usize,
     /// Live nameplates one key may hold; more allocations from it get `rate_limited`.
     pub max_plates_per_key: usize,
-    /// Admitted connections, upgraded or not. Past it `admit` refuses.
+    /// When new nameplates have four digits instead of up to three.
+    pub four_digits_at: WidenAt,
+    /// When new nameplates have five digits.
+    pub five_digits_at: WidenAt,
+    /// Admitted connections, upgraded or not. Past it `admit` refuses. One without a nameplate holds up to about 25 KB.
     pub max_connections: usize,
     /// Admitted connections per key. Past it `admit` refuses.
     pub max_connections_per_key: usize,
@@ -66,6 +91,8 @@ impl Default for MailboxConfig {
             handshake_timeout: Duration::from_secs(10),
             max_plates: 999,
             max_plates_per_key: 3,
+            four_digits_at: WidenAt { live: 100, misses: 50 },
+            five_digits_at: WidenAt { live: 500, misses: 500 },
             max_connections: 4096,
             max_connections_per_key: 16,
             max_rooms: 999,
@@ -163,6 +190,11 @@ impl MailboxServer {
     /// connection leaves by `handshake_deadline` unless it has asked for a nameplate.
     pub async fn run_connection<S: AsyncRead + AsyncWrite + Unpin>(&self, ws: WebSocketStream<S>, admission: Admission) {
         connection::run(ws, self.shared.clone(), admission).await;
+    }
+
+    /// What guests did since the last call, for the host to warn about a sweep.
+    pub fn take_activity(&self) -> Activity {
+        locked(&self.shared.plates).take_activity()
     }
 
     /// Ends every connection, closing each nameplate. For a stopping host: upgraded connections outlive its listener.

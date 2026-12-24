@@ -11,7 +11,7 @@ use futures_util::SinkExt;
 use share::mailbox::{Mood, Phase, Side};
 use share::{KnockError, Listener, Mailbox, MailboxChannel, MailboxError, Nameplate, RefuseWhy, RoomGuest, RoomHost, WsMailbox};
 use share_mailbox::proto::{ClientMsg, ErrorKind, MAX_CONTROL_FRAMES, ServerMsg};
-use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, Refused, websocket_builder};
+use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, Refused, WidenAt, websocket_builder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -435,6 +435,21 @@ async fn a_room_hands_one_knocker_a_nameplate() {
     let mut guest = mailbox.open(nameplate).await.unwrap();
     guest.send(Phase::Pake, b"hello".to_vec()).await.unwrap();
     assert_eq!(host.recv().await.unwrap().body, b"hello".to_vec());
+}
+
+#[tokio::test]
+async fn a_room_is_no_live_code_and_the_nameplate_of_a_knock_is_one() {
+    let mailbox = start(MailboxConfig { four_digits_at: WidenAt { live: 1, misses: 500 }, ..roomy() }).await;
+    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let knocker = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    let (first, _host) = mailbox.allocate().await.unwrap();
+    assert!(first.0 <= 999, "the room and the knock count for nothing: {first:?}");
+    listener.meet(visit, first).await.unwrap();
+    assert_eq!(knocker.await.unwrap(), Ok(first));
+
+    let (second, _other_host) = mailbox.allocate().await.unwrap();
+    assert!((1_000..=9_999).contains(&second.0), "the knock's nameplate is live: {second:?}");
 }
 
 #[tokio::test]
