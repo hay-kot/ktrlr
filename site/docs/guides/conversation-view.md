@@ -292,6 +292,7 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 - A subagent goes on when Ktrlr restarts, and also when pi ends. Ktrlr then reads its status file, a few seconds behind.
 - When pi stops in the middle of a workflow, `pi-subagents` goes on with it as soon as pi runs again. The subagents stay on the same call.
 - A subagent whose process is gone without a result shows as stopped.
+- A subagent that you detach from its call with `/subagents-detach` goes on in the background too. It runs inside pi, so it ends when pi ends.
 - A subagent that you start with a slash command, such as `/run`, has a row of its own.
 - A workflow is not a subagent. Only the subagents that it starts count.
 

@@ -2433,7 +2433,8 @@ doesn't show.
   while its row in `tool.subagents` is `running`, and the run line reads
   "1 subagent in the background". Its end updates that row, also after pi has
   ended (ktrlr reads the `pi-subagents` status file); `lost` means its process
-  went without a result. A run that a slash command started is a `subagent`
+  went without a result. One that a person detached from its call
+  (`/subagents-detach`) runs inside pi, so it is `lost` when pi ends. A run that a slash command started is a `subagent`
   item of its own, with an id that starts with `run-`. Another extension goes
   on reporting with a widget `ktrlr-subagents`: one line
   `KTRLR_SUBAGENTS_JSON:{"version": 1, "call": "<tool call id>",
