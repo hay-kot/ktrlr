@@ -310,3 +310,5 @@ CREATE TABLE push_phones (
   show_question INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0, registered_at INTEGER NOT NULL,
   PRIMARY KEY (machine, device));
 
+-- ktrlr migration 32
+ALTER TABLE notifications ADD COLUMN wait TEXT;

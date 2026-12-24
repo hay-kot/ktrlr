@@ -396,9 +396,15 @@ pub(crate) fn update(inner: &Inner, name: &str, apply: impl FnOnce(&mut Entry)) 
 
 /// Reads core's list and makes the entries and link threads match it.
 pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
+    let _one_at_a_time = lock(&inner.machines.sync_lock);
+    sync_locked(inner, None)
+}
+
+/// `sync` for a caller that holds `sync_lock`. `renamed` is the old and the new name of a machine that core just renamed: what is
+/// kept about it moves in the step that drops the old name, so that no event of the old link comes between.
+fn sync_locked(inner: &Arc<Inner>, renamed: Option<(&str, &str)>) -> Result<Vec<CoreMachine>, RpcError> {
     let hub = &inner.machines;
     let Some(catalog) = &hub.catalog else { return Ok(Vec::new()) };
-    let _one_at_a_time = lock(&hub.sync_lock);
     let listed = catalog::list(catalog.as_ref());
     let machines = match listed {
         Ok(machines) => machines,
@@ -426,6 +432,9 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
                 entry.core_version = m.version.clone();
                 entry.core_session = m.session.clone();
             });
+        }
+        if let Some((from, to)) = renamed {
+            move_kept(&mut state, from, to);
         }
         // A machine core no longer lists has no cache either, also one removed while this daemon was down.
         for cached in state.sessions.snapshot_machines().unwrap_or_default() {
@@ -459,6 +468,14 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
         }
     }
     Ok(machines)
+}
+
+fn move_kept(state: &mut State, from: &str, to: &str) {
+    let moved = state.sessions.rename_snapshots(from, to).and_then(|()| state.sessions.rename_notifications(from, to));
+    if let Err(e) = moved {
+        tracing::error!(machine = from, error = %e, "cannot move what is stored about a renamed machine");
+    }
+    crate::agent_alerts::rename_machine(state, from, to);
 }
 
 fn spawn_worker(inner: &Arc<Inner>, name: &str) -> Worker {
@@ -833,6 +850,8 @@ fn move_config_entry(inner: &Inner, from: &str, to: &str) -> Result<Option<Moved
 fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut, RpcError> {
     let catalog = needs_core(inner)?;
     require_listed(inner, &input.machine)?;
+    // Until the end of the sync below: a sync of another thread would see the old name as a removed machine and drop what is kept about it.
+    let one_at_a_time = lock(&inner.machines.sync_lock);
     let moved = move_config_entry(inner, &input.machine, &input.name)?;
     let renamed = match catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], None, CHANGE_TIMEOUT) {
         Ok(output) if output.code == 0 => Ok(()),
@@ -846,10 +865,8 @@ fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut
         return Err(e);
     }
     inner.machines.peers.rename(&input.machine, &input.name);
-    if let Err(e) = inner.state().sessions.rename_snapshots(&input.machine, &input.name) {
-        tracing::error!(machine = %input.machine, error = %e, "cannot move the cache of a renamed machine");
-    }
-    sync(inner)?;
+    sync_locked(inner, Some((&input.machine, &input.name)))?;
+    drop(one_at_a_time);
     if let Some(progress) = inner.machines.progress(&input.name) {
         settle(&progress, 0, settle_timeout(inner));
     }

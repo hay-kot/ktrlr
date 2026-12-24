@@ -61,6 +61,9 @@ impl MachineCatalog for Catalog {
         if args.starts_with(&["machine", "rm"]) {
             *listed = NO_MACHINES;
         }
+        if args.starts_with(&["machine", "rename"]) {
+            *listed = BOX_RENAMED;
+        }
         Ok(HcOutput { code: i32::from(*listed == NO_CORE), stdout: (*listed).into(), stderr: String::new() })
     }
 }
@@ -68,10 +71,13 @@ impl MachineCatalog for Catalog {
 const NO_CORE: &str = "";
 const NO_MACHINES: &str = r#"{"machines":[]}"#;
 const BOX: &str = r#"{"machines":[{"name":"box","target":"box.example","host":"box.example","state":"connected","version":"0.1.23"}]}"#;
+const BOX_UNREACHABLE: &str = r#"{"machines":[{"name":"box","target":"box.example","host":"box.example","state":"unreachable","version":"0.1.23"}]}"#;
+const BOX_RENAMED: &str = r#"{"machines":[{"name":"box2","target":"box.example","host":"box.example","state":"connected","version":"0.1.23"}]}"#;
 
 struct Machine {
     daemon: Daemon,
     core: Arc<Core>,
+    catalog: Arc<Catalog>,
     scratch: Scratch,
     push_clock: Clock,
 }
@@ -80,29 +86,38 @@ impl Machine {
     /// A daemon on a scratch home, at the paths `Scratch::stdio_argv` reaches.
     fn start(scratch: Scratch, core: Core, catalog: &'static str, config: Value) -> Machine {
         let push_clock = Clock::default();
-        let (daemon, core) = Machine::open(&scratch, core, catalog, &config, &push_clock);
-        Machine { daemon, core, scratch, push_clock }
+        let (daemon, core, catalog) = Machine::open(&scratch, core, catalog, &config, &push_clock);
+        Machine { daemon, core, catalog, scratch, push_clock }
     }
 
     /// Ends the daemon and starts another on the same home.
     fn restart(&mut self, catalog: &'static str, config: &Value) {
+        self.restart_after(catalog, config, |_| {});
+    }
+
+    /// `restart`, with `while_down` between the two daemons.
+    fn restart_after(&mut self, catalog: &'static str, config: &Value, while_down: impl FnOnce(&Scratch)) {
         self.daemon.stop();
         self.core.close();
         std::fs::remove_file(self.scratch.path("s.sock")).unwrap();
-        (self.daemon, self.core) = Machine::open(&self.scratch, Core::default(), catalog, config, &self.push_clock);
+        while_down(&self.scratch);
+        (self.daemon, self.core, self.catalog) = Machine::open(&self.scratch, Core::default(), catalog, config, &self.push_clock);
     }
 
-    fn open(scratch: &Scratch, core: Core, catalog: &'static str, config: &Value, push_clock: &Clock) -> (Daemon, Arc<Core>) {
+    fn open(scratch: &Scratch, core: Core, catalog: &'static str, config: &Value, push_clock: &Clock) -> (Daemon, Arc<Core>, Arc<Catalog>) {
         let data = scratch.path("data");
         let paths = Paths { config_home: scratch.path("config"), data_home: data.clone(), run_dir: data.clone(), socket: scratch.path("s.sock") };
         std::fs::create_dir_all(&data).unwrap();
         scratch.write_daemon_json(config);
         let core = Arc::new(core);
+        let catalog = Arc::new(Catalog(Mutex::new(catalog)));
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         options.terminals = Some(core.clone());
-        options.machines = Some(Arc::new(Catalog(Mutex::new(catalog))));
+        options.machines = Some(catalog.clone());
         options.push_clock = Some(push_clock.reader());
+        let hold = data.join("hold-replay");
+        options.replay_hook = Some(Arc::new(move |_| wait_until("the test to let the replay go on", || !hold.exists())));
         options.claude_config_dir = Some(data.join("claude"));
         options.codex_home = Some(data.join("codex"));
         options.pi_sessions_dir = Some(data.join("pi"));
@@ -113,7 +128,7 @@ impl Machine {
         let daemon = Daemon::open(options).unwrap();
         serve(&daemon, &paths);
         wait_until("the daemon to watch core", || core.watched());
-        (daemon, core)
+        (daemon, core, catalog)
     }
 
     fn call(&self, method: &str, params: Value) -> Value {
@@ -466,7 +481,7 @@ fn an_agent_that_was_blocked_before_the_hub_first_looked_is_not_news() {
     assert!(h.needs().is_empty(), "{:?}", h.needs());
 }
 
-/// Asks for a new permission on each message.
+/// Asks for a new permission on each message, and numbers each request the same, as a codex that starts again does.
 const REPEATING_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
 n=0
@@ -475,12 +490,23 @@ while IFS= read -r line; do
     *'"type":"user"'*)
       n=$((n+1))
       printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"tool_use","id":"toolu_%s","name":"Write","input":{"file_path":"f%s.txt"}}]}}\n' $n $n $n
-      printf '{"type":"control_request","request_id":"r%s","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"f%s.txt"},"tool_use_id":"toolu_%s"}}\n' $n $n $n ;;
+      printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"f%s.txt"},"tool_use_id":"toolu_%s"}}\n' $n $n ;;
     *'"behavior":"allow"'*)
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
   esac
 done
 "#;
+
+impl Hub {
+    /// Answers box's `REPEATING_CLAUDE` there and lets it ask its second question.
+    fn asks_again_on_box(&self, session: &str) {
+        let on_box = || self.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().clone();
+        self.remote.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true}));
+        wait_until("box to finish the first turn", || on_box().iter().any(|row| row["event"] == "finished"));
+        self.remote.call("conversation.send", json!({"session": session, "text": "two"}));
+        wait_until("box to record the second question", || on_box().iter().filter(|row| row["level"] == "needs").count() == 2);
+    }
+}
 
 fn asks_a_second_question(link_down: bool) {
     let h = Hub::new(Core::default(), Core::default(), json!({}));
@@ -495,11 +521,7 @@ fn asks_a_second_question(link_down: bool) {
     if link_down {
         cable.cut();
     }
-    let on_box = || h.remote.call("notification.list", json!({}))["notifications"].as_array().unwrap().clone();
-    h.remote.call("conversation.answer", json!({"session": bare, "request": "r1", "allow": true}));
-    wait_until("box to finish the first turn", || on_box().iter().any(|row| row["event"] == "finished"));
-    h.remote.call("conversation.send", json!({"session": bare, "text": "two"}));
-    wait_until("box to record the second question", || on_box().iter().filter(|row| row["level"] == "needs").count() == 2);
+    h.asks_again_on_box(bare);
     if link_down {
         cable.restore();
     }
@@ -569,17 +591,10 @@ fn an_agent_of_a_machine_that_did_not_connect_since_the_hub_started_stays_in_the
 
 #[test]
 fn an_agent_deleted_while_its_note_waits_for_the_desktop_sends_nothing() {
-    let h = Hub::new(Core::default(), Core::default(), json!({}));
-    let session = h.session("box", &h.path());
-    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
-    h.hub.call("input.active", json!({"app": "app-a", "sessions": []}));
-    h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
-    wait_until("a needs row on the hub", || h.needs().len() == 1);
+    let (h, session) = holds_a_note("box");
     h.hub.call("session.delete", json!({"session": session, "force": true}));
     wait_until("the hub to drop the session", || !h.hub.call("session.list", json!({})).to_string().contains(&session));
-    h.hub.push_clock.advance(121_000);
-    h.settle();
-    assert_eq!(h.relay.sends().len(), 0);
+    h.sends_nothing_once_the_desktop_is_quiet();
 }
 
 #[test]
@@ -598,6 +613,251 @@ fn a_terminal_agent_that_core_stops_listing_with_its_machine_offline_stays_in_th
     wait_until("the later row", || h.needs().len() == 2);
     h.settle();
     assert_eq!(h.badge(), 2);
+    *h.hub.catalog.0.lock().unwrap() = BOX_UNREACHABLE;
+    h.hub.call("machine.list", json!({}));
     cable.restore();
+    assert_eq!(h.badge(), 2, "ktrl reaches box before core does");
+    *h.hub.catalog.0.lock().unwrap() = BOX;
+    h.hub.call("machine.list", json!({}));
     assert_eq!(h.badge(), 1, "core lists every terminal of box again, without this one");
+}
+
+#[test]
+fn a_renamed_machine_keeps_what_waits_on_it() {
+    let (h, _) = waits_on_box();
+    h.one();
+    assert_eq!(h.badge(), 1);
+    h.hub.call("machine.rename", json!({"machine": "box", "name": "box2"}));
+    let listed = h.hub.call("notification.list", json!({}));
+    assert_eq!(listed["settled"], Value::Null, "the phone deletes the note of a settled row: {listed}");
+    assert_eq!(h.badge(), 1, "the agent still waits, under another machine name");
+}
+
+#[test]
+fn a_question_asked_while_a_linked_machine_was_renamed_sends_its_note() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.remote.scratch.write_executable("claude", REPEATING_CLAUDE);
+    let bare = session.trim_start_matches("box/");
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    let cable = Cable::new(&h, json!({}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "one"}));
+    h.one();
+
+    cable.cut();
+    h.asks_again_on_box(bare);
+    std::thread::scope(|scope| {
+        // The op answers once the link under the new name is up.
+        scope.spawn(|| h.hub.call("machine.rename", json!({"machine": "box", "name": "box2"})));
+        wait_until("the new name", || h.hub.call("machine.list", json!({})).to_string().contains("box2"));
+        std::fs::remove_file(h.hub.scratch.path("link-down")).unwrap();
+    });
+    wait_until("a row for the second question", || h.needs().len() == 2);
+    assert_eq!(h.needs()[0]["machine"], "box2");
+}
+
+#[test]
+fn a_queued_note_of_a_renamed_machine_goes_out_under_the_new_name() {
+    let (h, _) = holds_a_note("box");
+    h.hub.call("machine.rename", json!({"machine": "box", "name": "box2"}));
+    h.hub.push_clock.advance(121_000);
+    let (row, note) = h.one();
+    assert_eq!((row["machine"].as_str(), note["machine"].as_str()), (Some("box2"), Some("box2")), "{row} {note}");
+}
+
+/// A hub with a blocked conversation agent in a session of its own.
+fn waits_here(claude: &str) -> (Hub, String) {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("local", &h.path());
+    h.hub.scratch.write_executable("claude", claude);
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
+    h.one();
+    (h, session)
+}
+
+impl Hub {
+    fn status(&self, session: &str) -> Value {
+        self.hub.call("conversation.show", json!({"session": session}))["status"].clone()
+    }
+
+    /// The session's status as the hub lists it, also while its machine cannot be reached.
+    fn listed_status(&self, session: &str) -> Value {
+        let listed = self.hub.call("session.list", json!({}));
+        listed["sessions"].as_array().unwrap().iter().find(|row| row["id"].as_str().unwrap().trim_start_matches("local/") == session).map_or(Value::Null, |row| row["status"].clone())
+    }
+}
+
+#[test]
+fn a_restart_of_the_hub_does_not_tell_again_of_a_conversation_that_waits() {
+    let (mut h, session) = waits_here(STUB_CLAUDE);
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart_after(NO_MACHINES, &config, |scratch| {
+        scratch.write_file("data/hold-replay", "");
+    });
+    let listed = h.hub.call("notification.list", json!({}));
+    assert_eq!(listed["settled"], Value::Null, "nobody can tell before the replay ends: {listed}");
+    std::fs::remove_file(h.hub.scratch.path("data/hold-replay")).unwrap();
+    // A replay shows "working" until it has caught up, and catching up alerts under the same lock.
+    wait_until("the next daemon to take the agent over", || h.status(&session) == "blocked");
+    h.one();
+    assert_eq!(h.badge(), 1);
+
+    h.hub.call("notification.read", json!({"all": true}));
+    h.hub.restart(NO_MACHINES, &config);
+    wait_until("the third daemon to take the agent over", || h.status(&session) == "blocked");
+    h.settle();
+    assert_eq!(h.needs().iter().filter(|row| row["event"] == "needs_you").count(), 1, "a wait the person has read of is no news either");
+}
+
+/// Asks for a permission, and once that is given and `ask-again` exists for another one by itself.
+const LATER_CLAUDE: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+ask() {
+  printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"tool_use","id":"toolu_%s","name":"Write","input":{"file_path":"f%s.txt"}}]}}\n' $1 $1 $1
+  printf '{"type":"control_request","request_id":"r%s","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"f%s.txt"},"tool_use_id":"toolu_%s"}}\n' $1 $1 $1
+}
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*) ask 1 ;;
+    *'"behavior":"allow"'*)
+      while [ ! -e "$d/ask-again" ]; do sleep 0.05; done
+      ask 2
+      : > "$d/asked-again" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_question_asked_while_the_hubs_daemon_was_down_sends_its_note() {
+    let (mut h, session) = waits_here(LATER_CLAUDE);
+    h.hub.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true}));
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart_after(NO_MACHINES, &config, |scratch| {
+        scratch.write_file("ask-again", "");
+        wait_until("the agent to ask with no daemon", || scratch.path("asked-again").exists());
+    });
+    wait_until("a row for the second question", || h.needs().len() == 2);
+    h.settle();
+    let notes = h.relay.notes();
+    assert_eq!(notes.iter().map(|note| note["body"].as_str().unwrap()).collect::<Vec<_>>(), ["Allow Write: f1.txt", "Allow Write: f2.txt"]);
+}
+
+#[test]
+fn a_restart_of_a_linked_machine_does_not_tell_again_of_a_conversation_that_waits() {
+    let (mut h, session) = waits_on_box();
+    h.one();
+    h.remote.restart_after(NO_MACHINES, &json!({}), |scratch| {
+        scratch.write_file("data/hold-replay", "");
+    });
+    wait_until("the hub to see the agent start again", || h.listed_status(&session) == "working");
+    std::fs::remove_file(h.remote.scratch.path("data/hold-replay")).unwrap();
+    wait_until("the hub to see that it still waits", || h.listed_status(&session) == "blocked");
+    // The answer's row shows that the hub heard everything before it.
+    h.hub.call("conversation.answer", json!({"session": session, "request": "r1", "allow": true}));
+    wait_until("the finished row", || h.rows().iter().any(|row| row["event"] == "finished"));
+    h.one();
+}
+
+#[test]
+fn a_deleted_conversation_agent_of_this_machine_leaves_the_badge() {
+    let (h, session) = waits_here(STUB_CLAUDE);
+    assert_eq!(h.badge(), 1);
+    h.hub.call("session.delete", json!({"session": session, "force": true}));
+    assert_eq!(h.badge(), 0, "a deleted agent does not wait");
+}
+
+/// A hub that holds back the note of a blocked conversation agent on the machine `at` names, since someone uses its desktop app.
+fn holds_a_note(at: &str) -> (Hub, String) {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session(at, &h.path());
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("input.active", json!({"app": "app-a", "sessions": []}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "make a file"}));
+    wait_until("a needs row on the hub", || h.needs().len() == 1);
+    (h, session)
+}
+
+impl Hub {
+    fn sends_nothing_once_the_desktop_is_quiet(&self) {
+        self.hub.push_clock.advance(121_000);
+        self.settle();
+        assert!(self.relay.sends().is_empty(), "{:?}", self.relay.notes());
+    }
+}
+
+#[test]
+fn a_deleted_agent_of_this_machine_takes_its_queued_note_with_it() {
+    let (h, session) = holds_a_note("local");
+    h.hub.call("session.delete", json!({"session": session, "force": true}));
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+#[test]
+fn a_closed_agent_of_a_linked_machine_takes_its_queued_note_with_it() {
+    let (h, session) = holds_a_note("box");
+    h.hub.call("conversation.close", json!({"session": session, "terminal": "claude"}));
+    wait_until("the hub to hear that the agent closed", || h.listed_status(&session) != "blocked");
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+#[test]
+fn a_removed_machine_takes_its_queued_notes_with_it() {
+    let (h, _) = holds_a_note("box");
+    h.hub.call("machine.remove", json!({"machine": "box"}));
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+#[test]
+fn a_machine_that_gets_the_name_of_a_removed_one_is_first_looked_at_quietly() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.remote.scratch.write_executable("claude", REPEATING_CLAUDE);
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "one"}));
+    h.one();
+    h.hub.call("machine.remove", json!({"machine": "box"}));
+    h.asks_again_on_box(session.trim_start_matches("box/"));
+
+    *h.hub.catalog.0.lock().unwrap() = BOX;
+    // A connected link has its snapshot applied.
+    wait_until("the link to the new box", || h.hub.call("machine.list", json!({}))["machines"].as_array().unwrap().iter().any(|m| m["name"] == "box" && m["link"] == "connected"));
+    h.one();
+}
+
+/// Asks for two permissions at once, and finishes once both are given.
+const TWICE_ASKING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+given=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      for n in 1 2; do
+        printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"tool_use","id":"toolu_%s","name":"Write","input":{"file_path":"f%s.txt"}}]}}\n' $n $n $n
+        printf '{"type":"control_request","request_id":"r%s","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"f%s.txt"},"tool_use_id":"toolu_%s"}}\n' $n $n $n
+      done ;;
+    *'"behavior":"allow"'*)
+      given=$((given+1))
+      [ $given = 2 ] && printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn two_questions_at_once_of_an_agent_of_a_linked_machine_are_one_wait() {
+    let h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.remote.scratch.write_executable("claude", TWICE_ASKING_CLAUDE);
+    h.hub.call("conversation.switch", json!({"session": session, "view": "conversation"}));
+    h.hub.call("conversation.send", json!({"session": session, "text": "make two files"}));
+    wait_until("both questions", || {
+        let shown = h.hub.call("conversation.show", json!({"session": session}));
+        shown["items"].as_array().unwrap().iter().filter(|item| item["tool"]["request"].is_string()).count() == 2
+    });
+    for request in ["r1", "r2"] {
+        h.hub.call("conversation.answer", json!({"session": session, "request": request, "allow": true}));
+    }
+    wait_until("the finished row", || h.rows().iter().any(|row| row["event"] == "finished"));
+    assert_eq!(h.needs().len(), 1, "{:?}", h.needs());
 }

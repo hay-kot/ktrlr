@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import KtrlrCore
 import Observation
+import UserNotifications
 import os
 
 /// What push follows of the rest of the app. The root view builds it and hands it over on every change.
@@ -354,11 +355,13 @@ final class PushCenter {
         return !unread.ids.contains(row)
     }
 
-    /// Whether a note that arrives while the app is open shows as a notification. The in-app banner announces what Needs you lists,
-    /// on the hub on screen and while its link is up.
-    func shows(arriving sealed: String?) -> Bool {
-        guard !scene.demo, let found = sealed.flatMap(opened) else { return false }
-        return !(found.isOfThisHub && scene.live && found.target.listed == true)
+    /// How a note that arrives while the app is open shows. The in-app banner announces what Needs you lists, on the hub on screen
+    /// and while its link is up. Such a note still goes to Notification Center: the banner does not tell what already waited when
+    /// the app opened. The review takes it away once it is done.
+    func presentation(arriving sealed: String?) -> UNNotificationPresentationOptions {
+        guard !scene.demo, let found = sealed.flatMap(opened) else { return [] }
+        let hasBanner = found.isOfThisHub && scene.live && found.target.listed == true
+        return hasBanner ? [.list] : [.banner, .list, .sound]
     }
 
     /// A note's target, and whether the hub on screen sent it. Rows and terminals have small numbers that every hub uses, so

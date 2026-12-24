@@ -42,7 +42,7 @@
 #### Improvements
 
 - The notification of an agent in the conversation view shows what it asks, or the command or file it wants to use. The desktop bell and the notification history show it too, as they do for an agent in a terminal.
-- An agent on a linked machine that asks something while the connection is down raises its notification when the connection is back, also when it already waited on an earlier question.
+- An agent in the conversation view on a linked machine that asks something while the connection is down raises its notification when the connection is back, also when it already waited on an earlier question.
 
 ## [0.1.339] - 2026-12-24
 

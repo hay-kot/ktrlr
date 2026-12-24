@@ -338,6 +338,8 @@ CREATE TABLE push_phones (
   show_question INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0, registered_at INTEGER NOT NULL,
   PRIMARY KEY (machine, device));
 ",
+    // What the agent of a `needs_you` row waited for (`SessionAgent::wait`): a daemon that starts again must not tell the same wait twice. Older rows have none.
+    "ALTER TABLE notifications ADD COLUMN wait TEXT;",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.

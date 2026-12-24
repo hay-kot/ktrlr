@@ -14,7 +14,7 @@ use core_client::watch::{Change, EventKind};
 use ktrlr_ops::agent::conversation::AgentView;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
-use sessions::{LOCAL_MACHINE, NewNotification, NotificationTarget, machine_of};
+use sessions::{LOCAL_MACHINE, NewNotification, NotificationEvent, NotificationTarget, machine_of};
 
 use crate::{Inner, State};
 
@@ -112,6 +112,9 @@ pub(crate) struct Tracker {
     primed: bool,
     /// The addresses whose agent stopped waiting since the last `take_answered`.
     answered: Vec<String>,
+    /// The agents that waited when core stopped listing them, by bare terminal and process. Core drops the terminals of a linked
+    /// machine that it renames, and those of one it cannot reach when it starts again, and later lists them anew.
+    unlisted: BTreeMap<(String, u64), Tracked>,
 }
 
 fn waits(word: Option<&str>) -> bool {
@@ -125,14 +128,8 @@ impl Tracker {
             Change::Snapshot(terminals) => {
                 let quiet = !self.primed;
                 self.primed = true;
-                let answered = &mut self.answered;
-                self.terminals.retain(|address, known| {
-                    let live = terminals.iter().any(|t| &t.address == address && t.is_live());
-                    if !live && waits(known.word.as_deref()) {
-                        answered.push(address.clone());
-                    }
-                    live
-                });
+                let gone: Vec<String> = self.terminals.keys().filter(|address| !terminals.iter().any(|t| &t.address == *address && t.is_live())).cloned().collect();
+                gone.iter().for_each(|address| self.forget(address));
                 for t in terminals {
                     self.record(t, quiet, &mut raised);
                 }
@@ -187,8 +184,10 @@ impl Tracker {
     }
 
     fn forget(&mut self, address: &str) {
-        if self.terminals.remove(address).is_some_and(|known| waits(known.word.as_deref())) {
-            self.answered.push(address.to_owned());
+        let Some(known) = self.terminals.remove(address).filter(|known| waits(known.word.as_deref())) else { return };
+        self.answered.push(address.to_owned());
+        if let Some(pid) = known.pid {
+            self.unlisted.insert((bare(address).to_owned(), pid), known);
         }
     }
 
@@ -198,7 +197,9 @@ impl Tracker {
             self.forget(&t.address);
             return;
         }
-        let before = self.terminals.get(&t.address);
+        let pid = t.extra.get("pid").and_then(|v| v.as_u64());
+        let listed_anew = pid.and_then(|pid| self.unlisted.remove(&(bare(&t.address).to_owned(), pid)));
+        let before = self.terminals.get(&t.address).or(listed_anew.as_ref());
         let mut now = Tracked::from_record(t, before);
         if before.is_some_and(|b| waits(b.word.as_deref())) && !waits(now.word.as_deref()) {
             self.answered.push(t.address.clone());
@@ -219,9 +220,13 @@ impl Tracker {
     }
 }
 
+fn bare(address: &str) -> &str {
+    address.split_once('/').map_or(address, |(_, bare)| bare)
+}
+
 fn raise(address: &str, t: &Tracked, alert: Alert) -> Raised {
     let machine = machine_of(address).to_owned();
-    let terminal = address.split_once('/').map_or(address, |(_, bare)| bare).to_owned();
+    let terminal = bare(address).to_owned();
     let agent_name = t.session.as_ref().and_then(|_| t.agent_name.clone());
     Raised { alert, machine, terminal: Some(terminal), session: t.session.clone(), agent_name, agent: t.name.clone().or_else(|| t.app.clone()), msg: t.msg.clone(), title: t.title.clone() }
 }
@@ -248,6 +253,9 @@ pub(crate) fn notification(raised: &Raised, session_name: Option<&str>) -> NewNo
 /// has no core terminal, so the watcher over core's terminals never sees it. An agent that stops working is not alerted: a conversation
 /// ends its process on a stop or a switch, and neither is news to the person who asked for it.
 pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
+    if state.conversations.is_replaying(session, agent) {
+        return;
+    }
     let key = (session.to_owned(), agent.to_owned());
     let in_view = state.sessions.agent(session, agent).is_ok_and(|row| crate::agent_rows::in_conversation(&row) && row.state == sessions::AgentState::Running);
     let word = in_view.then(|| state.conversations.alert_status(session, agent)).flatten();
@@ -270,15 +278,41 @@ pub(crate) fn view_agent_moved(state: &mut State, session: &str, agent: &str) {
         msg: state.conversations.question(session, agent),
         title: None,
     };
-    if let Err(e) = crate::notifications::append(state, &notification(&raised, Some(&record.name))) {
-        tracing::error!(error = %e.message, "cannot record an agent alert");
+    let wait = state.conversations.wait(session, agent);
+    append_view_agent(state, notification(&raised, Some(&record.name)), wait);
+}
+
+/// Records the alert of an agent in the conversation view, unless its newest row is about the same wait: when this daemon or the
+/// agent's own starts again, the agent shows up as blocked once more.
+fn append_view_agent(state: &mut State, mut row: NewNotification, wait: Option<String>) {
+    row.wait = wait.filter(|_| row.event == NotificationEvent::NeedsYou);
+    if let (Some(wait), Some(session), Some(agent)) = (&row.wait, &row.target.session, &row.target.agent)
+        && state.sessions.last_wait(&row.machine, session, agent).is_ok_and(|last| last.as_ref() == Some(wait))
+    {
+        return;
+    }
+    if let Err(e) = crate::notifications::append(state, &row) {
+        tracing::error!(error = %e.message, machine = %row.machine, "cannot record an agent alert");
     }
 }
 
-/// Whether the agent in the conversation view waits for the person now. None for one this daemon does not know.
+/// Forgets the conversation agents of a deleted session, and the notes about them that did not go out yet.
+pub(crate) fn forget_session(state: &mut State, session: &str) {
+    let gone: Vec<(String, String)> = state.live.view_agent_words.keys().filter(|(of, _)| of == session).cloned().collect();
+    for key in gone {
+        state.live.view_agent_words.remove(&key);
+        crate::push::agent_answered(state, LOCAL_MACHINE, session, &key.1);
+    }
+}
+
+/// Whether the agent in the conversation view waits for the person now. None for one this daemon does not know. One that nobody can
+/// tell about yet, since its replay still runs, counts as waiting.
 pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, agent: &str) -> Option<bool> {
     let key = (session.to_owned(), agent.to_owned());
     if machine == LOCAL_MACHINE {
+        if state.conversations.is_replaying(session, agent) {
+            return Some(true);
+        }
         return state.live.view_agent_words.get(&key).map(|word| waits(Some(word)));
     }
     state.linked_agents.agents.get(machine)?.get(&key).map(|known| waits(known.word.as_deref()))
@@ -288,6 +322,12 @@ pub(crate) fn conversation_waits(state: &State, machine: &str, session: &str, ag
 pub(crate) fn forget_machine(state: &mut State, machine: &str) {
     state.linked_agents.forget(machine);
     crate::push::machine_gone(state, machine);
+}
+
+/// Moves what is known about the agents of a machine to its new name.
+pub(crate) fn rename_machine(state: &mut State, from: &str, to: &str) {
+    state.linked_agents.rename(from, to);
+    crate::push::machine_renamed(state, from, to);
 }
 
 /// Forgets the agents of the machine's sessions that `keep` refuses.
@@ -342,6 +382,18 @@ impl Linked {
         self.agents.remove(machine);
         self.seen.remove(machine);
         self.ship_rows.remove(machine);
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        if let Some(agents) = self.agents.remove(from) {
+            self.agents.insert(to.to_owned(), agents);
+        }
+        if self.seen.remove(from) {
+            self.seen.insert(to.to_owned());
+        }
+        if let Some(id) = self.ship_rows.remove(from) {
+            self.ship_rows.insert(to.to_owned(), id);
+        }
     }
 
     /// Keeps the machine's agents that `keep` accepts by session and name. Answers the others.
@@ -402,8 +454,8 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
         let prev = std::mem::replace(&mut known.word, word.clone());
         let wait = view["wait"].as_str().map(str::to_owned);
         let asks_anew = is_another_wait(known.wait.as_deref(), wait.as_deref());
-        known.wait = wait;
-        // Whatever was known before: a reconnect forgets the agents, and the answer may have come while the link was down.
+        known.wait.clone_from(&wait);
+        // Whatever was known before: a queued note can be about an agent this hub no longer knew.
         if !waits(word.as_deref()) {
             crate::push::agent_answered(state, machine, session, name);
         }
@@ -418,9 +470,7 @@ pub(crate) fn linked_session(state: &mut State, machine: &str, row: &Value, quie
             msg: view["question"].as_str().map(str::to_owned),
             title: None,
         };
-        if let Err(e) = crate::notifications::append(state, &notification(&raised, row["name"].as_str())) {
-            tracing::error!(error = %e.message, "cannot record an agent alert of a linked machine");
-        }
+        append_view_agent(state, notification(&raised, row["name"].as_str()), wait);
     }
 }
 
@@ -472,8 +522,7 @@ fn answered(inner: &Arc<Inner>, addresses: &[String]) {
     }
     let mut state = inner.state();
     for address in addresses {
-        let bare = address.split_once('/').map_or(address.as_str(), |(_, bare)| bare);
-        crate::push::terminal_answered(&mut state, machine_of(address), bare);
+        crate::push::terminal_answered(&mut state, machine_of(address), bare(address));
     }
 }
 
@@ -658,6 +707,35 @@ mod tests {
         let mut tracker = primed(vec![renamed]);
         let raised = tracker.apply(&report("t3", Some("blocked")));
         assert_eq!(notification(&raised[0], None).target.agent, None, "a terminal that is no session's has no agent of one");
+    }
+
+    /// What core 0.1.23 sent between two linked scratch cores.
+    #[test]
+    fn a_waiting_agent_that_core_lists_anew_is_no_news() {
+        let blocked = |address: &str, pid: u64| terminal(address, pid, Some("blocked"));
+        let created = |t: Terminal| event(&t.address.clone(), EventKind::Created(t));
+        let lost_link = vec![created(blocked("box/t7", 10)), Change::Snapshot(vec![blocked("box/t7", 10)])];
+        let core_started_again = vec![Change::Closed, Change::Snapshot(vec![]), created(blocked("box/t7", 10)), Change::Snapshot(vec![blocked("box/t7", 10)])];
+        let renamed = vec![event("box/t7", EventKind::Removed), created(blocked("box2/t7", 10))];
+        for changes in [lost_link, core_started_again, renamed] {
+            let mut tracker = primed(vec![blocked("box/t7", 10)]);
+            for change in &changes {
+                assert!(tracker.apply(change).is_empty(), "{changes:?}");
+            }
+            assert!(tracker.waiting().unwrap().values().all(|waits| *waits), "{changes:?}");
+        }
+        let mut tracker = primed(vec![blocked("box/t7", 10)]);
+        tracker.apply(&event("box/t7", EventKind::Removed));
+        assert_eq!(kinds(&tracker.apply(&created(blocked("box/t7", 11)))), [Alert::NeedsYou], "another process");
+    }
+
+    #[test]
+    fn nobody_can_tell_what_waits_before_core_first_listed_its_terminals() {
+        let mut tracker = Tracker::default();
+        tracker.apply(&Change::Closed);
+        assert_eq!(tracker.waiting(), None, "a watch that ended before its first list says nothing");
+        tracker.apply(&Change::Snapshot(vec![terminal("t1", 10, Some("blocked"))]));
+        assert_eq!(tracker.waiting(), Some(BTreeMap::from([("t1".to_owned(), true)])));
     }
 
     #[test]

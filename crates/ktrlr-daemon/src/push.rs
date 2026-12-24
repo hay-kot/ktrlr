@@ -15,12 +15,13 @@ use base64::engine::general_purpose::STANDARD;
 use ktrlr_cloud_proto::{ApiError, PushSend};
 use ktrlr_ops::core::machines::{LOCAL, LinkState};
 use ktrlr_ops::core::push::{PushDeviceIn, PushList, PushListIn, PushListOut, PushPhoneView, PushRegister, PushRegisterIn, PushTest, PushTestOut, PushUnregister, PushUnregisterOut};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::{ErrorKind, NeedsRow, RpcError};
 use serde::Serialize;
 use sessions::notifications::NEEDS_YOU;
 use sessions::{LOCAL_MACHINE, Notification, NotificationEvent, NotificationLevel, PushPhone, Timestamp};
 
 use crate::errors::store_error;
+use crate::machines::Entry;
 use crate::{Ctx, Inner, Router, State, lock};
 
 /// A note waits while someone used a desktop app this recently.
@@ -153,17 +154,25 @@ fn sealed_note(phone: &PushPhone, subject: &Subject) -> Option<String> {
     seal(&phone.key, nonce, &plain(subject.note(phone.show_question))?)
 }
 
-/// The same for every row about one thing, so a repeat replaces the last note on the phone. A row that targets nothing is
-/// told apart by who raised it and what it says, and an ask by its row: two asks can have one title while both wait.
-fn about(row: &Notification) -> String {
+fn needs_row(row: &Notification) -> NeedsRow<'_> {
     let target = &row.target;
-    let mut about = vec![row.machine.as_str(), target.session.as_deref().unwrap_or(""), target.agent.as_deref().unwrap_or(""), target.terminal.as_deref().unwrap_or("")];
-    let id = row.id.to_string();
-    if target.session.is_none() && target.terminal.is_none() {
-        let is_ask = row.source.as_deref() == Some(crate::asks::SOURCE);
-        about.extend([target.task.as_deref().unwrap_or(""), row.source.as_deref().unwrap_or(""), if is_ask { &id } else { &row.title }]);
+    NeedsRow {
+        id: row.id,
+        machine: &row.machine,
+        event: row.event.as_str(),
+        kind: row.kind.as_str(),
+        source: row.source.as_deref(),
+        title: &row.title,
+        session: target.session.as_deref(),
+        agent: target.agent.as_deref(),
+        terminal: target.terminal.as_deref(),
+        task: target.task.as_deref(),
     }
-    about.join("\n")
+}
+
+/// The same for every row about one thing, so a repeat replaces the last note on the phone.
+fn about(row: &Notification) -> String {
+    needs_row(row).about()
 }
 
 /// Keyed with the phone's note key: the relay and Apple see the id, and a plain hash would let them test a guessed title.
@@ -202,7 +211,7 @@ fn subject(state: &State, row: &Notification) -> Subject {
         agent: row.target.agent.clone(),
         terminal: row.target.terminal.clone(),
         notification: Some(row.id),
-        listed: ktrlr_proto::needs_you_lists(row.event.as_str(), row.source.as_deref(), row.kind.as_str()),
+        listed: needs_row(row).is_listed(),
     }
 }
 
@@ -290,6 +299,14 @@ pub(crate) fn machine_gone(state: &mut State, machine: &str) {
     drop_answered(state, |row| row.machine == machine);
 }
 
+/// The machine has a new name, which its queued notes and what they replace on the phone must carry.
+pub(crate) fn machine_renamed(state: &mut State, from: &str, to: &str) {
+    for pending in state.push.queue.iter_mut().filter(|pending| pending.row.machine == from) {
+        pending.row.machine = to.to_owned();
+        pending.about = about(&pending.row);
+    }
+}
+
 // ---- the relay ---------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,13 +382,14 @@ pub(crate) fn still_waits(state: &State, row: &Notification) -> bool {
 }
 
 /// Whether an agent of `machine` that this daemon does not know is gone. A linked machine that this daemon has not reached may
-/// still have it, and core lists no terminals of a machine that is offline.
+/// still have it, and core that started again lists no terminals of a machine until it reaches it.
 fn lists_every_agent(state: &State, machine: &str, in_terminal: bool) -> bool {
     if machine == LOCAL_MACHINE {
         return true;
     }
-    let reached = |link: LinkState| state.linked_agents.has_seen(machine) && (!in_terminal || link == LinkState::Connected);
-    state.links.listed && state.links.entries.get(machine).is_none_or(|entry| reached(entry.link))
+    let core_reaches = |entry: &Entry| entry.link == LinkState::Connected && entry.core_state.as_deref().is_none_or(|state| state == "connected");
+    let reached = |entry: &Entry| state.linked_agents.has_seen(machine) && (!in_terminal || core_reaches(entry));
+    state.links.listed && state.links.entries.get(machine).is_none_or(reached)
 }
 
 /// How many things wait for the person, each counted once however many rows it has.
@@ -613,6 +631,32 @@ mod tests {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let text = |name: &str| fixture[name].as_str().unwrap().to_owned();
         (STANDARD.decode(text("key")).unwrap(), text("sealed"), text("plain"))
+    }
+
+    /// An agent that changes its program gets a new name, and its session no longer lists the old one.
+    #[test]
+    fn an_agent_that_its_linked_session_no_longer_lists_takes_its_queued_note_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let mut state = daemon.inner.state();
+        // No relay is this one's, so nothing is ever sent.
+        let phone = PushPhone {
+            machine: LOCAL.into(),
+            device: "d1".into(),
+            name: "Phone".into(),
+            handle: "h1".into(),
+            relay: "http://127.0.0.1:1/other".into(),
+            key: vec![7; KEY_BYTES],
+            show_question: false,
+            stale: true,
+            registered_at: Timestamp(1),
+        };
+        state.sessions.put_push_phone(&phone).unwrap();
+        let row = |agents: Value| json!({"id": "s-1", "name": "Fix login", "agents": agents});
+        crate::agent_alerts::linked_session(&mut state, "box", &row(json!([{"name": "claude", "view": "conversation", "status": "blocked", "wait": "w1"}])), false);
+        assert_eq!(state.push.queue.len(), 1);
+        crate::agent_alerts::linked_session(&mut state, "box", &row(json!([{"name": "codex", "view": "conversation", "status": "idle"}])), false);
+        assert_eq!(state.push.queue.len(), 0);
     }
 
     #[test]

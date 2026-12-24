@@ -284,6 +284,10 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
         return;
     }
     let mut state = inner.state();
+    // A link's thread can still hold a line of a machine that was just removed, whose state must not come back.
+    if !state.links.entries.contains_key(machine) {
+        return;
+    }
     state.links.seqs.insert(machine.to_owned(), seq);
     if let Some(rows) = &snapshot.sessions {
         save_rows(&mut state, machine, SESSIONS, rows);
@@ -379,6 +383,9 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         return;
     };
     let mut state = inner.state();
+    if !state.links.entries.contains_key(machine) {
+        return;
+    }
     state.links.seqs.insert(machine.to_owned(), event.seq);
     match topic {
         // A diff event names a session but changes nothing the hub caches about it.

@@ -6,7 +6,7 @@ use crate::model::HubError;
 use crate::needs_you::{NeedsYouItem, NeedsYouSource};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::{ErrorKind, NeedsRow, RpcError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -120,17 +120,29 @@ fn read_params(target: &PushTarget) -> Option<Value> {
     Some(Value::Object(params))
 }
 
+fn needs_row(row: &Value) -> NeedsRow<'_> {
+    let text = |key: &str| row[key].as_str();
+    NeedsRow {
+        id: row["id"].as_i64().unwrap_or_default(),
+        machine: text("machine").unwrap_or(LOCAL),
+        event: text("event").unwrap_or_default(),
+        kind: text("kind").unwrap_or_default(),
+        source: text("source"),
+        title: text("title").unwrap_or_default(),
+        session: text("session"),
+        agent: text("agent"),
+        terminal: text("terminal"),
+        task: text("task"),
+    }
+}
+
 /// What a `notification.list` of the unread rows says.
 fn unread_needs(reply: &Value) -> UnreadNeeds {
     let settled = |row: &Value| reply["settled"].as_array().is_some_and(|ids| ids.contains(&row["id"]));
     let rows: Vec<&Value> = reply["notifications"].as_array().into_iter().flatten().filter(|row| row["level"] == "needs" && !settled(row)).collect();
-    let listed = |row: &Value| ktrlr_proto::needs_you_lists(row["event"].as_str().unwrap_or_default(), row["source"].as_str(), row["kind"].as_str().unwrap_or_default());
-    // Counted as the hub counts its badge: once per agent, terminal or session, and by who raised it and its title when it is about none.
-    let about = |row: &Value| {
-        let of_place = ["machine", "session", "agent", "terminal"].map(|key| row[key].to_string()).join(" ");
-        if row["session"].is_null() && row["terminal"].is_null() { format!("{of_place} {} {}", row["source"], row["title"]) } else { of_place }
-    };
-    let without_item: BTreeSet<String> = rows.iter().filter(|row| !listed(row)).map(|row| about(row)).collect();
+    let (listed, others): (Vec<NeedsRow>, Vec<NeedsRow>) = rows.iter().map(|row| needs_row(row)).partition(NeedsRow::is_listed);
+    let listed: BTreeSet<String> = listed.iter().map(NeedsRow::about).collect();
+    let without_item: BTreeSet<String> = others.iter().map(NeedsRow::about).filter(|about| !listed.contains(about)).collect();
     UnreadNeeds { ids: rows.iter().filter_map(|row| row["id"].as_i64()).collect(), without_item: without_item.len() as u32 }
 }
 
@@ -265,14 +277,33 @@ mod tests {
     }
 
     #[test]
-    fn unread_rows_with_no_needs_you_item_are_counted_once_per_session() {
+    fn unread_rows_about_a_place_with_no_needs_you_item_are_counted_once_per_place() {
         let row = |id: i64, event: &str, source: Option<&str>, session: Option<&str>| json!({"id": id, "machine": "local", "level": "needs", "kind": "agent", "event": event, "source": source, "session": session, "title": "t"});
         let mut info = row(9, "raised", Some("ship"), Some("s-9"));
         info["level"] = json!("info");
         let mut approval = row(5, "raised", Some("orchestration"), None);
         approval["kind"] = json!("mod");
         let rows = json!({"notifications": [info, approval, row(4, "raised", Some("ship"), Some("s-2")), row(3, "raised", Some("ship"), Some("s-1")), row(2, "raised", Some("ship"), Some("s-1")), row(1, "needs_you", None, Some("s-1")), row(6, "raised", Some("ask"), Some("s-1"))]});
-        assert_eq!(unread_needs(&rows), UnreadNeeds { ids: vec![5, 4, 3, 2, 1, 6], without_item: 2 });
+        assert_eq!(unread_needs(&rows), UnreadNeeds { ids: vec![5, 4, 3, 2, 1, 6], without_item: 1 }, "only s-2: s-1 has an item, which the hub counts once with its reaction");
+    }
+
+    #[test]
+    fn unread_rows_are_counted_as_the_hub_counts_its_badge() {
+        let row = |id: i64, about: Value| {
+            let mut row = json!({"id": id, "machine": "local", "level": "needs", "kind": "agent", "event": "raised", "title": "Review"});
+            row.as_object_mut().unwrap().extend(about.as_object().unwrap().clone());
+            row
+        };
+        let cases = [
+            ("one per task", json!({"task": "t-a"}), json!({"task": "t-b"}), 2),
+            ("one per agent of a session", json!({"session": "s-1", "agent": "claude"}), json!({"session": "s-1", "agent": "pi"}), 2),
+            ("one per machine", json!({"session": "s-1", "agent": "pi"}), json!({"session": "s-1", "agent": "pi", "machine": "box"}), 2),
+            ("the same thing twice", json!({"session": "s-1", "agent": "pi"}), json!({"session": "s-1", "agent": "pi"}), 1),
+            ("an agent that waits has its item", json!({"session": "s-1", "agent": "pi"}), json!({"session": "s-1", "agent": "pi", "event": "needs_you"}), 0),
+        ];
+        for (name, first, second, count) in cases {
+            assert_eq!(unread_needs(&json!({"notifications": [row(2, second), row(1, first)]})).without_item, count, "{name}");
+        }
     }
 
     #[test]

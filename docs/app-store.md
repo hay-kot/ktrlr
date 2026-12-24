@@ -142,7 +142,8 @@ The app's notifications need Apple's key on our relay. Do these steps in order, 
     4. Close the app and lock the iPhone. Let an agent ask a question, and leave the desktop app alone for 2 minutes. Tap the notification. After the unlock, the app opens the question.
     5. Turn on **Show the question** and let an agent ask again. The question shows on the lock screen.
     6. Answer on the iPhone. The badge goes down, and the notification goes away.
-    7. Turn notifications off in the app. `ktrl push list` no longer shows the iPhone.
+    7. Check a lost link with a linked computer, if you have one. Let an agent in a terminal there ask, and wait for the notification. Take that computer off the network for 2 minutes, then put it back. No second notification comes, and the first one stays until you answer.
+    8. Turn notifications off in the app. `ktrl push list` no longer shows the iPhone.
 
 A build from TestFlight uses `production`. Repeat step 5 with it before you submit.
 

@@ -1,6 +1,7 @@
 import CryptoKit
 import KtrlrCore
 import SwiftUI
+import UserNotifications
 import XCTest
 
 @testable import Ktrlr
@@ -492,7 +493,7 @@ final class PushCenterTests: XCTestCase {
         XCTAssertEqual(system.removed, ["review"])
     }
 
-    func testOnlyAnArrivingNoteWithNoInAppBannerShowsWhileTheAppIsOpen() async throws {
+    func testAnArrivingNoteThatTheInAppBannerAnnouncesOnlyGoesToNotificationCenter() async throws {
         // An agent of s-1 waits. That says nothing about the other notes of the session.
         await connect(items: [item("a")], sessions: [session("local/s-1", name: "api")])
         let cases: [([String: Any], Bool)] = [
@@ -503,10 +504,20 @@ final class PushCenterTests: XCTestCase {
             (["machine": "local", "notification": 10], true),
             (["machine": "local", "notification": 11, "listed": true], false),
         ]
-        for (fields, shows) in cases { XCTAssertEqual(center.shows(arriving: try note(fields)), shows, "\(fields)") }
-        XCTAssertFalse(center.shows(arriving: nil))
+        for (fields, shows) in cases { XCTAssertEqual(center.presentation(arriving: try note(fields)), shows ? [.banner, .list, .sound] : [.list], "\(fields)") }
+        XCTAssertEqual(center.presentation(arriving: nil), [])
         await disconnect()
-        XCTAssertTrue(center.shows(arriving: try note(cases[0].0)), "with the link down no in-app banner can announce it")
+        XCTAssertTrue(center.presentation(arriving: try note(cases[0].0)).contains(.banner), "with the link down no in-app banner can announce it")
+    }
+
+    func testANoteAboutAQuestionThatWaitedBeforeTheAppOpenedStaysInNotificationCenter() async throws {
+        // The banner policy takes the first live snapshot as its baseline, so no in-app banner tells of what it holds.
+        await connect(items: [item("a")], sessions: [session("local/s-1", name: "api")])
+        var banners = BannerPolicy()
+        banners.update(BannerInput(hasLiveData: store.pushedSnapshots > 0, items: store.bannerItems, sessions: store.bannerSessions, location: BannerLocation()))
+        XCTAssertNil(banners.current)
+        let arriving = try note(["machine": "local", "session": "s-1", "agent": "claude", "notification": 7, "listed": true])
+        XCTAssertTrue(center.presentation(arriving: arriving).contains(.list))
     }
 
     func testANoteStaysWhileItsRowIsUnreadThoughNeedsYouDoesNotListIt() async throws {
@@ -530,7 +541,7 @@ final class PushCenterTests: XCTestCase {
         await push(items: [item("a")], sessions: [session("local/s-1", name: "api")], loose: [LooseTerminal(address: "t9", name: "bash", machine: "local", status: nil)])
         await update()
         XCTAssertEqual(system.removed, [], "row 7 of this hub is another row")
-        XCTAssertTrue(center.shows(arriving: theirs), "no in-app banner is about another hub")
+        XCTAssertTrue(center.presentation(arriving: theirs).contains(.banner), "no in-app banner is about another hub")
 
         center.tapped(sealed: theirs)
         await center.settle()

@@ -114,10 +114,41 @@ impl Message {
     }
 }
 
-/// Whether Needs you lists what a `needs` row of the notification history is about: an agent that waits, an ask, or a plugin's
-/// approval. The daemon tells the phone so in each note, and the phone counts its badge by it.
-pub fn needs_you_lists(event: &str, source: Option<&str>, kind: &str) -> bool {
-    event == "needs_you" || source == Some("ask") || kind == "mod"
+/// What a `needs` row of the notification history is about. The daemon and the phone both count the badge by it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NeedsRow<'a> {
+    pub id: i64,
+    pub machine: &'a str,
+    pub event: &'a str,
+    pub kind: &'a str,
+    pub source: Option<&'a str>,
+    pub title: &'a str,
+    pub session: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub terminal: Option<&'a str>,
+    pub task: Option<&'a str>,
+}
+
+impl NeedsRow<'_> {
+    /// Whether Needs you lists it: an agent that waits, an ask, or a plugin's approval.
+    pub fn is_listed(&self) -> bool {
+        self.event == "needs_you" || self.is_ask() || self.kind == "mod"
+    }
+
+    /// The same for every row about one thing. A row that targets no session or terminal is told apart by who raised it and what it
+    /// says, and an ask by its row: two asks can have one title while both wait.
+    pub fn about(&self) -> String {
+        let mut about = vec![self.machine, self.session.unwrap_or(""), self.agent.unwrap_or(""), self.terminal.unwrap_or("")];
+        let id = self.id.to_string();
+        if self.session.is_none() && self.terminal.is_none() {
+            about.extend([self.task.unwrap_or(""), self.source.unwrap_or(""), if self.is_ask() { &id } else { self.title }]);
+        }
+        about.join("\n")
+    }
+
+    fn is_ask(&self) -> bool {
+        self.source == Some("ask")
+    }
 }
 
 pub fn request(id: Value, method: &str, params: Value) -> Value {

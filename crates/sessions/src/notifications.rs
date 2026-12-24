@@ -28,6 +28,8 @@ pub struct NewNotification {
     pub deliver_to: Option<String>,
     /// An http(s) page the notification opens when clicked. Kept apart from `target`, which names things on a machine.
     pub target_url: Option<String>,
+    /// What the agent waits for (`SessionAgent::wait`), so that the same wait raises no second row (`last_wait`).
+    pub wait: Option<String>,
 }
 
 // The title, level and kind of each agent event are set here, so every caller words them the same way.
@@ -49,7 +51,7 @@ impl NewNotification {
 
     /// An alert someone raised by hand, through `notification.raise` or a mod.
     pub fn raised(machine: &str, kind: NotificationKind, level: NotificationLevel, title: impl Into<String>, body: Option<String>, source: Option<String>, target: NotificationTarget) -> Self {
-        NewNotification { machine: machine.to_owned(), kind, level, event: NotificationEvent::Raised, title: title.into(), body, source, target, deliver_to: None, target_url: None }
+        NewNotification { machine: machine.to_owned(), kind, level, event: NotificationEvent::Raised, title: title.into(), body, source, target, deliver_to: None, target_url: None, wait: None }
     }
 
     /// Sets the page the notification opens when clicked.
@@ -65,7 +67,7 @@ impl NewNotification {
     }
 
     fn agent(machine: &str, level: NotificationLevel, event: NotificationEvent, title: String, target: NotificationTarget) -> Self {
-        NewNotification { machine: machine.to_owned(), kind: NotificationKind::Agent, level, event, title, body: None, source: None, target, deliver_to: None, target_url: None }
+        NewNotification { machine: machine.to_owned(), kind: NotificationKind::Agent, level, event, title, body: None, source: None, target, deliver_to: None, target_url: None, wait: None }
     }
 }
 
@@ -110,8 +112,8 @@ impl SessionStore {
     pub fn append_notification(&mut self, new: &NewNotification, now: Timestamp) -> Result<Notification, SessionError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to, target_url, target_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to, new.target_url, new.target.agent],
+            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to, target_url, target_agent, wait) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to, new.target_url, new.target.agent, new.wait],
         )?;
         let id = tx.last_insert_rowid();
         tx.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?)", [KEEP])?;
@@ -149,6 +151,18 @@ impl SessionStore {
     /// The row with this id, unless the history dropped it.
     pub fn notification(&self, id: i64) -> Result<Option<Notification>, SessionError> {
         Ok(self.conn.query_row(&format!("SELECT {COLUMNS} FROM notifications WHERE id = ?"), [id], row).optional()?)
+    }
+
+    /// What the conversation agent waited for when its newest `needs_you` row was made, read or not.
+    pub fn last_wait(&self, machine: &str, session: &str, agent: &str) -> Result<Option<String>, SessionError> {
+        let sql = "SELECT wait FROM notifications WHERE machine = ? AND target_session = ? AND target_agent = ? AND target_terminal IS NULL AND event = 'needs_you' ORDER BY id DESC LIMIT 1";
+        Ok(self.conn.query_row(sql, params![machine, session, agent], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Moves the rows about `from` to the machine's new name.
+    pub fn rename_notifications(&mut self, from: &str, to: &str) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE notifications SET machine = ? WHERE machine = ?", params![to, from])?;
+        Ok(())
     }
 
     /// The rows of level `needs` that nobody has read, oldest first.
@@ -237,7 +251,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(&format!(
-                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
+                    "ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE sessions ADD COLUMN agent_session_id TEXT; DROP TABLE session_agents; DROP TABLE conversation_inbox; DROP TABLE conversation_queue_stops; DROP TABLE share_decisions; DROP TABLE push_phones; ALTER TABLE notifications DROP COLUMN wait; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
                 ))
                 .unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index(&format!("ADD COLUMN {column}")) as u32).unwrap();
@@ -276,6 +290,26 @@ mod tests {
         assert_eq!((finished.level, finished.event, finished.title.as_str()), (NotificationLevel::Info, NotificationEvent::Finished, "a finished"));
         assert_eq!((stopped.level, stopped.event, stopped.title.as_str()), (NotificationLevel::Info, NotificationEvent::Stopped, "a stopped"));
         assert_eq!((finished.kind, stopped.kind), (NotificationKind::Agent, NotificationKind::Agent));
+    }
+
+    #[test]
+    fn the_last_wait_is_of_the_newest_row_of_exactly_that_conversation_agent() {
+        let mut store = store();
+        let mut row = |machine: &str, agent: &str, terminal: Option<&str>, wait: Option<&str>| {
+            let target = NotificationTarget { agent: Some(agent.into()), terminal: terminal.map(str::to_owned), ..NotificationTarget::session("s-1") };
+            store.append_notification(&NewNotification { wait: wait.map(str::to_owned), ..NewNotification::needs_you(machine, "a", target) }, Timestamp(1)).unwrap();
+        };
+        row("local", "claude", None, Some("w1"));
+        row("local", "claude", None, Some("w2"));
+        row("local", "claude", Some("t1"), None);
+        row("local", "pi", None, Some("w3"));
+        row("box", "claude", None, Some("w4"));
+        store.mark_notifications_read(ReadWhich::All, Timestamp(2)).unwrap();
+        let last = |store: &SessionStore, machine: &str, agent: &str| store.last_wait(machine, "s-1", agent).unwrap();
+        assert_eq!(last(&store, "local", "claude").as_deref(), Some("w2"));
+        assert_eq!(last(&store, "local", "codex"), None);
+        store.rename_notifications("box", "lab").unwrap();
+        assert_eq!((last(&store, "box", "claude"), last(&store, "lab", "claude").as_deref()), (None, Some("w4")));
     }
 
     #[test]

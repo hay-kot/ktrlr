@@ -1073,6 +1073,11 @@ impl Conversations {
         self.by_key.get(&ConvKey::new(session, agent)).filter(|c| c.status == ConversationStatus::Blocked)?.waits_for.clone()
     }
 
+    /// Whether the replay of what the agent said before this daemon started still runs, so that nobody can tell yet if it waits.
+    pub(crate) fn is_replaying(&self, session: &str, agent: &str) -> bool {
+        self.by_key.get(&ConvKey::new(session, agent)).is_some_and(|c| c.replaying)
+    }
+
     fn keys_of(&self, session: &str) -> Vec<ConvKey> {
         self.by_key.keys().filter(|k| k.session == session).cloned().collect()
     }
@@ -3558,6 +3563,7 @@ pub(crate) fn forget(inner: &Inner, session: &str) {
         let mut state = inner.state();
         crate::share::session_deleted(&mut state, session);
         state.conversations.forget(session);
+        crate::agent_alerts::forget_session(&mut state, session);
     }
     unsent::forget(inner, session);
     turn_changes::forget(inner, session);
