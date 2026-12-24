@@ -849,3 +849,88 @@ async fn lifecycle_calls_go_to_their_ops_and_a_refused_recycle_brings_back_the_r
     let HubError::Failed { kind, .. } = rig.hub.run_session_action("box/s-1".into(), SessionAction::Recycle).await.unwrap_err();
     assert_eq!(kind, "invalid");
 }
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_an_ask_that_an_event_settled() {
+    let ask = |status: &str| json!({"id": "box/ask-1", "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
+    let slow = json!({"asks": [], "machines": [{"name": "box", "state": "connected", "error": "box did not answer in time"}]});
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![session("local/s-1", "a", "idle")]);
+    first.asks = json!({"asks": [ask("pending")], "machines": [{"name": "box", "state": "connected"}]});
+    daemon.handshake(&first).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+    rig.heard.connected().await;
+
+    let hub = rig.hub.clone();
+    let refreshing = tokio::spawn(async move { hub.refresh().await });
+    let mut held = None;
+    for _ in 0..6 {
+        let request = daemon.calls.request().await;
+        let result = match request["method"].as_str().unwrap() {
+            "session.list" => first.sessions.clone(),
+            "machine.list" => first.machines.clone(),
+            "terminal.list" => first.terminals.clone(),
+            "workspace.list" => first.workspaces.clone().unwrap(),
+            "notification.list" => first.notifications.clone(),
+            "ask.list" => {
+                held = Some(request["id"].clone());
+                continue;
+            }
+            other => panic!("unexpected call {other}"),
+        };
+        daemon.calls.send(reply(request["id"].clone(), Ok(result))).await;
+    }
+
+    daemon.events.event("ask.changed", ask("answered")).await;
+    let request = daemon.calls.request().await;
+    assert_eq!(request["method"], "ask.list");
+    daemon.calls.send(reply(request["id"].clone(), Ok(slow.clone()))).await;
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    daemon.calls.send(reply(held.unwrap(), Ok(slow))).await;
+    refreshing.await.unwrap().unwrap();
+    assert_eq!(rig.hub.snapshot().needs_you.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ask_retry_doubles_to_two_minutes_and_skips_offline_machines_and_old_daemons() {
+    let listed = |state: &str| json!({"asks": [], "machines": [{"name": "box", "state": state, "error": "box did not answer in time"}]});
+    for state in ["connected", "offline"] {
+        let mut rig = Rig::new(None);
+        let mut daemon = rig.pipe();
+        rig.hub.start().await;
+        let mut first = replies(vec![]);
+        first.asks = listed(state);
+        daemon.handshake(&first).await;
+        rig.heard.connected().await;
+        let Pipes { mut calls, mut events } = daemon;
+        // The silence limit is shorter than the longest wait.
+        let beats = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(20)).await; // timing: paused time
+                events.send(notification("heartbeat", json!({"seq": 1}))).await;
+            }
+        });
+        if state == "offline" {
+            let asked = tokio::time::timeout(Duration::from_secs(300), calls.request()).await; // timing: paused time
+            assert!(asked.is_err(), "asked again for an offline machine");
+        } else {
+            let waits = [10, 20, 40, 80, 120, 120];
+            for (n, expected) in waits.into_iter().enumerate() {
+                let since = tokio::time::Instant::now();
+                let request = calls.request().await;
+                assert_eq!(request["method"], "ask.list");
+                let waited = since.elapsed().as_secs();
+                assert!((expected - 1..=expected + 1).contains(&waited), "wait {n} was {waited} s, not {expected}");
+                let answer = if n + 1 < waits.len() { Ok(listed(state)) } else { Err(ktrlr_proto::RpcError::new(ErrorKind::UnknownMethod, "no ask.list")) };
+                calls.send(reply(request["id"].clone(), answer)).await;
+            }
+            let asked = tokio::time::timeout(Duration::from_secs(300), calls.request()).await; // timing: paused time
+            assert!(asked.is_err(), "asked an old daemon again");
+        }
+        beats.abort();
+        rig.hub.stop().await;
+    }
+}

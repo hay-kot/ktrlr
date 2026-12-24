@@ -386,7 +386,7 @@ impl Inner {
             {
                 // A machine that is slow now does not list its asks, and they still wait.
                 let mut evidence = self.evidence.lock().unwrap();
-                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), ..Evidence::default() };
+                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), asks_turns: evidence.asks_turns, asks_turn: evidence.asks_turn, ..Evidence::default() };
             }
             self.ask_retry.send_replace(AskRetry::default());
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
@@ -507,6 +507,8 @@ impl Inner {
             return;
         }
         let mut evidence = self.evidence.lock().unwrap();
+        evidence.asks_turns += 1;
+        evidence.asks_turn = evidence.asks_turns;
         evidence.asks.retain(|ask| data["id"] != ask.id.as_str());
         evidence.asks.extend(needs_you::decode_asks(&json!({"asks": [data]})));
     }
@@ -516,7 +518,13 @@ impl Inner {
     async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty) {
         let patience = self.options.probe_timeout;
         let call = |method: &'static str, params: Value| async move { timeout(patience, client.call(method, params)).await.ok() };
-        let mut evidence = self.evidence.lock().unwrap().clone();
+        let mut evidence = {
+            let mut held = self.evidence.lock().unwrap();
+            held.asks_turns += 1;
+            held.clone()
+        };
+        let turn = evidence.asks_turns;
+        let mut listed = None;
         if dirty.requests {
             evidence.requests.clear();
         }
@@ -532,13 +540,12 @@ impl Inner {
         match asks {
             Some(Ok(reply)) => {
                 let silent: Vec<&Value> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["error"].is_string()).collect();
-                evidence.asks.retain(|ask| silent.iter().any(|m| m["name"] == ask.machine.as_str()));
-                evidence.asks.extend(needs_you::decode_asks(&reply));
+                listed = Some((silent.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect(), needs_you::decode_asks(&reply)));
                 // An offline machine sends a snapshot when it comes back. One that was only slow sends nothing.
                 let unanswered = silent.iter().any(|m| m["state"] == "connected");
                 self.ask_retry.send_modify(|retry| retry.listed(unanswered));
             }
-            Some(Err(error)) if error.kind() == ktrlr_proto::ErrorKind::UnknownMethod => evidence.asks.clear(),
+            Some(Err(error)) if error.kind() == ktrlr_proto::ErrorKind::UnknownMethod => listed = Some((Vec::new(), Vec::new())),
             _ if dirty.asks => self.ask_retry.send_modify(|retry| retry.listed(true)),
             _ => {}
         }
@@ -559,8 +566,18 @@ impl Inner {
                 _ => {}
             }
         }
+        // An event, or a list of another `complete`, can have changed the asks while this one read.
+        let mut held = self.evidence.lock().unwrap();
+        if let Some((silent, asks)) = listed.filter(|_| held.asks_turn < turn) {
+            let silent: Vec<String> = silent;
+            held.asks.retain(|ask| silent.contains(&ask.machine));
+            held.asks.extend(asks);
+            held.asks_turn = turn;
+        }
+        evidence.asks = std::mem::take(&mut held.asks);
+        (evidence.asks_turns, evidence.asks_turn) = (held.asks_turns, held.asks_turn);
         snapshot.needs_you = needs_you::derive(snapshot, &evidence);
-        *self.evidence.lock().unwrap() = evidence;
+        *held = evidence;
     }
 }
 

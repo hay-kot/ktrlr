@@ -149,6 +149,10 @@ pub struct ConversationRequest {
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     pub asks: Vec<Ask>,
+    /// Turns given out: one to each read of the lists when it starts, one to each `ask.changed`.
+    pub asks_turns: u64,
+    /// The turn of what `asks` holds. A list with an earlier turn is older and changes nothing.
+    pub asks_turn: u64,
     pub approvals: Vec<Approval>,
     /// A blocked terminal's visible text by address, with the key it was read under.
     pub screens: HashMap<String, Reading<Option<String>>>,
