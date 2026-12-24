@@ -483,7 +483,7 @@ pub struct Snapshot {
     /// started again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest_notification: Option<i64>,
-    /// The asks of this machine that still wait, each as an `ask.changed` event carries it. One that does not fit has only its id and machine.
+    /// The asks of this machine that still wait, each as an `ask.changed` event carries it. One that does not fit has only the start of its question, and no options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Vec<Value>>,
 }

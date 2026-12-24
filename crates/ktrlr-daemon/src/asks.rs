@@ -123,8 +123,14 @@ pub(crate) fn end_lost(state: &mut State) {
 /// What the waiting asks may take of a snapshot: an option's text has no limit, and a line over the protocol's limit ends the link.
 const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
 
+/// What a hub needs to alert for an ask: who asks and how the question starts. The person reads and answers the whole one from `ask.list`.
+fn shortened(ask: &Ask) -> Ask {
+    let start = |text: &str| text.chars().take(200).collect::<String>();
+    Ask { question: start(&ask.question), header: ask.header.as_deref().map(start), options: Vec::new(), questions: Vec::new(), ..ask.clone() }
+}
+
 /// This machine's asks that still wait, oldest first, for a hub that did not hear of them. The newest go in first. One that no longer fits
-/// goes in by its id alone, since a hub takes an ask that is not listed for ended.
+/// goes in short (`shortened`), since a hub takes an ask that is not listed for ended.
 pub(crate) fn pending(state: &State) -> Vec<Value> {
     let mut asks: Vec<&Ask> = state.asks.by_id.values().map(|entry| &entry.ask).filter(|ask| ask.status == AskStatus::Pending).collect();
     asks.sort_by_key(|ask| std::cmp::Reverse(ask.created_at.0));
@@ -133,7 +139,7 @@ pub(crate) fn pending(state: &State) -> Vec<Value> {
         let row = serde_json::to_value(ask).expect("an ask is JSON");
         let size = row.to_string().len();
         if size > left {
-            return serde_json::json!({ "id": ask.id, "machine": ask.machine });
+            return serde_json::to_value(shortened(ask)).expect("an ask is JSON");
         }
         left -= size;
         row
@@ -626,17 +632,40 @@ mod tests {
         assert!(wake.generation() > seen);
     }
 
+    fn ask_with(daemon: &crate::Daemon, question: &str, text: usize) -> Ask {
+        let input = json!({"question": question, "options": [{"label": "Yes", "description": "x".repeat(text)}, {"label": "No"}], "wait": 0});
+        create(&daemon.inner, None, serde_json::from_value(input).unwrap()).unwrap()
+    }
+
     #[test]
-    fn the_asks_a_snapshot_lists_fit_a_protocol_line() {
+    fn a_very_large_ask_goes_into_a_snapshot_shortened_and_still_alerts_a_hub() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
-        let input: AskCreateIn = serde_json::from_value(json!({"question": "Go?", "options": [{"label": "Yes", "description": "x".repeat(9 << 20)}, {"label": "No"}], "wait": 0})).unwrap();
-        let huge = create(&daemon.inner, None, input).unwrap();
-        let later = create(&daemon.inner, None, serde_json::from_value(json!({"question": "And?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0})).unwrap()).unwrap();
+        let huge = ask_with(&daemon, &format!("Go? {}", "ä".repeat(2 << 20)), 9 << 20);
+        let later = ask_with(&daemon, "And?", 1);
         let listed = pending(&daemon.inner.state());
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size <= ktrlr_proto::MAX_LINE, "{size} bytes: a hub cannot read this snapshot");
-        assert_eq!(listed[0], json!({"id": huge.id, "machine": "local"}));
+        assert!(size < MAX_SNAPSHOT_BYTES, "{size} bytes");
         assert_eq!(listed[1], serde_json::to_value(later).unwrap());
+
+        let hub_dir = tempfile::tempdir().unwrap();
+        let hub = crate::Daemon::open_for_test(hub_dir.path());
+        remote_snapshot(&mut hub.inner.state(), "box", &listed);
+        let rows = hub.inner.state().sessions.notifications(None, 100, true, None, Some("box")).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].body.as_deref().unwrap().starts_with("Go? "));
+        assert_eq!(rows_of(&hub.inner.state(), "box")[0].1, huge.id);
+    }
+
+    #[test]
+    fn the_asks_of_a_snapshot_share_its_limit_and_the_newest_come_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ids: Vec<String> = (0..10).map(|_| ask_with(&daemon, "Go?", 200 << 10).id).collect();
+        let listed = pending(&daemon.inner.state());
+        assert!(serde_json::to_string(&listed).unwrap().len() < MAX_SNAPSHOT_BYTES + 8192);
+        assert_eq!(listed.iter().map(|ask| ask["id"].as_str().unwrap()).collect::<Vec<_>>(), ids, "oldest first");
+        let whole: Vec<bool> = listed.iter().map(|ask| ask["options"].as_array().is_some_and(|options| !options.is_empty())).collect();
+        assert!(!whole[0] && whole[9], "{whole:?}");
     }
 }

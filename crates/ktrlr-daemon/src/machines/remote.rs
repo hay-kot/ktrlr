@@ -601,11 +601,10 @@ mod tests {
     }
 
     #[test]
-    fn an_ask_listed_by_its_id_alone_waits_and_raises_nothing() {
+    fn the_mark_is_the_machines_last_id_also_when_it_is_not_listed() {
         let (_dir, daemon) = hub_of_box();
-        from_box(&daemon, "snapshot", json!({"asks": [ask_of_box("ask-1")]}));
-        from_box(&daemon, "missed", json!({"asks": [{"id": "ask-1", "machine": "local"}, {"id": "ask-2", "machine": "local"}]}));
-        let rows = daemon.inner.state().sessions.notifications(None, 100, true, None, Some("box")).unwrap();
-        assert_eq!(rows.len(), 1, "the ask still waits, and its row stays unread");
+        from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(30, "Had")], "newest_notification": 50}));
+        from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(30, "Had"), row_of_box(35, "Restored")], "newest_notification": 40}));
+        assert_eq!(titles_of_box(&daemon), [""; 0]);
     }
 }
