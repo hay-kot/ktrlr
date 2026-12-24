@@ -3106,12 +3106,16 @@ fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str,
 /// Replays that message `id` was given back as not sent: it is the person's again, and began no turn.
 fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+    // Before the look at the process: `caught_up` puts these back also when the agent was taken during the replay.
+    conversation.handed_back.retain(|back| back.message.id != id);
+    if conversation.process.as_ref().is_none_or(|p| p.generation != generation) {
+        return;
+    }
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
     conversation.leaving.lost(id);
     conversation.pending.retain(|p| p.id != id);
     conversation.unread.retain(|unread| unread.id != id);
-    conversation.handed_back.retain(|back| back.message.id != id);
     conversation.transcript.retain(|item| item.id != id);
     if began && in_turn(conversation.status) {
         conversation.status = ConversationStatus::Idle;
@@ -3148,10 +3152,19 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
     }
 }
 
-/// A reattached conversation replayed what its agent said while no daemon read it: the view gets all of it at once.
+/// A reattached conversation replayed what its agent said while no daemon read it: the view gets all of it at once. When a
+/// switch or a stop took the agent during the replay, only the messages it handed back are left to put in the queue.
 fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+    if conversation.process.as_ref().is_none_or(|p| p.generation != generation) {
+        let handed_back = std::mem::take(&mut conversation.handed_back);
+        if !queue::put_back(inner, &mut state, key, handed_back).is_empty() {
+            publish_restarted(&mut state, key);
+            publish_changed(&mut state, key);
+        }
+        return;
+    }
     conversation.replaying = false;
     conversation.unsent.clear();
     // What the last daemon was still sending when it stopped: the agent has none of it, or a torn line.

@@ -17014,7 +17014,7 @@ fn a_message_pi_hands_back_while_no_daemon_runs_is_queued_by_the_next_one() {
     let beside = |name: &str| PathBuf::from(format!("{}.{name}", pi.display()));
     std::fs::write(beside("marks"), "").unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
     std::fs::write(beside("holds"), "").unwrap();
@@ -17033,6 +17033,78 @@ fn a_message_pi_hands_back_while_no_daemon_runs_is_queued_by_the_next_one() {
     let mut conn = h.conn();
     let after = conversation_until(&mut conn, &id, |v| user_rows(v) == ["one", "two"] && read_prompts(&pi) == ["one", "two", "two"]);
     assert!(unsent(&after).is_empty(), "the queue goes on after a restart, as it does for every queued prompt: {after}");
+}
+
+/// Runs `act` in the middle of a replay, right after it reached what pi handed back at a Stop. With `queued_before` the daemon before
+/// it had read that too and queued the message, and the person took it out of the queue.
+#[cfg(unix)]
+fn act_in_a_replay_of_a_stop(name: &str, queued_before: bool, act: impl FnOnce(&mut Conn, &str)) -> (Harness, String) {
+    let mut h = Harness::start();
+    let (id, pi) = queue_pi(&h, name);
+    let mut conn = h.conn();
+    let beside = |name: &str| PathBuf::from(format!("{}.{name}", pi.display()));
+    std::fs::write(beside("marks"), "").unwrap();
+    let shows = |item: &'static str| move |v: &Value| v["items"].as_array().unwrap().iter().any(|i| i["id"] == item);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, shows("mark1"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, shows("queued1"));
+    let hosts = h.paths.data_home.join("conversation-hosts");
+    let logs = |name: &str| -> String { std::fs::read_dir(&hosts).unwrap().filter_map(|host| std::fs::read_to_string(host.unwrap().path().join(name)).ok()).collect() };
+    if !queued_before {
+        std::fs::write(beside("holds"), "").unwrap();
+        wait_until("pi to stop reading", || beside("held").exists());
+    }
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    if queued_before {
+        let stopped = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && waiting(v) == ["two"]);
+        conn.call("conversation.queue_remove", json!({"session": id, "id": queued(&stopped)[0]})).unwrap();
+    }
+    wait_until("the stop to be in pi's input", || {
+        let noted = logs("noted");
+        noted.contains(r#""type":"abort""#) && noted.lines().last().is_some_and(|line| line.contains(r#""wrote":true"#))
+    });
+    let (held, reached) = channel();
+    let (release, released) = channel();
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|record| record["command"] == "clear_queue"), held, release: released });
+    h.restart_after(|_| {
+        std::fs::remove_file(beside("holds")).ok();
+        wait_until("pi to end the turn", || logs("out").contains("agent_settled"));
+    });
+    let mut conn = h.conn();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches what pi handed back");
+    act(&mut conn, &id);
+    release.send(()).unwrap();
+    (h, id)
+}
+
+#[cfg(unix)]
+fn force_the_terminal(conn: &mut Conn, id: &str) {
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_forced_switch_during_a_replay_keeps_the_message_pi_handed_back() {
+    let (h, id) = act_in_a_replay_of_a_stop("replay-switch", false, force_the_terminal);
+    conversation_until(&mut h.conn(), &id, |v| waiting(v) == ["two"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_stop_during_a_replay_keeps_the_message_pi_handed_back() {
+    let (h, id) = act_in_a_replay_of_a_stop("replay-stop", false, |conn, id| drop(conn.call("session.stop", json!({"session": id})).unwrap()));
+    conversation_until(&mut h.conn(), &id, |v| waiting(v) == ["two"]);
+}
+
+/// The daemon before the restart had queued it, so it must not come back a second time.
+#[cfg(unix)]
+#[test]
+fn a_forced_switch_during_a_replay_does_not_queue_a_message_again() {
+    let (h, id) = act_in_a_replay_of_a_stop("replay-again", true, force_the_terminal);
+    wait_until("the old pi's log to be read", || conversation_hosts(&h, bare(&id)).is_empty());
+    let view = h.conn().call("conversation.show", json!({"session": id})).unwrap();
+    assert!(waiting(&view).is_empty() && unsent(&view).is_empty(), "{view}");
 }
 
 /// pi queues a message some time after it reads it. A Stop right behind the message still takes it back.
@@ -17236,7 +17308,7 @@ fn a_guests_message_stays_plain_when_a_stop_takes_it_back_after_a_restart() {
     let mut conn = h.conn();
     std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
     let guests = "\u{200B}/tidy";
     conn.call("conversation.send", json!({"session": id, "text": guests})).unwrap();
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
@@ -17308,7 +17380,7 @@ fn a_message_taken_back_at_a_stop_leaves_an_open_view() {
     let mut conn = h.conn();
     std::fs::write(format!("{}.marks", pi.display()), "").unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
     let mut sub = h.conn();
@@ -17330,7 +17402,7 @@ fn a_stop_ends_the_turn_of_a_pi_without_clear_queue() {
         std::fs::write(format!("{}.{flag}", pi.display()), "").unwrap();
     }
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-    wait_for_prompts(&pi, &["one"]);
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "mark1"));
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|item| item["id"] == "queued1"));
     conn.call("conversation.interrupt", json!({"session": id})).unwrap();

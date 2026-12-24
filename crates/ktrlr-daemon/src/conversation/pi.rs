@@ -428,6 +428,8 @@ pub(crate) struct Fold {
     requests: u64,
     /// The prompts pi has not answered: request id to the text and whether it was sent as a steer.
     unanswered: BTreeMap<String, (String, bool)>,
+    /// The ones a stop gave up on (`release_interrupt`). They hold no other stop, but pi can still queue one and answer it.
+    given_up: BTreeMap<String, (String, bool)>,
     /// A stop whose abort waits until pi has answered every steer (`interrupt`).
     stop_waits: bool,
     /// The steers that wait in pi, as its last `queue_update` lists them: the person's, and those an extension sent.
@@ -456,7 +458,7 @@ impl Fold {
     /// pi answered a prompt. One it refused, or that an extension handled, never shows as a message. One it queued is the last text
     /// it listed before the answer, written out when it was a template. The last answer a stop waits for lets the stop go out.
     fn prompt_answered(&mut self, record: &Value) -> Vec<Value> {
-        let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id));
+        let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id).or_else(|| self.given_up.remove(id)));
         if let Some((text, steer)) = answered {
             if record["success"] == false || record["data"]["disposition"] == "handled" {
                 self.news.taken.push(text);
@@ -709,7 +711,7 @@ impl FoldApi for Fold {
         }
         let clear = self.clear();
         // A steer that never went in whole gets no answer: it must not hold the next stop too.
-        self.unanswered.clear();
+        self.given_up.append(&mut self.unanswered);
         clear.into_iter().chain([self.abort()]).collect()
     }
 
@@ -1338,13 +1340,20 @@ mod tests {
         fold.apply(&mut items, &held(&["an extension's", "two"]));
         fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true}));
         assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "pi before 0.99 does not say that it queued one");
+    }
 
+    #[test]
+    fn a_steer_pi_queues_after_the_release_is_still_the_persons() {
         let mut fold = Fold::default();
-        let id = fold.send("early", &Attachments::default())[0]["id"].clone();
+        let mut items = Transcript::default();
+        let types = |records: Vec<Value>| records.iter().map(|r| r["type"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         fold.apply(&mut items, &json!({"type":"agent_start"}));
-        fold.apply(&mut items, &held(&["early"]));
+        let id = fold.send("two", &Attachments::default())[0]["id"].clone();
+        assert_eq!(types(fold.interrupt()), ["clear_queue"]);
+        assert_eq!(types(fold.release_interrupt()), ["clear_queue", "abort"]);
+        fold.apply(&mut items, &json!({"type":"queue_update","steering":["two"],"followUp":[]}));
         fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
-        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "sent before the daemon knew of the run, so not as a steer");
+        assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"]);
     }
 
     #[test]

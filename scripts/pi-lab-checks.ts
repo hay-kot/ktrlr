@@ -151,7 +151,8 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     assert(call, "the model called no subagent");
     s.send("Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep 8, then reply with only the word late.' Do not wait for it. Reply with only the word started.");
     const launched = await s.idle();
-    await until("notice of the background run", () => s.model().includes('"custom_message"') && s.model().includes("late"), 120).catch(() => undefined);
+    if (launched.items.filter((i) => i.tool?.name === "subagent").length < 2) throw new NotRun("the model started no background run");
+    await until("notice of the background run", () => /"customType":"subagent-notify".*late/.test(s.model()));
     const after = await s.idle();
     s.keep({ foreground: front.items, background_at_launch: launched.items, background_after: after.items });
     const shown = after.items.filter((i) => i.tool?.name === "subagent").map((i) => i.tool!.status);

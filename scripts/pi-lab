@@ -118,6 +118,7 @@ up() {
     sleep 0.1
   done
   tail -5 "$root/daemon.out" >&2
+  down
   fail "the daemon did not start"
 }
 
