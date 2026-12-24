@@ -221,6 +221,12 @@ mod tests {
     }
 
     #[test]
+    fn claudes_listing_names_its_folder_as_pis_does() {
+        let tool = turn_of(&call("a", "LS", json!({"path": "src"}), "done")).unwrap().tool.unwrap();
+        assert_eq!((tool.name.as_str(), tool.summary.as_str()), ("List", "src"));
+    }
+
+    #[test]
     fn the_line_starts_with_what_the_run_did_and_ends_with_the_time() {
         let mut done = vec![
             call("a", "Bash", json!({"command": "bun test"}), "done"),

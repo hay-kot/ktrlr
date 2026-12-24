@@ -553,7 +553,7 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
             (format!("Edit  {}", path_of(input)), format!("+{added} -{removed}"))
         }
         ToolKind::Grep => (format!("Grep  {} in {}", s("pattern"), Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
-        ToolKind::Glob if name == "ls" => (format!("List  {}", Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
+        ToolKind::Glob if name.eq_ignore_ascii_case("ls") => (format!("List  {}", Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
         ToolKind::Glob => (format!("Glob  {}", s("pattern")), String::new()),
         ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
@@ -4778,6 +4778,7 @@ mod tests {
         assert_eq!(header("Glob", json!({"pattern": "*.rs"})).1, "Glob  *.rs");
         assert_eq!(header("find", json!({"pattern": "*.rs"})), (ToolKind::Glob, "Glob  *.rs".into(), String::new()), "pi's");
         assert_eq!((header("ls", json!({"path": "src"})).1, header("ls", json!({})).1), ("List  src".into(), "List  .".into()));
+        assert_eq!(header("LS", json!({"path": "src"})).1, "List  src", "claude's own");
         assert_eq!(header("WebFetch", json!({"url": "https://x.dev"})).1, "WebFetch  https://x.dev");
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
         assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "db: query".into(), "select 1".into()));

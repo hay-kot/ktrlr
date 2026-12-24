@@ -399,7 +399,7 @@ pub fn tool_of(tool: &Value) -> ChatTool {
             ("Edit".to_owned(), short_home(&summary), format!("+{added} -{removed}"), String::new())
         }
         Kind::Grep => ("Grep".to_owned(), format!("{} in {}", s("pattern"), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or("."))), String::new(), String::new()),
-        Kind::Glob if raw_name == "ls" => ("List".to_owned(), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new(), String::new()),
+        Kind::Glob if raw_name.eq_ignore_ascii_case("ls") => ("List".to_owned(), short_home(Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new(), String::new()),
         Kind::Glob => ("Glob".to_owned(), s("pattern").to_owned(), String::new(), String::new()),
         Kind::Web => {
             (if raw_name.is_empty() { "Web" } else { raw_name }.to_owned(), [s("url"), s("query")].into_iter().find(|v| !v.is_empty()).unwrap_or_default().to_owned(), String::new(), String::new())
