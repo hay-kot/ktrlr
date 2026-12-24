@@ -511,6 +511,18 @@ mod round_trip {
     }
 
     #[test]
+    fn a_listing_has_no_pattern_so_it_keeps_its_own_name() {
+        let mut listing = tool("c1", "ls", json!({"path": "src"}), "a.rs", ToolStatus::Done);
+        set_tool_kind(&pi::Adapter, &mut listing);
+        let items = [Item { text: "look".into(), ..item("u", ItemKind::User) }, listing];
+        let call = |items: Vec<Item>| items.into_iter().find_map(|i| i.tool).map(|t| (t.name, t.input));
+        let expected = Some(("ls".to_owned(), json!({"path": "src"})));
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        assert_eq!(call(claude_items(&write_claude(&items, a.path()).1)), expected, "claude");
+        assert_eq!(call(pi_items(&write_pi(&items, b.path()).1)), expected, "pi");
+    }
+
+    #[test]
     fn an_edit_with_several_changes_goes_to_claude_as_a_multi_edit_and_a_relative_path_gets_the_working_folder() {
         let items = vec![
             Item { text: "edit it".into(), ..item("u", ItemKind::User) },

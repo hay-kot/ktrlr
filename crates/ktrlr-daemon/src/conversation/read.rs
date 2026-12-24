@@ -141,6 +141,20 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_a_tool_made_shows_only_when_it_started_subagents() {
+        let nested = |name: &str, input, kind| {
+            let mut item = tool(name, input, "", ToolStatus::Done);
+            let call = item.tool.as_mut().unwrap();
+            (call.nested_in, call.kind) = (Some("call_1".into()), Some(kind));
+            item
+        };
+        let items =
+            [tool("codemode", json!({"code": "..."}), "", ToolStatus::Done), nested("bash", json!({"command": "cargo test"}), ToolKind::Shell), nested("ask_helpers", json!({}), ToolKind::Agent)];
+        let (text, _) = render(&items, ConversationStatus::Idle, None, None, 200);
+        assert!(text.contains("codemode") && text.contains("ask_helpers") && !text.contains("cargo test"), "{text}");
+    }
+
+    #[test]
     fn a_long_conversation_keeps_its_last_lines_and_says_it_cut() {
         let items: Vec<Item> = (0..10).map(|n| item(ItemKind::Assistant, &format!("answer {n}"))).collect();
         let (text, cut) = render(&items, ConversationStatus::Idle, None, Some("claude exited"), 4);
