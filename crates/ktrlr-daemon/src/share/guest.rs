@@ -391,7 +391,8 @@ fn settle(images: &HashMap<String, StoredImage>, held: &mut Held) -> bool {
         match images.get(wire_image_id(&image.id)) {
             Some(StoredImage::Bytes { shown_id, .. }) => {
                 image.available = true;
-                image.id.clone_from(shown_id);
+                // Not `clone_from`: it keeps the room of the old id, which the host may have made long and the weight does not see.
+                image.id = shown_id.clone();
             }
             Some(StoredImage::Missing(note)) => {
                 image.available = false;
@@ -1853,7 +1854,7 @@ mod tests {
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
         let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None };
-        // One-entry objects take about a hundred times their JSON, so 30 inputs a real host could send weigh over 100 MiB.
+        // One-entry objects take about a hundred times their JSON, so 30 inputs small enough to be kept as they came weigh over 100 MiB.
         let chain = (0..100).fold(json!(0), |inner, _| json!({ "": inner }));
         let input = Value::Array(vec![chain; 64]);
         assert!(input.to_string().len() <= MAX_INPUT_JSON);
@@ -1979,6 +1980,18 @@ mod tests {
         assert_eq!(shown(&joined), new, "a row that updates keeps the new picture");
         joined.apply(snap(vec![row("u2", "")], false), 11);
         assert_eq!(joined.transcript.image_bytes, 0, "it goes with the last row that names it");
+    }
+
+    #[test]
+    fn a_long_image_id_leaves_no_memory_behind_when_the_row_gets_its_shown_id() {
+        let mut joined = welcomed();
+        joined.apply(snap(vec![image_row("u1", "file-1")], false), 4);
+        joined.apply(image_event("file-1", "AAAA"), 5);
+        let long = format!("file-1~{}", "x".repeat(900 << 10));
+        joined.apply(rowev_with("u2", image_row("u2", &long)), 6);
+        let held = joined.transcript.rows.back().unwrap();
+        let id = &held.item.images[0].id;
+        assert!(id.capacity() <= held.weight, "{} bytes kept for an id of {} in a row that weighs {}", id.capacity(), id.len(), held.weight);
     }
 
     #[test]
