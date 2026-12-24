@@ -82,6 +82,10 @@ pub(crate) enum Report {
     LinkPairFailed { share: String, link: String, why: String, guest_fault: bool },
     /// Someone knocked on the room of the invite link `room`: the daemon thread answers on `reply`, under the state lock, whether to let the guest pair.
     Knock { share: String, room: String, reply: oneshot::Sender<Result<(), RefuseWhy>> },
+    /// The task of the invite link `room` asks whether it should take its room back from the code server: the link works and was not replaced.
+    LinkWanted { share: String, room: String, reply: oneshot::Sender<bool> },
+    /// Someone else holds the room of the invite link `room` on the code server (`taken`), or the host holds it again.
+    LinkTaken { share: String, room: String, taken: bool },
     /// A paired guest connected and sent its hello. `share` is the one a guest that was welcomed before says it belongs to.
     Hello { endpoint: EndpointId, share: Option<String>, link: GuestLink },
     /// The guest said it leaves.
@@ -575,8 +579,12 @@ pub(crate) async fn pair_host<C: ::share::MailboxChannel>(endpoint: Arc<ShareEnd
 /// How long a guest has to pair once the host answered its knock with a nameplate.
 const INVITE_PAIR_WAIT: Duration = Duration::from_secs(30);
 
-/// How long the host waits before it takes its room back after the code server dropped the listener.
-const RELISTEN_WAIT: Duration = Duration::from_secs(2);
+/// How long the host waits before it takes its room back after a failed attempt, and the longest it waits. The wait doubles with each failure.
+const RELISTEN_MIN: Duration = Duration::from_secs(2);
+const RELISTEN_MAX: Duration = Duration::from_secs(60);
+
+/// A listener that held its room this long did not fail: the next attempt after it starts again at once.
+const HEALTHY_LISTENER: Duration = Duration::from_secs(30);
 
 /// What the task that serves one invite link needs.
 pub(crate) struct InviteHost<M> {
@@ -589,46 +597,82 @@ pub(crate) struct InviteHost<M> {
     pub guard: Guard,
 }
 
-/// Serves the room of an invite link until the task is aborted, which happens when the share ends or the link is replaced. `listener` is the
-/// room as the caller took it, so a code server that does not know rooms fails the op and not this task. A dropped connection is retaken with
-/// the room's token. The task goes on after the link turned off: each later knock hears why, until the room's time runs out.
-pub(crate) async fn invite_host<M>(host: InviteHost<M>, mut listener: M::Listener, ttl: Duration)
+fn next_wait(wait: Duration) -> Duration {
+    if wait.is_zero() { RELISTEN_MIN } else { (wait * 2).min(RELISTEN_MAX) }
+}
+
+/// Serves the room of an invite link until `stop` fires or the link no longer wants its room. `listener` is the room as the caller took it, so a code
+/// server that does not know rooms fails the op and not this task. The task goes on after the link turned off: each later knock hears why, until
+/// the room's time runs out. Then it takes the room back only while the link works, and ends otherwise, so a dead link holds no room. A room
+/// that ran out its time, or a dropped connection, is taken back at once; after a failed attempt the task waits 2 seconds, doubling to a
+/// minute. `stop` releases the room on the code server before the task ends.
+pub(crate) async fn invite_host<M>(host: InviteHost<M>, mut listener: M::Listener, ttl: Duration, mut stop: oneshot::Receiver<()>)
 where
     M: RoomHost + Mailbox + Clone,
 {
     let room = host.invite.room();
     let mut token = Some(listener.token().to_owned());
     loop {
-        knocks(&host, &room, &mut listener).await;
+        let started = tokio::time::Instant::now();
+        let ended = tokio::select! {
+            _ = &mut stop => {
+                listener.release().await;
+                return;
+            }
+            ended = knocks(&host, &room, &mut listener) => ended,
+        };
+        let mut wait = if ended == MailboxError::Expired || started.elapsed() >= HEALTHY_LISTENER { Duration::ZERO } else { RELISTEN_MIN };
         listener = loop {
-            tokio::time::sleep(RELISTEN_WAIT).await;
+            if !link_wants_room(&host, &room).await {
+                return;
+            }
+            tokio::select! {
+                _ = &mut stop => return,
+                () = tokio::time::sleep(wait) => {}
+            }
             match host.mailbox.listen(&room, token.as_deref(), ttl).await {
                 Ok(taken) => {
                     token = Some(taken.token().to_owned());
+                    report(&host.reports, Report::LinkTaken { share: host.share.clone(), room: room.clone(), taken: false });
                     break taken;
                 }
-                // The room ran out its time and the server forgot it, token with it.
-                Err(MailboxError::Unknown) => token = None,
+                // Someone else holds the room, or the server forgot it and someone took it: only its token takes it back.
+                Err(MailboxError::Unknown) => {
+                    token = None;
+                    report(&host.reports, Report::LinkTaken { share: host.share.clone(), room: room.clone(), taken: true });
+                }
                 Err(_) => {}
             }
+            wait = next_wait(wait);
         };
     }
 }
 
-/// Handles the knocks of one listener in order, until its connection ends.
-async fn knocks<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener)
+/// Asks the daemon thread whether the link still works and was not replaced. The task ends when the daemon is gone.
+async fn link_wants_room<M>(host: &InviteHost<M>, room: &str) -> bool {
+    let (reply, answer) = oneshot::channel();
+    report(&host.reports, Report::LinkWanted { share: host.share.clone(), room: room.to_owned(), reply });
+    answer.await.unwrap_or(false)
+}
+
+/// Handles the knocks of one listener in order, until its connection ends. Answers why it ended.
+async fn knocks<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener) -> MailboxError
 where
     M: RoomHost + Mailbox + Clone,
 {
-    while let Ok(visit) = listener.next_knock().await {
+    loop {
+        let visit = match listener.next_knock().await {
+            Ok(visit) => visit,
+            Err(error) => return error,
+        };
         let (reply, verdict) = oneshot::channel();
         report(&host.reports, Report::Knock { share: host.share.clone(), room: room.to_owned(), reply });
         let answered = match verdict.await.unwrap_or(Err(RefuseWhy::Off)) {
             Ok(()) => meet(host, room, listener, visit).await,
             Err(why) => listener.refuse(visit, why).await,
         };
-        if answered.is_err() {
-            return;
+        if let Err(error) = answered {
+            return error;
         }
     }
 }
@@ -638,6 +682,7 @@ async fn meet<M>(host: &InviteHost<M>, room: &str, listener: &mut M::Listener, v
 where
     M: RoomHost + Mailbox + Clone,
 {
+    // The room's own listener connection stays idle while this allocate runs on another one: the code server counts it as the answer to the knock.
     let (nameplate, channel) = match host.mailbox.allocate().await {
         Ok(taken) => taken,
         Err(e) => {
@@ -681,7 +726,7 @@ async fn pair_by_invite<C: MailboxChannel>(job: PairByLink, channel: C) {
     let PairByLink { endpoint, allowed, secret, nameplate, share, room, reports, _guard } = job;
     let paired = async {
         let me: PeerAddr = endpoint.addr().await.map_err(|e| (e.to_string(), false))?;
-        pairing::host(channel, Password::Invite { secret, nameplate }, &me, INVITE_PAIR_WAIT).await.map_err(|e: PairError| (e.to_string(), !matches!(e, PairError::Mailbox(_))))
+        pairing::host(channel, Password::Invite { secret, nameplate }, &me, INVITE_PAIR_WAIT).await.map_err(|e: PairError| (e.to_string(), guest_fault(&e)))
     }
     .await;
     drop(endpoint);
@@ -695,14 +740,20 @@ async fn pair_by_invite<C: MailboxChannel>(job: PairByLink, channel: C) {
     report(&reports, out);
 }
 
+/// Whether a failed pairing on an invite counts against the link. A guest that never opened its nameplate (its app died after the knock, its network
+/// dropped) costs the link nothing: anyone who has the room id could make that happen five times, and a flaky connection would use up a link.
+fn guest_fault(error: &PairError) -> bool {
+    !matches!(error, PairError::Mailbox(_) | PairError::Unopened)
+}
+
 /// Why a code is off after a failed pairing. A wrong word and a message out of order both make each side close the nameplate,
 /// and the server forgets a nameplate on any close, so the code can never work again: the host is told someone tried it, not
 /// that the server broke. The server does not read the mood of that close.
 fn code_off_of(error: &PairError) -> ShareCodeOff {
     match error {
         PairError::WrongCode | PairError::Protocol => ShareCodeOff::WrongCode,
-        PairError::Timeout => ShareCodeOff::Expired,
-        PairError::Mailbox(_) | PairError::Name => ShareCodeOff::Failed,
+        PairError::Timeout | PairError::Unopened => ShareCodeOff::Expired,
+        PairError::Mailbox(_) | PairError::Name | PairError::WrongHost => ShareCodeOff::Failed,
     }
 }
 
@@ -1338,5 +1389,180 @@ mod tests {
             }
         }
         assert_eq!(seen, items.iter().map(|i| i.id.clone()).collect::<Vec<_>>());
+    }
+
+    /// A code server whose rooms follow a script: a listen fails with the next scripted error, a listener ends with the first one it is given,
+    /// and every listen is timed, so a test reads the waits between attempts off the clock.
+    #[derive(Clone)]
+    struct Scripted {
+        inner: ::share::MemoryMailbox,
+        listens: tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>,
+        failures: Arc<Mutex<Vec<MailboxError>>>,
+    }
+
+    struct ScriptedListener {
+        inner: Option<<::share::MemoryMailbox as RoomHost>::Listener>,
+        token: String,
+        ends_with: Option<MailboxError>,
+    }
+
+    impl ::share::Mailbox for Scripted {
+        type Channel = <::share::MemoryMailbox as ::share::Mailbox>::Channel;
+
+        async fn allocate(&self) -> Result<(::share::Nameplate, Self::Channel), MailboxError> {
+            self.inner.allocate().await
+        }
+
+        async fn open(&self, nameplate: ::share::Nameplate) -> Result<Self::Channel, MailboxError> {
+            self.inner.open(nameplate).await
+        }
+    }
+
+    impl RoomHost for Scripted {
+        type Listener = ScriptedListener;
+
+        async fn listen(&self, room: &str, token: Option<&str>, ttl: Duration) -> Result<ScriptedListener, MailboxError> {
+            let _ = self.listens.send(tokio::time::Instant::now());
+            let failure = {
+                let mut failures = self.failures.lock().unwrap();
+                (!failures.is_empty()).then(|| failures.remove(0))
+            };
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            let inner = self.inner.listen(room, token, ttl).await?;
+            Ok(ScriptedListener { token: inner.token().to_owned(), inner: Some(inner), ends_with: None })
+        }
+    }
+
+    impl ::share::Listener for ScriptedListener {
+        fn token(&self) -> &str {
+            &self.token
+        }
+
+        /// A listener that ends with an error is one the code server dropped, and a server that ran a room out forgot it.
+        async fn next_knock(&mut self) -> Result<u32, MailboxError> {
+            if let Some(error) = self.ends_with.take() {
+                if let Some(inner) = self.inner.take() {
+                    inner.release().await;
+                }
+                return Err(error);
+            }
+            self.inner.as_mut().expect("a listener that has not ended").next_knock().await
+        }
+
+        async fn meet(&mut self, visit: u32, nameplate: ::share::Nameplate) -> Result<(), MailboxError> {
+            self.inner.as_mut().expect("a listener that has not ended").meet(visit, nameplate).await
+        }
+
+        async fn refuse(&mut self, visit: u32, why: RefuseWhy) -> Result<(), MailboxError> {
+            self.inner.as_mut().expect("a listener that has not ended").refuse(visit, why).await
+        }
+
+        async fn release(self) {
+            if let Some(inner) = self.inner {
+                inner.release().await;
+            }
+        }
+    }
+
+    /// What a test sees of an invite host: the code server, the reports the task made, and the task.
+    struct InviteRig {
+        mailbox: Scripted,
+        listens: tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+        taken: tokio::sync::mpsc::UnboundedReceiver<bool>,
+        wanted: Arc<AtomicBool>,
+        stop: Option<oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<()>,
+        room: String,
+        start: tokio::time::Instant,
+    }
+
+    /// Starts `invite_host` on a scripted code server. The first listener ends with `first_ends_with` as soon as the task asks it for a knock.
+    async fn invite_rig(first_ends_with: Option<MailboxError>, failures: Vec<MailboxError>) -> InviteRig {
+        let endpoint = Arc::new(::share::ShareEndpoint::bind(&::share::EndpointConfig::new(None).loopback()).await.unwrap());
+        let invite = Invite::generate(endpoint.id());
+        let room = invite.room();
+        let (listens_tx, listens) = tokio::sync::mpsc::unbounded_channel();
+        let mailbox = Scripted { inner: ::share::MemoryMailbox::default(), listens: listens_tx, failures: Arc::new(Mutex::new(failures)) };
+        let inner = mailbox.inner.listen(&room, None, Duration::from_secs(3600)).await.unwrap();
+        let listener = ScriptedListener { token: inner.token().to_owned(), inner: Some(inner), ends_with: first_ends_with };
+
+        let (reports, received) = std::sync::mpsc::sync_channel(64);
+        let wanted = Arc::new(AtomicBool::new(true));
+        let (taken_tx, taken) = tokio::sync::mpsc::unbounded_channel();
+        let answer_with = wanted.clone();
+        std::thread::spawn(move || {
+            while let Ok(report) = received.recv() {
+                match report {
+                    Report::LinkWanted { reply, .. } => {
+                        let _ = reply.send(answer_with.load(Ordering::SeqCst));
+                    }
+                    Report::LinkTaken { taken, .. } => {
+                        let _ = taken_tx.send(taken);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let (guard, _guard_rx) = mpsc::channel(1);
+        let allowed = Arc::new(Allowlist::new(&endpoint));
+        let host = InviteHost { endpoint, allowed, mailbox: mailbox.clone(), invite, share: "sh-1".into(), reports, guard };
+        let (stop, stopped) = oneshot::channel();
+        // Paused only now: binding the endpoint needs the real clock.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let task = tokio::spawn(invite_host(host, listener, Duration::from_secs(3600), stopped));
+        InviteRig { mailbox, listens, taken, wanted, stop: Some(stop), task, room, start }
+    }
+
+    #[tokio::test]
+    async fn a_room_that_ran_out_is_taken_back_at_once_and_a_failed_listen_waits_two_seconds_doubling_to_a_minute() {
+        let failures = vec![MailboxError::Unreachable("down".into()); 7];
+        let mut rig = invite_rig(Some(MailboxError::Expired), failures).await;
+        let mut waits = Vec::new();
+        let mut last = rig.start;
+        for _ in 0..8 {
+            let at = rig.listens.recv().await.expect("the task listens again");
+            waits.push(at - last);
+            last = at;
+        }
+        let seconds: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(seconds, [0, 2, 4, 8, 16, 32, 60, 60], "at once after the expiry, then 2 s doubling to 60 s");
+        rig.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_room_someone_else_took_is_reported_taken_and_reported_free_when_the_host_gets_it_back() {
+        let mut rig = invite_rig(Some(MailboxError::Closed), vec![MailboxError::Unknown, MailboxError::Unknown]).await;
+        assert!(rig.taken.recv().await.unwrap(), "the first Unknown says the room is taken");
+        assert!(rig.taken.recv().await.unwrap());
+        assert!(!rig.taken.recv().await.unwrap(), "the room came back");
+        let _ = rig.stop.take().unwrap().send(());
+        rig.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_that_is_off_does_not_take_its_room_back_when_the_room_runs_out() {
+        let mut rig = invite_rig(Some(MailboxError::Expired), Vec::new()).await;
+        rig.wanted.store(false, Ordering::SeqCst);
+        rig.task.await.unwrap();
+        assert!(rig.listens.try_recv().is_err(), "no listen after the link went off");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_task_gives_its_room_back_to_the_code_server_before_it_ends() {
+        let mut rig = invite_rig(None, Vec::new()).await;
+        let _ = rig.stop.take().unwrap().send(());
+        rig.task.await.unwrap();
+        assert!(rig.mailbox.inner.listen(&rig.room, None, Duration::from_secs(60)).await.is_ok(), "the room is free for a new listener with no token");
+    }
+
+    #[test]
+    fn a_pairing_that_timed_out_before_the_guest_said_a_word_is_nobody_s_fault_and_a_quiet_guest_is() {
+        assert!(!guest_fault(&PairError::Unopened));
+        assert!(!guest_fault(&PairError::Mailbox(MailboxError::Closed)));
+        assert!(guest_fault(&PairError::Timeout));
+        assert!(guest_fault(&PairError::WrongCode));
     }
 }

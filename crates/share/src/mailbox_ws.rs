@@ -157,6 +157,10 @@ impl Listener for WsListener {
     async fn refuse(&mut self, visit: u32, why: RefuseWhy) -> Result<(), MailboxError> {
         self.channel.write(&ClientMsg::Refuse { visit, why }).await
     }
+
+    async fn release(self) {
+        let _ = self.channel.close(Mood::Lonely).await;
+    }
 }
 
 impl RoomGuest for WsMailbox {

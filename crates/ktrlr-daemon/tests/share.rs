@@ -3055,8 +3055,10 @@ fn linked_host(link: Value) -> (Host, Conn, Value) {
     (host, hconn, made)
 }
 
-fn link_of(share: &Value) -> String {
-    share["invite"]["link"].as_str().unwrap_or_else(|| panic!("the share holds an invite link: {share}")).to_owned()
+/// The link's text, from `share.link`, the only op that answers it.
+fn link_of(hconn: &mut Conn, share: &Value) -> String {
+    let answer = hconn.call("share.link", json!({"share": share["id"]})).unwrap_or_else(|e| panic!("the share holds an invite link: {share}: {e:?}"));
+    answer["link"].as_str().unwrap_or_else(|| panic!("share.link answers the link: {answer}")).to_owned()
 }
 
 /// A guest daemon that joins `link` as `name`. Answers its connection and the joined share's id.
@@ -3095,7 +3097,7 @@ fn a_share_made_with_a_link_holds_a_link_and_no_code_and_several_guests_join_it_
     assert_eq!((invite["uses"].clone(), invite["used"].clone(), invite["role"].clone(), invite["denials"].clone()), (json!(4), json!(0), json!("participant"), json!(0)), "{made}");
     assert_eq!(invite["expires_in_ms"], HOUR, "{made}");
     assert!(invite["off"].is_null(), "{made}");
-    let link = link_of(&made);
+    let link = link_of(&mut hconn, &made);
 
     let mut words = BTreeSet::new();
     let mut kept = Vec::new();
@@ -3122,7 +3124,7 @@ fn a_share_made_with_a_link_holds_a_link_and_no_code_and_several_guests_join_it_
 fn a_link_for_four_lets_in_four_guests_and_the_fifth_knock_hears_it_is_used_up() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let link = link_of(&made);
+    let link = link_of(&mut hconn, &made);
     let mut kept = Vec::new();
     for name in ["Alex", "Bo", "Cy", "Di"] {
         let (guest, mut gconn, joined) = joins_by(&host, &link, name);
@@ -3142,7 +3144,7 @@ fn a_link_for_four_lets_in_four_guests_and_the_fifth_knock_hears_it_is_used_up()
 fn five_denials_turn_a_link_off_and_the_next_knock_hears_it_is_off() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let link = link_of(&made);
+    let link = link_of(&mut hconn, &made);
     let guest = Host::start_joining(&host);
     let mut gconn = guest.conn();
     for round in 1..=5u64 {
@@ -3164,7 +3166,7 @@ fn five_denials_turn_a_link_off_and_the_next_knock_hears_it_is_off() {
 fn a_guest_from_a_link_that_nobody_answers_is_denied_after_two_minutes_on_the_hosts_clock() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let (guest, mut gconn, joined) = joins_by(&host, &link_of(&made), "Alex");
+    let (guest, mut gconn, joined) = joins_by(&host, &link_of(&mut hconn, &made), "Alex");
     let (gid, _) = host.asking(&mut hconn, &share, "Alex");
 
     host.set_clock(T0 + 2 * MINUTE - 1);
@@ -3184,7 +3186,7 @@ fn a_link_stops_at_its_time_and_a_knock_after_it_hears_it_has_expired() {
     host.set_clock(T0 + 10 * MINUTE);
     let shown = share_until(&mut hconn, &share, |v| v["invite"]["off"] == "expired");
     assert!(shown["invite"]["expires_in_ms"] == 0, "{shown}");
-    let (_guest, mut gconn, joined) = joins_by(&host, &link_of(&made), "Alex");
+    let (_guest, mut gconn, joined) = joins_by(&host, &link_of(&mut hconn, &made), "Alex");
     assert_eq!(failed_with(&mut gconn, &joined), "This invite has expired");
 }
 
@@ -3204,7 +3206,7 @@ fn a_link_that_lasts_with_the_share_has_no_expiry() {
 fn a_guest_whose_link_names_another_host_is_refused_by_the_guest_and_never_joins() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let mut invite = share::Invite::parse(&link_of(&made)).unwrap();
+    let mut invite = share::Invite::parse(&link_of(&mut hconn, &made)).unwrap();
     invite.fingerprint = [0xff; 16];
     let (_guest, mut gconn, joined) = joins_by(&host, &invite.link(), "Alex");
     assert_eq!(failed_with(&mut gconn, &joined), "This link does not match the host");
@@ -3216,7 +3218,7 @@ fn a_guest_whose_link_names_another_host_is_refused_by_the_guest_and_never_joins
 fn uninvite_turns_the_link_off_and_the_next_knock_hears_it_is_off_while_guests_that_joined_stay() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let link = link_of(&made);
+    let link = link_of(&mut hconn, &made);
     let (_first, mut first_conn, first) = joins_by(&host, &link, "Alex");
     let (gid, _) = host.asking(&mut hconn, &share, "Alex");
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
@@ -3236,9 +3238,9 @@ fn uninvite_turns_the_link_off_and_the_next_knock_hears_it_is_off_while_guests_t
 fn a_new_link_replaces_the_old_one_and_the_old_room_is_dead() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();
-    let old = link_of(&made);
+    let old = link_of(&mut hconn, &made);
     let renewed = hconn.call("share.invite", json!({"share": share, "role": "viewer", "link": {"uses": 2, "expires": "four_hours"}})).unwrap();
-    let new = link_of(&renewed);
+    let new = link_of(&mut hconn, &renewed);
     assert_ne!(new, old, "{renewed}");
     assert_eq!((renewed["invite"]["role"].clone(), renewed["invite"]["uses"].clone(), renewed["invite"]["used"].clone()), (json!("viewer"), json!(2), json!(0)), "{renewed}");
 
@@ -3253,6 +3255,51 @@ fn a_new_link_replaces_the_old_one_and_the_old_room_is_dead() {
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
     let live = joined_until(&mut gconn, &joined, |v| v["state"] == "live");
     assert_eq!(live["role"], "viewer", "{live}");
+}
+
+#[test]
+fn share_link_answers_the_link_and_no_view_list_or_event_carries_its_secret() {
+    let (_host, mut hconn, made) = linked_host(json!({"uses": 2}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let link = link_of(&mut hconn, &made);
+    let payload = link.strip_prefix("ktrlr://join#invite-").expect("the link has its prefix").to_owned();
+    assert!(share::Invite::parse(&link).is_ok(), "{link}");
+
+    let shown = hconn.call("share.show", json!({"share": share})).unwrap();
+    let listed = hconn.call("share.list", json!({})).unwrap();
+    let off = hconn.call("share.uninvite", json!({"share": share})).unwrap();
+    for (what, value) in [("create", &made), ("show", &shown), ("list", &listed), ("uninvite", &off)] {
+        assert!(!contains_text(value, &payload), "share.{what} carries the link's secret: {value}");
+    }
+    assert!(shown["invite"].get("link").is_none(), "{shown}");
+
+    let none = Host::start();
+    let mut nconn = none.conn();
+    let plain = none.chat(&mut nconn, "Plain", "make a file");
+    let code_only = nconn.call("share.create", json!({"session": plain})).unwrap();
+    assert_eq!(kind(&nconn.call("share.link", json!({"share": code_only["id"]})).unwrap_err()), "not_found", "a share with only a code has no link");
+}
+
+fn contains_text(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.to_lowercase().contains(needle),
+        Value::Array(items) => items.iter().any(|item| contains_text(item, needle)),
+        Value::Object(fields) => fields.values().any(|item| contains_text(item, needle)),
+        _ => false,
+    }
+}
+
+#[test]
+fn replacing_a_link_again_and_again_never_meets_the_three_room_cap() {
+    let (_host, mut hconn, made) = linked_host(json!({"uses": 2}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let mut seen = vec![link_of(&mut hconn, &made)];
+    for round in 0..6 {
+        let renewed = hconn.call("share.invite", json!({"share": share, "link": {"uses": 2}})).unwrap_or_else(|e| panic!("round {round}: the replacement was refused: {e:?}"));
+        let link = link_of(&mut hconn, &renewed);
+        assert!(!seen.contains(&link), "round {round}: every replacement is a new link");
+        seen.push(link);
+    }
 }
 
 #[test]
@@ -3277,7 +3324,7 @@ fn a_link_works_beside_a_code_that_is_out() {
     let made = hconn.call("share.create", json!({"session": shared})).unwrap();
     assert!(made["invite"].is_null() && made["code"].is_string(), "{made}");
     let both = hconn.call("share.invite", json!({"share": made["id"], "link": {"uses": 1}})).unwrap();
-    assert!(both["code"].is_string() && both["invite"]["link"].is_string(), "{both}");
+    assert!(both["code"].is_string() && both["invite"].is_object() && both["invite"].get("link").is_none(), "{both}");
 }
 
 #[test]
@@ -3295,7 +3342,7 @@ fn a_guest_joins_an_invite_link_through_cloud_codes_and_a_relay() {
     let share = made["id"].as_str().unwrap().to_owned();
     let guest = Host::start_over(false, &stub, Some(cloud.code_server()), Some(cloud.relay.clone()));
     let mut gconn = guest.conn();
-    let id = join_again(&mut gconn, &link_of(&made), "Alex Kim");
+    let id = join_again(&mut gconn, &link_of(&mut hconn, &made), "Alex Kim");
     let (gid, _) = host.asking(&mut hconn, &share, "Alex Kim");
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
     let welcomed = joined_until(&mut gconn, &id, |v| v["state"] == "failed" || (v["state"] == "live" && v["rows"].as_array().unwrap().iter().any(|r| r["text"] == "ready")));

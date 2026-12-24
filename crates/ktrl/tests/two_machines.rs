@@ -5386,6 +5386,26 @@ fn two_machines_share_uninvite() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_link() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let none = c.f.machines.local.run(&["share", "link", id]);
+    assert!(!none.status.success() && stderr(&none).contains("no invite link"), "the remote answered that its share has no link: {}", stderr(&none));
+
+    let renewed = c.f.machines.local.json(&["share", "invite", id, "--link-uses", "2"]);
+    assert!(renewed["invite"].is_object() && renewed["invite"].get("link").is_none(), "the view says the link's state and never its text: {renewed}");
+    let answered = c.f.machines.local.json(&["share", "link", id]);
+    let link = answered["link"].as_str().unwrap_or_else(|| panic!("share.link answers the link: {answered}"));
+    assert!(link.starts_with("ktrlr://join#invite-"), "{link}");
+    let payload = link.strip_prefix("ktrlr://join#invite-").unwrap();
+    let shown = c.f.machines.local.json(&["share", "show", id]);
+    assert!(!shown.to_string().to_lowercase().contains(payload), "share.show never carries the secret: {shown}");
+    let nobody = c.f.machines.local.run(&["share", "link", "box/sh-none"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "{}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_typing() {
     let (c, _server, made) = shared_on_the_remote();
     let id = made["id"].as_str().unwrap();

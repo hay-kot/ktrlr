@@ -26,6 +26,11 @@ impl Task {
     pub fn is_finished(&self) -> bool {
         self.0.is_finished()
     }
+
+    /// Waits up to `limit` for the task to end.
+    pub async fn finished(self, limit: Duration) {
+        let _ = tokio::time::timeout(limit, self.0).await;
+    }
 }
 
 impl ShareRuntime {

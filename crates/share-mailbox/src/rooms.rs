@@ -46,6 +46,9 @@ struct Room {
     kept_until: Option<Instant>,
     knock: Option<Knock>,
     last_knock: Option<Instant>,
+    /// Until when the host's next `allocate` is free: the host answers a knock with a nameplate, and the knocker has
+    /// paid for that knock already.
+    host_credit_until: Option<Instant>,
     visits: u32,
 }
 
@@ -110,6 +113,10 @@ impl Rooms {
             if let Some(old) = existing.listener.replace(Listener { tx, attach }) {
                 let _ = old.tx.send(ServerMsg::Error { error: ErrorKind::Closed });
             }
+            // The new listener never hears a knock sent to the old one, and the knocker would wait for it.
+            if let Some(knock) = existing.knock.take() {
+                let _ = knock.tx.send(ServerMsg::Error { error: ErrorKind::NoListener });
+            }
             existing.kept_until = None;
             let claim = ListenClaim { room: room.to_owned(), generation: existing.generation, attach, expires: existing.expires };
             return Ok((claim, existing.token.clone()));
@@ -122,8 +129,10 @@ impl Rooms {
         let generation = self.next_id;
         let expires = now + Duration::from_secs(u64::from(ttl_s.clamp(1, MAX_ROOM_TTL_S)));
         let token = new_token();
-        self.rooms
-            .insert(room.to_owned(), Room { generation, owner, token: token.clone(), expires, listener: Some(Listener { tx, attach }), kept_until: None, knock: None, last_knock: None, visits: 0 });
+        self.rooms.insert(
+            room.to_owned(),
+            Room { generation, owner, token: token.clone(), expires, listener: Some(Listener { tx, attach }), kept_until: None, knock: None, last_knock: None, host_credit_until: None, visits: 0 },
+        );
         Ok((ListenClaim { room: room.to_owned(), generation, attach, expires }, token))
     }
 
@@ -137,6 +146,14 @@ impl Rooms {
         room.kept_until = Some((now + KEEP).min(room.expires));
         if let Some(knock) = room.knock.take() {
             let _ = knock.tx.send(ServerMsg::Error { error: ErrorKind::NoListener });
+        }
+    }
+
+    /// The listener gives its room up: the room goes at once and its key may make another. A knock in flight ends as it does at expiry.
+    pub(crate) fn release(&mut self, claim: &ListenClaim) {
+        let current = self.rooms.get(&claim.room).is_some_and(|r| r.generation == claim.generation && r.listener.as_ref().is_some_and(|l| l.attach == claim.attach));
+        if current {
+            self.remove(&claim.room);
         }
     }
 
@@ -159,9 +176,17 @@ impl Rooms {
         room_state.visits += 1;
         let visit = room_state.visits;
         room_state.last_knock = Some(now);
+        room_state.host_credit_until = Some(now + KNOCK_WAIT);
         let _ = listener.tx.send(ServerMsg::Knocked { visit });
         room_state.knock = Some(Knock { visit, tx });
         Ok(KnockClaim { room: room.to_owned(), generation: room_state.generation, visit, deadline: now + KNOCK_WAIT })
+    }
+
+    /// Whether `owner` holds a room whose knock earned a free `allocate`, and takes it. One knock earns one, and a knock
+    /// comes once per `KNOCK_GAP` per room, so the host's cost of answering knocks never exceeds what knockers pay.
+    pub(crate) fn take_host_credit(&mut self, owner: RateKey, now: Instant) -> bool {
+        let credited = self.rooms.values_mut().find(|room| room.owner == owner && room.host_credit_until.is_some_and(|until| now < until));
+        credited.is_some_and(|room| room.host_credit_until.take().is_some())
     }
 
     /// The knocker's connection ended or ran out of patience. The room takes the next knock after its gap.
@@ -317,6 +342,34 @@ mod tests {
             rooms.listen(&id(n), None, 60, channel().0, owner(1), LIMITS, start).unwrap();
         }
         rooms.listen(&id(3), None, 60, channel().0, owner(1), LIMITS, start + Duration::from_secs(60)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_token_takeover_ends_the_knock_in_flight_at_once() {
+        let start = Instant::now();
+        let mut rooms = Rooms::default();
+        let (_, token) = listen(&mut rooms, ROOM, None, start).unwrap();
+        let (knocker, mut knocker_rx) = channel();
+        rooms.knock(ROOM, knocker, start).ok().unwrap();
+        listen(&mut rooms, ROOM, Some(&token), start).unwrap();
+        assert_eq!(knocker_rx.try_recv().unwrap(), ServerMsg::Error { error: ErrorKind::NoListener });
+        let (second, _second_rx) = channel();
+        assert!(rooms.knock(ROOM, second, start + KNOCK_GAP).is_ok(), "the room is free for the next knock");
+    }
+
+    #[tokio::test]
+    async fn one_knock_earns_the_owner_one_free_allocate_for_a_while() {
+        let start = Instant::now();
+        let mut rooms = Rooms::default();
+        listen(&mut rooms, ROOM, None, start).unwrap();
+        assert!(!rooms.take_host_credit(owner(1), start), "no knock, no credit");
+        let first = rooms.knock(ROOM, channel().0, start).ok().unwrap();
+        assert!(!rooms.take_host_credit(owner(2), start), "another key has none");
+        assert!(rooms.take_host_credit(owner(1), start + Duration::from_secs(1)));
+        assert!(!rooms.take_host_credit(owner(1), start + Duration::from_secs(1)), "one knock, one credit");
+        rooms.knock_gone(&first);
+        rooms.knock(ROOM, channel().0, start + KNOCK_GAP).ok().unwrap();
+        assert!(!rooms.take_host_credit(owner(1), start + KNOCK_GAP + KNOCK_WAIT), "a credit lapses with its knock");
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::mailbox::{KnockError, Listener, RefuseWhy, RoomGuest, RoomHost};
 use crate::mailbox::{Mailbox, MailboxError, MemoryMailbox};
-use crate::mailbox::{Mood, Side};
+use crate::mailbox::{MailboxChannel, Mood, Phase, Side};
 use crate::wire::{GuestId, GuestMsg, HostMsg, PROTOCOL_VERSION, Proposal, ProposalState, Row, RowKind, Status};
 use crate::{Code, EndpointConfig, Invite, LinkError, PairError, Paired, Password, PathInfo, PeerAddr, ShareEndpoint, WsMailbox, pairing};
 
@@ -456,7 +456,7 @@ async fn join_invite(
     let join = async {
         let nameplate = mailbox.knock(&invite.room()).await.unwrap();
         let channel = mailbox.open(nameplate).await.unwrap();
-        pairing::guest(channel, Password::Invite { secret: invite.secret, nameplate }, guest, "Alex Kim", DEADLINE).await
+        pairing::guest_of_invite(channel, invite, nameplate, guest, "Alex Kim", DEADLINE).await
     };
     let ((nameplate, host_result), guest_result) = tokio::join!(serve, join);
     (nameplate, host_result, guest_result)
@@ -486,10 +486,81 @@ async fn a_wrong_fingerprint_stops_the_guest() {
     let invite = Invite::generate(fake_addr(9).id());
     let mut listener = mailbox.listen(&invite.room(), None, DEADLINE).await.unwrap();
     let (_, host_result, guest_result) = join_invite(&mailbox, &mut listener, &invite, &real_host, &fake_addr(2)).await;
-    host_result.unwrap();
-    let guest_paired = guest_result.unwrap();
-    assert!(!invite.matches(&guest_paired.peer.id()), "whoever knew the secret paired, and the guest sees it is not the host the link names");
-    assert!(Invite::generate(real_host.id()).matches(&guest_paired.peer.id()));
+    assert_eq!(guest_result, Err(PairError::WrongHost));
+    assert!(host_result.is_err(), "the impostor never gets the guest's name or addresses: {host_result:?}");
+}
+
+#[tokio::test]
+async fn a_guest_pairing_on_an_invite_sends_its_address_only_after_the_hosts_checked_out() {
+    let mailbox = MemoryMailbox::default();
+    let invite = Invite::generate(fake_addr(1).id());
+    let nameplate = crate::Nameplate(1);
+    let (_, host_channel) = mailbox.allocate().await.unwrap();
+    let guest_channel = mailbox.open(nameplate).await.unwrap();
+    let guest_addr = fake_addr(2);
+    let guest = pairing::guest_of_invite(guest_channel, &invite, nameplate, &guest_addr, "Alex Kim", DEADLINE);
+    let host_that_never_sends_its_address = async {
+        let mut host_channel = host_channel;
+        let (_pake, message) = crate::pake::start(&Password::Invite { secret: invite.secret, nameplate });
+        host_channel.send(Phase::Pake, message).await.unwrap();
+        assert_eq!(host_channel.recv().await.unwrap().phase, Phase::Pake, "the guest sends its pake message");
+        let quiet = async {
+            for _ in 0..200 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            late = host_channel.recv() => panic!("the guest sent {:?} before it saw the host's address", late.map(|e| e.phase)),
+            () = quiet => {}
+        }
+        host_channel.close(Mood::Lonely).await.unwrap();
+    };
+    let (guest_result, ()) = tokio::join!(guest, host_that_never_sends_its_address);
+    assert!(matches!(guest_result, Err(PairError::Mailbox(_))), "{guest_result:?}");
+}
+
+#[test]
+fn a_password_stays_out_of_debug_output() {
+    let invite = Invite::generate(fake_addr(1).id());
+    let invite_password = Password::Invite { secret: invite.secret, nameplate: crate::Nameplate(7) };
+    let printed = format!("{invite_password:?}");
+    assert!(!printed.contains(&crate::invite::hex(&invite.secret)) && !printed.contains(&format!("{:?}", invite.secret)), "{printed}");
+    let code = Code::generate(crate::Nameplate(7));
+    assert!(!format!("{:?}", Password::Code(&code)).contains(&code.to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invite_host_whose_guest_never_sent_a_word_reports_an_unopened_nameplate_and_one_that_went_quiet_a_timeout() {
+    let mailbox = MemoryMailbox::default();
+    let invite = Invite::generate(fake_addr(1).id());
+    let host_addr = fake_addr(1);
+    let nameplate = crate::Nameplate(1);
+
+    let (_, channel) = mailbox.allocate().await.unwrap();
+    let silent = pairing::host(channel, Password::Invite { secret: invite.secret, nameplate }, &host_addr, DEADLINE).await;
+    assert_eq!(silent, Err(PairError::Unopened));
+
+    let (_, host_channel) = mailbox.allocate().await.unwrap();
+    let guest_channel = mailbox.open(nameplate).await.unwrap();
+    let guest_addr = fake_addr(2);
+    let host = pairing::host(host_channel, Password::Invite { secret: invite.secret, nameplate }, &host_addr, DEADLINE);
+    let quiet_guest = async {
+        let mut guest_channel = guest_channel;
+        let (_pake, message) = crate::pake::start(&Password::Invite { secret: invite.secret, nameplate });
+        guest_channel.send(Phase::Pake, message).await.unwrap();
+        std::future::pending::<()>().await;
+        let _ = &guest_addr;
+    };
+    let result = tokio::select! {
+        result = host => result,
+        () = quiet_guest => unreachable!("the guest never finishes"),
+    };
+    assert_eq!(result, Err(PairError::Timeout), "a guest that opened and sent its first message and then went quiet is its own fault");
+
+    let (_, code_channel) = mailbox.allocate().await.unwrap();
+    let code = Code::generate(nameplate);
+    assert_eq!(pairing::host(code_channel, &code, &host_addr, DEADLINE).await, Err(PairError::Timeout), "a code that nobody used still expires as before");
 }
 
 #[tokio::test]

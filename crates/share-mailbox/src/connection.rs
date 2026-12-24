@@ -19,9 +19,13 @@ use crate::{Admission, Shared, locked};
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How long one write may take. A client that stops reading must not hold a connection and its nameplate forever.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `MAX_CONTROL_FRAMES` pings and pongs last before the count starts again. A room listener lives for hours
+/// behind a proxy that pings, so a count for its whole life would drop it every few minutes.
+const CONTROL_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(ws: WebSocketStream<S>, shared: Arc<Shared>, admission: Admission) {
-    let connection = Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None, room: None, control_frames: 0 };
+    let connection =
+        Connection { ws, key: admission.key(), handshake_deadline: admission.handshake_deadline(), shared, claim: None, room: None, control_frames: 0, control_window_start: Instant::now() };
     connection.run().await;
     drop(admission);
 }
@@ -35,6 +39,7 @@ struct Connection<S> {
     room: Option<RoomRole>,
     /// Pings and pongs the client sent so far.
     control_frames: usize,
+    control_window_start: Instant,
 }
 
 /// What a connection does in a room. A connection holds a nameplate or a room role, never both.
@@ -89,6 +94,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         Err(_) => Next::Leave(None),
                     },
                     Some(Ok(frame)) if frame.is_ping() || frame.is_pong() => {
+                        let now = Instant::now();
+                        if now.saturating_duration_since(self.control_window_start) >= CONTROL_WINDOW {
+                            self.control_frames = 0;
+                            self.control_window_start = now;
+                        }
                         self.control_frames += 1;
                         if self.control_frames > MAX_CONTROL_FRAMES { Next::Leave(None) } else { Next::Continue }
                     }
@@ -127,7 +137,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let role = self.room.clone();
         match (msg, self.claim, role) {
             (ClientMsg::Allocate, None, None) => {
-                if !locked(&shared.limiter).allow(self.key, Instant::now()) {
+                let now = Instant::now();
+                // A host answering a knock already made the knocker pay: the knock's credit is that host's token.
+                let answers_knock = locked(&shared.rooms).take_host_credit(self.key, now);
+                if !answers_knock && !locked(&shared.limiter).allow(self.key, now) {
                     return Next::Leave(Some(ErrorKind::RateLimited));
                 }
                 let claimed = locked(&shared.plates).allocate(
@@ -195,17 +208,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     }
                 }
             }
+            (ClientMsg::Close { .. }, None, Some(RoomRole::Listener(claim))) => {
+                locked(&shared.rooms).release(&claim);
+                Next::Leave(None)
+            }
+            // Meet and Refuse answer a knock that the room's gap and the knocker's bucket already limited.
             (ClientMsg::Meet { visit, nameplate }, None, Some(RoomRole::Listener(claim))) => {
-                if !locked(&shared.limiter).allow(self.key, Instant::now()) {
-                    return Next::Leave(Some(ErrorKind::RateLimited));
-                }
                 locked(&shared.rooms).meet(&claim, visit, nameplate);
                 Next::Continue
             }
             (ClientMsg::Refuse { visit, why }, None, Some(RoomRole::Listener(claim))) => {
-                if !locked(&shared.limiter).allow(self.key, Instant::now()) {
-                    return Next::Leave(Some(ErrorKind::RateLimited));
-                }
                 locked(&shared.rooms).refuse(&claim, visit, why);
                 Next::Continue
             }

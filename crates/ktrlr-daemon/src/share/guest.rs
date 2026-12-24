@@ -1285,7 +1285,8 @@ fn pair_failure(error: &PairError) -> String {
         PairError::Mailbox(error) => mailbox_failure(error),
         PairError::Protocol => "The pairing broke off. Ask for a new code.".to_owned(),
         PairError::Name => "That name can't be used. Pick another one.".to_owned(),
-        PairError::Timeout => "The host did not answer in time. Ask for a new code.".to_owned(),
+        PairError::Timeout | PairError::Unopened => "The host did not answer in time. Ask for a new code.".to_owned(),
+        PairError::WrongHost => WRONG_HOST.to_owned(),
     }
 }
 
@@ -1309,20 +1310,19 @@ async fn pair(session: &Session, engine: &Engine, config: &EndpointConfig, ticke
     };
     use ::share::Mailbox;
     let mailbox = WsMailbox::new(code_server);
-    let (channel, password) = match ticket {
-        Ticket::Code(code) => (mailbox.open(code.nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?, Password::Code(code)),
+    let me = endpoint.addr().await.map_err(|e| failed(format!("Couldn't find an address to share: {e}")))?;
+    let wait = session.timing.pair_wait;
+    let paired = match ticket {
+        Ticket::Code(code) => {
+            let channel = mailbox.open(code.nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?;
+            pairing::guest(channel, Password::Code(code), &me, name, wait).await.map_err(|e| failed(pair_failure(&e)))?
+        }
         Ticket::Invite(invite) => {
             let nameplate = mailbox.knock(&invite.room()).await.map_err(|e| failed(knock_failure(&e)))?;
-            (mailbox.open(nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?, Password::Invite { secret: invite.secret, nameplate })
+            let channel = mailbox.open(nameplate).await.map_err(|e| failed(mailbox_failure(&e)))?;
+            pairing::guest_of_invite(channel, invite, nameplate, &me, name, wait).await.map_err(|e| failed(pair_failure(&e)))?
         }
     };
-    let me = endpoint.addr().await.map_err(|e| failed(format!("Couldn't find an address to share: {e}")))?;
-    let paired = pairing::guest(channel, password, &me, name, session.timing.pair_wait).await.map_err(|e| failed(pair_failure(&e)))?;
-    if let Ticket::Invite(invite) = ticket
-        && !invite.matches(&paired.peer.id())
-    {
-        return Err(failed(WRONG_HOST.to_owned()));
-    }
     Ok(Paired { endpoint, allowlist, host: paired.peer, words: paired.check_words })
 }
 

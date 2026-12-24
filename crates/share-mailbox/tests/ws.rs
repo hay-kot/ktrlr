@@ -57,6 +57,26 @@ async fn accept_loop(listener: TcpListener, server: MailboxServer) {
     }
 }
 
+/// A second way into `server` whose every connection counts as `key`, so a test can tell two clients apart on loopback.
+async fn extra_entrance_as(server: &MailboxServer, key: RateKey) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = server.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let Ok(admission) = server.admit(key) else { continue };
+            let server = server.clone();
+            tokio::spawn(async move {
+                if let Ok(Ok((_request, ws))) = timeout_at(admission.handshake_deadline(), websocket_builder().accept(stream)).await {
+                    server.run_connection(ws, admission).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
 async fn start_server(config: MailboxConfig) -> (SocketAddr, MailboxServer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -560,16 +580,95 @@ async fn a_key_holds_three_rooms_and_the_server_the_most_it_is_set_to() {
 }
 
 #[tokio::test]
-async fn room_messages_count_against_the_keys_bucket() {
+async fn a_listen_and_a_knock_count_against_the_keys_bucket_and_an_answer_does_not() {
     let refill = Duration::from_secs(3600);
     let mailbox = start(MailboxConfig { rate: RateLimit { burst: 2, refill_every: refill }, ..MailboxConfig::default() }).await;
-    let mut listener = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let mut listener = mailbox.listen(ROOM, None, Duration::from_secs(7200)).await.unwrap();
     let knocker = knock_in_background(&mailbox, ROOM);
     let visit = listener.next_knock().await.unwrap();
     assert_eq!(mailbox.knock(OTHER_ROOM).await, Err(KnockError::Mailbox(MailboxError::RateLimited)), "listen and knock spent the burst");
     listener.refuse(visit, RefuseWhy::Off).await.unwrap();
-    assert_eq!(listener.next_knock().await.err(), Some(MailboxError::RateLimited), "so did a refusal, which ends the listener");
+    assert_eq!(knocker.await.unwrap(), Err(KnockError::Refused(RefuseWhy::Off)), "a refusal costs nothing, so the listener lives on");
+
+    let _busy = hold_clock_still();
+    tokio::time::advance(refill).await;
+    let next = knock_in_background(&mailbox, ROOM);
+    let visit = listener.next_knock().await.unwrap();
+    assert_eq!(visit, 2);
+    listener.refuse(visit, RefuseWhy::Off).await.unwrap();
+    assert_eq!(next.await.unwrap(), Err(KnockError::Refused(RefuseWhy::Off)));
+}
+
+#[tokio::test]
+async fn knocks_do_not_drain_the_hosts_bucket_faster_than_the_knocker_pays() {
+    let (host_addr, server) = start_server(MailboxConfig { max_plates_per_key: 100, ..MailboxConfig::default() }).await;
+    let knocker_addr = extra_entrance_as(&server, RateKey::new("203.0.113.9".parse().unwrap())).await;
+    let host = WsMailbox::new(format!("ws://{host_addr}"));
+    let knocker = WsMailbox::new(format!("ws://{knocker_addr}"));
+    let mut listener = host.listen(ROOM, None, TTL).await.unwrap();
+    let _busy = hold_clock_still();
+
+    let mut plates = Vec::new();
+    for round in 0..12 {
+        let knock = knock_in_background(&knocker, ROOM);
+        let visit = listener.next_knock().await.unwrap_or_else(|error| panic!("round {round}: the host's listener ended: {error:?}"));
+        let (nameplate, plate) = host.allocate().await.unwrap_or_else(|error| panic!("round {round}: the host could not allocate: {error:?}"));
+        plates.push(plate);
+        listener.meet(visit, nameplate).await.unwrap();
+        assert_eq!(knock.await.unwrap(), Ok(nameplate));
+        tokio::time::advance(Duration::from_secs(2)).await;
+    }
+    assert!(host.allocate().await.is_ok(), "the host's own code still works after twelve knocks");
+}
+
+#[tokio::test]
+async fn a_released_room_gives_its_place_back_at_once() {
+    use share::Listener as _;
+    let mailbox = start(roomy()).await;
+    let room = |n: u32| format!("{n:032x}");
+    let first = mailbox.listen(&room(0), None, TTL).await.unwrap();
+    let _second = mailbox.listen(&room(1), None, TTL).await.unwrap();
+    let _third = mailbox.listen(&room(2), None, TTL).await.unwrap();
+    assert_eq!(mailbox.listen(&room(3), None, TTL).await.err(), Some(MailboxError::RateLimited));
+    first.release().await;
+    let _fourth = mailbox.listen(&room(3), None, TTL).await.expect("the released room's place is free");
+    assert_eq!(mailbox.knock(&room(0)).await, Err(KnockError::NoListener), "the released room is gone");
+}
+
+#[tokio::test]
+async fn a_token_takeover_frees_a_knock_in_flight_at_once() {
+    let mailbox = start(roomy()).await;
+    let mut old = mailbox.listen(ROOM, None, TTL).await.unwrap();
+    let knocker = knock_in_background(&mailbox, ROOM);
+    old.next_knock().await.unwrap();
+    let _new = mailbox.listen(ROOM, Some(old.token()), TTL).await.unwrap();
     assert_eq!(knocker.await.unwrap(), Err(KnockError::NoListener));
+}
+
+/// A client that asks for a room first, so the connection is a listener's for the rest of the test.
+async fn listening(addr: SocketAddr) -> TcpStream {
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    upgrade(&mut client).await;
+    let listen = format!(r#"{{"type":"listen","room":"{ROOM}","token":null,"ttl_s":14400}}"#);
+    let mut frame = vec![0x81, 0x80 | listen.len() as u8, 0, 0, 0, 0];
+    frame.extend_from_slice(listen.as_bytes());
+    client.write_all(&frame).await.unwrap();
+    let (opcode, answer) = read_frame(&mut client).await;
+    assert!(opcode == 1 && answer.starts_with(br#"{"type":"listening""#), "{answer:?}");
+    client
+}
+
+#[tokio::test]
+async fn a_long_lived_listener_keeps_its_keepalive_budget_in_every_ten_minutes() {
+    let mut client = listening(start_at(roomy()).await).await;
+    let _busy = hold_clock_still();
+    for window in 0..3 {
+        for _ in 0..MAX_CONTROL_FRAMES {
+            client.write_all(&PING).await.unwrap();
+            assert_eq!(read_frame(&mut client).await.0, 0x0a, "a pong in window {window}");
+        }
+        tokio::time::advance(Duration::from_secs(10 * 60 + 1)).await;
+    }
 }
 
 #[tokio::test]

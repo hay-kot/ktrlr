@@ -127,8 +127,6 @@ pub enum InviteOff {
 /// The invite link of a share: one link that lets in several guests. It stays in the view after it turned off, with `off` saying why.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Invite {
-    /// `ktrlr://join#invite-...`. Its secret is the whole link, so screens show it cut (`masked_link`) and only Copy link hands it out.
-    pub link: String,
     #[serde(default)]
     pub role: Role,
     #[serde(default)]
@@ -142,6 +140,12 @@ pub struct Invite {
     pub denials: u8,
     #[serde(default)]
     pub off: Option<InviteOff>,
+    /// Someone else holds the link's room on the code server: nobody reaches the host by it.
+    #[serde(default)]
+    pub taken: bool,
+    /// Guests that paired by the link and have not connected yet.
+    #[serde(default)]
+    pub unconnected: u8,
     /// When the link runs out on this app's monotonic clock, as for the code.
     #[serde(skip)]
     pub deadline: Option<Instant>,
@@ -150,11 +154,6 @@ pub struct Invite {
 impl Invite {
     pub fn is_live(&self) -> bool {
         self.off.is_none()
-    }
-
-    /// The one place the app reads the link's secret: Copy link and the code step's cut-short slot both go through it.
-    pub fn link_text(&self) -> &str {
-        &self.link
     }
 
     /// The time the link has left at `now`: none when it lasts as long as the share.
@@ -166,6 +165,9 @@ impl Invite {
         self.uses.saturating_sub(self.used)
     }
 }
+
+/// What the invite's slot shows: the daemon's views carry no part of the link, and `share.link` answers it only to Copy link.
+pub const INVITE_SHOWN: &str = "ktrlr://join#invite-\u{2026}";
 
 /// The link with its secret cut off after a few characters, so a screen share or a photo of the dialog does not carry it.
 pub fn masked_link(link: &str) -> String {
@@ -1091,8 +1093,7 @@ mod tests {
 
     fn with_invite(off: Option<&str>) -> Value {
         let mut share = view("sh-1", "local", "s-1", json!([]));
-        share["invite"] =
-            json!({ "link": "ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl", "role": "viewer", "uses": 4, "used": 2, "expires_in_ms": 60_000u64, "denials": 5, "off": off });
+        share["invite"] = json!({ "role": "viewer", "uses": 4, "used": 2, "expires_in_ms": 60_000u64, "denials": 5, "off": off });
         share
     }
 
@@ -1131,9 +1132,9 @@ mod tests {
         let invite = share.invite.unwrap();
         assert_eq!(invite.left(arrived + Duration::from_secs(20)), Some(Duration::from_secs(40)));
         assert_eq!(invite.places_left(), 2);
-        assert_eq!(masked_link(&invite.link), "ktrlr://join#invite-k7m2qx\u{2026}");
+        assert_eq!(masked_link("ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl"), "ktrlr://join#invite-k7m2qx\u{2026}");
         assert_eq!(masked_link("7-amber-kelp-lemon"), "7-amber-kelp-lemon", "a code is not an invite link");
-        let newer: Invite = serde_json::from_value(json!({ "link": "x", "off": "a_reason_from_later" })).unwrap();
+        let newer: Invite = serde_json::from_value(json!({ "off": "a_reason_from_later" })).unwrap();
         assert_eq!(newer.off, Some(InviteOff::Unknown), "a reason this app does not know still reads as off");
     }
 }

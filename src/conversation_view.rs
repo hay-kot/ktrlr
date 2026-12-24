@@ -86,6 +86,10 @@ pub enum ConversationViewEvent {
     UninviteShare {
         share: String,
     },
+    /// Copy on the invite row in the share popover: the window asks `share.link` in the background and puts the answer on the clipboard.
+    CopyInviteLink {
+        share: String,
+    },
     /// +1 hour in the share popover: `share.extend`.
     ExtendShare {
         share: String,
@@ -355,6 +359,10 @@ pub struct ConversationView {
     /// Invite another and +1 hour clicks that have not had time to come back as news: their buttons wait, so a second click does not
     /// add a second hour.
     share_calls: std::collections::BTreeSet<&'static str>,
+    /// Counts the invite-link copies that reached the clipboard; the invite row says Copied while the newest one is fresh, and only its
+    /// timer takes the word away. None until a copy lands, so a failed share.link never shows Copied.
+    invite_link_copies: Option<u32>,
+    invite_link_copy_count: u32,
     /// The role list on each guest's row in the share popover, by share and guest, with its subscription. A guest who is gone loses theirs.
     role_selects: std::collections::HashMap<(String, u8), (Entity<crate::ui::Select>, Subscription)>,
     /// Roles picked on a guest's row that the daemon has not confirmed yet: the list shows the pick, not the daemon's older word, until
@@ -1088,6 +1096,8 @@ impl ConversationView {
             joined: None,
             answering: std::collections::BTreeSet::new(),
             share_calls: std::collections::BTreeSet::new(),
+            invite_link_copies: None,
+            invite_link_copy_count: 0,
             role_selects: std::collections::HashMap::new(),
             role_picks: std::collections::HashMap::new(),
             share_now: std::time::Instant::now(),

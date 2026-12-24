@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::conversation_view::space;
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
-use crate::sharing::state::{CodeOff, Guest, GuestState, Invite, InviteOff, MAX_GUESTS, Role, Share, ShareState, masked_link};
+use crate::sharing::state::{CodeOff, Guest, GuestState, INVITE_SHOWN, Invite, InviteOff, MAX_GUESTS, Role, Share, ShareState};
 use crate::ui::form::error_band;
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem, tokens};
 
@@ -40,6 +40,8 @@ pub trait Backend: Send + Sync + 'static {
     fn invite(&self, share: &str, role: Role, link: Option<LinkAsk>) -> Result<Share, Failure>;
     /// `share.uninvite` by qualified id.
     fn uninvite(&self, share: &str) -> Result<(), Failure>;
+    /// `share.link` by qualified id: the invite link's text, the one place the app reads it.
+    fn link(&self, share: &str) -> Result<String, Failure>;
     /// The share as the app knows it now: guests who ask, a code used up or an end change it after `create` answered.
     fn current(&self, share: &str) -> Option<Share>;
 }
@@ -99,6 +101,11 @@ impl Backend for DaemonBackend {
     fn uninvite(&self, share: &str) -> Result<(), Failure> {
         crate::daemon::call("share.uninvite", json!({ "share": share }))?;
         Ok(())
+    }
+
+    fn link(&self, share: &str) -> Result<String, Failure> {
+        let reply = crate::daemon::call("share.link", json!({ "share": share }))?;
+        Ok(reply["link"].as_str().unwrap_or_default().to_owned())
     }
 
     fn current(&self, share: &str) -> Option<Share> {
@@ -593,6 +600,27 @@ impl ShareDialog {
         cx.notify();
     }
 
+    /// Copy link on an invite: the link comes from `share.link` on the background executor, and goes to the clipboard when it arrives.
+    fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
+        let Step::Code(share) = &self.step else { return };
+        if self.working.is_some() {
+            return;
+        }
+        self.failure = None;
+        let (backend, id) = (self.backend.clone(), share.qualified_id());
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { backend.link(&id) }).await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(link) => this.copy(Copied::Link, link, cx),
+                Err(failure) => {
+                    this.failure = Some(failure);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn stop(&mut self, cx: &mut Context<Self>) {
         let Step::Code(share) = &self.step else { return };
         if self.working.is_some() {
@@ -775,6 +803,9 @@ fn invite_line(share: &Share, invite: &Invite, now: Instant) -> String {
     if share.is_over() {
         return "This share ended.".to_owned();
     }
+    if invite.taken && invite.off.is_none() {
+        return TAKEN_LINE.to_owned();
+    }
     match invite.off {
         None => {
             let used = format!("{} of {} used", invite.used, invite.uses);
@@ -791,6 +822,9 @@ fn invite_line(share: &Share, invite: &Invite, now: Instant) -> String {
         Some(InviteOff::Unknown) => "The invite is off. Make a new one if you need it.".to_owned(),
     }
 }
+
+/// What the invite line adds when someone else holds the link's room.
+const TAKEN_LINE: &str = "Someone else holds this link's room on the code server, so nobody can join with it. Make a new invite.";
 
 /// What the dialog says when a wrong guess turned the code off (the design's E3).
 const WRONG_CODE: &str = "Someone tried this code with the wrong words, so it is off. Nobody got in. Make a new code and send it again.";
@@ -936,8 +970,7 @@ impl ShareDialog {
             .font_family(ui::mono())
             .text_size(z(tokens::text::FIELD))
             .text_color(if live { c("foreground") } else { c("dim") })
-            .child(div().min_w_0().truncate().child(masked_link(invite.link_text())));
-        let link = invite.link_text().to_owned();
+            .child(div().min_w_0().truncate().child(INVITE_SHOWN));
         let busy = self.working.is_some();
         let buttons = div()
             .flex()
@@ -946,7 +979,7 @@ impl ShareDialog {
                 Button::new("share-copy-invite", if self.copied == Some(Copied::Link) { "Copied" } else { "Copy link" }, ButtonKind::Secondary)
                     .with_icon(Icon::Copy)
                     .disabled(!live)
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy(Copied::Link, link.clone(), cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_invite_link(cx))),
             )
             .child(Button::new("share-turn-off-invite", "Turn off invite", ButtonKind::Secondary).disabled(!live || busy).on_click(cx.listener(|this, _, _, cx| this.turn_off_invite(cx))));
         let mut body = vec![
@@ -1087,7 +1120,7 @@ mod tests {
         invite_left_words, invite_line, opt_in_words, relay_name, waiting_line,
     };
     use crate::new_session::Failure;
-    use crate::sharing::state::masked_link;
+    use crate::sharing::state::INVITE_SHOWN;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
@@ -1183,6 +1216,10 @@ mod tests {
         fn uninvite(&self, id: &str) -> Result<(), Failure> {
             self.calls.lock().unwrap().push(format!("uninvite {id}"));
             Ok(())
+        }
+        fn link(&self, share: &str) -> Result<String, Failure> {
+            self.calls.lock().unwrap().push(format!("link {share}"));
+            Ok(LINK.to_owned())
         }
         fn current(&self, _: &str) -> Option<Share> {
             self.known.lock().unwrap().clone()
@@ -1609,7 +1646,7 @@ mod tests {
     const LINK: &str = "ktrlr://join#invite-k7m2qxabcdefghijklmnopqrstuvwxyz234567abcdefghijkl";
 
     fn live_invite() -> Value {
-        json!({ "link": LINK, "role": "viewer", "uses": 4, "used": 1, "expires_in_ms": 3_492_000u64, "denials": 0 })
+        json!({ "role": "viewer", "uses": 4, "used": 1, "expires_in_ms": 3_492_000u64, "denials": 0 })
     }
 
     fn linked(invite: Value, guests: Value) -> Share {
@@ -1710,10 +1747,11 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("share-invite-link").is_some() && cx.debug_bounds("share-invite-line").is_some(), "the link has its slot and its line");
         assert!(cx.debug_bounds("share-code").is_none() && cx.debug_bounds("share-copy-code").is_none(), "no code is drawn for a link");
-        let cut = masked_link(LINK);
-        assert!(cut.ends_with('\u{2026}') && cut.starts_with("ktrlr://join#invite-k7m2qx") && !cut.contains("abcdefghijkl"), "the secret never shows whole: {cut}");
+        assert!(INVITE_SHOWN.ends_with('\u{2026}') && !INVITE_SHOWN.contains("k7m2qx"), "the dialog draws no part of the secret");
 
         click(cx, "share-copy-invite");
+        cx.run_until_parked();
+        assert_eq!(calls.lock().unwrap().last().map(String::as_str), Some("link local/sh-1"), "Copy link asks share.link by the share's machine-qualified id");
         assert_eq!(cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some(LINK), "Copy link copies the whole link");
         assert!(host.read_with(cx, |host, cx| host.dialog.read(cx).copied()));
 

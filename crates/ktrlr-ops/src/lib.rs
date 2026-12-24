@@ -354,6 +354,7 @@ impl Catalog {
                 info::<agent::share::ShareRemove>(),
                 info::<agent::share::ShareSetRole>(),
                 info::<agent::share::ShareUninvite>(),
+                info::<agent::share::ShareLink>(),
                 info::<agent::share::ShareTyping>(),
                 info::<agent::share::ShareExtend>(),
                 info::<agent::share::ShareStop>(),

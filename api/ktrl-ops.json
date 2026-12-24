@@ -73840,7 +73840,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -73867,10 +73867,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -73885,6 +73881,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -73902,7 +73909,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -74635,7 +74641,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -74662,10 +74668,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -74680,6 +74682,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -74697,7 +74710,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -75489,7 +75501,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -75516,10 +75528,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -75534,6 +75542,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -75551,7 +75570,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -76471,7 +76489,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -76498,10 +76516,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -76516,6 +76530,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -76533,7 +76558,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -77200,7 +77224,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -77227,10 +77251,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -77245,6 +77265,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -77262,7 +77293,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -78017,7 +78047,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -78044,10 +78074,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -78062,6 +78088,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -78079,7 +78116,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -81085,6 +81121,43 @@
     },
     {
       "effect": "read",
+      "guidance": "Answers {link} with the invite link, `ktrlr://join#invite-...`, of a share that has one. Nothing else carries it: share.show, share.list and the share.changed event show the link's state without the secret, because the link lets in several guests until it is off or used up. Hand it only to the people who should ask to join; the host still allows each guest. `not_found` for a share with no link, `conflict` for an ended share. The share id carries its machine (box/sh-1a2b3c4d). Sharing is off by default and not usable yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "share": {
+            "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share"
+        ],
+        "title": "ShareRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "share.link",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The invite link of a share: the one place its secret leaves the daemon.",
+        "properties": {
+          "link": {
+            "description": "`ktrlr://join#invite-...`. Whoever has it can ask to join until it is off.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "link"
+        ],
+        "title": "ShareLinkOut",
+        "type": "object"
+      },
+      "summary": "Read a share's invite link",
+      "toolset": "share"
+    },
+    {
+      "effect": "read",
       "guidance": "The shares of every machine, each with its machine, and in joined the shares each machine joined as a guest. A daemon keeps both in memory: a restart drops them. The twenty newest ended shares stay listed. A machine that is offline adds none; machines says so.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -82215,7 +82288,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -82242,10 +82315,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -82260,6 +82329,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -82277,7 +82357,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -84063,7 +84142,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -84090,10 +84169,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -84108,6 +84183,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -84125,7 +84211,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -84800,7 +84885,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -84827,10 +84912,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -84845,6 +84926,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -84862,7 +84954,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -85564,7 +85655,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -85591,10 +85682,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -85609,6 +85696,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -85626,7 +85724,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -86384,7 +86481,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -86411,10 +86508,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -86429,6 +86522,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -86446,7 +86550,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -87113,7 +87216,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -87140,10 +87243,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -87158,6 +87257,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -87175,7 +87285,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",
@@ -87875,7 +87984,7 @@
             ]
           },
           "ShareLinkView": {
-            "description": "The invite link of a share, while it has one.",
+            "description": "The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.",
             "properties": {
               "denials": {
                 "description": "Guests denied and pairings that failed on this link. At five the link turns off.",
@@ -87902,10 +88011,6 @@
                   "null"
                 ]
               },
-              "link": {
-                "description": "The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.",
-                "type": "string"
-              },
               "off": {
                 "anyOf": [
                   {
@@ -87920,6 +88025,17 @@
               "role": {
                 "$ref": "#/$defs/ShareRole",
                 "description": "What a guest who joins with it may do."
+              },
+              "taken": {
+                "description": "Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.",
+                "type": "boolean"
+              },
+              "unconnected": {
+                "description": "Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
               },
               "used": {
                 "description": "How many it let in so far: counted when the host allows a guest.",
@@ -87937,7 +88053,6 @@
               }
             },
             "required": [
-              "link",
               "role",
               "uses",
               "used",

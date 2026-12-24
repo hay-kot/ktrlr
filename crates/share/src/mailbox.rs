@@ -72,6 +72,9 @@ pub trait Listener: Send + 'static {
     /// Gives the knocker of `visit` a nameplate the host allocated and holds. The knocker then pairs on it.
     fn meet(&mut self, visit: u32, nameplate: Nameplate) -> impl Future<Output = Result<(), MailboxError>> + Send;
     fn refuse(&mut self, visit: u32, why: RefuseWhy) -> impl Future<Output = Result<(), MailboxError>> + Send;
+    /// Gives the room up for good, so it stops counting against the host's rooms at once. A dropped listener leaves the room standing for
+    /// its token for two minutes. The host that replaces its link releases the old room first.
+    fn release(self) -> impl Future<Output = ()> + Send;
 }
 
 /// The guest's side of invite links.
@@ -181,9 +184,20 @@ impl Listener for MemoryListener {
         self.answer(visit, Err(why));
         Ok(())
     }
+
+    async fn release(self) {
+        self.release_room();
+    }
 }
 
 impl MemoryListener {
+    fn release_room(&self) {
+        let mut shared = self.shared.lock().unwrap();
+        if shared.rooms.get(&self.room).is_some_and(|room| room.listener.as_ref().is_some_and(|(attach, _)| *attach == self.attach)) {
+            shared.rooms.remove(&self.room);
+        }
+    }
+
     fn answer(&self, visit: u32, answer: Result<Nameplate, RefuseWhy>) {
         let mut shared = self.shared.lock().unwrap();
         let Some(room) = shared.rooms.get_mut(&self.room) else { return };

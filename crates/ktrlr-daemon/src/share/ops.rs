@@ -9,9 +9,9 @@ use ::share::{Code, EndpointConfig, Invite, Mailbox, MailboxChannel, Nameplate, 
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
     ProposalState, ShareAllow, ShareApprove, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut, ShareDeny, ShareExtend,
-    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareLinkIn, ShareList, ShareListOut, ShareProposalRef,
-    SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping,
-    ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
+    ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedImage, ShareJoinedTyping, ShareLeave, ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut,
+    ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop,
+    ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -73,6 +73,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareInvite>(|inner, _, input| invite(inner, &input));
     router.bind::<ShareRemove>(|ctx, input| remove(ctx.state, &input));
     router.bind::<ShareUninvite>(|ctx, input| uninvite(ctx.state, &input));
+    router.bind::<ShareLink>(|ctx, input| link_text(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
@@ -173,8 +174,9 @@ fn start_invite_host(state: &State, engine: &Engine, room: Room, role: ShareRole
     let guard = engine.guard_for_task().ok_or_else(|| unavailable("sharing is closing".into()))?;
     let Room { endpoint, allowlist, mailbox, listener, invite, ttl } = room;
     let host = gateway::InviteHost { endpoint, allowed: allowlist, mailbox, invite: invite.clone(), share: share.to_owned(), reports, guard };
-    let task = engine.runtime.spawn(gateway::invite_host(host, listener, ttl));
-    Ok(InviteLink::new(invite, role, link.uses, link.expires.duration_ms().map(|ms| now + ms), task))
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = engine.runtime.spawn(gateway::invite_host(host, listener, ttl, stopped));
+    Ok(InviteLink::new(invite, role, link.uses, link.expires.duration_ms().map(|ms| now + ms), task, stop))
 }
 
 /// A code that was asked for and is not used: the code server frees it at once.
@@ -359,7 +361,7 @@ fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) ->
     let id = own_id(&input.share).to_owned();
     let settings = lock(&inner.config).share.clone();
     let config = endpoint_config(inner, &settings)?;
-    let (engine, _creating, turned_off) = {
+    let (engine, _creating, turned_off, old_room) = {
         let mut state = inner.state();
         let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
         if let Some(why) = hosted.refuse_invite(&id, false) {
@@ -367,8 +369,13 @@ fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) ->
         }
         let turned_off = state.shares.turned_off;
         let (engine, creating) = state.shares.engine_for_create()?;
-        (engine, creating, turned_off)
+        // The old room goes back to the code server before the new one is asked for: a key holds three rooms, and a dropped room stays two minutes.
+        let old_room = state.shares.hosted.get_mut(&id).and_then(|hosted| hosted.invite.as_mut()).and_then(InviteLink::stop);
+        (engine, creating, turned_off, old_room)
     };
+    if let Some(old_room) = old_room {
+        engine.runtime.block_on(old_room.finished(ROOM_RELEASE_WAIT));
+    }
 
     let room = open_room(&engine, &config, &settings.code_server, link)?;
 
@@ -384,23 +391,36 @@ fn invite_link(inner: &Arc<Inner>, input: &ShareInviteIn, link: &ShareLinkIn) ->
     }
     let invite = start_invite_host(&state, &engine, room, input.role.unwrap_or_default(), link, &id, now)?;
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-    if let Some(old) = hosted.invite.as_mut() {
-        old.stop();
-    }
     hosted.invite = Some(invite);
     publish_all(&mut state, [id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
 
-/// `share.uninvite`: the link stops letting guests in. The task keeps the room, so a guest that knocks later hears that the link is off.
+/// How long a replacing link waits for the old room to go back to the code server. The new room is made after that, wait or no wait.
+const ROOM_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `share.link`: the one op that answers the link's secret. Views, lists and events carry the link's state and never this text.
+fn link_text(state: &State, input: &ShareRef) -> Result<ShareLinkOut, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.ended.is_some() {
+        return Err(conflict(format!("share {id} has ended")));
+    }
+    let link = hosted.invite.as_ref().ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("share {id} has no invite link")).hint("ktrl share invite <share> --link-uses 4 makes one"))?;
+    Ok(ShareLinkOut { link: link.text() })
+}
+
+/// `share.uninvite`: the link stops letting guests in, and the guests that asked by it and wait are denied. The task keeps the room, so a guest
+/// that knocks later hears that the link is off.
 fn uninvite(state: &mut State, input: &ShareRef) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let now = state.shares.now();
+    let engine = state.shares.engine.clone();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
     if hosted.ended.is_some() {
         return Err(conflict(format!("share {id} has ended")));
     }
-    if hosted.uninvite(now) {
+    if hosted.uninvite(now, engine.as_deref()) {
         changed(state, vec![id.clone()]);
     }
     state.shares.view(&id).ok_or_else(|| not_found(&id))
@@ -521,6 +541,9 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let sources = crate::conversation::image_sources(state, &key, &items);
 
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    if hosted.guest_link_used_up(input.guest) {
+        return Err(conflict(format!("the invite link of share {id} let in all its guests already")).hint("ktrl share deny turns this guest away; share.invite makes a new link"));
+    }
     let (program, ends_at, history) = (hosted.program.clone(), hosted.ends_at, hosted.history);
     let guest = hosted
         .guests

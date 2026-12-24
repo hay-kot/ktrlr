@@ -338,6 +338,18 @@ fn the_default_set_names_real_ops_and_selects_by_name() {
 }
 
 #[test]
+fn an_invite_link_never_carries_editor_whatever_a_role_check_allows() {
+    use crate::Validate;
+    use crate::agent::share::{ShareCreateIn, ShareInviteIn, ShareRole};
+    let create: ShareCreateIn = serde_json::from_value(json!({"session": "s-1", "role": "editor", "link": {"uses": 2, "expires": "one_hour"}})).unwrap();
+    let invite: ShareInviteIn = serde_json::from_value(json!({"share": "sh-1", "role": "editor", "link": {"uses": 2, "expires": "one_hour"}})).unwrap();
+    for refusal in [create.validate().unwrap_err(), invite.validate().unwrap_err()] {
+        assert!(refusal.to_string().contains("never editor"), "the link rule speaks first: {refusal}");
+    }
+    assert!(ShareRole::Editor.check_for_link().is_err() && ShareRole::Viewer.check_for_link().is_ok() && ShareRole::Participant.check_for_link().is_ok());
+}
+
+#[test]
 fn an_invite_link_is_made_only_when_a_link_flag_is_given() {
     let none = input(&["share", "create", "s-1"]).unwrap();
     assert!(none.get("link").is_none(), "{none}");

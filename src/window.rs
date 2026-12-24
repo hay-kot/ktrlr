@@ -2547,6 +2547,7 @@ impl AppWindow {
                     crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.guest_role_call(view.clone(), share, *guest, *role, window, cx),
                     crate::conversation_view::ConversationViewEvent::UninviteShare { share } => this.share_call("share.uninvite", json!({ "share": share }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::CopyInviteLink { share } => this.copy_invite_link(view.clone(), share, window, cx),
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
@@ -9317,6 +9318,22 @@ impl AppWindow {
             if let Err(e) = result {
                 let _ = this.update_in(cx, |this, window, cx| this.open_error_toast(title, &e.message, window, cx));
             }
+        })
+        .detach();
+    }
+
+    /// Copy on the share popover's invite row: `share.link` runs in the background, and the link goes to the clipboard when it arrives.
+    fn copy_invite_link(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (calls, params) = (self.session_calls.clone(), json!({ "share": share }));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.lifecycle("share.link", params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(reply) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(reply["link"].as_str().unwrap_or_default().to_owned()));
+                    let _ = view.update(cx, |view, cx| view.invite_link_copied(cx));
+                }
+                Err(e) => this.open_error_toast("Couldn't copy the invite link", &e.message, window, cx),
+            });
         })
         .detach();
     }

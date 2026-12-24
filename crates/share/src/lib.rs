@@ -39,5 +39,5 @@ pub async fn run_test_relay() -> (RelayUrl, Box<dyn std::any::Any>) {
 
 /// Pairing: `pair::host` on the allocating side, `pair::guest` on the joining side.
 pub mod pairing {
-    pub use crate::pair::{guest, host};
+    pub use crate::pair::{guest, guest_of_invite, host};
 }

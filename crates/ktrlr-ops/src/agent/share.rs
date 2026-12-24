@@ -260,11 +260,9 @@ pub enum ShareLinkOff {
     Denials,
 }
 
-/// The invite link of a share, while it has one.
+/// The invite link of a share, while it has one. It never carries the link itself: the secret is multi-use, so only `share.link` answers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareLinkView {
-    /// The link to hand out: `ktrlr://join#invite-...`. The secret sits after the `#`.
-    pub link: String,
     /// What a guest who joins with it may do.
     pub role: ShareRole,
     /// How many guests it lets in.
@@ -282,6 +280,16 @@ pub struct ShareLinkView {
     /// Why the link lets nobody in now. Absent while it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off: Option<ShareLinkOff>,
+    /// Someone else holds the link's room on the code server, so no guest reaches this host through the link: make a new link with `share.invite`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
+    /// Guests that paired by this link and have not connected yet. A pairing that never connects counts as a failed one after 30 seconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unconnected: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// What a guest may do in a share. `participant` is the default: the guest proposes messages and the host decides on each. `viewer` only reads.
@@ -304,6 +312,14 @@ impl ShareRole {
             ShareRole::Viewer => "viewer",
             ShareRole::Participant => "participant",
             ShareRole::Editor => "editor",
+        }
+    }
+
+    /// Refuses a role a link may not carry. A link is in the open, so it never carries more than `participant`, whatever `check_available` allows.
+    pub fn check_for_link(self) -> Result<(), RpcError> {
+        match self {
+            ShareRole::Viewer | ShareRole::Participant => Ok(()),
+            ShareRole::Editor => Err(invalid("an invite link carries viewer or participant, never editor")),
         }
     }
 
@@ -346,6 +362,9 @@ pub struct ShareCreateIn {
 impl Validate for ShareCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
         if let Some(role) = self.role {
+            if self.link.is_some() {
+                role.check_for_link()?;
+            }
             role.check_available()?;
         }
         if let Some(link) = &self.link {
@@ -718,6 +737,9 @@ impl Validate for ShareInviteIn {
             return Err(invalid("give the share's id"));
         }
         if let Some(role) = self.role {
+            if self.link.is_some() {
+                role.check_for_link()?;
+            }
             role.check_available()?;
         }
         if let Some(link) = &self.link {
@@ -1016,6 +1038,35 @@ impl Op for ShareUninvite {
     };
     type In = ShareRef;
     type Out = ShareView;
+}
+
+pub struct ShareLink;
+
+/// The invite link of a share: the one place its secret leaves the daemon.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareLinkOut {
+    /// `ktrlr://join#invite-...`. Whoever has it can ask to join until it is off.
+    pub link: String,
+}
+
+impl std::fmt::Debug for ShareLinkOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareLinkOut").field("link", &"<hidden>").finish()
+    }
+}
+
+impl Op for ShareLink {
+    const SPEC: Spec = Spec {
+        name: "share.link",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read a share's invite link",
+        guidance: "Answers {link} with the invite link, `ktrlr://join#invite-...`, of a share that has one. Nothing else carries it: share.show, share.list and the share.changed event show the link's state without the secret, because the link lets in several guests until it is off or used up. \
+                   Hand it only to the people who should ask to join; the host still allows each guest. `not_found` for a share with no link, `conflict` for an ended share. The share id carries its machine (box/sh-1a2b3c4d). Sharing is off by default and not usable yet.",
+    };
+    type In = ShareRef;
+    type Out = ShareLinkOut;
 }
 
 pub struct ShareExtend;

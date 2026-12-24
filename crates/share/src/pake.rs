@@ -1,5 +1,7 @@
 //! SPAKE2 over the code, and the keys it gives: one sealing key per direction and the two check words.
 
+use std::fmt;
+
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
@@ -19,10 +21,20 @@ pub(crate) struct Pake(Spake2<Ed25519Group>);
 /// What the two sides share before they pair. Both kinds name the nameplate, so a pairing cannot be replayed on another
 /// one: a code is the whole code, and an invite is its secret with the nameplate this guest got. Each guest on an invite
 /// has a nameplate of its own, so each pairing has keys of its own.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum Password<'a> {
     Code(&'a Code),
     Invite { secret: [u8; 16], nameplate: Nameplate },
+}
+
+// A pairing password is a secret: a log line that prints one gives the link away.
+impl fmt::Debug for Password<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Password::Code(_) => f.debug_tuple("Code").field(&"<hidden>").finish(),
+            Password::Invite { nameplate, .. } => f.debug_struct("Invite").field("secret", &"<hidden>").field("nameplate", nameplate).finish(),
+        }
+    }
 }
 
 impl<'a> From<&'a Code> for Password<'a> {
