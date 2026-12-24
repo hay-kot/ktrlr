@@ -3,7 +3,7 @@
 //! sessions topic. A pending ask raises a `needs` notification here; the hub raises its own for a linked machine's ask
 //! when the event comes in (`remote_event`), so the bell of the app the person sits at shows it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,8 +60,6 @@ struct Entry {
 pub(crate) struct Asks {
     by_id: BTreeMap<String, Entry>,
     wake: Arc<Wake>,
-    /// The rows this hub raised for linked machines' asks, by the ask's qualified id.
-    remote_rows: HashMap<String, i64>,
 }
 
 impl Asks {
@@ -90,7 +88,8 @@ fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) -> Option<i64
         several => format!("{asker} asks {several} questions"),
     };
     let target = NotificationTarget { agent: ask.agent.clone().filter(|_| ask.session.is_some()), ..ask.session.clone().map(NotificationTarget::session).unwrap_or_default() };
-    let new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(ask.question.clone()), Some(SOURCE.to_owned()), target);
+    let mut new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(ask.question.clone()), Some(SOURCE.to_owned()), target);
+    new.wait = Some(ask.id.clone());
     match crate::notifications::append(state, &new) {
         Ok(row) => Some(row.id),
         Err(e) => {
@@ -100,11 +99,50 @@ fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) -> Option<i64
     }
 }
 
-fn mark_read(state: &mut State, row: Option<i64>) {
-    let Some(id) = row else { return };
-    if let Err(e) = crate::notifications::mark_read(state, ReadWhich::Ids(&[id])) {
-        tracing::warn!(row = id, error = %e.message, "cannot mark an ask's notification read");
+fn mark_read(state: &mut State, rows: &[i64]) {
+    if let Err(e) = crate::notifications::mark_read(state, ReadWhich::Ids(rows)) {
+        tracing::warn!(?rows, error = %e.message, "cannot mark the notifications of asks read");
     }
+}
+
+/// The history rows of a machine's asks: the row, the ask's id there and whether nobody has read it.
+fn rows_of(state: &State, machine: &str) -> Vec<(i64, String, bool)> {
+    state.sessions.waits_of(machine, SOURCE).unwrap_or_else(|error| {
+        tracing::warn!(machine, %error, "cannot read the notifications of asks");
+        Vec::new()
+    })
+}
+
+/// Marks the rows of this machine's asks read when the daemon starts: the asks ended with the last daemon.
+pub(crate) fn end_lost(state: &mut State) {
+    let lost: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, _, unread)| *unread).map(|(row, ..)| row).collect();
+    mark_read(state, &lost);
+}
+
+/// Marks the rows of a linked machine's asks read that ended while this hub did not hear it. The machine just connected.
+pub(crate) fn end_missed(inner: &Arc<Inner>, machine: &str) {
+    // Read before the machine answers: an ask it makes after that is not in the answer, and it waits.
+    let mut unread = rows_of(&inner.state(), machine);
+    unread.retain(|(_, _, unread)| *unread);
+    if unread.is_empty() {
+        return;
+    }
+    let (inner, machine) = (Arc::clone(inner), machine.to_owned());
+    // The link's own thread delivers the answer, so it cannot wait for it.
+    std::thread::spawn(move || {
+        let listed = crate::machines::forward(&inner, &machine, "ask.list", serde_json::json!({}), Duration::ZERO);
+        let asks = match &listed {
+            Ok(listed) => listed["asks"].as_array(),
+            Err(error) => {
+                tracing::debug!(%machine, error = %error.message, "cannot ask a machine which asks still wait");
+                None
+            }
+        };
+        let Some(asks) = asks else { return };
+        let waits = |id: &str| asks.iter().filter_map(|ask| ask["id"].as_str()).any(|listed| listed.rsplit('/').next() == Some(id));
+        let ended: Vec<i64> = unread.iter().filter(|(_, id, _)| !waits(id)).map(|(row, ..)| *row).collect();
+        mark_read(&mut inner.state(), &ended);
+    });
 }
 
 fn kept_question(index: usize, asked: AskQuestionIn) -> AskQuestion {
@@ -239,7 +277,7 @@ fn settle(state: &mut State, id: &str, change: impl FnOnce(&mut Ask) -> Result<(
     change(&mut entry.ask)?;
     entry.ask.settled_at = Some(Timestamp::now());
     let (ask, row) = (entry.ask.clone(), entry.notification.take());
-    mark_read(state, row);
+    mark_read(state, row.as_slice());
     publish(state, &ask);
     state.asks.wake.notify();
     Ok(ask)
@@ -371,19 +409,14 @@ fn cancel_pending(inner: &Inner, session: &str, agent: Option<&str>, note: &str)
 /// and a settled one marks it read.
 pub(crate) fn remote_event(state: &mut State, machine: &str, data: &Value) {
     let Ok(ask) = serde_json::from_value::<Ask>(data.clone()) else { return };
-    let key = crate::machines::qualify::qualify(machine, &ask.id);
+    let row = rows_of(state, machine).into_iter().find(|(_, id, _)| *id == ask.id).map(|(row, ..)| row);
     match ask.status {
-        AskStatus::Pending if !state.asks.remote_rows.contains_key(&key) => {
+        AskStatus::Pending if row.is_none() => {
             let asker = ask.session.as_deref().and_then(|id| crate::machines::cached_session_name(state, machine, id)).unwrap_or_else(|| "An agent".to_owned());
-            if let Some(row) = raise(state, machine, &ask, &asker) {
-                state.asks.remote_rows.insert(key, row);
-            }
+            raise(state, machine, &ask, &asker);
         }
         AskStatus::Pending => {}
-        AskStatus::Answered | AskStatus::Cancelled => {
-            let row = state.asks.remote_rows.remove(&key);
-            mark_read(state, row);
-        }
+        AskStatus::Answered | AskStatus::Cancelled => mark_read(state, row.as_slice()),
     }
 }
 

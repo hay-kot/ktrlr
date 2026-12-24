@@ -968,3 +968,102 @@ fn the_first_question_of_a_new_acp_conversation_is_news() {
     h.settle();
     assert_eq!(h.needs().len(), 2, "{:?}", h.needs());
 }
+
+#[test]
+fn a_restored_note_waits_for_the_desktop() {
+    let (mut h, session) = holds_a_note("local");
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart(NO_MACHINES, &config);
+    wait_until("the next daemon to take the agent over", || h.status(&session) == "blocked");
+    h.settle();
+    assert!(h.relay.sends().is_empty(), "held for 2 minutes: {:?}", h.relay.notes());
+}
+
+/// Core cannot start the terminal, so the forced switch ends the agent and answers an error.
+fn switch_fails(h: &Hub, session: &str) {
+    h.hub.core.refuse();
+    let answer = Conn::greeted(&h.hub.scratch.path("s.sock")).call("conversation.switch", json!({"session": session, "view": "terminal", "force": true}));
+    assert!(answer.is_err(), "{answer:?}");
+}
+
+#[test]
+fn an_agent_ended_by_a_failed_switch_leaves_the_badge() {
+    let (h, session) = waits_here(STUB_CLAUDE);
+    switch_fails(&h, &session);
+    assert_eq!(h.badge(), 0, "its process is gone");
+}
+
+#[test]
+fn an_agent_ended_by_a_failed_switch_takes_its_queued_note_with_it() {
+    let (h, session) = holds_a_note("local");
+    switch_fails(&h, &session);
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+impl Hub {
+    /// An ask of `session`, whose note the hub holds for the desktop. Its id as the hub's ops take it.
+    fn held_ask(&self, session: &str, question: &str) -> String {
+        let before = self.needs().len();
+        self.hub.call("input.active", json!({"app": "app-a", "sessions": []}));
+        let ask = self.hub.call("ask.create", json!({"session": session, "question": question, "options": [{"label": "A"}, {"label": "B"}], "wait": 0}));
+        wait_until("the ask's row on the hub", || self.needs().len() == before + 1);
+        ask["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Starts the hub again, linked to box, after `while_down` acted on box.
+    fn restart_linked(&mut self, while_down: impl FnOnce(&Machine)) {
+        let config = json!({"push": {"relay": self.relay.url}, "machines": {"box": {"argv": self.remote.scratch.stdio_argv()}}, "link": {"list_ms": 15_000}});
+        let remote = &self.remote;
+        self.hub.restart_after(BOX, &config, |_| while_down(remote));
+        wait_until("the link to box", || self.hub.call("machine.list", json!({}))["machines"].as_array().unwrap().iter().any(|m| m["name"] == "box" && m["link"] == "connected"));
+    }
+}
+
+#[test]
+fn a_held_note_of_an_ask_that_the_restart_dropped_sends_nothing() {
+    let mut h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("local", &h.path());
+    h.held_ask(&session, "Which store?");
+    let config = json!({"push": {"relay": h.relay.url}});
+    h.hub.restart(NO_MACHINES, &config);
+    assert_eq!(h.hub.call("ask.list", json!({}))["asks"], json!([]), "nobody waits on the ask any more");
+    h.sends_nothing_once_the_desktop_is_quiet();
+    assert_eq!(h.badge(), 0);
+}
+
+#[test]
+fn an_ask_answered_after_a_hub_restart_sends_no_held_note() {
+    let mut h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    let ask = h.held_ask(&session, "Which store?");
+    h.restart_linked(|_| {});
+    h.hub.call("ask.answer", json!({"id": ask, "answer": ["A"]}));
+    wait_until("the hub to mark the row of the answered ask read", || h.needs()[0]["read_at"] != Value::Null);
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+#[test]
+fn an_ask_answered_while_the_hub_was_down_sends_no_held_note() {
+    let mut h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    let ask = h.held_ask(&session, "Which store?");
+    h.restart_linked(|remote| {
+        remote.call("ask.answer", json!({"id": ask.trim_start_matches("box/"), "answer": ["A"]}));
+    });
+    wait_until("the hub to mark the row of the answered ask read", || h.needs()[0]["read_at"] != Value::Null);
+    h.sends_nothing_once_the_desktop_is_quiet();
+}
+
+/// Both asks still wait after the restart. They are about one session, so the phone shows only the newest.
+#[test]
+fn a_note_that_a_newer_one_replaced_does_not_come_back_after_a_restart() {
+    let mut h = Hub::new(Core::default(), Core::default(), json!({}));
+    let session = h.session("box", &h.path());
+    h.held_ask(&session, "Which store?");
+    h.held_ask(&session, "Which color?");
+    h.restart_linked(|_| {});
+    h.hub.push_clock.advance(121_000);
+    h.settle();
+    let bodies: Vec<Value> = h.relay.notes().iter().map(|note| note["body"].clone()).collect();
+    assert_eq!(bodies, ["Which color?"]);
+}

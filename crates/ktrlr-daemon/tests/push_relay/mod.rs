@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -146,6 +146,7 @@ impl Clock {
 pub struct Core {
     terminals: Mutex<Vec<Terminal>>,
     watchers: Mutex<Vec<Sender<Vec<Change>>>>,
+    refuses: AtomicBool,
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -195,6 +196,11 @@ impl Core {
         !self.watchers.lock().unwrap().is_empty()
     }
 
+    /// Starts no terminal from now on.
+    pub fn refuse(&self) {
+        self.refuses.store(true, Ordering::SeqCst);
+    }
+
     /// Ends the watches, so the daemon that holds this core can drop.
     pub fn close(&self) {
         self.watchers.lock().unwrap().clear();
@@ -207,6 +213,9 @@ fn missing(terminal: &str) -> RpcError {
 
 impl Terminals for Core {
     fn run(&self, spec: &RunSpec) -> Result<String, RpcError> {
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(RpcError::new(ErrorKind::Internal, "no terminal starts"));
+        }
         let mut terminals = self.terminals.lock().unwrap();
         let address = format!("t{}", terminals.len() + 1);
         let terminal =

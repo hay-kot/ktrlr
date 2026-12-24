@@ -28,7 +28,7 @@ pub struct NewNotification {
     pub deliver_to: Option<String>,
     /// An http(s) page the notification opens when clicked. Kept apart from `target`, which names things on a machine.
     pub target_url: Option<String>,
-    /// What the agent waits for (`SessionAgent::wait`), so that the same wait raises no second row (`last_wait`).
+    /// What the agent waits for (`SessionAgent::wait`), so that the same wait raises no second row (`last_wait`). For an ask, its id.
     pub wait: Option<String>,
 }
 
@@ -157,6 +157,13 @@ impl SessionStore {
     pub fn last_wait(&self, machine: &str, session: &str, agent: &str) -> Result<Option<String>, SessionError> {
         let sql = "SELECT wait FROM notifications WHERE machine = ? AND target_session = ? AND target_agent = ? AND target_terminal IS NULL AND event = 'needs_you' ORDER BY id DESC LIMIT 1";
         Ok(self.conn.query_row(sql, params![machine, session, agent], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// The rows of `machine` from `source` that name what waits: the id, what it names and whether nobody has read it.
+    pub fn waits_of(&self, machine: &str, source: &str) -> Result<Vec<(i64, String, bool)>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT id, wait, read_at IS NULL FROM notifications WHERE machine = ? AND source = ? AND wait IS NOT NULL ORDER BY id ASC")?;
+        let rows = stmt.query_map(params![machine, source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Keeps whether the phones still get a note of these rows.

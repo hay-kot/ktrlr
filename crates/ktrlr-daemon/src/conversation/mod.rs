@@ -1840,6 +1840,8 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         conversation.unread.clear();
         unsent::keep(inner, &state, &key);
         turn_changes::settle(inner, &mut state, &key);
+        // Its question ended with the process, also when the terminal then cannot start.
+        crate::agent_alerts::view_agent_moved(&mut state, &key.session, &key.agent);
         drop(state);
         stop_process(process);
     }

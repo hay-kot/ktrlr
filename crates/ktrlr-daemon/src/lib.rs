@@ -340,7 +340,7 @@ pub struct State {
     pub(crate) started: ktrlr_kernel::Timestamp,
     /// The conversation view's agent processes and items, by session.
     pub(crate) conversations: conversation::Conversations,
-    /// The asks of this machine's sessions, and the rows this hub raised for linked machines' asks.
+    /// The asks of this machine's sessions.
     pub(crate) asks: asks::Asks,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
@@ -625,6 +625,10 @@ impl Daemon {
             inner.push_signal.notify();
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
+        // Before anything raises a notification: a new one replaces a held one about the same thing. The asks end first, so that
+        // no note about one comes back.
+        asks::end_lost(&mut inner.state());
+        push::restore(&inner);
         machines::start_manager(&inner);
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
@@ -637,8 +641,6 @@ impl Daemon {
         plugins::start(&inner);
         agent_drivers::start(&inner);
         plugin_updates::start(&inner);
-        // Before anything raises a notification: a new one replaces a held one about the same thing.
-        push::restore(&inner);
         // Before the loader's first read, so moved workspaces list under their new keys with their chats from the start.
         plugin_migrate::run(&inner);
         agent_workspaces::start(&inner);

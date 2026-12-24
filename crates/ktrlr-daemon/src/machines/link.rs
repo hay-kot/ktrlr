@@ -420,6 +420,7 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                     entry.error = None;
                     entry.warning = link.warning.clone();
                 });
+                crate::asks::end_missed(&inner, &name);
                 drop(inner);
                 progress.finished.fetch_add(1, Ordering::SeqCst);
                 tracing::info!(machine = %name, version = %link.version, after_failures = failures, "machine connected");
