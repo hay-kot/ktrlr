@@ -896,6 +896,8 @@ struct Shared {
     status: Status,
     /// The pending asks of every machine, by the app's ask id.
     asks: BTreeMap<String, Value>,
+    /// How many `ask.changed` events came, so that a list asked for before one of them does not undo it.
+    ask_changes: u64,
     shares: crate::sharing::Shares,
     /// The conversations this computer joined as a guest.
     joined: crate::sharing::Joined,
@@ -1067,6 +1069,7 @@ impl Shared {
         Shared {
             status: Status { state: "starting", ..Status::default() },
             asks: BTreeMap::new(),
+            ask_changes: 0,
             shares: crate::sharing::Shares::default(),
             joined: crate::sharing::Joined::default(),
             reviews: ReviewSummaries::default(),
@@ -1154,6 +1157,7 @@ impl Shared {
 
     fn apply_ask(&mut self, ask: Value) {
         let Some(id) = ask["id"].as_str().map(str::to_owned) else { return };
+        self.ask_changes += 1;
         if ask["status"] == "pending" {
             self.asks.insert(id, ask);
         } else {
@@ -2283,7 +2287,10 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
                     request_stale_refresh();
                 }
             }
-            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => change(|s| s.apply_snapshot(missed.seq, missed.snapshot)),
+            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => {
+                change(|s| s.apply_snapshot(missed.seq, missed.snapshot));
+                request_asks();
+            }
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
                 tracing::info!("ktrl daemon stream ended: {}", e.message);
@@ -2667,15 +2674,21 @@ pub fn apply_share_for_test(share: Value) {
     change(|s| s.shares.apply(&share));
 }
 
-/// The snapshot carries no asks, so the pending ones of every machine are listed when the stream starts; `ask.changed`
-/// keeps them current after that. Its own connection keeps a slow machine from holding up `call`.
+/// The pending asks of every machine are listed when the stream starts and after each snapshot, since a snapshot does not name those of a
+/// linked machine and an older ktrl names none; `ask.changed` keeps them current between. Its own connection keeps a slow machine from holding up `call`.
 fn ask_loop() {
     while ASK_REFRESH.1.recv_blocking().is_ok() {
+        let changes = shared().ask_changes;
         let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("ask.list", json!({})));
         match listed {
             Ok(mut reply) => {
                 own_ids(&mut reply);
-                change(|s| s.asks = reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))).collect());
+                change(|s| {
+                    if s.ask_changes != changes {
+                        return request_asks();
+                    }
+                    s.asks = reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))).collect();
+                });
             }
             Err(e) => tracing::info!("ask.list: {}", e.message),
         }
@@ -3292,6 +3305,121 @@ mod tests {
         assert!(pool.lock().idle.iter().all(Option::is_none), "the connection the daemon still works on is dropped");
         assert_eq!(got.lock().unwrap().iter().filter(|m| *m == "session.create").count(), 1, "a write is not sent twice");
         assert!(call_through(&pool, &paths, "inbox.list", json!({})).is_ok());
+    }
+
+    #[cfg(unix)]
+    const ASKS_GAP: &str = "KTRLR_TEST_ASKS_GAP";
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_that_came_and_ended_in_a_gap_show_and_leave_their_cards() {
+        // The asks thread and its app home belong to the whole process, which the tests beside this one share.
+        let home = crate::test_tmp().join(format!("ktrlr-asks-gap-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "daemon::tests::asks_gap", "--nocapture"])
+            .env(crate::mods::TEST_APP_HOME, &home)
+            .env(ASKS_GAP, "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_gap() {
+        use std::io::{BufRead as _, Write as _};
+        if std::env::var_os(ASKS_GAP).is_none() {
+            return;
+        }
+        const PATIENCE: Duration = Duration::from_secs(30);
+        let paths = crate::mods::daemon_paths();
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+        let waiting = Arc::new(Mutex::new(json!([])));
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel();
+        let (listed_tx, listed) = std::sync::mpsc::channel();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let answer_rx = Arc::new(Mutex::new(answer_rx));
+        let asks = Arc::clone(&waiting);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let (asks, stream_tx, listed_tx, answer_rx) = (Arc::clone(&asks), stream_tx.clone(), listed_tx.clone(), Arc::clone(&answer_rx));
+                std::thread::spawn(move || {
+                    let mut out = stream.try_clone().unwrap();
+                    for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        let result = match request["method"].as_str().unwrap() {
+                            "hello" => json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] }),
+                            "events.subscribe" => json!({ "seq": 1, "snapshot": { "machine": "local" } }),
+                            "ask.list" => {
+                                let reply = json!({ "asks": asks.lock().unwrap().clone() });
+                                listed_tx.send(()).unwrap();
+                                answer_rx.lock().unwrap().recv().unwrap();
+                                reply
+                            }
+                            _ => json!({}),
+                        };
+                        writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })).unwrap();
+                        if request["method"] == "events.subscribe" {
+                            stream_tx.send(out.try_clone().unwrap()).unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        std::thread::spawn(ask_loop);
+        std::thread::spawn(move || follow(&paths, None));
+        let mut stream = stream_rx.recv_timeout(PATIENCE).unwrap();
+        let mut send = |method: &str, params: Value| writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "method": method, "params": params })).unwrap();
+        let list_asked = |when: &str| listed.recv_timeout(PATIENCE).unwrap_or_else(|_| panic!("the app did not list the asks {when}"));
+        let cards = |session: &str| asks_of_agent(session, "claude").iter().map(|ask| ask["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let shows = |session: &str, ids: &[&str]| {
+            let deadline = std::time::Instant::now() + PATIENCE;
+            while cards(session) != ids {
+                assert!(std::time::Instant::now() < deadline, "{session} shows {:?}, not {ids:?}", cards(session));
+                std::thread::yield_now();
+            }
+        };
+        let ask = |id: &str, session: &str, status: &str| json!({ "id": id, "session": session, "agent": "claude", "question": "Ship it?", "status": status, "created_at": "2026-12-24T10:00:00Z" });
+        let local = |status: &str| ask("local/ask-1", "local/s-1", status);
+        let remote = ask("box/ask-1", "box/s-1", "pending");
+        let gap = |seq: u64, machine: &str| json!({ "seq": seq, "snapshot": { "machine": machine } });
+
+        list_asked("at the start");
+        answer.send(()).unwrap();
+
+        *waiting.lock().unwrap() = json!([local("pending")]);
+        send("missed", gap(10, "local"));
+        list_asked("after a gap");
+        answer.send(()).unwrap();
+        shows("s-1", &["ask-1"]);
+
+        *waiting.lock().unwrap() = json!([local("pending"), remote]);
+        send("snapshot", gap(10, "box"));
+        list_asked("after a snapshot of a linked machine");
+        answer.send(()).unwrap();
+        shows("box/s-1", &["box/ask-1"]);
+        shows("s-1", &["ask-1"]);
+
+        *waiting.lock().unwrap() = json!([local("pending")]);
+        send("missed", gap(20, "box"));
+        list_asked("after a gap of a linked machine");
+        answer.send(()).unwrap();
+        shows("box/s-1", &[]);
+
+        send("missed", gap(20, "local"));
+        list_asked("after a second gap");
+        send("event", json!({ "seq": 21, "machine": "local", "type": "ask.changed", "data": local("answered") }));
+        shows("s-1", &[]);
+        *waiting.lock().unwrap() = json!([ask("local/ask-2", "local/s-1", "pending")]);
+        answer.send(()).unwrap();
+        list_asked("again when one was answered while the list was on its way");
+        assert_eq!(cards("s-1"), [""; 0], "the older list brought an answered ask back");
+        answer.send(()).unwrap();
+        shows("s-1", &["ask-2"]);
     }
 
     /// What the log writer puts down for the events `log` sends, at debug.

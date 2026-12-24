@@ -29,6 +29,7 @@
 - A question from a pi extension or an ACP agent's form is done once you answer it. Before, its row stayed as running.
 - A form of an ACP agent that you declined still reads as declined after the daemon starts again.
 - **Stop** also closes the open question of a pi extension. Before, its card stayed.
+- A question from `ktrl ask` shows its card in the conversation also when the app fell behind the changes, or a linked machine did, and an answered one loses its card. Before, only a restart of Ktrlr put that right.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.
