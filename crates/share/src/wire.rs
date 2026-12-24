@@ -17,6 +17,11 @@ pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
 /// The longest chat line, in bytes of UTF-8.
 pub const MAX_CHAT_BYTES: usize = 1000;
 
+/// The largest frame a host reads from a guest, far below `MAX_FRAME`: a host decodes a guest's frame whole before it checks it, and a frame
+/// of nested JSON takes many times its size while it decodes. The largest honest frame is a proposal of `MAX_PROPOSAL_BYTES` control
+/// characters, which JSON writes six bytes each: about 49 KiB (`every_honest_guest_frame_fits_the_guest_limit`).
+pub const MAX_GUEST_FRAME: u32 = 64 * 1024;
+
 /// The longest guest name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
@@ -425,6 +430,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Each message at its limits, of the characters JSON writes longest: a control character takes six bytes for one, and a share id is
+    /// counted in characters, of which none takes more than six.
+    #[test]
+    fn every_honest_guest_frame_fits_the_guest_limit() {
+        let control = |bytes: usize| format!("x{}", "\u{1}".repeat(bytes - 1));
+        let id = "i".repeat(MAX_PROPOSAL_ID_CHARS);
+        let honest = [
+            GuestMsg::Hello { version: PROTOCOL_VERSION, share: Some(control(MAX_SHARE_ID_CHARS)) },
+            GuestMsg::Propose { id: id.clone(), text: control(MAX_PROPOSAL_BYTES) },
+            GuestMsg::Withdraw { id: id.clone() },
+            GuestMsg::Typing { on: false },
+            GuestMsg::Chat { id, text: control(MAX_CHAT_BYTES) },
+            GuestMsg::Stop,
+            GuestMsg::Leave,
+        ];
+        let sizes: Vec<usize> = honest.iter().map(|msg| serde_json::to_vec(msg).unwrap().len()).collect();
+        assert!(honest.iter().all(|msg| msg.validate().is_ok()));
+        let largest = *sizes.iter().max().unwrap();
+        assert_eq!(largest, sizes[1], "a proposal is the largest: {sizes:?}");
+        assert!(largest > 48 * 1024 && largest <= MAX_GUEST_FRAME as usize, "{sizes:?}");
+    }
 
     #[test]
     fn a_guest_message_outside_the_limits_fails_validation() {

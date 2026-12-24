@@ -49,6 +49,8 @@ pub struct LinkReader {
     recv: RecvStream,
     /// Set once a frame was over the limit: the stream is out of step and every later read fails.
     ended: bool,
+    /// The largest frame this side reads.
+    max: u32,
 }
 
 impl Link {
@@ -56,17 +58,22 @@ impl Link {
     /// frame (the guest's hello) is what lets `accepted` return.
     pub(crate) async fn dialed(conn: Connection) -> Result<Link, LinkError> {
         let (send, recv) = conn.open_bi().await.map_err(|_| LinkError::Closed)?;
-        Ok(Link { conn, writer: LinkWriter { send }, reader: LinkReader { recv, ended: false } })
+        Ok(Link { conn, writer: LinkWriter { send }, reader: LinkReader { recv, ended: false, max: MAX_FRAME } })
     }
 
     pub(crate) async fn accepted(conn: Connection) -> Result<Link, LinkError> {
         let (send, recv) = conn.accept_bi().await.map_err(|_| LinkError::Closed)?;
-        Ok(Link { conn, writer: LinkWriter { send }, reader: LinkReader { recv, ended: false } })
+        Ok(Link { conn, writer: LinkWriter { send }, reader: LinkReader { recv, ended: false, max: MAX_FRAME } })
     }
 
     #[cfg(test)]
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Reads no frame over `max` bytes from here on, in this link and in the reader `split` gives. `MAX_FRAME` stays the most.
+    pub fn limit_reads(&mut self, max: u32) {
+        self.reader.max = max.min(MAX_FRAME);
     }
 
     pub fn peer(&self) -> EndpointId {
@@ -150,7 +157,7 @@ impl LinkReader {
         let mut len = [0u8; 4];
         self.recv.read_exact(&mut len).await.map_err(|_| LinkError::Closed)?;
         let len = u32::from_be_bytes(len);
-        if len > MAX_FRAME {
+        if len > self.max {
             self.ended = true;
             let _ = self.recv.stop(VarInt::from_u32(FRAME_TOO_LARGE));
             return Err(LinkError::FrameTooLarge(len));

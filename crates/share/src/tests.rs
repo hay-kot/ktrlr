@@ -210,6 +210,29 @@ async fn a_frame_over_the_limit_ends_the_read_side() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lower_read_limit_ends_the_read_side_at_its_own_size_and_holds_after_the_split() {
+    let mailbox = MemoryMailbox::default();
+    let Pair { host: (host, host_paired), guest: (guest, guest_paired) } = pair(&mailbox, loopback().await, loopback().await, |c| *c).await.unwrap();
+    host.allow(host_paired.peer.id());
+    guest.allow(guest_paired.peer.id());
+    let server = tokio::spawn(async move {
+        let mut link = host.accept().await.unwrap();
+        link.limit_reads(16);
+        let first: GuestMsg = link.recv().await.unwrap();
+        let (_handle, _writer, mut reader) = link.split();
+        let second = reader.recv::<GuestMsg>().await;
+        (host, first, second)
+    });
+    let mut link = guest.dial(&guest_paired.peer).await.unwrap();
+    link.send(&GuestMsg::Leave).await.unwrap();
+    link.send_raw_frame(17, br#"{"type":"leave"} "#).await.unwrap();
+    let (host, first, second) = server.await.unwrap();
+    assert_eq!(first, GuestMsg::Leave);
+    assert_eq!(second, Err(LinkError::FrameTooLarge(17)));
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_endpoints_stream_through_a_local_relay_when_no_direct_path_exists() {
     let (_map, relay_url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
     let relayed = || EndpointConfig::new(Some(relay_url.clone())).relay_only().insecure_relay_tls();

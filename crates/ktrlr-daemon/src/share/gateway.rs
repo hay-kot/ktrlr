@@ -571,6 +571,7 @@ pub(crate) async fn accept_loop(endpoint: Arc<ShareEndpoint>, reports: Reports, 
 }
 
 async fn first_frame(mut link: Link, reports: Reports, _guard: Guard) {
+    link.limit_reads(::share::wire::MAX_GUEST_FRAME);
     let hello = timeout(HELLO_WAIT, link.recv::<GuestMsg>()).await;
     match hello {
         Ok(Ok(msg @ GuestMsg::Hello { .. })) if msg.validate().is_ok() => {

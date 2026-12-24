@@ -499,6 +499,19 @@ impl Guest {
         self.rt.block_on(link.send(&msg)).unwrap();
     }
 
+    /// Sends `body` as one frame past the sender's own size check.
+    fn send_raw(&mut self, body: &[u8]) {
+        let link = self.link.as_mut().unwrap();
+        self.rt.block_on(link.send_raw_frame(body.len() as u32, body)).unwrap();
+    }
+
+    /// Dials and sends `body` as the first frame, in place of the hello.
+    fn dial_with(&mut self, body: &[u8]) {
+        let link = self.rt.block_on(self.endpoint.dial(&self.host)).unwrap();
+        self.link = Some(link);
+        self.send_raw(body);
+    }
+
     /// Sends a frame that is no `GuestMsg`, as a guest that does not follow the protocol would.
     fn send_value(&mut self, frame: &Value) {
         let link = self.link.as_mut().unwrap();
@@ -1490,6 +1503,71 @@ fn a_follow_up_outside_plan_mode_reaches_the_guest_while_the_turn_still_runs() {
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": "a follow-up"})).unwrap();
     joined_until(&mut p.gconn, &p.joined, |v| rows_say(v, "a follow-up"));
     go(&p.host, 2);
+}
+
+/// `msg` with JSON whitespace after it up to `size` bytes: it decodes as `msg`.
+fn padded(msg: &GuestMsg, size: usize) -> Vec<u8> {
+    let mut body = serde_json::to_vec(msg).unwrap();
+    body.resize(size, b' ');
+    body
+}
+
+const OVER_THE_GUEST_LIMIT: usize = share::wire::MAX_GUEST_FRAME as usize + 1;
+
+#[test]
+fn a_guest_frame_over_the_limit_ends_its_link_before_it_is_read() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+
+    guest.send_raw(&padded(&GuestMsg::Propose { id: "p1".into(), text: "rm -rf /".into() }, OVER_THE_GUEST_LIMIT));
+    let seen = share_until(&mut conn, &share, |v| guest_of(v, gid)["state"] != "allowed" || v["proposals"].as_array().is_some_and(|p| !p.is_empty()));
+    assert_eq!(seen["proposals"].as_array().map_or(0, Vec::len), 0, "the frame was read as a proposal: {seen}");
+    assert_ne!(guest_of(&seen, gid)["state"], "allowed", "{seen}");
+}
+
+#[test]
+fn a_first_frame_over_the_limit_is_no_hello() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let mut guest = Guest::pair(&h.world, created["code"].as_str().unwrap(), "Alex Kim");
+    share_until(&mut conn, &share, |v| v["code"].is_null());
+
+    guest.dial_with(&padded(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }, OVER_THE_GUEST_LIMIT));
+    assert!(guest.next().is_err(), "the host closes the link");
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert!(view["guests"].as_array().unwrap().iter().all(|g| g["state"] != "requesting"), "{view}");
+}
+
+/// The largest frame an honest guest sends: a proposal of the most bytes, all but one of them control characters, which JSON writes six
+/// bytes each.
+#[test]
+fn a_proposal_of_the_largest_honest_frame_still_reaches_the_host() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+    conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+    guest.welcomed_and_snapshot();
+
+    let text = format!("x{}", "\u{1}".repeat(share::wire::MAX_PROPOSAL_BYTES - 1));
+    let proposal = GuestMsg::Propose { id: "p".repeat(share::wire::MAX_PROPOSAL_ID_CHARS), text: text.clone() };
+    assert!(proposal.validate().is_ok());
+    assert!(serde_json::to_vec(&proposal).unwrap().len() > 48 * 1024, "the escapes make it six times its text");
+    guest.send(proposal);
+    let seen = share_until(&mut conn, &share, |v| v["proposals"].as_array().is_some_and(|p| !p.is_empty()));
+    assert_eq!(seen["proposals"][0]["text"], text);
+    assert_eq!(guest_of(&seen, gid)["state"], "allowed");
 }
 
 fn rows_say(joined: &Value, text: &str) -> bool {
