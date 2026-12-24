@@ -200,22 +200,22 @@ fn marks_that_spend_the_known_tries_leave_a_known_browser_those_of_a_stranger_an
 #[test]
 fn a_browsers_mark_counts_for_its_email_only_until_it_is_too_old_or_changed() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
-    let mark = env.auth.mark_browser("ada@example.com").unwrap();
-    let browser = env.auth.known_browser(" ADA@example.com ", &mark).expect("the browser that signed in");
-    assert!(!mark.contains("ada"), "{mark}");
-    assert_ne!(env.auth.mark_browser("ada@example.com").unwrap(), mark, "each browser has its own");
+    let mark = env.auth.mark_browser("zoe@example.com").unwrap();
+    let browser = env.auth.known_browser(" ZOE@example.com ", &mark).expect("the browser that signed in");
+    assert!(!mark.contains("zoe"), "a mark is hex and digits, and this name is neither: {mark}");
+    assert_ne!(env.auth.mark_browser("zoe@example.com").unwrap(), mark, "each browser has its own");
     assert_eq!(env.auth.known_browser("bob@example.com", &mark), None);
 
     let [id, at, mac] = mark.split('.').collect::<Vec<_>>()[..] else { panic!("{mark}") };
     let later = at.parse::<i64>().unwrap() + 1;
     for changed in [format!("other.{at}.{mac}"), format!("{id}.{later}.{mac}"), format!("{id}.{at}."), format!("{id}.{at}"), format!("{mark}.x"), String::new()] {
-        assert_eq!(env.auth.known_browser("ada@example.com", &changed), None, "{changed}");
+        assert_eq!(env.auth.known_browser("zoe@example.com", &changed), None, "{changed}");
     }
 
     env.advance(KNOWN_BROWSER_MS - 1);
-    assert_eq!(env.auth.known_browser("ada@example.com", &mark), Some(browser));
+    assert_eq!(env.auth.known_browser("zoe@example.com", &mark), Some(browser));
     env.advance(1);
-    assert_eq!(env.auth.known_browser("ada@example.com", &mark), None);
+    assert_eq!(env.auth.known_browser("zoe@example.com", &mark), None);
 }
 
 #[test]

@@ -164,55 +164,43 @@ impl Client {
     /// `GET /api/v1/documents`: the ids of every document the account holds, every page.
     pub fn document_ids(&self) -> Result<std::collections::HashSet<String>, CallError> {
         let mut ids = std::collections::HashSet::new();
-        let mut after: Option<String> = None;
-        loop {
-            let path = match &after {
+        every_page(|after| {
+            let path = match after {
                 Some(after) => format!("/api/v1/documents?limit=200&after={}", path_part(after)),
                 None => "/api/v1/documents?limit=200".to_owned(),
             };
             let page: DocumentList = answer(agent(STATUS_DEADLINE).get(self.url(&path)).header("Authorization", self.bearer()).call())?;
             ids.extend(page.documents.into_iter().map(|d| d.document.id));
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return Ok(ids),
-            }
-        }
+            Ok(page.next)
+        })?;
+        Ok(ids)
     }
 
     /// `GET /api/v1/shares`: the account's live read links, every page.
     pub fn shares(&self) -> Result<Vec<Share>, CallError> {
         let mut shares = Vec::new();
-        let mut after = None;
-        loop {
-            let page: ShareList = answer(agent(STATUS_DEADLINE).get(self.url(&paged("/api/v1/shares", after.as_deref()))).header("Authorization", self.bearer()).call())?;
+        every_page(|after| {
+            let page: ShareList = answer(agent(STATUS_DEADLINE).get(self.url(&paged("/api/v1/shares", after))).header("Authorization", self.bearer()).call())?;
             shares.extend(page.shares);
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return Ok(shares),
-            }
-        }
+            Ok(page.next)
+        })?;
+        Ok(shares)
     }
 
     /// `GET /api/v1/documents/{id}/threads`: the document's threads, oldest first, every page. A push between pages
     /// can move anchors, so `document_sha256` comes from the last page.
     pub fn threads(&self, document: &str) -> Result<ThreadList, CallError> {
         let path = format!("/api/v1/documents/{}/threads", path_part(document));
-        let mut list: Option<ThreadList> = None;
-        loop {
-            let after = list.as_ref().and_then(|l| l.next.as_deref());
-            let page: ThreadList = answer(agent(STATUS_DEADLINE).get(self.url(&paged(&path, after))).header("Authorization", self.bearer()).call())?;
+        let mut threads = Vec::new();
+        let mut last: Option<ThreadList> = None;
+        every_page(|after| {
+            let mut page: ThreadList = answer(agent(STATUS_DEADLINE).get(self.url(&paged(&path, after))).header("Authorization", self.bearer()).call())?;
+            threads.append(&mut page.threads);
             let next = page.next.clone();
-            list = Some(match list {
-                Some(mut all) => {
-                    all.threads.extend(page.threads);
-                    ThreadList { threads: all.threads, ..page }
-                }
-                None => page,
-            });
-            if next.is_none() {
-                return Ok(list.expect("one page at least"));
-            }
-        }
+            last = Some(page);
+            Ok(next)
+        })?;
+        Ok(ThreadList { threads, ..last.expect("one page at least") })
     }
 
     /// `POST /api/v1/documents/{id}/threads/{thread}/comments`: a reply, as `writer`.
@@ -240,6 +228,24 @@ impl Client {
     pub fn document_url(&self, document: &str) -> String {
         self.url(&format!("/documents/{document}"))
     }
+}
+
+/// The most pages one list may have. The largest real list has a few.
+const MAX_PAGES: usize = 500;
+
+/// Reads a list to its last page. `fetch` takes the cursor to read after and answers the next one. A list that comes back to a cursor or
+/// has more than `MAX_PAGES` pages is an error: a short list would make its missing entries look deleted.
+fn every_page(mut fetch: impl FnMut(Option<&str>) -> Result<Option<String>, CallError>) -> Result<(), CallError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut after: Option<String> = None;
+    while seen.len() < MAX_PAGES {
+        let Some(next) = fetch(after.as_deref())? else { return Ok(()) };
+        if !seen.insert(next.clone()) {
+            return Err(CallError::Server(200, "a list that starts again from an earlier page".into()));
+        }
+        after = Some(next);
+    }
+    Err(CallError::Server(200, format!("a list of more than {MAX_PAGES} pages")))
 }
 
 /// `path` asking for the page after the cursor `after`, or the first page.
@@ -282,7 +288,36 @@ fn answer<T: serde::de::DeserializeOwned>(response: Result<ureq::http::Response<
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+
     use rustls::NamedGroup;
+
+    /// A cloud that answers every request with `page` of the request's number, until the client is gone.
+    fn cloud(page: impl Fn(usize) -> String + Send + 'static) -> super::Client {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let body = page(n);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        super::Client::new(&base, "token".into())
+    }
+
+    #[test]
+    fn a_list_whose_pages_never_end_is_an_error_and_not_a_short_list() {
+        let same = cloud(|_| r#"{"documents": [], "shares": [], "next": "a"}"#.into());
+        assert!(matches!(same.document_ids(), Err(super::CallError::Server(..))));
+        assert!(matches!(same.shares(), Err(super::CallError::Server(..))));
+        let growing = cloud(|n| format!(r#"{{"documents": [], "shares": [], "next": "{n}"}}"#));
+        assert!(matches!(growing.shares(), Err(super::CallError::Server(..))));
+        let two = cloud(|n| if n == 0 { r#"{"shares": [], "next": "a"}"#.into() } else { r#"{"shares": []}"#.into() });
+        assert_eq!(two.shares().ok().map(|shares| shares.len()), Some(0));
+    }
 
     #[test]
     fn cloud_calls_offer_post_quantum_key_exchange_first_with_a_classical_fallback() {

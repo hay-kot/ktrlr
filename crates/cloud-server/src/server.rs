@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use share_mailbox::{Activity, MailboxConfig, MailboxServer};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::auth::{Auth, system_clock};
@@ -182,6 +182,7 @@ async fn supervise(
     on_log: Option<OnLog>,
 ) {
     let mut next = Some(first);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     while let Some(std_listener) = next.take() {
         let listener = match tokio::net::TcpListener::from_std(std_listener) {
             Ok(listener) => listener,
@@ -195,7 +196,7 @@ async fn supervise(
             tracing::info!(addr = %local, "listening");
         }
         let (drain_tx, drain_rx) = oneshot::channel::<()>();
-        let serving = tokio::spawn(serve(listener, app.clone(), config.clone(), drain_rx));
+        let serving = tokio::spawn(serve(listener, app.clone(), config.clone(), slots.clone(), drain_rx));
         loop {
             tokio::select! {
                 _ = &mut stop => {
@@ -225,6 +226,10 @@ async fn supervise(
     }
 }
 
+/// Open connections at once, over all listeners. An event stream holds one for as long as its page is open. There is no cap per address,
+/// since behind a proxy every connection has the proxy's. `/codes` counts its own connections: one that upgraded gives its place back here.
+const MAX_CONNECTIONS: usize = 1024;
+
 /// How long to wait after a failed accept, such as one past the open-file limit, before the next.
 const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -235,7 +240,7 @@ const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 ///
 /// Not `axum::serve`: it gives hyper no timer, so hyper's header timeout never runs and a client that sends its
 /// headers a byte at a time holds a connection for ever (security finding 12).
-async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: watch::Receiver<Arc<Config>>, drain: oneshot::Receiver<()>) {
+async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: watch::Receiver<Arc<Config>>, slots: Arc<Semaphore>, drain: oneshot::Receiver<()>) {
     use axum::extract::ConnectInfo;
     use hyper_util::rt::{TokioIo, TokioTimer};
     use tower::ServiceExt;
@@ -245,6 +250,13 @@ async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: wat
     let draining = watch::channel(false).0;
     tokio::pin!(drain);
     loop {
+        if slots.available_permits() == 0 {
+            tracing::debug!("{MAX_CONNECTIONS} connections are open: the next one waits");
+        }
+        let slot = tokio::select! {
+            slot = slots.clone().acquire_owned() => slot.expect("nothing closes the slots"),
+            _ = &mut drain => break,
+        };
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
@@ -277,9 +289,52 @@ async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: wat
             if let Err(e) = ended {
                 tracing::debug!(error = %e, "connection ended");
             }
+            drop(slot);
         });
     }
     drop(listener);
     draining.send_replace(true);
     draining.closed().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_connection_past_the_cap_waits_until_another_ends_and_a_full_server_still_stops() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));
+        let (_config_tx, config) = watch::channel(Arc::new(Config::default()));
+        let slots = Arc::new(Semaphore::new(2));
+        let (drain, drained) = oneshot::channel();
+        let serving = tokio::spawn(serve(listener, app, config, slots.clone(), drained));
+
+        let ask = async || {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+            stream
+        };
+        let answered = async |stream: &mut TcpStream| {
+            let mut first = [0; 12];
+            stream.read_exact(&mut first).await.unwrap();
+            assert_eq!(&first, b"HTTP/1.1 200");
+        };
+        let (mut one, mut two) = (ask().await, ask().await);
+        answered(&mut one).await;
+        answered(&mut two).await;
+        let mut three = ask().await;
+        // timing: nothing answers inside this window
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), three.read_u8()).await.is_err(), "a third connection got in");
+        drop(one);
+        answered(&mut three).await;
+
+        let _four = ask().await;
+        drain.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), serving).await.expect("a full server did not stop").unwrap();
+    }
 }

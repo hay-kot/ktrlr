@@ -95,6 +95,20 @@ impl Default for Quota {
     }
 }
 
+/// Whether an SMTP `url` lets mail leave this machine without TLS. `tls=opportunistic` does: whoever is on the way can strip the offer.
+fn mail_may_go_in_the_clear(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("smtp://") else { return false };
+    let (address, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let authority = address.split('/').next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    let here = name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    !here && !query.split('&').any(|part| part == "tls=required")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Smtp {
@@ -269,6 +283,11 @@ impl Config {
                  the log can sign in as anyone. Turn it off and set smtp."
                     .into(),
             );
+        }
+        if let Some(smtp) = &self.smtp
+            && mail_may_go_in_the_clear(&smtp.url)
+        {
+            warnings.push("smtp.url does not require TLS and names another machine: anyone on the way can read the sign-in codes. Use smtps:// or add ?tls=required.".into());
         }
         warnings
     }
@@ -493,6 +512,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(applied.try_recv().is_err(), "one edit applies once");
+    }
+
+    #[test]
+    fn mail_that_may_go_in_the_clear_is_warned_about() {
+        let warnings = |url: &str| Config { smtp: Some(Smtp { url: url.into(), from: "a@example.com".into(), password_file: None }), ..Config::default() }.warnings();
+        for clear in ["smtp://mail.example.com:25", "smtp://me@mail.example.com:587?tls=opportunistic", "smtp://localhost.example.com", "smtp://10.0.0.2"] {
+            assert!(warnings(clear).iter().any(|w| w.contains("tls=required")), "{clear}");
+        }
+        for fine in ["smtps://me@mail.example.com:465", "smtp://me@mail.example.com:587?tls=required", "smtp://localhost:25", "smtp://127.0.0.1", "smtp://[::1]:25"] {
+            assert_eq!(warnings(fine), Vec::<String>::new(), "{fine}");
+        }
     }
 
     #[test]
