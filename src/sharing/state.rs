@@ -635,7 +635,8 @@ impl Shares {
     }
 
     /// Notes an Editor whose messages wait again (it was an Editor with none waiting on approval, and still is, and the daemon now gives a
-    /// reason) and a message that did not reach the agent. A share the app did not hold before has nothing to compare. The mode switch
+    /// reason) and a message that did not reach the agent. Only a role decision (the daemon's own send for an Editor) is noted: a host's own Approve that
+    /// fails already shows its error where the host pressed it. A share the app did not hold before has nothing to compare. The mode switch
     /// itself is never blocked: the host only hears of what it did.
     fn note_editor_news(notes: &mut Vec<EditorNote>, before: Option<&Share>, share: &Share) {
         let Some(before) = before.filter(|_| !share.is_over()) else { return };
@@ -646,7 +647,9 @@ impl Shares {
         }
         for proposal in &share.proposals {
             let Some(reason) = proposal.not_sent.as_deref().map(clean_message).filter(|reason| !reason.is_empty()) else { continue };
-            if before.proposals.iter().any(|was| was.id == proposal.id && was.not_sent.is_none()) {
+            let by_role = proposal.by_role || proposal.decided_by.as_ref().is_some_and(|by| by.kind == "role");
+            let newly_failed = before.proposals.iter().find(|was| was.id == proposal.id).is_none_or(|was| was.not_sent.is_none());
+            if by_role && newly_failed {
                 let guest = share.guest(proposal.guest).map_or_else(|| proposal.author(), Guest::shown_name);
                 notes.push(EditorNote::NotReached { share: share.qualified_id(), guest, agent: share.agent.clone(), reason });
             }
@@ -995,11 +998,49 @@ mod tests {
         let mut shares = Shares::default();
         let waiting = json!([{ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "waiting", "by_role": true }]);
         shares.apply(&editor_share(None, waiting));
-        let failed = json!([{ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "approved", "not_sent": "codex is not running" }]);
+        let failed = json!([{ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "approved", "by_role": true, "decided_by": { "kind": "role", "name": "Editor Sam" }, "not_sent": "codex is not running" }]);
         shares.apply(&editor_share(None, failed.clone()));
         assert_eq!(shares.take_editor_notes(), [EditorNote::NotReached { share: "local/sh-1".into(), guest: "Sam".into(), agent: "claude".into(), reason: "codex is not running".into() }]);
         shares.apply(&editor_share(None, failed));
         assert!(shares.take_editor_notes().is_empty(), "the daemon repeating it is not a second toast");
+    }
+
+    fn proposal_json(decided_by: Option<(&str, bool)>, not_sent: bool) -> Value {
+        let mut raw = json!({ "id": "p1", "guest": 1, "author_name": "Sam", "text": "hi", "at": 1, "state": "approved" });
+        if let Some((kind, by_role)) = decided_by {
+            raw["decided_by"] = json!({ "kind": kind, "name": "x" });
+            raw["by_role"] = json!(by_role);
+        }
+        if not_sent {
+            raw["not_sent"] = json!("codex is not running");
+        }
+        raw
+    }
+
+    #[test]
+    fn a_failed_send_of_a_hosts_own_approve_is_no_editor_note_because_the_approve_call_shows_its_error() {
+        for kind in ["person", "agent"] {
+            let mut shares = Shares::default();
+            shares.apply(&editor_share(None, json!([proposal_json(Some((kind, false)), false)])));
+            shares.apply(&editor_share(None, json!([proposal_json(Some((kind, false)), true)])));
+            assert!(shares.take_editor_notes().is_empty(), "{kind} decided it");
+        }
+    }
+
+    #[test]
+    fn a_role_decided_message_that_did_not_reach_the_agent_is_noted_once_also_when_it_arrives_already_failed() {
+        let role = Some(("role", true));
+        let mut shares = Shares::default();
+        shares.apply(&editor_share(None, json!([proposal_json(role, false)])));
+        shares.apply(&editor_share(None, json!([proposal_json(role, true)])));
+        assert_eq!(shares.take_editor_notes().len(), 1);
+
+        let mut shares = Shares::default();
+        shares.apply(&editor_share(None, json!([])));
+        shares.apply(&editor_share(None, json!([proposal_json(role, true)])));
+        assert_eq!(shares.take_editor_notes().len(), 1, "a proposal absent before loses no toast");
+        shares.apply(&editor_share(None, json!([proposal_json(role, true)])));
+        assert!(shares.take_editor_notes().is_empty());
     }
 
     #[test]

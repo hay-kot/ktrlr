@@ -316,7 +316,9 @@ impl ConversationView {
                 .px(self.lane_padding())
                 .pt(z(top))
                 .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).child(bubble).children(match &card.not_sent {
-                    Some(why) => Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), format!("Not delivered to {}: {why}", crate::programs::name(&self.agent)))),
+                    Some(why) => {
+                        Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), not_delivered_words(self.joined_share().is_some(), &crate::programs::name(&self.agent), why)))
+                    }
                     None => card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words)),
                 }))
                 .into_any_element();
@@ -495,6 +497,12 @@ impl ConversationView {
 fn approval_line(selector: &str, words: String) -> AnyElement {
     let selector = selector.to_owned();
     div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words).into_any_element()
+}
+
+/// What the line under an approved message that did not reach the agent says. A guest gets only the daemon's fixed marker (the host's own
+/// reason can name its computer), so the guest's line is one sentence that ignores it; the host reads the reason.
+fn not_delivered_words(guest: bool, agent: &str, why: &str) -> String {
+    if guest { format!("Not delivered: {agent} did not get this message.") } else { format!("Not delivered to {agent}: {why}") }
 }
 
 /// The line that says an approved message did not reach the agent, in the colour of a failure.
@@ -930,6 +938,13 @@ mod tests {
         assert_eq!(line, Some(("Sam Ortiz wants to send".to_owned(), Some(why.to_owned()))), "it is an ordinary card with the reason");
         click(cx, "conversation-card-approve-1-p1");
         assert_eq!(asked(&host, cx), ["approve local/sh-card-role p1"], "and Approve works");
+    }
+
+    #[test]
+    fn the_guests_not_delivered_line_is_one_sentence_and_the_hosts_keeps_its_reason() {
+        use super::not_delivered_words;
+        assert_eq!(not_delivered_words(true, "Codex", "The agent did not get it"), "Not delivered: Codex did not get this message.");
+        assert_eq!(not_delivered_words(false, "Codex", "codex is not running"), "Not delivered to Codex: codex is not running");
     }
 
     #[gpui::test]
