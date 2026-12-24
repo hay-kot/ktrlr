@@ -244,7 +244,10 @@ fn bounded_input(input: Value) -> Value {
         return input;
     }
     let end = text.floor_char_boundary(MAX_INPUT_JSON);
-    Value::String(format!("{}\n[... {} more bytes not shown]", &text[..end], text.len() - end))
+    let mut clipped = format!("{}\n[... {} more bytes not shown]", &text[..end], text.len() - end);
+    // A formatted string grows by doubling, and `weight` counts its length only.
+    clipped.shrink_to_fit();
+    Value::String(clipped)
 }
 
 /// A wire row as the conversation item the app already draws. Only what the wire carries: no times, paths, requests or todo
@@ -1578,7 +1581,10 @@ struct Backlog {
 impl Backlog {
     fn new(rows: Vec<Row>, working: bool, missing: usize) -> Backlog {
         let too_many = rows.len().saturating_sub(MAX_ROWS);
-        Backlog { rows: rows.into_iter().skip(too_many).map(Held::of).collect(), working, missing }
+        // Not `collect`: it reuses the memory of the rows that came, which may be many times what is kept.
+        let mut newest = Vec::with_capacity(rows.len().min(MAX_ROWS));
+        newest.extend(rows.into_iter().skip(too_many).map(Held::of));
+        Backlog { rows: newest, working, missing }
     }
 
     fn weight(&self) -> usize {
@@ -1605,6 +1611,18 @@ impl Backlog {
 /// The end time is the host's clock; one that is past or years away says nothing a guest could show.
 fn plausible_end(ends_at: Option<u64>, now: u64) -> Option<u64> {
     ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS))
+}
+
+/// Each capability once, in a list of its own. A host can repeat one until the frame is full, and the guest keeps the list and names every
+/// entry in each view of the share.
+fn each_once(listed: Vec<Can>) -> Vec<Can> {
+    let mut can = Vec::new();
+    for one in listed {
+        if !can.contains(&one) {
+            can.push(one);
+        }
+    }
+    can
 }
 
 /// Answers the event that ends the share, if the message is one.
@@ -1635,13 +1653,13 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             let ends_at = plausible_end(ends_at, now);
             let (role, can) = match (role, can.is_empty()) {
                 (None, true) => (Some(ShareRole::Participant), vec![Can::Propose]),
-                (role, _) => (role.and_then(roles::role_of_wire), can),
+                (role, _) => (role.and_then(roles::role_of_wire), each_once(can)),
             };
             session.emit(Event::Welcomed { host, agent, ends_at, you: you.0, role, can }).await;
         }
         HostMsg::Role { role: wire_role, can, by } if progress.welcomed => {
             let by = ::share::wire::clean_name(&by).unwrap_or_default();
-            session.emit(Event::Role { role: roles::role_of_wire(wire_role), can, note: roles::role_note(&by, wire_role) }).await;
+            session.emit(Event::Role { role: roles::role_of_wire(wire_role), can: each_once(can), note: roles::role_note(&by, wire_role) }).await;
         }
         HostMsg::Typing { who } if progress.welcomed => {
             let who = who.into_iter().take(MAX_TYPING_SHOWN).filter_map(|t| Some(Typist { id: t.id, name: ::share::wire::clean_name(&t.name)? })).collect();
@@ -3121,5 +3139,31 @@ mod tests {
         assert_eq!(with_row(""), None);
         assert_eq!(with_row(&"r".repeat(MAX_ROW_ID_CHARS + 1)), None);
         assert_eq!(proposal_of(wire_proposal("p", 1, "x", WireState::Approved)).unwrap().item, None);
+    }
+
+    #[test]
+    fn a_clipped_tool_input_keeps_no_more_than_its_row_weighs() {
+        let held = Held::of(tool_row(json!(["x".repeat(2 * MAX_INPUT_JSON)])));
+        let Value::String(text) = &held.item.tool.as_ref().expect("the call").input else { panic!("clipped to text") };
+        assert!(text.capacity() <= held.weight, "{} bytes kept in a row that weighs {}", text.capacity(), held.weight);
+    }
+
+    #[test]
+    fn a_waiting_backlog_does_not_keep_the_room_of_the_rows_it_dropped() {
+        let rows: Vec<Row> = (0..8 * MAX_ROWS).map(|n| row(&format!("r{n}"), "")).collect();
+        let backlog = Backlog::new(rows, false, 1);
+        assert!(backlog.rows.capacity() <= 2 * MAX_ROWS, "room for {} rows kept for {}", backlog.rows.capacity(), backlog.rows.len());
+    }
+
+    #[test]
+    fn a_host_that_repeats_a_capability_makes_a_guest_keep_it_once() {
+        let repeated: Vec<Can> = [Can::Typing, Can::Propose, Can::Other].repeat(10_000);
+        let once = [Can::Typing, Can::Propose, Can::Other];
+        let HostMsg::Welcome { version, host, agent, ends_at, you, share, role, .. } = welcome() else { unreachable!() };
+        let Event::Welcomed { can, .. } = first_event(HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can: repeated.clone() }) else { panic!("a welcome") };
+        assert!(can == once && can.capacity() < 100, "{} kept in room for {}", can.len(), can.capacity());
+
+        let Event::Role { can, .. } = first_event_after_welcome(HostMsg::Role { role: ::share::wire::Role::Participant, can: repeated, by: "h".into() }) else { panic!("a role") };
+        assert!(can == once && can.capacity() < 100, "{} kept in room for {}", can.len(), can.capacity());
     }
 }
