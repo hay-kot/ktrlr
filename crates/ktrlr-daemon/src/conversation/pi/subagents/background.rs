@@ -59,6 +59,8 @@ struct Run {
     looked_at: Option<Instant>,
     end_read: bool,
     ended_at: Option<u64>,
+    /// It does the rest of a workflow that ended with pi. What was done by then is listed with the time of the resume.
+    resumes: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +101,7 @@ struct Step {
 struct Share {
     part: Option<String>,
     others: Vec<String>,
+    keeps_done: bool,
 }
 
 /// A run whose status file is due.
@@ -301,6 +304,10 @@ pub(in crate::conversation) fn notice(items: &mut Transcript, message: &Value) -
             continue;
         }
         changed.extend(see(items, id, &Seen { status: Some(status), paused: row["status"] == "paused", ended_at, steps, single: !workflow, leaves_out: false }));
+        // One that a person or the model resumed comes from a command or a call, and has its place there.
+        if let Some(next) = row["resumeNotice"].as_str().and_then(|notice| notice.strip_prefix("Auto-resumed as ")) {
+            items.runs.resume(id, next.trim_end_matches('.'));
+        }
     }
     changed
 }
@@ -386,6 +393,9 @@ impl Seen {
                 continue;
             }
             let Some(child) = children.child(id) else { continue };
+            if share.keeps_done && child.status == SubagentStatus::Done {
+                continue;
+            }
             // The words of the call that started it say more than what the package calls its session, and that more than a key.
             let title = step.report.title.clone().filter(|_| child.title == UNTITLED || child.title == step.id);
             merge(child, Report { title, ..step.report.clone() });
@@ -574,7 +584,7 @@ pub(in crate::conversation) fn at_work(items: &Transcript) -> bool {
 
 impl Run {
     fn of(item: &str) -> Run {
-        Run { item: item.to_owned(), waited_for_as: None, part: None, folder: None, standing: Standing::Live, heard_at: None, looked_at: None, end_read: false, ended_at: None }
+        Run { item: item.to_owned(), waited_for_as: None, part: None, folder: None, standing: Standing::Live, heard_at: None, looked_at: None, end_read: false, ended_at: None, resumes: false }
     }
 
     fn is_due(&self, every: Duration) -> bool {
@@ -609,10 +619,19 @@ impl Runs {
         }
     }
 
+    /// A new pi goes on with the workflow `id`, which ended with the old one, as the run `next`. No call started that one.
+    fn resume(&mut self, id: &str, next: &str) {
+        let Some(over) = self.by_id.get(id).cloned() else { return };
+        let folder = self.folder_of(next);
+        self.add(next, Run { folder, part: over.part, resumes: true, ..Run::of(&over.item) });
+    }
+
     fn share_of(&self, id: &str) -> Share {
-        let Some(run) = self.by_id.get(id) else { return Share { part: None, others: Vec::new() } };
-        let others = self.by_id.values().filter(|other| other.item == run.item && other.part != run.part);
-        Share { part: run.part.clone(), others: others.filter_map(|other| other.part.clone()).collect() }
+        let Some(run) = self.by_id.get(id) else { return Share { part: None, others: Vec::new(), keeps_done: false } };
+        // A resumed workflow can run an agent that failed once more.
+        let speaks = |other: &&Run| other.item == run.item && other.part != run.part && (!run.resumes || other.standing == Standing::Live);
+        let others = self.by_id.values().filter(speaks);
+        Share { part: run.part.clone(), others: others.filter_map(|other| other.part.clone()).collect(), keeps_done: run.resumes }
     }
 
     /// Where the package keeps `run`, for one whose call did not say: beside the others, else in its usual place.
@@ -987,6 +1006,54 @@ mod tests {
         assert_eq!(ended_at(&unheard), Some(70), "the only time there is");
         list(&mut unheard, json!([run("complete")]));
         assert_eq!(ended_at(&unheard), Some(50));
+    }
+
+    /// The records of a real run of 0.90.0, trimmed: pi was killed, and the next one goes on with its workflow under another id.
+    #[test]
+    fn a_workflow_that_a_new_pi_resumes_stays_on_its_call() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        let look = |run: &str| Look { run: run.into(), folder: PathBuf::new(), ended: false };
+        let filed = |file: Value| Found::Status(Seen::filed(&file), Some(false));
+        let step =
+            |key: &str, run: &str, status: &str, started: u64| json!({"agent": "worker", "label": format!("Do {key}"), "workflowKey": key, "runId": run, "status": status, "startedAt": started});
+        let steps = json!([step("one", "r1", "running", 10), step("two", "r2", "running", 11), step("three", "r3", "running", 12)]);
+        found(&mut items, &look("w"), &filed(json!({"runId": "w", "mode": "workflow", "state": "running", "steps": steps})), true);
+        let alone = |run: &str, state: &str, end: u64| filed(json!({"runId": run, "mode": "single", "state": state, "endedAt": end, "steps": [{"agent": "worker", "status": state}]}));
+        found(&mut items, &look("r1"), &alone("r1", "complete", 20), true);
+        found(&mut items, &look("r3"), &alone("r3", "failed", 21), true);
+
+        notify(&mut items, json!({"agent": "delegate", "status": "failed", "runId": "w", "workflowRunId": "w", "resumeNotice": "Auto-resumed as w2."}));
+        let listed = |key: &str, state: &str| json!({"id": key, "kind": "step", "label": format!("Do {key}"), "state": state, "agent": "worker", "startedAt": 40, "endedAt": 41});
+        let resumed = |state: &str, two: &str, three: &str| json!({"id": "w2", "kind": "workflow", "label": "workflow", "state": state, "startedAt": 40, "children": [listed("one", "complete"), listed("two", two), listed("three", three)]});
+        list(&mut items, json!([resumed("running", "running", "running")]));
+        let rows = |items: &Transcript| {
+            items.items.iter().flat_map(|item| &item.tool.as_ref().unwrap().subagents).map(|child| (child.id.clone(), child.status, child.started_at, child.ended_at)).collect::<Vec<_>>()
+        };
+        assert_eq!(items.items.len(), 1, "no row of its own");
+        let one = ("one".to_owned(), SubagentStatus::Done, Some(10), Some(20));
+        assert_eq!(rows(&items), [one.clone(), ("two".to_owned(), LIVE, Some(11), None), ("three".to_owned(), LIVE, Some(40), None)], "one is done, two goes on, and three runs again");
+        found(&mut items, &look("r2"), &alone("r2", "complete", 50), false);
+        list(&mut items, json!([resumed("complete", "complete", "complete")]));
+        assert_eq!(rows(&items), [one, ("two".to_owned(), SubagentStatus::Done, Some(11), Some(50)), ("three".to_owned(), SubagentStatus::Done, Some(40), Some(41))]);
+        assert_eq!(items.items.len(), 1);
+    }
+
+    #[test]
+    fn two_subagents_of_the_same_words_wait_for_the_file_to_tell_them_apart() {
+        let step = |id: &str, started: u64| json!({"id": id, "kind": "step", "label": "Same", "state": "running", "agent": "worker", "startedAt": started});
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        list(&mut items, json!([{"id": "w", "kind": "workflow", "state": "running", "children": [step("a", 10), step("b", 11)]}]));
+        let lone = json!({"id": "r", "kind": "subagent", "label": "worker", "state": "running", "startedAt": 12, "children": [step("step:0", 12)]});
+        list(&mut items, json!([lone, {"id": "w", "kind": "workflow", "state": "complete", "endedAt": 50, "children": []}]));
+        let steps = json!([{"agent": "worker", "workflowKey": "a", "runId": "r", "status": "running"}, {"agent": "worker", "workflowKey": "b", "runId": "q", "status": "completed"}]);
+        let file = json!({"runId": "w", "mode": "workflow", "state": "complete", "endedAt": 50, "steps": steps});
+        found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: true }, &Found::Status(Seen::filed(&file), Some(true)), false);
+        list(&mut items, json!([lone]));
+        assert_eq!(children(&items), [("a", "Same", LIVE), ("b", "Same", SubagentStatus::Done)]);
     }
 
     #[test]
