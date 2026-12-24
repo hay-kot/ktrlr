@@ -9,8 +9,11 @@ use std::time::Duration;
 
 use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, QuicTransportConfig, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher};
+use noq::crypto::rustls::HandshakeData;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio_rustls::rustls::NamedGroup;
+use tokio_rustls::rustls::crypto::{CryptoProvider, aws_lc_rs};
 
 use crate::link::{Link, LinkError};
 
@@ -19,6 +22,9 @@ pub const ALPN: &[u8] = b"ktrlr/share/1";
 
 /// What a peer that is not on the allow list hears when the handshake ends.
 const NOT_INVITED: u32 = 403;
+
+/// What a peer hears when the handshake did not use the post-quantum hybrid.
+const NOT_HYBRID: u32 = 426;
 
 /// How long an incoming connection gets to finish its handshake and open its stream. A real peer needs one round trip
 /// for the first and one frame for the second.
@@ -156,6 +162,37 @@ impl EndpointHooks for AllowList {
     }
 }
 
+/// Refuses a connection whose key exchange was not the post-quantum hybrid, so a link recorded today stays sealed. The endpoint
+/// still offers the classical groups: iroh uses one provider for the link and for the relay's TLS, and someone's own relay may lack the
+/// hybrid.
+#[derive(Debug)]
+struct HybridOnly;
+
+impl EndpointHooks for HybridOnly {
+    async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
+        match key_exchange(conn) {
+            Some(NamedGroup::X25519MLKEM768) => AfterHandshakeOutcome::accept(),
+            group => {
+                tracing::warn!(?group, "refused a share connection without the post-quantum key exchange");
+                AfterHandshakeOutcome::Reject { error_code: VarInt::from_u32(NOT_HYBRID), reason: b"X25519MLKEM768 required".to_vec() }
+            }
+        }
+    }
+}
+
+/// The hybrid first, by name: the order in rustls's default, and which provider iroh's default is, depend on Cargo features, and a test
+/// build has more of those than a release.
+fn hybrid_first() -> Arc<CryptoProvider> {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups.retain(|group| group.name() != NamedGroup::X25519MLKEM768);
+    provider.kx_groups.insert(0, aws_lc_rs::kx_group::X25519MLKEM768);
+    Arc::new(provider)
+}
+
+fn key_exchange(conn: &Connection) -> Option<NamedGroup> {
+    conn.handshake_data()?.downcast::<HandshakeData>().ok()?.negotiated_key_exchange_group
+}
+
 pub struct ShareEndpoint {
     endpoint: Endpoint,
     allowed: AllowList,
@@ -183,7 +220,7 @@ fn one_stream() -> QuicTransportConfig {
 impl ShareEndpoint {
     pub async fn bind(config: &EndpointConfig) -> Result<ShareEndpoint, LinkError> {
         let allowed = AllowList::default();
-        let mut builder = Builder::empty().crypto_provider(iroh::tls::default_provider()).alpns(vec![ALPN.to_vec()]).transport_config(one_stream()).hooks(allowed.clone());
+        let mut builder = Builder::empty().crypto_provider(hybrid_first()).alpns(vec![ALPN.to_vec()]).transport_config(one_stream()).hooks(allowed.clone()).hooks(HybridOnly);
         if let Some(relay) = &config.relay {
             builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(relay.clone())));
         }
@@ -431,6 +468,9 @@ async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Link>) {
 
 #[cfg(test)]
 mod slot_tests {
+    use iroh::endpoint::ConnectionError;
+    use tokio_rustls::rustls::ServerConfig;
+
     use super::*;
 
     fn addr_with(addrs: impl IntoIterator<Item = TransportAddr>) -> EndpointAddr {
@@ -547,12 +587,25 @@ mod slot_tests {
         (host, guest, addr)
     }
 
+    /// The host drops a handshake that takes longer than `HANDSHAKE_WAIT`, which a loaded machine can, so a dropped guest dials again.
     async fn linked(host: &ShareEndpoint, guest: &ShareEndpoint, addr: &PeerAddr) -> (Link, Link) {
-        let mut dialed = guest.dial(addr).await.unwrap();
-        dialed.send(&"hello").await.unwrap();
-        let mut accepted = host.accept().await.unwrap();
-        assert_eq!(accepted.recv::<String>().await.unwrap(), "hello");
-        (dialed, accepted)
+        let link = async {
+            loop {
+                let Ok(mut dialed) = guest.dial(addr).await else { continue };
+                if dialed.send(&"hello").await.is_err() {
+                    continue;
+                }
+                tokio::select! {
+                    accepted = host.accept() => {
+                        let mut accepted = accepted.unwrap();
+                        assert_eq!(accepted.recv::<String>().await.unwrap(), "hello");
+                        return (dialed, accepted);
+                    }
+                    _ = dialed.recv::<String>() => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), link).await.expect("the two sides got no link")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -606,6 +659,105 @@ mod slot_tests {
         };
         let refused = tokio::time::timeout(Duration::from_secs(60), fifth_is_refused).await.expect("four handshakes from one address never all got in");
         assert!(refused, "a fifth unfinished handshake from one address got in");
+    }
+
+    async fn uses_the_hybrid_key_exchange(config: impl Fn() -> EndpointConfig) {
+        let (host, guest, addr) = pair_up(config).await;
+        let (dialed, accepted) = linked(&host, &guest, &addr).await;
+        assert_eq!([key_exchange(dialed.connection()), key_exchange(accepted.connection())], [Some(NamedGroup::X25519MLKEM768); 2]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_share_link_uses_the_post_quantum_hybrid_on_a_direct_path_and_through_a_relay() {
+        uses_the_hybrid_key_exchange(|| EndpointConfig::new(None).loopback()).await;
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        uses_the_hybrid_key_exchange(|| EndpointConfig::new(Some(url.clone())).relay_only().insecure_relay_tls()).await;
+    }
+
+    fn classical_only() -> Arc<CryptoProvider> {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        Arc::new(provider)
+    }
+
+    /// A peer that speaks the share protocol's ALPN and has no rule of its own about the key exchange.
+    async fn peer_with(provider: Arc<CryptoProvider>) -> Endpoint {
+        Builder::empty().crypto_provider(provider).alpns(vec![ALPN.to_vec()]).clear_ip_transports().bind_addr("127.0.0.1:0").unwrap().bind().await.unwrap()
+    }
+
+    /// Whether the host gives this peer a link, or refuses it for its key exchange. A handshake that the host dropped as too slow says
+    /// neither, so the peer dials again.
+    async fn gets_a_link(host: &ShareEndpoint, addr: &PeerAddr, peer: &Endpoint) -> bool {
+        let answer = async {
+            loop {
+                let Ok(conn) = peer.connect(addr.0.clone(), ALPN).await else { continue };
+                // The refusal can come before the stream opens.
+                let mut stream = conn.open_bi().await.ok();
+                if let Some((send, _)) = &mut stream {
+                    let _ = send.write_all(b"hello").await;
+                }
+                tokio::select! {
+                    link = host.accept() => {
+                        link.unwrap();
+                        return true;
+                    }
+                    closed = conn.closed() => {
+                        if matches!(&closed, ConnectionError::ApplicationClosed(close) if close.error_code == VarInt::from_u32(NOT_HYBRID)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), answer).await.expect("the host neither took nor refused the guest")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_guest_without_the_hybrid_key_exchange_gets_no_link() {
+        let host = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+        let addr = host.addr().await.unwrap();
+        for (provider, gets_in) in [(hybrid_first(), true), (classical_only(), false)] {
+            let guest = peer_with(provider).await;
+            host.allow(guest.id());
+            assert_eq!(gets_a_link(&host, &addr, &guest).await, gets_in);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_guest_gets_no_link_to_a_host_without_the_hybrid_key_exchange() {
+        let guest = ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap();
+        for (provider, gets_in) in [(hybrid_first(), true), (classical_only(), false)] {
+            let host = peer_with(provider).await;
+            guest.allow(host.id());
+            let addr = PeerAddr(host.addr());
+            let accepting = tokio::spawn(async move {
+                let conn = host.accept().await.unwrap().await;
+                if let Ok(conn) = conn {
+                    conn.closed().await;
+                }
+            });
+            match guest.dial(&addr).await {
+                Ok(_) => assert!(gets_in, "the guest took a link without the hybrid"),
+                Err(error) => assert!(!gets_in && error.to_string().contains("rejected locally"), "{error}"),
+            }
+            accepting.abort();
+        }
+    }
+
+    /// The link's rule is not the relay's: a relay behind a web server without the hybrid still carries a share, sealed as always.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_whose_tls_lacks_the_hybrid_still_carries_a_link_that_uses_it() {
+        let (_certs, self_signed) = iroh_relay::server::testing::self_signed_tls_certs_and_config();
+        let server_config =
+            ServerConfig::builder_with_provider(classical_only()).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_cert_resolver(self_signed.cert_resolver.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url: RelayUrl = format!("https://{}", listener.local_addr().unwrap()).parse().unwrap();
+        let mut relay = iroh_relay::server::RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+        relay.tls = Some(iroh_relay::server::TlsConfig::from_https_listener(listener, iroh_relay::server::CertConfig::Manual { server_config }).unwrap());
+        let mut config = iroh_relay::server::ServerConfig::default();
+        config.relay = Some(relay);
+        let _server = iroh_relay::server::Server::spawn(config).await.unwrap();
+        uses_the_hybrid_key_exchange(|| EndpointConfig::new(Some(url.clone())).relay_only().insecure_relay_tls()).await;
     }
 
     async fn carries_large_frames(config: impl Fn() -> EndpointConfig) {

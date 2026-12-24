@@ -21,6 +21,8 @@ getrandom = "0.3"
 # aws-lc-rs as the rest of the workspace: with ring's provider compiled in too, rustls cannot pick a default for the
 # crates that ask it for one.
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+# The QUIC crate iroh is built on, at iroh's own version: it names the key exchange a link used, which iroh does not expose.
+noq = { version = "=1.7.0", default-features = false, features = ["rustls"] }
 spake2 = "=0.4.0"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
@@ -37,6 +39,7 @@ webpki-roots = { version = "1", default-features = false }
 tracing = "0.1"
 
 [dev-dependencies]
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "test-utils"] }
 tokio-websockets = { version = "=0.13.4", features = ["server"] }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs", "test-utils"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util", "io-util"] }
