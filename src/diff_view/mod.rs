@@ -3593,7 +3593,7 @@ impl Render for DiffView {
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
         let body = if self.composer_adrift() {
-            let above = div().flex_none().p(z(12.0)).child(self.composer_card(self.adrift_label(), cx));
+            let above = div().flex_none().py(z(6.0)).child(self.composer_card(self.adrift_label(), cx));
             div().flex_1().min_w_0().h_full().flex().flex_col().child(above).child(div().flex().flex_1().min_h_0().child(body)).into_any_element()
         } else {
             body
@@ -5937,10 +5937,14 @@ mod tests {
             of_gap_machine(&view, cx);
             act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 5 }));
             type_into_composer(&view, cx, "half a thought");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let sides = |cx: &mut VisualTestContext| cx.debug_bounds("diff-card-diff-composer").map(|b| (b.left(), b.right())).expect("the box is drawn");
+            let in_stream = sides(cx);
             view.update(cx, |v, _| v.hide_viewed = hide);
             let marks: super::data::ViewedMarks = [("src/f0000.rs".to_owned(), "v1".to_owned())].into_iter().collect();
             read_after_a_gap(&view, cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), marks: Arc::new(Mutex::new(marks)), ..Fake::default() });
             still_typing(&view, cx, "with its file folded or hidden");
+            assert_eq!(sides(cx), in_stream, "the box keeps its sides when it moves above the body");
             cx.read(|cx| assert!(!view.read(cx).composer_outdated(), "its lines are still in the diff"));
         }
         let (view, cx, _) = open_reviewed(cx, false);
