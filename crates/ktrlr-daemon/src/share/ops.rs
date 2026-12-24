@@ -306,7 +306,10 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         },
     );
     publish_all(&mut state, [id.clone()]);
-    state.shares.view(&id).ok_or_else(|| not_found(&id))
+    let view = state.shares.view(&id).ok_or_else(|| not_found(&id));
+    drop(state);
+    crate::conversation::start_host_probe(inner, &key);
+    view
 }
 
 /// `share.invite`: a new code for a share that has none out. The code is made the way `share.create` makes one, and the checks that
@@ -670,7 +673,13 @@ fn set_role(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareRoleIn) ->
     hosted.set_role(input.guest, input.role, by.clone(), now, &host)?;
     tracing::info!(share = %id, guest = input.guest, role = input.role.word(), by_kind = by.kind.word(), by = %by.name, "a guest's role was set");
     changed(&mut state, vec![id.clone()]);
-    state.shares.view(&id).ok_or_else(|| not_found(&id))
+    let view = state.shares.view(&id).ok_or_else(|| not_found(&id));
+    let key = state.shares.hosted.get(&id).map(|hosted| ConvKey::new(&hosted.session, &hosted.agent));
+    drop(state);
+    if let Some(key) = key.filter(|_| input.role.word() == "editor") {
+        crate::conversation::start_host_probe(inner, &key);
+    }
+    view
 }
 
 /// `share.typing`: the host's own typing ping. The guests hear who types when that changes, and the host's app reads the guests' from

@@ -2,7 +2,8 @@
 //! does (the brake, `conversation::brake`). The mode word alone does not say it: codex's own config can approve commands, tools or whole
 //! rules without asking, and its command line can turn approval off. Anything this module cannot read or does not know counts as "does not ask".
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -40,16 +41,54 @@ impl Approval {
     }
 }
 
+/// How a codex process was started, kept to check the host's settings again at each turn.
+#[derive(Clone, Debug)]
+pub(crate) struct HostLaunch {
+    pub(crate) command: String,
+    pub(crate) cwd: PathBuf,
+    /// The home that process reads, or why it is not known. None until it is asked (`conversation::start_host_probe`), which only a
+    /// conversation with a live share needs.
+    pub(crate) home: Option<Result<PathBuf, String>>,
+    /// Whether the question is on its way.
+    pub(crate) probing: bool,
+    /// What the question needs to run as codex's shell would: the session and the agent's name there.
+    pub(crate) session: sessions::Session,
+    pub(crate) agent_name: String,
+}
+
+/// What the login shell that starts codex prints for the variables codex reads its home from. The shell's profile runs first, so it
+/// may change them, and so may the daemon's own environment: only the shell that starts codex knows what codex gets.
+pub(crate) const HOME_PROBE: &str = "echo KTRLR_PROBE_C; printenv CODEX_HOME; echo KTRLR_PROBE_H; printenv HOME; echo KTRLR_PROBE_END";
+
+/// The codex home from the output of `HOME_PROBE`: `CODEX_HOME` when set and not empty, else `$HOME/.codex`. Output of another shape, or a
+/// folder that is not absolute, fails: codex would read it relative to a folder this check does not know.
+pub(crate) fn home_from_probe(output: &str) -> Result<PathBuf, String> {
+    let unknown = || "the shell that starts codex does not say where codex's home is".to_owned();
+    let lines: Vec<&str> = output.lines().collect();
+    let start = lines.iter().rposition(|line| *line == "KTRLR_PROBE_C").ok_or_else(unknown)?;
+    let [codex @ .., "KTRLR_PROBE_H", home, "KTRLR_PROBE_END"] = &lines[start + 1..] else { return Err(unknown()) };
+    let folder = match codex {
+        [] | [""] => Path::new(home).join(".codex"),
+        [codex] => PathBuf::from(codex),
+        _ => return Err(unknown()),
+    };
+    if home.is_empty() || !folder.is_absolute() {
+        return Err(unknown());
+    }
+    Ok(folder)
+}
+
 /// The folders the check reads. Passed in so a test reads its own and never the real ones.
 pub(crate) struct Places<'a> {
-    /// codex's home (`CODEX_HOME`, else `~/.codex`), the same one the daemon reads threads from.
+    /// codex's home (`CODEX_HOME`, else `~/.codex`) as the codex process sees it (`process_home`). A link to a folder counts as the folder.
     pub(crate) home: Option<&'a Path>,
-    /// The folder codex runs in. Its `.codex` and those of its parents count, trusted project or not.
+    /// The folder codex runs in. Its `.codex` and those of its parents count, trusted project or not. When it is reached through a link,
+    /// the parents of its real path count too, because codex may resolve the link before it looks.
     pub(crate) cwd: &'a Path,
     /// Where an administrator puts codex's rules and requirements.
     pub(crate) system: &'a Path,
     /// The last folder of `cwd`'s ancestors the walk reads. Production: none, so the walk goes to the root. A test sets its own folder, so no
-    /// `.codex` above it on the real machine counts.
+    /// `.codex` above it on the real machine counts. It bounds the walk of the real path only while that path lies under it.
     pub(crate) ceiling: Option<&'a Path>,
 }
 
@@ -60,13 +99,36 @@ pub(crate) fn check(command: &str, places: &Places) -> HostCheck {
     check_command(command)?;
     let home = places.home.ok_or("codex's home folder is not known")?;
     check_folder(home)?;
-    for folder in places.cwd.ancestors() {
-        check_folder(&folder.join(".codex"))?;
-        if places.ceiling == Some(folder) {
-            break;
-        }
+    match std::fs::canonicalize(home) {
+        Ok(real) if real != home => check_folder(&real)?,
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unreadable(home, &e)),
+    }
+    for folder in project_folders(places.cwd, places.ceiling)? {
+        check_folder(&folder)?;
     }
     check_system(places.system)
+}
+
+/// Each `.codex` codex may read for a project: above `cwd` as written, and above its real path. A path that cannot be resolved fails,
+/// because then the check cannot say which parents codex reads.
+fn project_folders(cwd: &Path, ceiling: Option<&Path>) -> Result<BTreeSet<PathBuf>, String> {
+    let mut folders = BTreeSet::new();
+    let mut walk = |start: &Path, ceiling: Option<&Path>| {
+        for folder in start.ancestors() {
+            folders.insert(folder.join(".codex"));
+            if ceiling == Some(folder) {
+                break;
+            }
+        }
+    };
+    walk(cwd, ceiling);
+    let real = std::fs::canonicalize(cwd).map_err(|e| format!("codex's folder {} cannot be resolved ({e})", cwd.display()))?;
+    let real_ceiling = ceiling.map(|c| std::fs::canonicalize(c).map_err(|e| format!("the folder {} cannot be resolved ({e})", c.display()))).transpose()?;
+    // A link out of the ceiling must not hide the real parents.
+    walk(&real, real_ceiling.as_deref().filter(|c| real.starts_with(c)));
+    Ok(folders)
 }
 
 /// The words ktrlr itself puts on a codex app-server line (the mode, the model, its MCP wiring) are the only ones that pass. A flag
@@ -75,6 +137,9 @@ pub(crate) fn check_command(command: &str) -> HostCheck {
     let words = tokens(command);
     let mut words = words.iter().map(String::as_str);
     let program = words.next().ok_or("codex starts with no command")?;
+    if program.contains('=') {
+        return Err("codex starts with variables set on its line, which can move its settings".to_owned());
+    }
     if !matches!(program.rsplit(['/', '\\']).next(), Some("codex" | "codex.exe")) {
         return Err("codex starts through something other than the codex program".to_owned());
     }
@@ -407,6 +472,95 @@ mod tests {
         let fixture = Fixture::new();
         let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there"), ceiling: None });
         assert_eq!(verdict, Ok(()), "no such folder is no rules");
+    }
+
+    #[cfg(unix)]
+    fn link(target: &Path, at: &Path) {
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_reached_through_a_link_counts_with_the_parents_of_its_real_path() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let (home, system) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let run = |cwd: &Path, ceiling: Option<&Path>| check(KTRLR_LINE, &Places { home: Some(home.path()), cwd, system: system.path(), ceiling });
+
+        let real_parent = root_path.join("real");
+        let project = real_parent.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let via_link = root_path.join("work/link");
+        std::fs::create_dir_all(via_link.parent().unwrap()).unwrap();
+        link(&project, &via_link);
+        assert_eq!(run(&via_link, Some(&root_path)), Ok(()), "nothing under the real parent");
+
+        write(&real_parent, ".codex/rules/team.rules", "x");
+        assert!(run(&via_link, Some(&root_path)).unwrap_err().contains("rules"), "the real parent's rules count");
+        assert!(run(&project, Some(&root_path)).is_err(), "and the real path itself");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ceiling_does_not_hide_the_parents_of_a_link_that_leaves_it() {
+        let (outside, inside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (outside, inside) = (std::fs::canonicalize(outside.path()).unwrap(), std::fs::canonicalize(inside.path()).unwrap());
+        let (home, system) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let project = outside.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        write(&outside, ".codex/config.toml", "approvals_reviewer = \"auto\"\n");
+        let via_link = inside.join("link");
+        link(&project, &via_link);
+        let verdict = check(KTRLR_LINE, &Places { home: Some(home.path()), cwd: &via_link, system: system.path(), ceiling: Some(&inside) });
+        assert!(verdict.unwrap_err().contains("reviewer"));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_resolved_fails() {
+        let fixture = Fixture::new();
+        let missing = fixture.project.path().join("gone");
+        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: &missing, system: fixture.system.path(), ceiling: None });
+        assert!(verdict.unwrap_err().contains("cannot be resolved"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_that_is_a_link_counts_as_its_target() {
+        let fixture = Fixture::new();
+        write(fixture.home.path(), "rules/x.rules", "x");
+        let holder = tempfile::tempdir().unwrap();
+        let via_link = holder.path().join("home");
+        link(fixture.home.path(), &via_link);
+        let verdict = check(KTRLR_LINE, &Places { home: Some(&via_link), cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
+        assert!(verdict.unwrap_err().contains("rules"));
+    }
+
+    #[test]
+    fn a_line_that_sets_variables_or_runs_codex_through_another_program_fails() {
+        for line in [
+            "CODEX_HOME=/elsewhere codex app-server",
+            "HOME=/elsewhere codex app-server",
+            "FOO=/bin/codex app-server",
+            "env CODEX_HOME=/elsewhere codex app-server",
+            "sudo -u other codex app-server",
+            "ssh box codex app-server",
+            "docker run codex app-server",
+        ] {
+            assert!(check_command(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_probe_output_gives_the_home_the_process_reads() {
+        let probe = |codex: &str, home: &str| home_from_probe(&format!("motd\nKTRLR_PROBE_C\n{codex}KTRLR_PROBE_H\n{home}\nKTRLR_PROBE_END\n"));
+        assert_eq!(probe("", "/home/a"), Ok(PathBuf::from("/home/a/.codex")));
+        assert_eq!(probe("/elsewhere\n", "/home/a"), Ok(PathBuf::from("/elsewhere")));
+        assert_eq!(probe("\n", "/home/a"), Ok(PathBuf::from("/home/a/.codex")), "an empty CODEX_HOME is unset, as codex reads it");
+        assert!(probe("relative\n", "/home/a").is_err());
+        assert!(probe("", "").is_err(), "no HOME");
+        assert!(probe("a\nb\n", "/home/a").is_err(), "a value over two lines");
+        assert!(home_from_probe("").is_err());
+        assert!(home_from_probe("KTRLR_PROBE_C\nKTRLR_PROBE_H\n/home/a\n").is_err(), "cut short");
     }
 
     #[test]

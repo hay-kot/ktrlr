@@ -235,7 +235,11 @@ pub struct DaemonOptions {
     /// Where claude keeps its conversations, for the check that decides whether a restarted chat can resume. Unset: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_config_dir: Option<PathBuf>,
     /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
+    /// Set, the Editor brake reads this folder as codex's home instead of asking the shell that starts codex, so only tests set it.
     pub codex_home: Option<PathBuf>,
+    /// The login shell the Editor brake asks where codex's home is (`conversation::start_host_probe`). Unset: the user's own (`$SHELL`). Set,
+    /// the shell's answer counts even where `codex_home` is set. Tests put a fake shell here.
+    pub codex_probe_shell: Option<PathBuf>,
     /// Where an administrator keeps codex's rules and requirements, which the Editor brake reads. Default: `/etc/codex`. Tests put a temp folder here.
     pub codex_system_dir: PathBuf,
     /// The last folder above a codex conversation's folder whose `.codex` the Editor brake reads. Default: none, so every parent counts.
@@ -314,6 +318,7 @@ impl DaemonOptions {
             local_bin: std::env::home_dir().unwrap_or_default().join(".local/bin"),
             claude_config_dir: None,
             codex_home: None,
+            codex_probe_shell: None,
             codex_system_dir: PathBuf::from(conversation::codex_host::SYSTEM_DIR),
             codex_project_ceiling: None,
             pi_sessions_dir: None,

@@ -236,6 +236,13 @@ impl Host {
         options.share_clock = Some(Arc::new(move || ticking.load(Ordering::SeqCst)));
         // What a test asks of the daemon (`restart_with`).
         let asked = |name: &str| paths.data_home.join(name).exists();
+        // The login shell the Editor brake asks for codex's home: a stub that logs each run (`probe-calls`) and answers with the test's codex home.
+        if asked("probe-shell") {
+            options.codex_probe_shell = Some(executable(
+                &paths.data_home.join("probe-shell-bin/sh"),
+                &format!("#!/bin/sh\necho run >> '{}'\nexport CODEX_HOME='{}'\nexec /bin/sh -c \"$2\"\n", paths.data_home.join("probe-calls").display(), paths.data_home.join("codex").display()),
+            ));
+        }
         if asked("compact-at-once") {
             options.conversation_compact_after = 1;
         }
@@ -3661,7 +3668,15 @@ struct EditorShare {
 impl EditorShare {
     /// `hold`: the stub never ends its turns, so the agent stays at work.
     fn start(hold: bool) -> EditorShare {
-        let host = Host::start();
+        Self::start_probed(hold, false)
+    }
+
+    /// `probed`: the daemon asks a stub login shell where codex's home is, as it does in production, instead of being told.
+    fn start_probed(hold: bool, probed: bool) -> EditorShare {
+        let mut host = Host::start();
+        if probed {
+            host.restart_with("probe-shell");
+        }
         let mut conn = host.conn();
         let folder = host.dir.path().join("codexwork");
         std::fs::create_dir_all(&folder).unwrap();
@@ -3718,6 +3733,36 @@ impl EditorShare {
         let seen = share_until(&mut self.conn, &self.share, |v| listed(v).iter().any(|p| p["id"] == id && p["state"] == state));
         proposal_in(&seen, id).clone()
     }
+}
+
+#[test]
+fn raising_an_editor_on_a_running_shared_codex_makes_the_brake_hold_once_the_shell_names_the_home() {
+    let mut s = EditorShare::start_probed(false, true);
+    s.raise_to_editor();
+    assert!(s.host.paths.data_home.join("probe-calls").exists(), "the share made the daemon ask the shell");
+}
+
+#[test]
+fn a_codex_conversation_with_no_share_never_asks_the_shell_and_a_share_makes_it_ask() {
+    let host = {
+        let mut host = Host::start();
+        host.restart_with("probe-shell");
+        host
+    };
+    let mut conn = host.conn();
+    let folder = host.dir.path().join("codexwork");
+    std::fs::create_dir_all(&folder).unwrap();
+    let codex = executable(&host.paths.config_home.join("bin/codex"), STUB_CODEX_EDITOR);
+    let agent = format!("{} --ask-for-approval on-request --sandbox read-only", codex.display());
+    let created = conn.call("session.create", json!({"name": "Cx", "path": folder.canonicalize().unwrap(), "agent": agent, "wait": true})).unwrap();
+    let session = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("conversation.switch", json!({"session": session, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": session, "text": "first"})).unwrap();
+    conversation_until(&mut conn, &session, |v| v["status"] == "idle");
+    let calls = host.paths.data_home.join("probe-calls");
+    assert!(!calls.exists(), "a launch with no share never runs the person's login shell");
+    conn.call("share.create", json!({"session": session})).unwrap();
+    wait_for("the share makes the daemon ask the shell", || calls.exists());
 }
 
 #[test]

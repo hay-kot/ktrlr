@@ -496,9 +496,9 @@ struct Conversation {
     reported_mode: Option<String>,
     /// What codex reported of its approval and sandbox, of the running process.
     approval: Option<codex_host::Approval>,
-    /// The command line and folder of the codex process this daemon started, kept to check the host's settings again at each turn.
+    /// How the codex process this daemon started was launched, kept to check the host's settings again at each turn.
     /// None for another agent, and for a process a restarted daemon took over: nothing says how that one was started.
-    host_launch: Option<(String, PathBuf)>,
+    host_launch: Option<codex_host::HostLaunch>,
     /// Whether the host's own codex settings keep codex asking (`codex_host::check`). Computed off the state lock at the start of the process
     /// and of each turn. None until the first check.
     host_check: Option<codex_host::HostCheck>,
@@ -1336,9 +1336,92 @@ pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
 pub(crate) use braking::brake;
 
 /// Whether codex, started as `command` in `cwd`, still asks the host. It reads files, so no caller holds the state lock.
-fn codex_host_check(inner: &Inner, command: &str, cwd: &Path) -> codex_host::HostCheck {
-    let home = codex_home(inner);
-    codex_host::check(command, &codex_host::Places { home: home.as_deref(), cwd, system: &inner.options.codex_system_dir, ceiling: inner.options.codex_project_ceiling.as_deref() })
+fn codex_host_check(inner: &Inner, launch: &codex_host::HostLaunch) -> codex_host::HostCheck {
+    let home = launch.home.as_ref().ok_or("codex's home is not checked yet")?.as_deref().map_err(Clone::clone)?;
+    codex_host::check(&launch.command, &codex_host::Places { home: Some(home), cwd: &launch.cwd, system: &inner.options.codex_system_dir, ceiling: inner.options.codex_project_ceiling.as_deref() })
+}
+
+/// The launch of a codex process for the Editor brake: which home that process reads. Inside a wrapper the home is not the daemon's to
+/// know. Otherwise it is asked of the shell that starts codex (`start_host_probe`), which runs the person's profile, so it waits until a
+/// share needs it. Where the daemon was told codex's home (`DaemonOptions::codex_home`, which only tests set) that home counts.
+fn codex_host_launch(inner: &Inner, identity: Option<&Identity>, command: String, session: &Session, agent_name: &str) -> codex_host::HostLaunch {
+    let home = if identity.is_some_and(|identity| identity.wrapper.is_some()) {
+        Some(Err("codex runs inside a wrapper, whose settings this check cannot read".to_owned()))
+    } else if cfg!(windows) {
+        // The probe is a POSIX shell line.
+        Some(Err("this check does not read codex's home on Windows".to_owned()))
+    } else if inner.options.codex_probe_shell.is_none() {
+        inner.options.codex_home.clone().map(Ok)
+    } else {
+        None
+    };
+    codex_host::HostLaunch { command, cwd: PathBuf::from(&session.path), home, probing: false, session: session.clone(), agent_name: agent_name.to_owned() }
+}
+
+/// Asks the shell that starts codex where codex's home is, for conversation `key`, when a live share is of it and the question has not
+/// been asked for this process. The shell runs the person's profile, so a conversation nobody shares never pays for it. It runs on its own
+/// thread, off the state lock, and the verdict reads "not checked yet" until it answers. Safe to call again: it asks once per process.
+pub(crate) fn start_host_probe(inner: &Arc<Inner>, key: &ConvKey) {
+    let (launch, generation) = {
+        let mut state = inner.state();
+        if !state.shares.is_for(key) {
+            return;
+        }
+        let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+        let Some(generation) = conversation.process.as_ref().map(|p| p.generation) else { return };
+        let Some(launch) = conversation.host_launch.as_mut().filter(|l| l.home.is_none() && !l.probing) else { return };
+        launch.probing = true;
+        (launch.clone(), generation)
+    };
+    let (probing, key, failed) = (Arc::clone(inner), key.clone(), key.clone());
+    let spawned = std::thread::Builder::new().name("codex-home-probe".into()).spawn(move || {
+        let shell = probing.options.codex_probe_shell.as_ref().map_or_else(agent_sessions::login_shell, |shell| shell.to_string_lossy().into_owned());
+        let argv = agent_sessions::command_argv(&shell, codex_host::HOME_PROBE);
+        let home = probe_codex_home(&argv, &launch.cwd, |cmd| {
+            cmd.envs(agent_env(&probing, &launch.session, Some(&launch.agent_name)));
+            cmd.envs(crate::plugin_bindings::session_env(&probing, &launch.session));
+        });
+        {
+            let mut state = probing.state();
+            let Some(conversation) = state.conversations.by_key.get_mut(&key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+            if let Some(launch) = conversation.host_launch.as_mut() {
+                launch.home = Some(home);
+                launch.probing = false;
+            }
+        }
+        recheck_codex_host_of(&probing, &key, Some(generation));
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the check of codex's home");
+        if let Some(launch) = inner.state().conversations.by_key.get_mut(&failed).and_then(|c| c.host_launch.as_mut()) {
+            launch.probing = false;
+        }
+    }
+}
+
+/// How long the shell that starts codex gets to say where codex's home is. A profile that waits for input must not stall the launch.
+const HOME_PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Runs `argv` (a login shell running `codex_host::HOME_PROBE`) with the environment codex will get, in codex's folder.
+fn probe_codex_home(argv: &[String], cwd: &Path, prepare: impl FnOnce(&mut Command)) -> Result<PathBuf, String> {
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(cwd);
+    prepare(&mut cmd);
+    let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot ask the shell that starts codex where codex's home is: {e}"))?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+        let _ = tx.send(text);
+    });
+    let Ok(output) = rx.recv_timeout(HOME_PROBE_DEADLINE) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the shell that starts codex did not say where codex's home is in time".to_owned());
+    };
+    let _ = child.wait();
+    codex_host::home_from_probe(&output)
 }
 
 /// Checks the host's codex settings again for the process of `generation`, when a turn begins: a settings file can change between turns.
@@ -1349,6 +1432,7 @@ fn recheck_codex_host(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
 /// Checks the host's codex settings again for whatever process conversation `key` runs now. The share-role worker calls it right before it
 /// decides an Editor's message, so a settings change since the last turn start counts. A conversation with no codex launch is left alone.
 pub(crate) fn refresh_codex_host(inner: &Arc<Inner>, key: &ConvKey) {
+    start_host_probe(inner, key);
     recheck_codex_host_of(inner, key, None);
 }
 
@@ -1359,8 +1443,8 @@ fn recheck_codex_host_of(inner: &Arc<Inner>, key: &ConvKey, generation: Option<u
         let live = state.conversations.by_key.get(key).filter(|_| process.is_some() && generation.is_none_or(|g| process == Some(g)));
         (live.and_then(|c| c.host_launch.clone()), process.unwrap_or_default())
     };
-    let Some((command, cwd)) = launch else { return };
-    let verdict = codex_host_check(inner, &command, &cwd);
+    let Some(launch) = launch else { return };
+    let verdict = codex_host_check(inner, &launch);
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     if conversation.host_check.as_ref() != Some(&verdict) {
@@ -3033,9 +3117,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
-    // Off the lock, before the process exists: the verdict is there when the first message can arrive.
-    let host_launch = matches!(agent, Agent::Codex).then(|| (line.clone(), PathBuf::from(&session.path)));
-    let host_check = host_launch.as_ref().map(|(command, cwd)| codex_host_check(inner, command, cwd));
+    let host_line = matches!(agent, Agent::Codex).then(|| line.clone());
     let line = crate::agent_wrappers::launch(inner, slot.identity.as_ref(), Path::new(&session.path), &line, crate::agent_wrappers::Io::Pipes)?;
     let opening = driver.start();
     tracing::info!(
@@ -3058,6 +3140,9 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         cmd.envs(token.as_ref().map(|token| ("KTRLR_TOKEN", token.as_str())));
         cmd.envs(crate::plugin_bindings::session_env(inner, session));
     };
+    // Off the lock, before the process exists: the verdict is there when the first message can arrive.
+    let host_launch = host_line.map(|command| codex_host_launch(inner, slot.identity.as_ref(), command, session, name));
+    let host_check = host_launch.as_ref().map(|launch| codex_host_check(inner, launch));
     let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let (stdin, process, reader): (Input, Process, Box<dyn FnOnce() + Send>) = if host::hosts(agent) {
@@ -3105,6 +3190,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         conversation.replaying = false;
         conversation.refresh_activity();
     }
+    start_host_probe(inner, key);
     for record in &opening {
         stdin.push(record, None);
     }
@@ -4178,6 +4264,93 @@ mod tests {
         assert_eq!(with_terminal_flags("claude --dangerously-skip-permissions"), "claude --dangerously-skip-permissions");
         assert_eq!(with_terminal_flags("pi"), "pi");
         assert_eq!(with_terminal_flags("vim notes.md"), "vim notes.md", "not an agent ktrlr knows");
+    }
+
+    fn shell_that_runs(setup: &str) -> Vec<String> {
+        vec!["/bin/sh".into(), "-c".into(), format!("{setup}{}", codex_host::HOME_PROBE)]
+    }
+
+    #[test]
+    fn the_home_probe_reads_what_the_shell_and_the_environment_give_codex() {
+        let cwd = std::env::temp_dir();
+        let plain = |cmd: &mut Command| {
+            cmd.env("HOME", "/home/host").env_remove("CODEX_HOME");
+        };
+        assert_eq!(probe_codex_home(&shell_that_runs(""), &cwd, plain), Ok(PathBuf::from("/home/host/.codex")));
+        let profile = shell_that_runs("echo noise from a profile; export CODEX_HOME=/from/profile; ");
+        assert_eq!(probe_codex_home(&profile, &cwd, plain), Ok(PathBuf::from("/from/profile")), "a profile moves the home");
+        let profile_home = shell_that_runs("export HOME=/other/home; ");
+        assert_eq!(probe_codex_home(&profile_home, &cwd, plain), Ok(PathBuf::from("/other/home/.codex")), "a profile moves HOME");
+        let env = |cmd: &mut Command| {
+            cmd.env("HOME", "/home/host").env("CODEX_HOME", "/from/env");
+        };
+        assert_eq!(probe_codex_home(&shell_that_runs(""), &cwd, env), Ok(PathBuf::from("/from/env")), "the environment moves it");
+        let silent = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()];
+        assert!(probe_codex_home(&silent, &cwd, plain).is_err(), "a shell that says nothing is not a known home");
+        assert!(probe_codex_home(&["/no/such/shell".to_owned()], &cwd, plain).is_err());
+    }
+
+    fn scratch_session(root: &Path) -> Session {
+        sessions::new_session("s-1".into(), "n".into(), root.to_string_lossy().into_owned(), String::new(), false, Default::default(), ktrlr_kernel::Timestamp(1))
+    }
+
+    #[test]
+    fn a_wrapper_and_a_line_that_sets_the_home_keep_the_editor_brake_off_and_a_home_the_daemon_was_told_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let (session, line) = (scratch_session(root.path()), "codex --no-daemon app-server".to_owned());
+
+        let mut wrapped = Identity::of("codex");
+        wrapped.wrapper = Some("srt".into());
+        let launch = codex_host_launch(inner, Some(&wrapped), line.clone(), &session, "codex");
+        assert!(codex_host_check(inner, &launch).unwrap_err().contains("wrapper"));
+
+        let launch = codex_host_launch(inner, Some(&Identity::of("codex")), line, &session, "codex");
+        assert_eq!(launch.home, Some(Ok(inner.options.codex_home.clone().unwrap())), "a home the daemon was told is read as it is");
+
+        let launch = codex_host_launch(inner, None, "CODEX_HOME=/elsewhere codex app-server".into(), &session, "codex");
+        assert!(codex_host_check(inner, &launch).is_err(), "a line that sets the home fails");
+    }
+
+    /// A shell that logs each run beside itself, then runs the line it is given with codex's home set to `home`.
+    fn fake_login_shell(folder: &Path, home: &Path) -> PathBuf {
+        let shell = folder.join("sh");
+        std::fs::write(&shell, format!("#!/bin/sh\necho run >> '{}'\nexport CODEX_HOME='{}'\nexec /bin/sh -c \"$2\"\n", folder.join("probe-calls").display(), home.display())).unwrap();
+        std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        shell
+    }
+
+    #[test]
+    fn a_codex_conversation_with_no_share_never_asks_the_shell_for_its_home() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("shell");
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths = crate::Paths::under(root.path());
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        let mut options = crate::DaemonOptions::new(paths);
+        options.built_in_plugin = false;
+        options.migrate_workflows = false;
+        options.terminals = Some(Arc::new(crate::terminals::CoreLink::unreachable()));
+        options.codex_probe_shell = Some(fake_login_shell(&folder, root.path()));
+        let daemon = crate::Daemon::open(options).unwrap();
+        let inner = &daemon.inner;
+        let key = ConvKey::new("s-1", "codex");
+        {
+            let mut state = inner.state();
+            install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+            let launch = codex_host_launch(inner, Some(&Identity::of("codex")), "codex --no-daemon app-server".into(), &scratch_session(root.path()), "codex");
+            assert_eq!(launch.home, None, "the home is not asked at launch");
+            state.conversations.by_key.get_mut(&key).unwrap().host_launch = Some(launch);
+        }
+        start_host_probe(inner, &key);
+        refresh_codex_host(inner, &key);
+        let state = inner.state();
+        let conversation = &state.conversations.by_key[&key];
+        assert!(!conversation.host_launch.as_ref().unwrap().probing, "no question went out");
+        assert!(!folder.join("probe-calls").exists(), "the shell never ran");
+        assert_eq!(conversation.host_check, Some(Err("codex's home is not checked yet".to_owned())));
     }
 
     #[test]
