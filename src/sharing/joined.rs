@@ -98,6 +98,9 @@ pub struct JoinedView {
     /// What the guest may send, as words (`propose`). The composer draws from this, never from the role's name.
     #[serde(default)]
     pub can: Vec<String>,
+    /// The names of the others typing now: never this guest's own.
+    #[serde(default)]
+    pub typing: Vec<String>,
     #[serde(default)]
     pub role_note: Option<String>,
     /// When the guest's daemon made the note, on its clock. The app times the note from when it saw it (`role_note_seen`), since that
@@ -113,6 +116,11 @@ impl JoinedView {
     /// Whether the guest may suggest messages. A host that sent no role and no list is an older one: its guests always could.
     pub fn can_propose(&self) -> bool {
         self.can.iter().any(|can| can == "propose") || (self.role.is_none() && self.can.is_empty())
+    }
+
+    /// Whether the guest's typing reaches the host. Only the list says so: no older host is assumed to take it.
+    pub fn can_type(&self) -> bool {
+        self.can.iter().any(|can| can == "typing")
     }
 
     /// The words of the host's change of this guest's role, until `ROLE_NOTE_SHOWN` has passed at `now`.

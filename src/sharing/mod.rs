@@ -12,6 +12,7 @@ pub mod proposals;
 pub mod propose;
 pub mod request;
 pub mod state;
+pub mod typing;
 
 pub use joined::{Joined, JoinedView};
 pub use state::{Departure, Guest, GuestState, JoinRequest, Share, ShareState, Shares};

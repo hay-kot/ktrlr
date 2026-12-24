@@ -44,6 +44,9 @@ pub struct Composer {
 
 pub enum ComposerEvent {
     Send,
+    /// The words changed by an edit of the guest's, not by the box emptying itself after a send.
+    Edited,
+    Blurred,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -53,7 +56,11 @@ impl Composer {
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
         let subscription = cx.subscribe_in(&field, window, |_, _, event: &InputEvent, _, cx| match event {
             InputEvent::PressEnter { secondary: false, shift: false } => cx.emit(ComposerEvent::Send),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                cx.emit(ComposerEvent::Edited);
+                cx.notify();
+            }
+            InputEvent::Blur => cx.emit(ComposerEvent::Blurred),
             _ => {}
         });
         Composer { field, sending: None, placeholder: String::new(), _field: subscription }
@@ -65,9 +72,21 @@ impl Composer {
         cx.notify();
     }
 
+    /// The field loses focus, as the event the real field emits.
+    #[cfg(test)]
+    pub fn blur_for_test(this: &Entity<Self>, cx: &mut App) {
+        let field = this.read(cx).field.clone();
+        field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    }
+
     #[cfg(test)]
     pub fn placeholder(&self) -> &str {
         &self.placeholder
+    }
+
+    /// Whether the box holds no words, as typing presence reads it.
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.text(cx).is_empty()
     }
 
     pub fn text(&self, cx: &App) -> String {

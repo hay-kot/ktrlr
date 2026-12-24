@@ -2542,6 +2542,7 @@ impl AppWindow {
                         }
                         this.proposal_call(op, params, window, cx)
                     }
+                    crate::conversation_view::ConversationViewEvent::Typing { share, on } => this.typing_call("share.typing", json!({ "share": share, "on": on }), cx),
                     crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
@@ -9197,6 +9198,7 @@ impl AppWindow {
                 crate::sharing::guest_view::GuestViewEvent::Leave(joined) => this.leave_joined(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Propose { joined, text } => this.proposal_call("share.propose", json!({ "joined": joined, "text": text }), window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Withdraw { joined, proposal } => this.proposal_call("share.withdraw", json!({ "joined": joined, "proposal": proposal }), window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Typing { joined, on } => this.typing_call("share.joined_typing", json!({ "joined": joined, "on": on }), cx),
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
                     if let Some(tab) = this.model.tab_of(&at).map(|t| t.id.clone()) {
                         this.run("tab.close", json!({ "id": tab, "confirmed": true }), window, cx);
@@ -9299,6 +9301,17 @@ impl AppWindow {
             }
         })
         .detach();
+    }
+
+    /// A typing ping (`share.typing` from the host, `share.joined_typing` from a guest). Presence is best effort and the daemon expires it,
+    /// so a failure raises nothing.
+    fn typing_call(&mut self, op: &'static str, params: Value, cx: &mut Context<Self>) {
+        let calls = self.session_calls.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = calls.lifecycle(op, params);
+            })
+            .detach();
     }
 
     /// `share.role` from the role list on a guest's row. A failure raises a toast and puts the daemon's role back in the list.

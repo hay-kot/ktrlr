@@ -86,6 +86,11 @@ pub enum ConversationViewEvent {
     ExtendShare {
         share: String,
     },
+    /// The host started or stopped typing in the composer of a shared conversation: `share.typing`, best effort.
+    Typing {
+        share: String,
+        on: bool,
+    },
     /// Approve or Reject on a host's card: `share.approve` or `share.reject`.
     AnswerProposal {
         share: String,
@@ -361,6 +366,8 @@ pub struct ConversationView {
     proposals: proposals::Proposals,
     /// `daemon::share_changes` at the last draw.
     seen_shares: u64,
+    /// What this composer last told the share's guests about the host typing.
+    typing: crate::sharing::typing::Pinger,
     anchors: ui::Anchors,
     /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
     asks: Entity<crate::ask_card::AskCards>,
@@ -903,8 +910,10 @@ impl ConversationView {
                 window.on_next_frame(move |_, cx| {
                     let _ = view.update(cx, |this, _| input_latency::finish(&this.latency, Instant::now(), || None));
                 });
-                this.composer_changed(cx)
+                this.composer_changed(cx);
+                this.typing_edited_at(Instant::now(), cx);
             }
+            InputEvent::Blur => this.stop_typing(cx),
             _ => {}
         });
         // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
@@ -1082,6 +1091,7 @@ impl ConversationView {
             share_focus: cx.focus_handle().tab_stop(true),
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),
+            typing: Default::default(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
             _watch: watch,
@@ -1524,6 +1534,7 @@ impl ConversationView {
             return;
         }
         self.history.reset();
+        self.stop_typing(cx);
         if let Some(command) = shell_command(&message) {
             let with = if !self.files.is_empty() { Some("files") } else { (!self.quotes.is_empty()).then_some("quotes") };
             if let Some(with) = with {

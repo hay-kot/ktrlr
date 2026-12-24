@@ -15,6 +15,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
 use crate::sharing::proposals::{MAX_BYTES, MAX_WAITING, own_waiting};
 use crate::sharing::propose::{Composer, ComposerEvent, Standing};
+use crate::sharing::typing::{Pinger, typing_words};
 use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Button, ButtonKind, shell, tokens};
 
@@ -31,6 +32,8 @@ pub enum GuestViewEvent {
     Propose { joined: String, text: String },
     /// Withdraw on the guest's own waiting row: the window runs `share.withdraw`.
     Withdraw { joined: String, proposal: String },
+    /// The guest started or stopped typing: the window runs `share.joined_typing` and says nothing if it fails.
+    Typing { joined: String, on: bool },
 }
 
 impl EventEmitter<GuestViewEvent> for GuestView {}
@@ -39,6 +42,7 @@ pub struct GuestView {
     joined: String,
     conversation: Option<Entity<ConversationView>>,
     composer: Entity<Composer>,
+    pinger: Pinger,
     _conversation: Option<Subscription>,
     _composer: Subscription,
     /// A Leave is on its way: its button waits so a second click is not a second call.
@@ -53,11 +57,16 @@ pub struct GuestView {
 impl GuestView {
     pub fn new(joined: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| Composer::new(window, cx));
-        let sends = cx.subscribe_in(&composer, window, |this: &mut Self, _, _: &ComposerEvent, _, cx| this.send(cx));
+        let sends = cx.subscribe_in(&composer, window, |this: &mut Self, _, event: &ComposerEvent, _, cx| match event {
+            ComposerEvent::Send => this.send(cx),
+            ComposerEvent::Edited => this.edited_at(Instant::now(), cx),
+            ComposerEvent::Blurred => this.stop_typing(cx),
+        });
         let mut view = GuestView {
             joined,
             conversation: None,
             composer,
+            pinger: Pinger::default(),
             _conversation: None,
             _composer: sends,
             leaving: false,
@@ -133,8 +142,25 @@ impl GuestView {
         if text.is_empty() || sending || text.len() > MAX_BYTES || own_waiting(&view.proposals) >= MAX_WAITING {
             return;
         }
+        self.stop_typing(cx);
         self.composer.update(cx, |composer, cx| composer.begin_send(text.clone(), cx));
         cx.emit(GuestViewEvent::Propose { joined: self.joined.clone(), text });
+    }
+
+    /// The guest's words changed at `now`: tells the host's daemon they are typing when the role lists it, the first time and then at
+    /// most every `REPEAT`, and that they stopped when the box is empty.
+    fn edited_at(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let allowed = self.current().is_some_and(|view| view.state == JoinedState::Live && view.can_type());
+        let empty = self.composer.read(cx).is_empty(cx);
+        if let Some(on) = self.pinger.edited(now, empty, allowed) {
+            cx.emit(GuestViewEvent::Typing { joined: self.joined.clone(), on });
+        }
+    }
+
+    fn stop_typing(&mut self, cx: &mut Context<Self>) {
+        if let Some(on) = self.pinger.stop() {
+            cx.emit(GuestViewEvent::Typing { joined: self.joined.clone(), on });
+        }
     }
 
     /// `share.propose` answered: on success the box empties, on failure its words stay and Send works again.
@@ -243,6 +269,7 @@ impl GuestView {
             }
         }
         let now = ui::time::now().max(0) as u64 * 1000;
+        let lead = lead_words(view);
         let ends = view.ends_in_words(now).map(|words| format!(" \u{b7} {words}")).unwrap_or_default();
         div()
             .id("guest-info")
@@ -257,11 +284,16 @@ impl GuestView {
             .border_color(c("border"))
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
-            .child(div().flex_1().min_w_0().truncate().child(format!("{host}'s agent {}", view.agent_name())))
+            .child(div().id("guest-info-lead").debug_selector(|| "guest-info-lead".into()).flex_1().min_w_0().truncate().child(lead))
             .child(div().id("guest-approves").debug_selector(|| "guest-approves".into()).flex_none().child(approval_caption(view)))
             .child(div().flex_none().child(format!("Shared by {host}{ends}")))
             .into_any_element()
     }
+}
+
+/// The footer's first item: who types while anyone does, else whose agent this is.
+fn lead_words(view: &JoinedView) -> String {
+    typing_words(&view.typing, "people").unwrap_or_else(|| format!("{}'s agent {}", view.host_name(), view.agent_name()))
 }
 
 /// What the footer says about who decides on a guest's messages.
@@ -322,6 +354,7 @@ mod tests {
     use crate::daemon;
     use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     struct Host {
         view: Entity<GuestView>,
@@ -963,5 +996,80 @@ mod tests {
             assert!(drawn(cx, "guest-composer-send-ready"));
         }
         assert!(events(&host, cx).is_empty());
+    }
+
+    fn pings(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<bool> {
+        events(host, cx).into_iter().filter_map(|event| if let GuestViewEvent::Typing { on, .. } = event { Some(on) } else { None }).collect()
+    }
+
+    fn edited(host: &Entity<Host>, cx: &mut VisualTestContext, now: std::time::Instant) {
+        let view = view_of(host, cx);
+        view.update(cx, |view, cx| view.edited_at(now, cx));
+    }
+
+    const CAN_TYPE: &str = r#"{ "role": "participant", "can": ["propose", "typing"] }"#;
+
+    #[gpui::test]
+    fn the_guests_composer_pings_on_the_first_edit_then_every_three_seconds_and_stops_on_empty_blur_and_send(cx: &mut TestAppContext) {
+        let extra: Value = serde_json::from_str(CAN_TYPE).unwrap();
+        let id = hold("sj-type", "live", extra, vec![]);
+        let (host, cx) = open(cx, &id);
+        let t0 = std::time::Instant::now();
+        type_in(&host, cx, "h");
+        edited(&host, cx, t0);
+        edited(&host, cx, t0 + Duration::from_millis(2900));
+        assert_eq!(pings(&host, cx), [true], "one ping for the first edit, none inside three seconds");
+        assert!(events(&host, cx).contains(&GuestViewEvent::Typing { joined: id.clone(), on: true }), "it names the joined share with its machine");
+        edited(&host, cx, t0 + Duration::from_secs(60));
+        assert_eq!(pings(&host, cx), [true, true], "and one again after three seconds");
+
+        type_in(&host, cx, "");
+        edited(&host, cx, t0 + Duration::from_secs(61));
+        assert_eq!(pings(&host, cx), [true, true, false], "an empty box stops it");
+
+        type_in(&host, cx, "more");
+        edited(&host, cx, t0 + Duration::from_secs(120));
+        let view = view_of(&host, cx);
+        let composer = cx.read(|cx| view.read(cx).composer.clone());
+        cx.update(|_, cx| crate::sharing::propose::Composer::blur_for_test(&composer, cx));
+        assert_eq!(pings(&host, cx), [true, true, false, true, false], "a blur stops it");
+
+        edited(&host, cx, t0 + Duration::from_secs(200));
+        click(cx, "guest-composer-send-ready");
+        let all = events(&host, cx);
+        let sent = all.iter().position(|event| matches!(event, GuestViewEvent::Propose { .. })).expect("the send went out");
+        assert_eq!(all[sent - 1], GuestViewEvent::Typing { joined: id, on: false }, "a send stops the ping first");
+    }
+
+    #[gpui::test]
+    fn a_guest_whose_can_lacks_typing_never_pings(cx: &mut TestAppContext) {
+        let id = hold("sj-quiet", "live", json!({ "role": "participant", "can": ["propose"] }), vec![]);
+        let (host, cx) = open(cx, &id);
+        type_in(&host, cx, "hello");
+        edited(&host, cx, std::time::Instant::now());
+        let view = view_of(&host, cx);
+        let composer = cx.read(|cx| view.read(cx).composer.clone());
+        cx.update(|_, cx| crate::sharing::propose::Composer::blur_for_test(&composer, cx));
+        click(cx, "guest-composer-send-ready");
+        assert!(pings(&host, cx).is_empty(), "no typing in can: no call, not even a stop");
+    }
+
+    #[gpui::test]
+    fn the_footers_first_item_names_who_types_and_the_footer_keeps_its_bounds(cx: &mut TestAppContext) {
+        let extra: Value = serde_json::from_str(CAN_TYPE).unwrap();
+        let id = hold("sj-foot", "live", extra.clone(), vec![]);
+        let (host, cx) = open(cx, &id);
+        let rest = (bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area"));
+        let lead = |cx: &mut VisualTestContext| daemon::with_joined(|joined| joined.get(&id).map(super::lead_words)).unwrap();
+        assert_eq!(lead(cx), "Priya's agent claude");
+        for (typing, words) in [(json!(["Priya"]), "Priya is typing"), (json!(["Priya", "Sam"]), "Priya and Sam are typing"), (json!(["A", "B", "C"]), "3 people are typing")] {
+            let mut with = extra.clone();
+            with["typing"] = typing;
+            news(&host, cx, "sj-foot", "live", with);
+            assert_eq!(lead(cx), words);
+            assert_eq!((bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area")), rest, "{words}: nothing moves");
+        }
+        news(&host, cx, "sj-foot", "live", extra);
+        assert_eq!(lead(cx), "Priya's agent claude", "the footer goes back when the typing stops");
     }
 }

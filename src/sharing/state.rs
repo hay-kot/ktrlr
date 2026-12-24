@@ -150,6 +150,9 @@ pub struct Guest {
     /// Absent while the role is the one the guest's code gave.
     #[serde(default)]
     pub role_by: Option<RoleBy>,
+    /// The guest's last typing ping is less than five seconds old.
+    #[serde(default)]
+    pub typing: bool,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -775,8 +778,18 @@ mod tests {
 
     #[test]
     fn initials_come_from_the_first_two_words() {
-        let guest =
-            |name: &str| Guest { id: 1, name: name.into(), state: GuestState::Allowed, words: Vec::new(), path: None, back_within_ms: None, role: Role::default(), role_by: None, lost_deadline: None };
+        let guest = |name: &str| Guest {
+            id: 1,
+            name: name.into(),
+            state: GuestState::Allowed,
+            words: Vec::new(),
+            path: None,
+            back_within_ms: None,
+            role: Role::default(),
+            role_by: None,
+            typing: false,
+            lost_deadline: None,
+        };
         assert_eq!(guest("Alex Kim").initials(), "AK");
         assert_eq!(guest("sam").initials(), "S");
         assert_eq!(guest("   ").initials(), "?");
@@ -794,6 +807,7 @@ mod tests {
             back_within_ms: None,
             role: Role::default(),
             role_by: None,
+            typing: false,
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };
