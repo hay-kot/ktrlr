@@ -325,8 +325,8 @@ fn heap_of(value: &Value) -> usize {
 fn weight(item: &Item) -> usize {
     let tool = item.tool.as_ref().map_or(0, |tool| tool.name.len() + tool.output.len() + heap_of(&tool.input));
     let event = item.event.as_ref().map_or(0, |event| event.summary.len());
-    let images: usize = item.images.iter().map(|image| 64 + image.id.len() + image.name.len() + image.media_type.len() + image.note.as_ref().map_or(0, String::len)).sum();
-    128 + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
+    let images: usize = item.images.iter().map(|image| size_of::<ImageRef>() + image.id.len() + image.name.len() + image.media_type.len() + image.note.as_ref().map_or(0, String::len)).sum();
+    size_of::<Item>() + item.id.len() + item.text.len() + item.parent.as_ref().map_or(0, String::len) + tool + event + images
 }
 
 /// What a joined share holds of an image: its bytes, or the note the host gave in their place.
@@ -1494,7 +1494,8 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
 }
 
 /// A snapshot that continues in row frames, held until the last of them came. The app draws the conversation from the first
-/// snapshot it gets, so a backlog shown in pieces would scroll the guest through the history as the rest arrives.
+/// snapshot it gets, so a backlog shown in pieces would scroll the guest through the history as the rest arrives. It holds the newest
+/// `MAX_ROWS` rows, which are the ones the transcript keeps.
 struct Backlog {
     rows: Vec<Held>,
     working: bool,
@@ -1502,6 +1503,11 @@ struct Backlog {
 }
 
 impl Backlog {
+    fn new(rows: Vec<Row>, working: bool, missing: usize) -> Backlog {
+        let too_many = rows.len().saturating_sub(MAX_ROWS);
+        Backlog { rows: rows.into_iter().skip(too_many).map(Held::of).collect(), working, missing }
+    }
+
     fn weight(&self) -> usize {
         self.rows.iter().map(|held| held.weight).sum()
     }
@@ -1509,7 +1515,12 @@ impl Backlog {
     fn add(&mut self, held: Held) {
         match self.rows.iter().position(|old| old.item.id == held.item.id) {
             Some(at) => self.rows[at] = held,
-            None => self.rows.push(held),
+            None => {
+                if self.rows.len() >= MAX_ROWS {
+                    self.rows.remove(0);
+                }
+                self.rows.push(held);
+            }
         }
     }
 
@@ -1571,7 +1582,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         HostMsg::Denied => return Some(Event::Ended(JoinedEndReason::Denied)),
         HostMsg::Ended { reason, .. } => return Some(Event::Ended(ended_reason(reason))),
         HostMsg::Snapshot { rows, status, more } if progress.welcomed => {
-            let backlog = Backlog { rows: rows.into_iter().map(Held::of).collect(), working: status.working, missing: more };
+            let backlog = Backlog::new(rows, status.working, more);
             if more == 0 {
                 session.emit(backlog.into_event()).await;
             } else {
@@ -1738,6 +1749,37 @@ mod tests {
     fn a_tool_input_of_plain_text_weighs_about_its_text() {
         let weight = Held::of(tool_row(json!({"command": "x".repeat(20_000)}))).weight;
         assert!((20_000..24_000).contains(&weight), "{weight}");
+    }
+
+    #[test]
+    fn a_row_weighs_at_least_the_item_it_is_kept_as() {
+        let weight = Held::of(row("", "")).weight;
+        assert!(weight >= size_of::<Item>(), "{weight}");
+        let images = Held::of(image_row("", "")).weight - weight;
+        assert!(images >= size_of::<ImageRef>(), "{images}");
+    }
+
+    #[test]
+    fn a_backlog_holds_no_more_rows_than_the_transcript_may_and_keeps_the_newest() {
+        let rt = ShareRuntime::start().unwrap();
+        let (reports_tx, reports) = std::sync::mpsc::sync_channel(1024);
+        let (guard, _drained) = mpsc::channel(1);
+        let (_commands, commands_rx) = mpsc::unbounded_channel();
+        let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
+        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None };
+        let mut pending = None;
+        let rows = (0..2 * MAX_ROWS).map(|n| row(&format!("first{n}"), "")).collect();
+        rt.block_on(async {
+            on_message(&session, &mut progress, &mut pending, HostMsg::Snapshot { rows, status: Status { working: false }, more: MAX_ROWS + 10 }).await;
+            assert_eq!(pending.as_ref().map(|backlog| backlog.rows.len()), Some(MAX_ROWS));
+            for n in 0..MAX_ROWS + 9 {
+                on_message(&session, &mut progress, &mut pending, HostMsg::Row { row: row(&format!("r{n}"), "") }).await;
+            }
+            assert_eq!(pending.as_ref().map(|backlog| backlog.rows.len()), Some(MAX_ROWS));
+            on_message(&session, &mut progress, &mut pending, HostMsg::Row { row: row("last", "") }).await;
+        });
+        let Ok(Report::Guest { event: Event::Snapshot { rows, .. }, .. }) = reports.try_recv() else { panic!("the whole conversation in one piece") };
+        assert_eq!((rows.len(), rows[0].item.id.as_str(), rows.last().unwrap().item.id.as_str()), (MAX_ROWS, "r10", "last"));
     }
 
     fn image_row(id: &str, image: &str) -> Row {
