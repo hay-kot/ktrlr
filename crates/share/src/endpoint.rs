@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, VarInt};
+use iroh::endpoint::{AfterHandshakeOutcome, Builder, Connection, EndpointHooks, IncomingAddr, QuicTransportConfig, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -36,6 +36,10 @@ const MAX_LINKS_PER_PEER: usize = 4;
 
 /// What a peer hears when it holds more connections than its share.
 const TOO_MANY: u32 = 429;
+
+/// What a peer may send on one connection before this side reads it. A frame is at most `MAX_FRAME`, so this holds one and the start
+/// of the next.
+const RECEIVE_WINDOW: u32 = 2 << 20;
 
 /// Direct addresses of a peer that a dial tries. A real host has a few interfaces.
 const MAX_DIRECT_ADDRS: usize = 8;
@@ -162,10 +166,16 @@ pub struct ShareEndpoint {
     acceptor: tokio::task::JoinHandle<()>,
 }
 
+/// A link is one two-way stream. QUIC lets a peer open a hundred of each kind by default, and what it sends on a stream nobody reads
+/// stays in this process's memory.
+fn one_stream() -> QuicTransportConfig {
+    QuicTransportConfig::builder().max_concurrent_bidi_streams(VarInt::from_u32(1)).max_concurrent_uni_streams(VarInt::from_u32(0)).receive_window(VarInt::from_u32(RECEIVE_WINDOW)).build()
+}
+
 impl ShareEndpoint {
     pub async fn bind(config: &EndpointConfig) -> Result<ShareEndpoint, LinkError> {
         let allowed = AllowList::default();
-        let mut builder = Builder::empty().crypto_provider(iroh::tls::default_provider()).alpns(vec![ALPN.to_vec()]).hooks(allowed.clone());
+        let mut builder = Builder::empty().crypto_provider(iroh::tls::default_provider()).alpns(vec![ALPN.to_vec()]).transport_config(one_stream()).hooks(allowed.clone());
         if let Some(relay) = &config.relay {
             builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(relay.clone())));
         }
@@ -470,6 +480,31 @@ mod slot_tests {
         let kept = dialable(&addr_with(addrs.clone()), false);
         assert_eq!(kept.ip_addrs().map(|a| a.to_string()).collect::<Vec<_>>(), ["192.168.0.2:1"]);
         assert_eq!(dialable(&addr_with(addrs), true).ip_addrs().count(), 7);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_paired_peer_opens_no_stream_beside_the_one_the_link_uses() {
+        let config = EndpointConfig::new(None).loopback();
+        let host = ShareEndpoint::bind(&config).await.unwrap();
+        let guest = ShareEndpoint::bind(&config).await.unwrap();
+        host.allow(guest.id());
+        guest.allow(host.id());
+        let mut dialed = guest.dial(&host.addr().await.unwrap()).await.unwrap();
+        dialed.send(&"hello").await.unwrap();
+        let mut accepted = host.accept().await.unwrap();
+        assert_eq!(accepted.recv::<String>().await.unwrap(), "hello");
+
+        for (side, link) in [("the guest", &dialed), ("the host", &accepted)] {
+            // timing: nothing may open inside this window
+            let one_way = tokio::time::timeout(Duration::from_secs(1), link.connection().open_uni()).await;
+            assert!(one_way.is_err(), "{side} opened a one-way stream that nobody reads");
+        }
+        // timing: nothing may open inside this window
+        let two_way = tokio::time::timeout(Duration::from_secs(1), dialed.connection().open_bi()).await;
+        assert!(two_way.is_err(), "the guest opened a second two-way stream");
+
+        accepted.send(&"still here").await.unwrap();
+        assert_eq!(dialed.recv::<String>().await.unwrap(), "still here");
     }
 
     #[test]

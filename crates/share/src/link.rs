@@ -64,6 +64,11 @@ impl Link {
         Ok(Link { conn, writer: LinkWriter { send }, reader: LinkReader { recv, ended: false } })
     }
 
+    #[cfg(test)]
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn peer(&self) -> EndpointId {
         self.conn.remote_id()
     }
