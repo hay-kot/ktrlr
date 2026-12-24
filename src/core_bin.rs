@@ -366,7 +366,7 @@ pub fn install() -> Result<PathBuf, String> {
     if crate::wsl::active().is_some() {
         return crate::wsl::install_core(&releases);
     }
-    install_pinned(&releases, &install_root(), pinned_version())
+    install_pinned(&Server::at(&releases), &install_root(), pinned_version())
 }
 
 /// `~/.local/share/ktrlr`: the pinned core goes in `core/` and its links in `bin/`.
@@ -398,12 +398,24 @@ fn core_hashes() -> CoreHashes {
     serde_json::from_str(include_str!("../distribution/core-hashes.json")).expect("distribution/core-hashes.json is checked by a test")
 }
 
-/// The committed hash of the pinned release for `target`. None for a `HERDR_RELEASES_URL` mirror, which may serve its own builds.
-fn official_sha256(releases: &str, target: &str) -> Result<Option<String>, String> {
-    if releases != RELEASES {
-        return Ok(None);
+/// Where core releases come from: herdr's own server, or a `HERDR_RELEASES_URL` mirror, which may serve its own builds.
+struct Server {
+    url: String,
+    official: bool,
+}
+
+impl Server {
+    fn at(url: &str) -> Server {
+        Server { url: url.to_owned(), official: url == RELEASES }
     }
-    core_hashes().sha256.remove(target).map(Some).ok_or_else(|| format!("this app knows no core build for {target}"))
+
+    /// The hash an archive for `target` must have. None for a mirror.
+    fn committed_sha256(&self, target: &str) -> Result<Option<String>, String> {
+        if !self.official {
+            return Ok(None);
+        }
+        core_hashes().sha256.remove(target).map(Some).ok_or_else(|| format!("this app knows no core build for {target}"))
+    }
 }
 
 /// The release target name core's manifests use, e.g. `macos-aarch64`.
@@ -415,21 +427,21 @@ fn release_target() -> String {
 /// Unpacks core `version` into `<root>/core/<version>` and points
 /// `<root>/bin/herdr-core` and `<root>/bin/hc` at it. A version already
 /// unpacked is reused. Returns `<root>/bin/hc`.
-fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf, String> {
-    install_pinned_checked(releases, root, version, self::version)
+fn install_pinned(server: &Server, root: &Path, version: &str) -> Result<PathBuf, String> {
+    install_pinned_checked(server, root, version, self::version)
 }
 
 /// `install_pinned` with `runs` in place of `version`, so a test can check the unpack and the links without an
 /// executable that answers `hc X`, which a Windows test cannot write as a script.
-fn install_pinned_checked(releases: &str, root: &Path, version: &str, runs: impl Fn(&Path) -> Option<String>) -> Result<PathBuf, String> {
+fn install_pinned_checked(server: &Server, root: &Path, version: &str, runs: impl Fn(&Path) -> Option<String>) -> Result<PathBuf, String> {
     let dest = root.join("core").join(version);
     let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX)) };
     if runs(&binary).is_none() {
-        let manifest = crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
+        let manifest = crate::update::curl_text(&format!("{}/core/{version}/manifest.json", server.url))?;
         let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
         let target = release_target();
         let download = manifest.targets.get(&target).ok_or_else(|| format!("core {version} has no build for {target}"))?;
-        unpack_core(download, &root.join("core"), &dest, official_sha256(releases, &target)?.as_deref())?;
+        unpack_core(download, &root.join("core"), &dest, server.committed_sha256(&target)?.as_deref())?;
         runs(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
     }
     let bin = root.join("bin");
@@ -727,7 +739,7 @@ mod tests {
             let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": format!("file://{}", tarball.display()), "sha256": sha}}});
             std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         };
-        let releases = format!("file://{}", root.join("releases").display());
+        let releases = Server::at(&format!("file://{}", root.join("releases").display()));
         let home = root.join("ktrlr");
 
         release("9.9.9", None);
@@ -758,24 +770,29 @@ mod tests {
         for (target, sha) in &hashes.sha256 {
             assert!(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{target}: {sha}");
         }
-        assert_eq!(official_sha256(RELEASES, "linux-x86_64").unwrap().as_ref(), hashes.sha256.get("linux-x86_64"));
-        assert!(official_sha256(RELEASES, "plan9-mips").is_err(), "an official build with no committed hash does not install");
-        assert_eq!(official_sha256("https://mirror.example.com", "linux-x86_64").unwrap(), None);
+        let official = Server::at(RELEASES);
+        assert_eq!(official.committed_sha256("linux-x86_64").unwrap().as_ref(), hashes.sha256.get("linux-x86_64"));
+        assert!(official.committed_sha256("plan9-mips").is_err(), "an official build with no committed hash does not install");
+        assert_eq!(Server::at("https://mirror.example.com").committed_sha256("linux-x86_64").unwrap(), None);
     }
 
     #[test]
     fn an_official_core_that_is_not_the_committed_one_is_refused() {
         let root = std::env::temp_dir().join(format!("ktrlr-core-hash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let archive = root.join("swapped-core");
-        std::fs::write(&archive, "another build").unwrap();
+        let release = root.join("releases/core/9.9.9");
+        std::fs::create_dir_all(&release).unwrap();
         let slash = if cfg!(windows) { "/" } else { "" };
-        let url = format!("file://{slash}{}", archive.display().to_string().replace('\\', "/"));
-        let download = CoreDownload { url, sha256: crate::update::sha256(b"another build") };
-        let err = unpack_core(&download, &root.join("core"), &root.join("core/9.9.9"), Some(&"0".repeat(64))).unwrap_err();
+        let file_url = |path: &Path| format!("file://{slash}{}", path.display().to_string().replace('\\', "/"));
+        let archive = release.join("core.tar.gz");
+        std::fs::write(&archive, "another build").unwrap();
+        let manifest = serde_json::json!({"targets": {release_target(): {"url": file_url(&archive), "sha256": crate::update::sha256(b"another build")}}});
+        std::fs::write(release.join("manifest.json"), manifest.to_string()).unwrap();
+        let server = Server { url: file_url(&root.join("releases")), official: true };
+        let home = root.join("ktrlr");
+        let err = install_pinned_checked(&server, &home, "9.9.9", |_| None).unwrap_err();
         assert!(err.contains("not the herdr-core release"), "{err}");
-        assert!(!root.join("core/9.9.9").exists());
+        assert!(!home.join("core/9.9.9").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -786,7 +803,7 @@ mod tests {
     fn the_pinned_core_release_installs_and_runs() {
         let kept = std::env::var_os("KTRLR_CORE_INSTALL_ROOT").map(PathBuf::from);
         let root = kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("ktrlr-real-core-{}", std::process::id())));
-        let hc = install_pinned(RELEASES, &root, pinned_version()).unwrap();
+        let hc = install_pinned(&Server::at(RELEASES), &root, pinned_version()).unwrap();
         let said = version(&hc).unwrap_or_else(|| panic!("{} does not answer --version", hc.display()));
         assert!(said.contains(pinned_version()), "{said}");
         if kept.is_none() {
@@ -816,7 +833,7 @@ mod tests {
             let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": file_url(&zip), "sha256": sha}}});
             std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         };
-        let releases = file_url(&root.join("releases"));
+        let releases = Server::at(&file_url(&root.join("releases")));
         let home = root.join("ktrlr");
         let in_bin = || {
             let mut names: Vec<String> = std::fs::read_dir(home.join("bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
