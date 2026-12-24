@@ -5394,7 +5394,7 @@ mod tests {
     }
 
     fn selected(cx: &mut gpui::VisualTestContext) -> String {
-        cx.update(|window, cx| gpui_base::TextSelection::selected_text(window, cx))
+        cx.update(gpui_base::TextSelection::selected_text)
     }
 
     /// t-uh4t8vl6: a drag pressed beside a reply's text, not on it, selects the text it reaches but leaves the
@@ -5411,8 +5411,8 @@ mod tests {
         assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
     }
 
-    /// t-uh4t8vl6: a selection made on a reply's text, then the keyboard handed back to the composer, as the window
-    /// does when the focused reply leaves the frame (it scrolled out of the feed). The highlight stays; Cmd-C copies it.
+    /// t-uh4t8vl6: a selection made on a reply's text, then the keyboard handed back to the composer while the
+    /// selection stays, as the window's `restore_focus` and page sync do. Cmd-C copies it.
     #[gpui::test]
     fn a_selection_still_shown_copies_after_the_keyboard_went_back_to_the_composer(cx: &mut gpui::TestAppContext) {
         let (view, cx) = reply_with_the_composer_focused(cx, "s-copy-refocus-test");
@@ -5430,12 +5430,13 @@ mod tests {
         assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
     }
 
-    /// t-uh4t8vl6: with the keyboard on the window and no terminal to take Cmd-C, the key copies a reply's selection, and
-    /// leaves the clipboard as it was when nothing is selected.
+    /// t-uh4t8vl6: the copy that `AppWindow::copy_key` makes when no terminal takes Cmd-C: a reply's selection, and the
+    /// clipboard as it was when nothing is selected. The key path into `copy_key` is not driven here: no test builds an
+    /// `AppWindow`.
     #[gpui::test]
-    fn a_copy_key_no_control_took_copies_the_shown_selection(cx: &mut gpui::TestAppContext) {
+    fn copy_text_selection_copies_the_shown_selection_and_never_an_empty_one(cx: &mut gpui::TestAppContext) {
         let (_, cx) = reply_with_the_composer_focused(cx, "s-copy-window-test");
-        assert!(!cx.update(|window, cx| crate::window::copy_text_selection(window, cx)), "nothing selected copies nothing");
+        assert!(!cx.update(crate::window::copy_text_selection), "nothing selected copies nothing");
         assert_eq!(clipboard(cx).as_deref(), Some("untouched"));
         let answer = cx.debug_bounds("conversation-answer-a1").expect("the reply drawn");
         drag(cx, answer.origin + gpui::point(gpui::px(2.0), gpui::px(4.0)), gpui::point(answer.left() + gpui::px(240.0), answer.center().y));
@@ -5445,7 +5446,7 @@ mod tests {
         });
         let shown = selected(cx);
         assert!(shown.contains("banner"), "{shown:?}");
-        assert!(cx.update(|window, cx| crate::window::copy_text_selection(window, cx)));
+        assert!(cx.update(crate::window::copy_text_selection));
         assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
     }
 

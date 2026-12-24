@@ -265,8 +265,6 @@ fn default_layout(name: &str) -> Node {
     serde_json::from_str(shipped_layout(name)).expect("defaults/layouts are valid")
 }
 
-/// `Name key = value`, built rather than parsed: gpui's parser never returns
-/// on a value with a character like `.` (a mod folder `a.b`), so names go in whole.
 /// Copies the window's text selection (a reply's, a mod's text), trimmed, for a copy key that no focused control took.
 /// With nothing selected the clipboard stays as it was. Returns whether it copied.
 pub(crate) fn copy_text_selection(window: &mut Window, cx: &mut App) -> bool {
@@ -279,6 +277,8 @@ pub(crate) fn copy_text_selection(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// `Name key = value`, built rather than parsed: gpui's parser never returns
+/// on a value with a character like `.` (a mod folder `a.b`), so names go in whole.
 fn key_context(name: &'static str, key: &'static str, value: &str) -> KeyContext {
     let mut context = KeyContext::default();
     context.add(name);
