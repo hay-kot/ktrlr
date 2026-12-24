@@ -5175,6 +5175,47 @@ mod tests {
         }
     }
 
+    fn call_with_children() -> serde_json::Value {
+        json!({"id": "call", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "status": "running", "input": {}, "subagents": [
+            {"id": "a", "title": "Find it", "status": "running", "model": "openai/gpt-x"},
+            {"id": "b", "title": "Map it", "status": "running", "model": "anthropic/opus"},
+        ]}})
+    }
+
+    #[test]
+    fn the_subagents_list_names_a_model_only_where_it_is_not_the_conversations() {
+        let details = |view: serde_json::Value| -> Vec<Option<String>> {
+            let entries = menu_entries(ChipMenu::Subagents, &view, &[call_with_children()]);
+            entries.into_iter().filter_map(|e| if let crate::ui::MenuEntry::Item { detail, .. } = e { Some(detail.map(|d| d.to_string())) } else { None }).collect()
+        };
+        assert_eq!(details(json!({"status": "working", "model": "openai/gpt-x"})), [None, Some("opus".to_owned())]);
+    }
+
+    /// A child has a row in the list but none in the feed, so its pick shows the call that lists it.
+    #[gpui::test]
+    fn a_pick_of_a_child_in_the_subagents_list_shows_its_call(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-pick-child-test";
+        let mut items = vec![json!({"id": "u1", "kind": "user", "text": "Look into it"}), call_with_children()];
+        items.extend((0..60).map(|i| json!({"id": format!("a{i}"), "kind": "assistant", "text": format!("Reply {i}.\n\nA second paragraph.")})));
+        daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "working", "items": items}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let entries = daemon::with_conversation(session, "pi", |c| c.map(|c| menu_entries(ChipMenu::Subagents, &c.view, &c.items))).unwrap();
+        let row = entries.into_iter().find_map(|e| if let crate::ui::MenuEntry::Item { id, label, .. } = e { (label.as_ref() == "Map it").then_some(id) } else { None });
+        let run = super::run_key("call");
+        assert!(view.read_with(cx, |v, _| v.list.is_following_tail() && !v.open.contains(&run)));
+        view.update(cx, |view, cx| view.pick_from_menu(ChipMenu::Subagents, &row.expect("the child has a row"), cx));
+        redraw(cx);
+        assert!(view.read_with(cx, |v, _| !v.list.is_following_tail() && v.open.contains(&run)), "the feed left its end for the call, and its run is open");
+    }
+
     /// t-8vysblc4: in a long conversation the list never measures every row, and the jump button never showed. It
     /// shows once the person reads more than a pane's height up, new items then leave the view where it is and mark
     /// the button, and the jump follows the end again.

@@ -247,7 +247,13 @@ impl ConversationView {
         let Some((ix, run, key)) = found else { return };
         self.open.insert(key);
         self.list.remeasure_items(run);
+        let was = self.list.logical_scroll_top();
         self.list.scroll_to_reveal_item(ix);
+        // The reveal alone does not stop the list from following its end, which would take the feed back there.
+        let revealed = self.list.logical_scroll_top();
+        if revealed != was {
+            self.list.scroll_to(revealed);
+        }
         cx.notify();
     }
 
@@ -423,6 +429,8 @@ mod tests {
             child("b", "queued", json!({})),
             child("c", "failed", json!({"started_at": 1_000, "ended_at": 4_000, "last": "read: a.rs", "error": "rate limited"})),
             child("d", "done", json!({"started_at": 1_000, "ended_at": 2_000, "model": "anthropic/opus"})),
+            child("e", "stopped", json!({"started_at": 1_000, "ended_at": 2_000})),
+            child("f", "lost", json!({"started_at": 1_000, "ended_at": 2_000})),
         ]}})
     }
 
@@ -430,9 +438,12 @@ mod tests {
     fn a_call_with_several_children_has_a_row_and_a_count_for_each() {
         let items = [said("u"), parallel("running")];
         let rows = lineage(&items, false);
-        assert_eq!(rows.iter().map(|s| (s.title.as_str(), s.run)).collect::<Vec<_>>(), [("Child a", Run::Running), ("Child b", Run::Running), ("Child c", Run::Failed), ("Child d", Run::Done)]);
+        assert_eq!(
+            rows.iter().map(|s| (s.title.as_str(), s.run)).collect::<Vec<_>>(),
+            [("Child a", Run::Running), ("Child b", Run::Running), ("Child c", Run::Failed), ("Child d", Run::Done), ("Child e", Run::Stopped), ("Child f", Run::Stopped)]
+        );
         assert!(rows.iter().all(|s| call_of(&s.id) == "call"), "a pick goes to the call");
-        assert_eq!(rows.iter().map(|s| s.id.as_str()).collect::<std::collections::HashSet<_>>().len(), 4, "each row has an id of its own");
+        assert_eq!(rows.iter().map(|s| s.id.as_str()).collect::<std::collections::HashSet<_>>().len(), 6, "each row has an id of its own");
         assert_eq!(chip_face(&shown(rows)), Some(("2 subagents running".to_owned(), Some(RunStatus::Running))), "a queued one is not missing from the count");
         assert!(lineage(&items, true).iter().all(|s| s.run != Run::Running), "none outlives the agent's process");
         assert_eq!(call_of("toolu_1"), "toolu_1", "claude's call is its own row");
@@ -445,7 +456,7 @@ mod tests {
             entries.into_iter().filter_map(|e| if let MenuEntry::Item { detail, .. } = e { Some(detail.map(|d| d.to_string())) } else { None }).collect()
         };
         let s = |t: &str| Some(t.to_owned());
-        assert_eq!(details(Some("openai/gpt-x")), [s("bash: cargo test \u{b7} 950 tokens"), None, s("rate limited"), s("opus")]);
+        assert_eq!(details(Some("openai/gpt-x")), [s("bash: cargo test \u{b7} 950 tokens"), None, s("rate limited"), s("opus"), None, None]);
         assert_eq!(details(None)[3], None, "with no parent model known there is nothing to compare");
     }
 
