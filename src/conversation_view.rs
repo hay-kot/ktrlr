@@ -5450,6 +5450,14 @@ mod tests {
         assert_eq!(clipboard(cx).as_deref(), Some(shown.trim()));
     }
 
+    /// Cut in a text box with nothing selected leaves the clipboard as it was (`is_copyable` needs a selection).
+    #[gpui::test]
+    fn cut_with_nothing_selected_leaves_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = reply_with_the_composer_focused(cx, "s-cut-nothing-test");
+        crate::ui::switch::tests::press(cx, "cmd-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("untouched"));
+    }
+
     /// t-uh4t8vl6: Cmd-C with nothing selected anywhere leaves the clipboard as it was.
     #[gpui::test]
     fn copy_with_nothing_selected_leaves_the_clipboard(cx: &mut gpui::TestAppContext) {
