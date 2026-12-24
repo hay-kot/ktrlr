@@ -686,7 +686,7 @@ impl Joined {
                 if !self.welcomed {
                     return Applied::Ignored;
                 }
-                return if self.keep_proposal(*proposal) { Applied::Changed } else { Applied::Ignored };
+                return if self.told_proposal(*proposal) { Applied::Changed } else { Applied::Ignored };
             }
             Event::Role { role, can, note } => {
                 if !self.welcomed {
@@ -704,7 +704,20 @@ impl Joined {
         Applied::Changed
     }
 
-    /// Puts a proposal the host told of where it belongs: it replaces the one of the same author and id, else goes last. Answers whether
+    /// Keeps a proposal the host told of. The host says whose it is, and this guest's own waiting ones are never evicted, so one that would
+    /// wait as this guest's must be in the list already and within the limit `share.propose` holds.
+    fn told_proposal(&mut self, proposal: JoinedProposal) -> bool {
+        if self.you == Some(proposal.author) && proposal.state == ProposalState::Waiting {
+            let is_it = |p: &JoinedProposal| p.author == proposal.author && p.id == proposal.id;
+            let others = self.proposals.iter().filter(|p| p.mine && p.state == ProposalState::Waiting && !is_it(p)).count();
+            if others >= MAX_WAITING_PER_GUEST || !self.proposals.iter().any(is_it) {
+                return false;
+            }
+        }
+        self.keep_proposal(proposal)
+    }
+
+    /// Puts a proposal where it belongs: it replaces the one of the same author and id, else goes last. Answers whether
     /// the list changed.
     fn keep_proposal(&mut self, mut proposal: JoinedProposal) -> bool {
         proposal.mine = self.you == Some(proposal.author);
@@ -718,7 +731,7 @@ impl Joined {
     }
 
     /// The oldest decided proposals go first, then the oldest waiting one of another guest, until at most `MAX_PROPOSALS` are left. This
-    /// guest's own waiting proposals stay: there are at most three, and the host has not answered them.
+    /// guest's own waiting proposals stay: there are at most `MAX_WAITING_PER_GUEST`, and the host has not answered them.
     fn bound_proposals(&mut self) {
         while self.proposals.len() > MAX_PROPOSALS {
             let Some(at) = self.proposals.iter().position(|p| p.state != ProposalState::Waiting).or_else(|| self.proposals.iter().position(|p| !p.mine)) else { return };
@@ -2401,10 +2414,15 @@ mod tests {
         joined.apply(Event::Proposal(Box::new(proposal)), 5)
     }
 
+    fn own_waiting(id: &str) -> JoinedProposal {
+        JoinedProposal { id: id.into(), author: 1, author_name: "Alex".into(), text: "hi".into(), at: 1, state: ProposalState::Waiting, mine: true, item: None }
+    }
+
     #[test]
     fn a_proposal_from_the_host_is_kept_by_author_and_id_with_mine_set_for_this_guest() {
         let mut joined = welcomed();
-        assert_eq!(told(&mut joined, wire_proposal("p1", 1, "mine", WireState::Waiting)), Applied::Changed);
+        assert!(joined.keep_proposal(own_waiting("p1")));
+        assert_eq!(told(&mut joined, wire_proposal("p1", 1, "mine", WireState::Waiting)), Applied::Changed, "the host's copy replaces the guest's");
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Changed, "the same id from another guest is another proposal");
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Waiting)), Applied::Ignored, "nothing changed");
         assert_eq!(told(&mut joined, wire_proposal("p1", 2, "theirs", WireState::Approved)), Applied::Changed);
@@ -2464,6 +2482,29 @@ mod tests {
         joined.apply(Event::Ended(JoinedEndReason::Stopped), 9);
         let states: Vec<_> = joined.view(T0).proposals.iter().map(|p| (p.id.clone(), p.state)).collect();
         assert_eq!(states, [("mine".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped), ("p3".to_owned(), ProposalState::Approved)]);
+    }
+
+    #[test]
+    fn a_host_cannot_grow_the_list_with_proposals_it_says_are_the_guests_own() {
+        let mut joined = welcomed();
+        assert!(joined.keep_proposal(own_waiting("mine")));
+        for n in 0..MAX_PROPOSALS * 4 {
+            told(&mut joined, wire_proposal(&format!("w{n}"), 1, "x", WireState::Waiting));
+        }
+        let ids: Vec<String> = joined.view(T0).proposals.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, ["mine"], "a waiting proposal this guest never sent is not its own");
+    }
+
+    #[test]
+    fn a_host_cannot_make_more_of_the_guests_decided_proposals_wait_again_than_a_guest_may_have() {
+        let mut joined = welcomed();
+        for n in 0..MAX_PROPOSALS * 4 {
+            told(&mut joined, wire_proposal(&format!("w{n}"), 1, "x", WireState::Rejected));
+            told(&mut joined, wire_proposal(&format!("w{n}"), 1, "x", WireState::Waiting));
+        }
+        assert_eq!(joined.waiting_of_mine(), MAX_WAITING_PER_GUEST);
+        assert!(joined.view(T0).proposals.len() <= MAX_PROPOSALS);
+        assert_eq!(told(&mut joined, wire_proposal("w0", 1, "x", WireState::Approved)), Applied::Changed, "an answer still reaches a waiting one");
     }
 
     #[test]
