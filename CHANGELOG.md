@@ -30,6 +30,7 @@
 - A form of an ACP agent that you declined still reads as declined after the daemon starts again.
 - **Stop** also closes the open question of a pi extension. Before, its card stayed.
 - A question from `ktrl ask` shows its card in the conversation also when the app fell behind the changes, or a linked machine did, and an answered one loses its card. Before, only a restart of Ktrlr put that right.
+- A very large question from `ktrl ask`, or very many at once, no longer cuts the app off from ktrl. `ktrl ask create` now refuses what it took before: an option description over 4000 characters, and a new question while the waiting ones on that machine take 4 MiB together. The error says what to do. Settled questions still stay for an hour, but the oldest go sooner when all of them together pass 8 MiB.
 - A pi turn no longer ends with an error when a retry or a compaction got past it.
 - A tool call that pi dropped because its message failed no longer shows as running.
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.
@@ -90,6 +91,7 @@
 - A linked machine that sends changes faster than this computer takes them in waits, so the memory ktrl uses for it stays limited.
 - A linked machine's inbox notifications and questions reach you also when this computer fell behind that machine's changes or lost the connection for a while. Before, the ones from that time never came, and a question answered in the meantime stayed unread. Both machines need this version. Notifications that come while ktrl itself is stopped on this computer still do not show later.
 - The notification bell, the order you dragged sessions into, the tag groups of the task list, and open Inbox, Drive, diff, memory and workspace views come right on their own after the app fell behind the changes, or a linked machine did. Before, they could stay old until the next change of the same kind.
+- **Needs you** in the iPhone app keeps the `ktrl ask` questions of a linked machine that is slow to answer, also after the phone connects again. Before, they went away until something changed. The phone and the desktop app now also ask again by themselves when the list of questions could not be read.
 
 ### Platforms
 

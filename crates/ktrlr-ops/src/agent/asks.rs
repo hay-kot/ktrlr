@@ -26,6 +26,12 @@ pub const MAX_QUESTIONS: usize = 8;
 /// The longest option label, header and typed answer, in characters.
 pub const MAX_LABEL: usize = 200;
 pub const MAX_HEADER: usize = 24;
+/// The longest option description, in characters.
+pub const MAX_DESCRIPTION: usize = 4000;
+/// The most labels and typed texts one `ask.answer` may carry: every option of every question, and a typed text for each.
+pub const MAX_ANSWERS: usize = MAX_QUESTIONS * (MAX_OPTIONS + 1);
+/// The longest terminal address, in characters.
+const MAX_TERMINAL: usize = 200;
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
@@ -35,6 +41,7 @@ fn invalid(message: impl Into<String>) -> RpcError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AskOption {
     pub label: String,
+    /// At most 4000 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -231,6 +238,11 @@ fn check_question(place: &str, question: &str, header: Option<&str>, options: &[
         if label.is_empty() || label.chars().count() > MAX_LABEL {
             return Err(invalid(format!("{place}option {} needs a label of 1 to {MAX_LABEL} characters", n + 1)));
         }
+        if option.description.as_ref().is_some_and(|d| d.chars().count() > MAX_DESCRIPTION) {
+            return Err(
+                invalid(format!("{place}option {} needs a description of at most {MAX_DESCRIPTION} characters", n + 1)).hint("put long text in a file or a Drive document and name it in the question")
+            );
+        }
         if options[..n].iter().any(|o| o.label.trim() == label) {
             return Err(invalid(format!("{place}option {label:?} is listed twice")));
         }
@@ -252,6 +264,9 @@ impl AskCreateIn {
 
 impl Validate for AskCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
+        if self.terminal.as_ref().is_some_and(|t| t.chars().count() > MAX_TERMINAL) {
+            return Err(invalid(format!("terminal is at most {MAX_TERMINAL} characters")));
+        }
         if self.questions.is_empty() {
             let Some(question) = &self.question else { return Err(invalid("give a question").hint("one question with its options, or questions with several")) };
             check_question("", question, self.header.as_deref(), &self.options)?;
@@ -284,7 +299,7 @@ impl Op for AskCreate {
         summary: "Ask the person a question with options to pick, and wait for the answer",
         guidance: "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. \
                    When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, \
-                   and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. \
+                   and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up. \
                    On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. \
                    The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. \
                    The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; \
@@ -368,6 +383,9 @@ impl Validate for AskAnswerIn {
         let answer: Vec<&str> = self.answer.iter().chain(self.answers.iter().flat_map(|a| &a.answer)).map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
         if answer.is_empty() {
             return Err(invalid("give at least one answer").hint("ask.cancel skips an ask"));
+        }
+        if answer.len() > MAX_ANSWERS {
+            return Err(invalid(format!("ask.answer takes at most {MAX_ANSWERS} answers")));
         }
         if answer.iter().any(|a| a.chars().count() > MAX_QUESTION) {
             return Err(invalid(format!("an answer is at most {MAX_QUESTION} characters")));

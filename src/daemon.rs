@@ -2786,7 +2786,10 @@ fn ask_loop() {
                     s.asks.extend(reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))));
                 });
             }
-            Err(e) => tracing::info!("ask.list: {}", e.message),
+            Err(e) => {
+                tracing::info!("ask.list: {}", e.message);
+                retry.listed(true, request_asks_later);
+            }
         }
     }
 }
@@ -3449,9 +3452,9 @@ mod tests {
     #[cfg(unix)]
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    /// A daemon at the app home's socket that answers each call with `answer`. Gives the write side of each event stream the app opens.
+    /// A daemon at the app home's socket that answers each call with `answer`, an error when it gives none. Gives the write side of each event stream the app opens.
     #[cfg(unix)]
-    fn fake_daemon(answer: impl Fn(&Value) -> Value + Send + Sync + 'static) -> std::sync::mpsc::Receiver<std::os::unix::net::UnixStream> {
+    fn fake_daemon(answer: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static) -> std::sync::mpsc::Receiver<std::os::unix::net::UnixStream> {
         use std::io::{BufRead as _, Write as _};
         let paths = crate::mods::daemon_paths();
         std::fs::create_dir_all(&paths.run_dir).unwrap();
@@ -3466,11 +3469,12 @@ mod tests {
                     for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
                         let request: Value = serde_json::from_str(&line).unwrap();
                         let result = match request["method"].as_str().unwrap() {
-                            "hello" => json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] }),
-                            "events.subscribe" => json!({ "seq": 1, "snapshot": { "machine": "local" } }),
+                            "hello" => Some(json!({ "generation": ktrlr_proto::GENERATION, "version": "0.0.0", "methods": [], "features": [] })),
+                            "events.subscribe" => Some(json!({ "seq": 1, "snapshot": { "machine": "local" } })),
                             _ => answer(&request),
                         };
-                        writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })).unwrap();
+                        let result = result.ok_or_else(|| RpcError::new(ErrorKind::Internal, "the test refuses"));
+                        writeln!(out, "{}", ktrlr_proto::reply(request["id"].clone(), result)).unwrap();
                         if request["method"] == "events.subscribe" {
                             stream_tx.send(out.try_clone().unwrap()).unwrap();
                         }
@@ -3500,12 +3504,13 @@ mod tests {
         let (listed_tx, listed) = std::sync::mpsc::channel();
         let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
         let answer_rx = Mutex::new(answer_rx);
-        let (asks, statuses) = (Arc::clone(&waiting), Arc::clone(&machines));
+        let fails = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (asks, statuses, failing) = (Arc::clone(&waiting), Arc::clone(&machines), Arc::clone(&fails));
         let streams = fake_daemon(move |request| {
             if request["method"] != "ask.list" {
-                return json!({});
+                return Some(json!({}));
             }
-            let reply = json!({ "asks": asks.lock().unwrap().clone(), "machines": statuses.lock().unwrap().clone() });
+            let reply = (!failing.load(std::sync::atomic::Ordering::SeqCst)).then(|| json!({ "asks": asks.lock().unwrap().clone(), "machines": statuses.lock().unwrap().clone() }));
             listed_tx.send(()).unwrap();
             answer_rx.lock().unwrap().recv().unwrap();
             reply
@@ -3583,6 +3588,16 @@ mod tests {
         list_asked("again when one was asked while the list was on its way");
         assert_eq!(cards("s-4"), ["ask-4"], "the older list took a new ask away");
         answer.send(()).unwrap();
+
+        fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        send("missed", gap(40, "local"));
+        list_asked("after a fourth gap");
+        fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        *waiting.lock().unwrap() = json!([ask("local/ask-5", "local/s-5", "pending")]);
+        answer.send(()).unwrap();
+        list_asked("again after a list that failed");
+        answer.send(()).unwrap();
+        shows("s-5", &["ask-5"]);
     }
 
     #[test]
@@ -3630,7 +3645,7 @@ mod tests {
                     "shares": [share("sh-moved", "local", v), share("sh-still", "local", v), share("box/sh-1", "box", v)],
                     "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }],
                 }),
-                _ => return json!({}),
+                _ => return Some(json!({})),
             };
             if matches!(method, "kv.list" | "share.list") {
                 let (on, changed) = &*hold;
@@ -3640,7 +3655,7 @@ mod tests {
                     drop(changed.wait_while(on, |on| *on).unwrap());
                 }
             }
-            reply
+            Some(reply)
         });
         std::thread::spawn(notification_loop);
         std::thread::spawn(share_loop);

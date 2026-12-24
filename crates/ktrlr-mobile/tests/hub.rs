@@ -631,6 +631,83 @@ async fn an_ask_that_exists_at_connect_shows_and_one_that_arrives_by_event_joins
     assert!(snapshot.needs_you.iter().all(|i| i.session.as_deref() == Some("local/s-1")));
 }
 
+/// `ask.list` as the hub merges it: a machine that does not answer in time adds no asks, only an `error`.
+#[tokio::test(start_paused = true)]
+async fn the_asks_of_a_machine_that_does_not_answer_stay_until_it_does() {
+    let ask = |id: &str, machine: &str| json!({"id": id, "machine": machine, "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+    let answered = json!([{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}]);
+    let slow = json!([{"name": "local", "state": "connected"}, {"name": "box", "state": "connected", "error": "box did not answer in time"}]);
+    let ids = |snapshot: &Snapshot| {
+        let mut ids: Vec<String> = snapshot.needs_you.iter().map(|item| item.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![]);
+    first.asks = json!({"asks": [ask("box/ask-1", "box"), ask("local/ask-1", "local")], "machines": answered});
+    daemon.handshake(&first).await;
+    rig.heard.snapshot(|s| ids(s) == ["ask:box/ask-1", "ask:local/ask-1"]).await;
+
+    daemon.events.event("ask.changed", json!({"id": "local/ask-1"})).await;
+    let request = daemon.calls.request().await;
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"asks": [ask("local/ask-2", "local")], "machines": slow})))).await;
+    let snapshot = rig.heard.snapshot(|s| !ids(s).contains(&"ask:local/ask-1".to_owned())).await;
+    assert_eq!(ids(&snapshot), ["ask:box/ask-1", "ask:local/ask-2"], "a machine that did not answer lost its ask");
+
+    // Nothing says that box is quick again, so the phone asks again by itself, also after a list that failed.
+    let mut again = async |answer: Result<Value, ktrlr_proto::RpcError>| {
+        let asked = tokio::time::timeout(Duration::from_secs(40), daemon.calls.request()).await; // timing: paused time, the retry is under test
+        let request = asked.expect("the phone never asked again");
+        assert_eq!(request["method"], "ask.list");
+        daemon.calls.send(reply(request["id"].clone(), answer)).await;
+    };
+    again(Err(ktrlr_proto::RpcError::new(ErrorKind::Internal, "no"))).await;
+    again(Ok(json!({"asks": [ask("local/ask-2", "local")], "machines": answered}))).await;
+    rig.heard.snapshot(|s| ids(s) == ["ask:local/ask-2"]).await;
+}
+
+#[tokio::test]
+async fn an_ask_of_a_machine_that_does_not_answer_follows_its_own_event() {
+    let ask = |id: &str, status: &str| json!({"id": id, "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
+    let slow = json!({"asks": [], "machines": [{"name": "box", "state": "connected", "error": "box did not answer in time"}]});
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![]);
+    first.asks = json!({"asks": [ask("box/ask-1", "pending")], "machines": [{"name": "box", "state": "connected"}]});
+    daemon.handshake(&first).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+
+    for (event, left) in [(ask("box/ask-2", "pending"), vec!["ask:box/ask-1", "ask:box/ask-2"]), (ask("box/ask-1", "answered"), vec!["ask:box/ask-2"])] {
+        daemon.events.event("ask.changed", event).await;
+        let request = daemon.calls.request().await;
+        daemon.calls.send(reply(request["id"].clone(), Ok(slow.clone()))).await;
+        rig.heard.snapshot(|s| s.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>() == left).await;
+    }
+}
+
+#[tokio::test]
+async fn a_reconnect_keeps_the_asks_of_a_machine_that_does_not_answer_then() {
+    let ask = json!({"id": "box/ask-1", "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut first = replies(vec![]);
+    first.asks = json!({"asks": [ask], "machines": [{"name": "box", "state": "connected"}]});
+    daemon.handshake(&first).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
+
+    drop(daemon);
+    let mut daemon = rig.pipe();
+    let mut second = replies(vec![session("local/s-9", "new", "idle")]);
+    second.asks = json!({"asks": [], "machines": [{"name": "box", "state": "connected", "error": "box did not answer in time"}]});
+    daemon.handshake(&second).await;
+    let snapshot = rig.heard.snapshot(|s| s.sessions.len() == 1).await;
+    assert_eq!(snapshot.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ask:box/ask-1"]);
+}
+
 #[tokio::test]
 async fn a_new_session_reads_one_machines_choices_and_a_list_that_fails_leaves_the_others() {
     let mut rig = Rig::new(None);

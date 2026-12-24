@@ -24,6 +24,12 @@ use crate::{Caller, Inner, Router, State};
 /// How long a settled ask stays for `ask.wait` and `ask.list --all`.
 const KEEP_SETTLED: Duration = Duration::from_secs(3600);
 pub(crate) const SOURCE: &str = "ask";
+/// What the asks that wait may take together. An ask past it is refused: dropping one that waits would leave its agent without an answer.
+const MAX_WAITING_BYTES: usize = 4 << 20;
+/// What all kept asks may take together, so that `ask.list` stays under half of `ktrlr_proto::MAX_LINE`: 8 MiB less room for the reply around them.
+const MAX_KEPT_BYTES: usize = (8 << 20) - (64 << 10);
+/// What a reply adds to an ask at most: the machine's name before its ids.
+const QUALIFIED_BYTES: usize = 128;
 
 /// Wakes every `ask.wait` when any ask changes: a generation, so a waiter that read it before a change never misses it.
 #[derive(Default)]
@@ -55,6 +61,12 @@ struct Entry {
     ask: Ask,
     /// The `needs` row this daemon raised for it.
     notification: Option<i64>,
+    /// What the ask takes of a line.
+    bytes: usize,
+}
+
+fn bytes_of(ask: &Ask) -> usize {
+    serde_json::to_string(ask).expect("an ask is JSON").len() + QUALIFIED_BYTES
 }
 
 #[derive(Default)]
@@ -67,6 +79,29 @@ impl Asks {
     fn prune(&mut self) {
         let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(KEEP_SETTLED.as_nanos()).unwrap_or(i64::MAX));
         self.by_id.retain(|_, entry| entry.ask.settled_at.is_none_or(|at| at.0 > cutoff));
+        let mut kept: usize = self.by_id.values().map(|entry| entry.bytes).sum();
+        if kept <= MAX_KEPT_BYTES {
+            return;
+        }
+        let mut settled: Vec<(Timestamp, String)> = self.by_id.iter().filter_map(|(id, entry)| Some((entry.ask.settled_at?, id.clone()))).collect();
+        settled.sort_by_key(|(at, _)| at.0);
+        for (_, id) in settled {
+            if kept <= MAX_KEPT_BYTES {
+                break;
+            }
+            kept -= self.by_id.remove(&id).map_or(0, |entry| entry.bytes);
+        }
+    }
+
+    /// Whether an ask of `bytes` more may wait.
+    fn check_room(&self, bytes: usize) -> Result<(), RpcError> {
+        let waiting = self.by_id.values().filter(|entry| entry.ask.status == AskStatus::Pending);
+        let (count, held) = waiting.fold((0, 0), |(count, held), entry| (count + 1, held + entry.bytes));
+        if held + bytes <= MAX_WAITING_BYTES {
+            return Ok(());
+        }
+        Err(RpcError::new(ErrorKind::Conflict, format!("no room for this ask: {count} asks wait already, and together they may take {} MiB", MAX_WAITING_BYTES >> 20))
+            .hint("ask again when some are answered, or cancel old ones: `ktrl ask list`, then `ktrl ask cancel <id>`"))
     }
 }
 
@@ -76,7 +111,7 @@ fn own_id(id: &str) -> &str {
 }
 
 fn not_found(id: &str) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept an hour after it settles, and a daemon restart drops every ask")
+    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept an hour after it settles, less when many large ones do, and a daemon restart drops every ask")
 }
 
 fn publish(state: &mut State, ask: &Ask) {
@@ -120,7 +155,7 @@ pub(crate) fn end_lost(state: &mut State) {
     mark_read(state, &lost);
 }
 
-/// What the waiting asks may take of a snapshot: an option's text has no limit, and a line over the protocol's limit ends the link.
+/// What the waiting asks may take of a snapshot, which carries sessions, runs and more in the same line. A line over the protocol's limit ends the link.
 const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
 
 /// What a hub needs to alert for an ask: who asks, how the question starts and how many there are. The person reads and answers the whole one from `ask.list`.
@@ -292,10 +327,12 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             settled_at: None,
         };
         state.asks.prune();
+        let bytes = bytes_of(&ask);
+        state.asks.check_room(bytes)?;
         let notification = raise(&mut state, LOCAL_MACHINE, &ask, &asker);
         publish(&mut state, &ask);
         let id = ask.id.clone();
-        state.asks.by_id.insert(id.clone(), Entry { ask, notification });
+        state.asks.by_id.insert(id.clone(), Entry { ask, notification, bytes });
         state.asks.wake.notify();
         id
     };
@@ -326,6 +363,7 @@ fn settle(state: &mut State, id: &str, change: impl FnOnce(&mut Ask) -> Result<(
     }
     change(&mut entry.ask)?;
     entry.ask.settled_at = Some(Timestamp::now());
+    entry.bytes = bytes_of(&entry.ask);
     let (ask, row) = (entry.ask.clone(), entry.notification.take());
     mark_read(state, row.as_slice());
     publish(state, &ask);
@@ -643,7 +681,7 @@ mod tests {
     fn a_very_large_ask_goes_into_a_snapshot_shortened_and_still_alerts_a_hub() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
-        let huge = ask_with(&daemon, &format!("Go? {}", "ä".repeat(2 << 20)), 9 << 20);
+        let huge = ask_with(&daemon, &format!("Go? {}", "ä".repeat(1 << 19)), 1 << 19);
         let later = ask_with(&daemon, "And?", 1);
         let listed = pending(&daemon.inner.state());
         let size = serde_json::to_string(&listed).unwrap().len();
@@ -663,7 +701,7 @@ mod tests {
     fn a_shortened_ask_of_several_questions_keeps_their_number_in_the_alert() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
-        let question = |text: &str| json!({"question": text.repeat(2 << 20), "options": [{"label": "Yes", "description": "x".repeat(1 << 20)}, {"label": "No"}]});
+        let question = |text: &str| json!({"question": text.repeat(1 << 18), "options": [{"label": "Yes", "description": "x".repeat(1 << 17)}, {"label": "No"}]});
         let input = json!({"questions": [question("a"), question("b"), question("c")], "wait": 0});
         create(&daemon.inner, None, serde_json::from_value(input).unwrap()).unwrap();
         let listed = pending(&daemon.inner.state());
@@ -680,7 +718,7 @@ mod tests {
     fn the_asks_of_a_snapshot_share_its_limit_and_the_newest_come_whole() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
-        let ids: Vec<String> = (0..10).map(|_| ask_with(&daemon, "Go?", 200 << 10).id).collect();
+        let ids: Vec<String> = (0..10).map(|_| ask_with(&daemon, "Go?", 150 << 10).id).collect();
         let listed = pending(&daemon.inner.state());
         assert!(serde_json::to_string(&listed).unwrap().len() < MAX_SNAPSHOT_BYTES + 8192);
         assert_eq!(listed.iter().map(|ask| ask["id"].as_str().unwrap()).collect::<Vec<_>>(), ids, "oldest first");

@@ -16865,6 +16865,80 @@ fn pending_ask_ids(conn: &mut Conn, params: Value) -> Vec<String> {
     conn.call("ask.list", params).unwrap()["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_owned()).collect()
 }
 
+/// The largest ask the limits allow: 8 questions with 8 options each, every text as long as it may be.
+fn largest_ask() -> Value {
+    let options: Vec<Value> = (0..8).map(|n| json!({"label": format!("{n}{}", "l".repeat(199)), "description": "d".repeat(4000)})).collect();
+    json!({"questions": vec![json!({"question": "q".repeat(2000), "header": "h".repeat(24), "options": options}); 8], "wait": 0})
+}
+
+/// The app, the phone and a hub end a connection with a line over `MAX_LINE`, and an option's text had no limit.
+#[test]
+fn an_ask_too_large_for_the_line_that_carries_it_is_refused() {
+    let h = Harness::start();
+    let (mut conn, mut sub) = (h.conn(), h.conn());
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let huge = conn.call("ask.create", json!({"question": "Go?", "options": [{"label": "Yes", "description": "x".repeat(9 << 20)}, {"label": "No"}], "wait": 0}));
+    let next = ask_of(&mut conn, "And?", json!({}))["id"].clone();
+    let mut longest = 0;
+    sub.event_matching(|_, data| {
+        longest = longest.max(data.to_string().len());
+        data["id"] == next
+    });
+    assert!(longest < ktrlr_proto::MAX_LINE, "an event of {longest} bytes ends the connection of everyone who follows");
+    let refused = huge.unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(refused["message"].as_str().unwrap().contains("option 1 needs a description of at most 4000 characters"), "{refused}");
+    let mut long_terminal = largest_ask();
+    long_terminal["terminal"] = json!("t".repeat(9 << 20));
+    assert_eq!(kind(&conn.call("ask.create", long_terminal).unwrap_err()), "invalid");
+
+    let largest = conn.call("ask.create", largest_ask()).unwrap();
+    let many = json!({"id": largest["id"], "answers": vec![json!({"id": "q1", "answer": vec!["a".repeat(2000); 100]}); 8]});
+    assert_eq!(kind(&conn.call("ask.answer", many).unwrap_err()), "invalid", "an answer is part of the ask from then on");
+}
+
+#[test]
+fn asks_that_wait_or_settled_never_outgrow_the_line_of_a_list() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut waiting = Vec::new();
+    let refused = loop {
+        match conn.call("ask.create", largest_ask()) {
+            Ok(ask) => waiting.push(ask["id"].clone()),
+            Err(error) => break Some(error),
+        }
+        if waiting.len() == 80 {
+            break None;
+        }
+    };
+    let list = |conn: &mut Conn, params: Value| {
+        let listed = conn.call("ask.list", params).unwrap();
+        let size = listed.to_string().len();
+        assert!(size < ktrlr_proto::MAX_LINE / 2, "a list of {size} bytes: the app could not read it, or not with those of other machines");
+        listed["asks"].as_array().unwrap().iter().map(|ask| ask["id"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(list(&mut conn, json!({})), waiting);
+    let refused = refused.expect("a full list takes no more asks");
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+
+    conn.call("ask.cancel", json!({"id": waiting[0]})).unwrap();
+    let after = conn.call("ask.create", largest_ask()).expect("one that settled makes room");
+    assert_eq!(list(&mut conn, json!({})).last(), Some(&after["id"]));
+    for _ in 0..60 {
+        let ask = ask_id(&conn.call("ask.create", json!({"question": "Go?", "options": largest_ask()["questions"][0]["options"], "wait": 0})).unwrap_or_else(|_| {
+            conn.call("ask.cancel", json!({"id": after["id"]})).unwrap();
+            conn.call("ask.create", json!({"question": "Go?", "options": largest_ask()["questions"][0]["options"], "wait": 0})).unwrap()
+        }));
+        conn.call("ask.cancel", json!({"id": ask})).unwrap();
+    }
+    let all = list(&mut conn, json!({"all": true}));
+    assert!(waiting[1..].iter().all(|id| all.contains(id)), "an ask that waits was dropped for one that settled");
+}
+
+fn ask_id(ask: &Value) -> String {
+    ask["id"].as_str().unwrap().to_owned()
+}
+
 /// t-y9ui3hw3: pi's `ktrl ask` showed in claude's conversation view. An ask names the agent that put it. Its card, its bell row and its
 /// answer belong to that agent, and an agent that closes cancels its own asks only.
 #[cfg(unix)]

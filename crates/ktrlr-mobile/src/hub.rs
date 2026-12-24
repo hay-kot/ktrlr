@@ -21,10 +21,32 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 const CACHE_VERSION: u32 = 1;
+const ASK_RETRY: Duration = Duration::from_secs(10);
+const ASK_RETRY_MAX: Duration = Duration::from_secs(120);
+
+/// When the asks are listed again for a connected machine that did not answer: no event says that it is quick again.
+#[derive(Clone, Copy, Default)]
+struct AskRetry {
+    /// The last wait. It grows, since a machine whose ktrl has no `ask.list` never answers.
+    last: Option<Duration>,
+    due: Option<Instant>,
+}
+
+impl AskRetry {
+    /// A wait that already runs keeps its length.
+    fn listed(&mut self, unanswered: bool) {
+        if !unanswered {
+            *self = AskRetry::default();
+        } else if self.due.is_none() {
+            let next = self.last.map_or(ASK_RETRY, |last| (last * 2).min(ASK_RETRY_MAX));
+            *self = AskRetry { last: Some(next), due: Some(Instant::now() + next) };
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum LinkState {
@@ -115,6 +137,7 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     wake: Notify,
     evidence: Mutex<Evidence>,
+    ask_retry: watch::Sender<AskRetry>,
     names: Mutex<crate::parts::Names>,
     /// Asks the connection's task to read the names again.
     unnamed: Notify,
@@ -144,6 +167,7 @@ impl Hub {
             state: Mutex::new(state),
             wake: Notify::new(),
             evidence: Mutex::new(Evidence::default()),
+            ask_retry: watch::Sender::default(),
             names: Mutex::default(),
             unnamed: Notify::new(),
             core: Mutex::new(std::sync::Weak::new()),
@@ -359,7 +383,12 @@ impl Inner {
             let (client, call_notices) = self.open_client("calls").await?;
             let (events, notices) = self.open_client("events").await?;
             events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
-            *self.evidence.lock().unwrap() = Evidence::default();
+            {
+                // A machine that is slow now does not list its asks, and they still wait.
+                let mut evidence = self.evidence.lock().unwrap();
+                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), ..Evidence::default() };
+            }
+            self.ask_retry.send_replace(AskRetry::default());
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
             self.complete(&client, &mut snapshot, Dirty::ALL).await;
             drop(call_notices);
@@ -388,6 +417,12 @@ impl Inner {
                 }
                 _ = client.closed() => return Err("the hub closed the connection".into()),
                 _ = sleep_until(deadline) => return Err(self.unanswered(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())).await),
+                _ = self.asks_due() => {
+                    self.ask_retry.send_modify(|retry| retry.due = None);
+                    let mut snapshot = self.snapshot();
+                    self.complete(&client, &mut snapshot, Dirty { asks: true, ..Dirty::default() }).await;
+                    self.publish(snapshot);
+                }
                 _ = self.wake.notified() => {
                     let Ok(read) = timeout(self.options.probe_timeout, read_all(&client)).await else { return Err(self.unanswered("the hub did not answer".into()).await) };
                     let mut snapshot = read.map_err(|e| e.to_string())?;
@@ -396,6 +431,23 @@ impl Inner {
                     self.publish(snapshot);
                     self.unnamed.notify_one();
                 }
+            }
+        }
+    }
+
+    async fn asks_due(&self) {
+        let mut retry = self.ask_retry.subscribe();
+        loop {
+            let due = retry.borrow_and_update().due;
+            let wait = async {
+                match due {
+                    Some(due) => sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = wait => return,
+                _ = retry.changed() => {}
             }
         }
     }
@@ -423,6 +475,7 @@ impl Inner {
         let mut next = Some(first);
         while let Some(notice) = next.take() {
             self.conversations.route(&notice);
+            self.take_ask(&notice);
             lost_events |= matches!(notice.method.as_str(), "missed" | "snapshot");
             match apply_notice(&mut snapshot, &notice, &mut dirty) {
                 Applied::Unchanged => {}
@@ -447,6 +500,17 @@ impl Inner {
         Ok(())
     }
 
+    /// An `ask.changed` carries the whole ask, and the list that follows says nothing of a machine that is slow to answer.
+    fn take_ask(&self, notice: &Notice) {
+        let data = &notice.params["data"];
+        if notice.method != "event" || notice.params["type"] != "ask.changed" || !data["status"].is_string() {
+            return;
+        }
+        let mut evidence = self.evidence.lock().unwrap();
+        evidence.asks.retain(|ask| data["id"] != ask.id.as_str());
+        evidence.asks.extend(needs_you::decode_asks(&json!({"asks": [data]})));
+    }
+
     /// Fills what the lists do not say, the workspace names and `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
     /// the items. A read that fails or times out keeps what the hub had; the next change tries it again.
     async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty) {
@@ -465,8 +529,18 @@ impl Inner {
             _ if dirty.workspaces => snapshot.workspaces = self.state.lock().unwrap().snapshot.workspaces.clone(),
             _ => {}
         }
-        if let Some(Ok(reply)) = asks {
-            evidence.asks = needs_you::decode_asks(&reply);
+        match asks {
+            Some(Ok(reply)) => {
+                let silent: Vec<&Value> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["error"].is_string()).collect();
+                evidence.asks.retain(|ask| silent.iter().any(|m| m["name"] == ask.machine.as_str()));
+                evidence.asks.extend(needs_you::decode_asks(&reply));
+                // An offline machine sends a snapshot when it comes back. One that was only slow sends nothing.
+                let unanswered = silent.iter().any(|m| m["state"] == "connected");
+                self.ask_retry.send_modify(|retry| retry.listed(unanswered));
+            }
+            Some(Err(error)) if error.kind() == ktrlr_proto::ErrorKind::UnknownMethod => evidence.asks.clear(),
+            _ if dirty.asks => self.ask_retry.send_modify(|retry| retry.listed(true)),
+            _ => {}
         }
         if let Some(Ok(reply)) = approvals {
             evidence.approvals = needs_you::decode_approvals(&reply);

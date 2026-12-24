@@ -1288,6 +1288,7 @@
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
@@ -1544,6 +1545,7 @@
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
@@ -1739,13 +1741,14 @@
     },
     {
       "effect": "write",
-      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up as separate cards. On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; a question the person left out has no picks and no other. answer has the same labels and text as one flat list. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
+      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up. On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; a question the person left out has no picks and no other. answer has the same labels and text as one flat list. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
       "input_schema": {
         "$defs": {
           "AskOption": {
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
@@ -1928,6 +1931,7 @@
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
@@ -2315,6 +2319,7 @@
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
@@ -2481,6 +2486,7 @@
             "description": "One option of an ask.",
             "properties": {
               "description": {
+                "description": "At most 4000 characters.",
                 "type": [
                   "string",
                   "null"
