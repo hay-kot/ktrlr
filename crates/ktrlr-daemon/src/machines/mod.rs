@@ -1033,4 +1033,25 @@ mod rename_tests {
             assert_eq!(watcher.join().unwrap(), 0, "reads that found the file cut short");
         });
     }
+
+    #[test]
+    fn a_rename_during_an_editors_save_moves_the_saved_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let file = daemon.inner.options.paths.config_home.join(crate::config::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let editor = std::thread::spawn({
+            let file = file.clone();
+            move || {
+                // timing: the rename must read the file while it is empty, between the editor's truncate and its write.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::fs::write(file, r#"{"log": "debug", "machines": {"box": {"argv": ["true"]}}}"#).unwrap();
+            }
+        });
+        let moved = move_config_entry(&daemon.inner, "box", "crate");
+        editor.join().unwrap();
+        assert!(moved.is_ok_and(|moved| moved.is_some()), "the rename read the saved file");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"log": "debug", "machines": {"crate": {"argv": ["true"]}}}"#);
+    }
 }
