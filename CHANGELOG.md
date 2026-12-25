@@ -84,6 +84,7 @@
 - The iPhone app shows each question of an agent that asks several in its terminal, one after the other, with checkboxes and typed answers. Before, it stayed on the first one. The app looks at the terminal right before it sends an answer: when it asks something else by then, nothing is sent and you see the new question.
 - The iPhone app opens after one Face ID. Before, its connection to your computer could ask for Face ID at the same moment, which closed the unlock's own prompt, so the app stayed locked after your face matched. A prompt that closes because you leave the app, open Notification Center or get a call comes back when you return. If it closes a second time while the app is open, tap **Unlock**.
 - When you stop a session from the iPhone while it is still starting, the app says that the start goes on and that you can stop it once it runs. Before, it said that nothing changed, and **Try again** closed as if the session had stopped.
+- When an answer from the iPhone fails late, its error no longer shows on a question you have not answered yet. It shows only when you have given that terminal no other answer since.
 
 ### Drive
 

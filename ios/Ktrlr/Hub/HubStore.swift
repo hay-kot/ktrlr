@@ -12,6 +12,8 @@ final class HubStore {
     private(set) var link: LinkState
     /// The answers the person gave, by item id, each until its question is gone from the hub's snapshot.
     private var givenAnswers: [String: GivenAnswer] = [:]
+    /// The last answer given to each item, also after its question is gone: an earlier one that fails later says nothing.
+    private var lastAnswers: [String: UUID] = [:]
     /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
     private(set) var pushedSnapshots = 0
     /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
@@ -87,6 +89,7 @@ final class HubStore {
         connecting = false
         pushedSnapshots = 0
         givenAnswers = [:]
+        lastAnswers = [:]
         viaSsh = ssh
         let client = factory(relay)
         self.client = client
@@ -251,6 +254,7 @@ final class HubStore {
         if let given = givenAnswers[item.id], given.failure == nil { return }
         let given = GivenAnswer(item: item, draft: draft)
         givenAnswers[item.id] = given
+        lastAnswers[item.id] = given.id
         let mine = generation
         do {
             try await client.answer(answer: answer)
@@ -269,8 +273,8 @@ final class HubStore {
     /// The message goes with what the item asks now: a terminal can ask something else since the tap.
     private func failed(_ given: GivenAnswer, _ message: String) {
         let item = given.item
-        // The question after this one can have an answer of its own by now.
-        if let latest = givenAnswers[item.id], latest.id != given.id { return }
+        // The question after this one can have had an answer of its own by now.
+        guard lastAnswers[item.id] == given.id else { return }
         guard let now = snapshot.needsYou.first(where: { $0.id == item.id }) else { return }
         var kept = item.isTheSameQuestion(as: now) ? given.draft : nil
         // Words that are left in the terminal's own row are one more option there. The picks count by position and go only with the same options.

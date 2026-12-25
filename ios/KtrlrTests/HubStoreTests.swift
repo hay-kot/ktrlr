@@ -636,6 +636,53 @@ final class HubStoreTests: XCTestCase {
         XCTAssertNil(store.answerFailure(next))
     }
 
+    func testAnAnswerThatFailsAfterALaterAnswerSaysNothingOnTheQuestionThatFollows() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1", answer: tap)
+        let next = item("terminal:t1", question: "And then?", answer: tap)
+        let third = item("terminal:t1", question: "And last?", answer: tap)
+        let store = await connected(hub, items: [one])
+        hub.whileAnswering = { @MainActor in
+            hub.whileAnswering = nil
+            await self.push(hub, [next])
+            await store.answer(next, option: 0)
+            await self.push(hub, [third])
+            hub.answerError = .Failed(kind: "unanswered", message: "The hub did not answer.")
+        }
+        await store.answer(one, option: 0)
+        XCTAssertEqual(hub.answered.count, 1)
+        XCTAssertEqual(store.needsYou, [third])
+        XCTAssertNil(store.answerFailure(third), "nobody answered it")
+    }
+
+    func testTheLastOfTwoAnswersThatFailLateIsTheOneThatSaysWhy() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1", answer: tap)
+        let next = item("terminal:t1", question: "And then?", answer: tap)
+        let third = item("terminal:t1", question: "And last?", answer: tap)
+        let store = await connected(hub, items: [one])
+        var later: Task<Void, Never>?
+        var isLaterSent = false
+        var mayLaterFail = false
+        hub.whileAnswering = { @MainActor in
+            hub.whileAnswering = { @MainActor in
+                isLaterSent = true
+                while !mayLaterFail { await Task.yield() }
+            }
+            await self.push(hub, [next])
+            later = Task { @MainActor in await store.answer(next, option: 0) }
+            while !isLaterSent { await Task.yield() }
+            await self.push(hub, [third])
+            hub.answerError = .Failed(kind: "unanswered", message: "first")
+        }
+        await store.answer(one, option: 0)
+        XCTAssertNil(store.answerFailure(third), "the first answer was not the last one")
+        hub.answerError = .Failed(kind: "unanswered", message: "second")
+        mayLaterFail = true
+        await later?.value
+        XCTAssertEqual(store.answerFailure(third), "second")
+    }
+
     func testAnAnswerThatFailsAfterTheHubWasReplacedSaysNothingOnTheNewOne() async {
         let hub = FakeHub()
         let one = item("terminal:t1", answer: tap)
