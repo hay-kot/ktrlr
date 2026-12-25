@@ -1112,6 +1112,8 @@ pub struct AppWindow {
     guest_seen: GuestLook,
     /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
     share_toasts: Vec<(String, String, u8)>,
+    /// The daemon.json error toasts this window opened, by overlay id: they close once the file reads well again.
+    config_error_toasts: Vec<String>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
     repo_checkout: Option<(Entity<crate::repo_checkout::RepoCheckout>, Subscription)>,
     /// The inputs of an `actions.yml` action that asks before it runs.
@@ -1431,6 +1433,7 @@ impl AppWindow {
             left_joined: Default::default(),
             guest_seen: GuestLook::default(),
             share_toasts: Vec::new(),
+            config_error_toasts: Vec::new(),
             repo_checkout: None,
             action_dialog: None,
             inbox_send: None,
@@ -4184,7 +4187,13 @@ impl AppWindow {
     }
 
     /// One toast per new daemon.json error, at start too. The daemon keeps the last good config, so nothing stops working.
+    /// The toasts close once the file reads well again.
     fn toast_config_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::daemon::has_config_error() {
+            for id in std::mem::take(&mut self.config_error_toasts) {
+                self.close_overlay(&id, window, cx);
+            }
+        }
         let Some(error) = crate::daemon::take_config_error() else { return };
         let notification = json!({
             "title": "daemon.json has an error",
@@ -4196,7 +4205,9 @@ impl AppWindow {
                 { "label": "Dismiss" },
             ],
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        let id = mods::new_overlay_id();
+        self.open_overlay(id.clone(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.config_error_toasts.push(id);
     }
 
     /// The tasks view the keyboard is on: the focused pane's, else the page's.
@@ -22741,10 +22752,19 @@ mod tests {
         crate::daemon::apply_event_for_test(json!({"seq": 7, "machine": "box", "type": "config.invalid", "data": {"file": "daemon.json", "error": "remote"}}));
         view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
         assert_eq!(toasts(&view, cx), before + 1, "another machine's daemon.json is its own");
-        crate::daemon::apply_event_for_test(json!({"seq": 8, "machine": "local", "type": "config.changed", "data": {"file": "daemon.json", "error": null}}));
-        crate::daemon::apply_event_for_test(json!({"seq": 9, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
+        let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count())
+        };
+        crate::daemon::apply_event_for_test(json!({"seq": 8, "machine": "local", "type": "config.changed", "data": {"file": "workflows/work.yaml", "error": null}}));
         view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
-        assert_eq!(toasts(&view, cx), before + 2, "fixed, then broken again, toasts again");
+        assert_eq!(shown(&view, cx), before + 1, "another file that reads well leaves the daemon.json toast up");
+        crate::daemon::apply_event_for_test(json!({"seq": 9, "machine": "local", "type": "config.changed", "data": {"file": "daemon.json", "error": null}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(&view, cx), before, "a good save closes the error's toast, and only that one");
+        crate::daemon::apply_event_for_test(json!({"seq": 10, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(shown(&view, cx), before + 1, "fixed, then broken again, toasts again");
 
         // The run opens as a tab, once, and holds each live line once.
         let opened = view.update_in(cx, |this, window, cx| this.run_as("run.open", json!({ "id": "r-2" }), false, window, cx));

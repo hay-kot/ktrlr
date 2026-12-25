@@ -1684,6 +1684,11 @@ pub fn take_config_error() -> Option<String> {
     shared().config_error_news.take()
 }
 
+/// Whether this machine's daemon.json has an error now. False once the file reads well again.
+pub fn has_config_error() -> bool {
+    shared().config_error.is_some()
+}
+
 /// The `drive.show` requests seen since the last call, in order. Only events count: a snapshot is never a request.
 pub fn take_drive_shows() -> Vec<DriveShow> {
     std::mem::take(&mut shared().drive_shows)
