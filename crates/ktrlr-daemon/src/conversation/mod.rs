@@ -2570,7 +2570,10 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     if !braked && queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
         return Ok(None);
     }
-    send_item(inner, input, true, if braked { Sender::Editor } else { Sender::Person }).map(|(_, item)| item)
+    send_item(inner, input, true, if braked { Sender::Editor } else { Sender::Person }).map(|(_, became)| match became {
+        Became::Item(id) => Some(id),
+        Became::Queued(_) => None,
+    })
 }
 
 /// Whether a message sent to conversation `key` now would wait in the queue instead of reaching the agent. A message that skips the
@@ -2617,8 +2620,15 @@ fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> R
     send_item(inner, input, verbatim, Sender::Person).map(|(view, _)| view)
 }
 
-/// `send_with`, and the id of the user row the message became: none when it was queued.
-fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, sender: Sender) -> Result<(ConversationView, Option<String>), RpcError> {
+enum Became {
+    /// The user row with this id.
+    Item(String),
+    /// The waiting prompt with this id.
+    Queued(String),
+}
+
+/// `send_with`, and what the message became.
+fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, sender: Sender) -> Result<(ConversationView, Became), RpcError> {
     let braked = sender == Sender::Editor;
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
@@ -2636,11 +2646,14 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         if braked {
             still_braked(&state, &slot.key)?;
         }
-        if sender == Sender::Person && queue::goes_before_a_message(&state, &slot.key) && queue::add_last(inner, &mut state, &slot, &input, verbatim)? {
+        if sender == Sender::Person
+            && queue::goes_before_a_message(&state, &slot.key)
+            && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim)?
+        {
             drop(state);
             end_unless_ready(inner, &slot.key);
             queue::deliver_next(inner, &slot.key);
-            return view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, None));
+            return view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Became::Queued(queued)));
         }
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
@@ -2732,7 +2745,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     if let Ok(Err(refused)) = told.recv_timeout(SEND_ANSWERS) {
         return Err(refused);
     }
-    view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Some(item_id)))
+    view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Became::Item(item_id)))
 }
 
 /// Above every system's highest pid. `stop_process` kills the group of the pid it is given, and group 1 reads as "every process" on Linux.
@@ -2981,10 +2994,25 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is {word}, not {wanted}; nothing sent", session.id)));
         }
     }
-    send(inner, ConversationSendIn { session: session.id.clone(), terminal: Some(slot.key.agent.clone()), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false, replaces: None })?;
+    let input = ConversationSendIn { session: session.id.clone(), terminal: Some(slot.key.agent.clone()), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false, replaces: None };
+    let (_, became) = send_item(inner, input, false, Sender::Person)?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
-        while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline && !inner.stopping.load(Ordering::SeqCst) {
+        let goes_on = || -> Result<bool, RpcError> {
+            let state = inner.state();
+            let status = status(&state);
+            if let Became::Queued(id) = &became
+                && queue::holds(&state, &slot.key, id)
+            {
+                if status == ConversationStatus::Stopped || queue::is_stopped(&state, &slot.key) {
+                    return Err(RpcError::new(ErrorKind::Unavailable, format!("the agent of session {} stopped before it took the message, which waits in the queue", session.id))
+                        .hint("the next message starts the agent and the queue goes on; ktrl conversation queue_remove takes the message out"));
+                }
+                return Ok(true);
+            }
+            Ok(matches!(status, ConversationStatus::Working | ConversationStatus::Starting))
+        };
+        while goes_on()? && Instant::now() < deadline && !inner.stopping.load(Ordering::SeqCst) {
             std::thread::sleep(WAIT_POLL);
         }
     }
@@ -3388,7 +3416,7 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             stdin.write(record)?;
         }
     }
-    show_new_setting(inner, &slot, agent, ended, items_changed, &starting)
+    show_new_setting(inner, &slot.key, agent, ended, items_changed, &starting)
 }
 
 fn changing(inner: &Inner) {
@@ -3399,15 +3427,15 @@ fn changing(inner: &Inner) {
 
 /// Tells the view about a new mode, model or effort. When the change `ended` the agent's process, prompts that wait in the queue start it
 /// again: only a running one takes them (`queue::deliver_next`).
-fn show_new_setting(inner: &Arc<Inner>, slot: &Slot, agent: Agent, ended: bool, items_changed: bool, starting: &Starting) -> Result<ConversationView, RpcError> {
-    let key = &slot.key;
+fn show_new_setting(inner: &Arc<Inner>, key: &ConvKey, agent: Agent, ended: bool, items_changed: bool, starting: &Starting) -> Result<ConversationView, RpcError> {
     let mut state = inner.state();
     if items_changed {
         publish_restarted(&mut state, key);
     }
     if ended && queue::goes_on(&state, key) {
         drop(state);
-        let started = start_process(inner, slot, agent, starting);
+        // The slot is read anew: the agent may have gone to its terminal or closed since, and must not run here then.
+        let started = conversation_session(inner, &key.session, Some(&key.agent)).and_then(|(slot, agent)| start_process(inner, &slot, agent, starting));
         end_unless_ready(inner, key);
         state = inner.state();
         if let Err(e) = started {
@@ -3497,7 +3525,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             stdin.write(record)?;
         }
     }
-    show_new_setting(inner, &slot, agent, ended, items_changed, &starting)
+    show_new_setting(inner, &slot.key, agent, ended, items_changed, &starting)
 }
 
 /// The running process's stdin, starting the process when none runs.

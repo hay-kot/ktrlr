@@ -152,15 +152,22 @@ pub(super) fn goes_before_a_message(state: &crate::State, key: &ConvKey) -> bool
     !is_stopped(state, key) && (conversation.queue_writing || !waiting(state, key).is_empty())
 }
 
-/// Puts a sent message behind the prompts that wait. False when the unsent message it replaces is not there: `send` then says so.
-pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Slot, input: &ConversationSendIn, verbatim: bool) -> Result<bool, RpcError> {
+/// Puts a sent message behind the prompts that wait, and answers its id there. None when the unsent message it replaces is not there:
+/// `send` then says so.
+pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Slot, input: &ConversationSendIn, verbatim: bool) -> Result<Option<String>, RpcError> {
     if !replaced_is_there(state, &slot.key, input) {
-        return Ok(false);
+        return Ok(None);
     }
-    state.sessions.queue_add(&held(&slot.key, slot.session.machine.clone(), input, verbatim)).map_err(store_error)?;
+    let new = held(&slot.key, slot.session.machine.clone(), input, verbatim);
+    state.sessions.queue_add(&new).map_err(store_error)?;
     take_replaced(inner, state, &slot.key, input)?;
     publish_changed(state, &slot.key);
-    Ok(true)
+    Ok(Some(new.id))
+}
+
+/// Whether prompt `id` has not become a message yet: it waits, or is on its way to the agent.
+pub(super) fn holds(state: &crate::State, key: &ConvKey, id: &str) -> bool {
+    state.sessions.queue(&key.session, &key.agent).is_ok_and(|rows| rows.iter().any(|row| row.id == id && matches!(row.state, QueueState::Waiting | QueueState::Written)))
 }
 
 /// Puts messages the agent handed back when it was stopped first in the queue, in the order they were sent. A stopped turn does
@@ -267,7 +274,7 @@ pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool
 }
 
 /// Whether the person stopped the queue. A mark that cannot be read counts as one: they may not want the prompts now.
-fn is_stopped(state: &crate::State, key: &ConvKey) -> bool {
+pub(super) fn is_stopped(state: &crate::State, key: &ConvKey) -> bool {
     state.sessions.queue_stopped(&key.session, &key.agent).unwrap_or_else(|e| {
         tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
         true

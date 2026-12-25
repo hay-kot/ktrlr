@@ -20213,6 +20213,28 @@ fn a_message_behind_the_queue_is_not_stuck_when_the_agent_never_gets_ready() {
     assert_eq!(user_rows(&view), ["first", "second", "third"], "{view}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_send_that_waits_sees_its_queued_message_through() {
+    let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, 300, NEVER, NEVER));
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), &slow_queue_codex());
+    std::fs::write(format!("{}.asked", codex.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "waits", "path": h.folder("waits"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    queue_up(&mut conn, &id, "q-1", "first");
+    let refused = conn.call("session.send", json!({"session": id, "text": "second", "wait": true})).unwrap_err();
+    assert_eq!(kind(&refused), "unavailable", "the agent never took it: {refused}");
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(queued(&view).len(), 2, "it still waits: {view}");
+
+    h.restart_after(|paths| patience(paths, NEVER, NEVER, NEVER, NEVER));
+    std::fs::write(format!("{}.open", codex.display()), "").unwrap();
+    let mut conn = h.conn();
+    let sent = conn.call("session.send", json!({"session": id, "text": "third", "wait": true})).unwrap();
+    assert_eq!((&sent["turn"], &sent["status"]), (&json!(3), &json!("idle")), "it answers once its own turn ended: {sent}");
+}
+
 /// A queue the person stopped waits for a message, so the message must not wait for the queue.
 #[cfg(unix)]
 #[test]
@@ -20232,6 +20254,29 @@ fn a_message_after_a_new_effort_goes_before_a_stopped_queue() {
     conn.call("conversation.send", json!({"session": id, "text": "sent"})).unwrap();
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && beside(&claude, "prompts").lines().count() == 3);
     assert_eq!(user_rows(&view), ["hold", "sent", "queued"], "{view}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_to_the_terminal_during_a_new_mode_starts_no_conversation_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), &slow_queue_codex());
+    std::fs::write(format!("{}.open", codex.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "moved", "path": h.folder("moved"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+    queue_up(&mut conn, &id, "q-1", "queued");
+
+    let (held, release) = h.fake.hold_change();
+    let change = aside(&h, "conversation.mode", json!({"session": id, "mode": "read-only"}));
+    held.recv_timeout(TIMEOUT).expect("the change ended the process");
+    let launched = h.fake.starts_launched.load(Ordering::SeqCst);
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    release.send(()).unwrap();
+    change.join().unwrap().unwrap();
+    assert_eq!(h.fake.starts_launched.load(Ordering::SeqCst), launched, "the agent runs in its terminal now, so no second process may start");
 }
 
 #[cfg(unix)]
