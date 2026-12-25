@@ -81,6 +81,15 @@ pub fn action_failure(kind: &str, message: &str) -> String {
     }
 }
 
+/// What a person reads when a stop came before the daemon recorded that the session runs: it is refused, and a start on its way goes on.
+/// None for any other failure. The session's state is only in the words of the refusal (`wrong_state` in
+/// `crates/ktrlr-daemon/src/agent_sessions.rs`).
+#[uniffi::export]
+pub fn stopped_too_early(kind: &str, message: &str) -> Option<String> {
+    let not_running = [" is stopped", " is creating"].iter().any(|state| message.ends_with(state));
+    (kind == "conflict" && not_running).then(|| "It is not running yet, or it has already stopped. If it is starting, it goes on: stop it again once it runs.".to_owned())
+}
+
 /// What a recycle of the session would lose, as `session.risk` answers it.
 #[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct RecycleRisk {
@@ -251,6 +260,20 @@ mod tests {
         ];
         for (kind, message, want) in cases {
             assert_eq!(action_failure(kind, message), want);
+        }
+    }
+
+    #[test]
+    fn a_stop_before_the_session_runs_says_that_the_start_goes_on() {
+        let cases = [
+            ("conflict", "session s-1 is stopped", true),
+            ("conflict", "session box/s-1 is creating", true),
+            ("conflict", "session s-1 is recycled", false),
+            ("unanswered", "session s-1 is stopped", false),
+            ("unavailable", "box is offline; nothing changed", false),
+        ];
+        for (kind, message, early) in cases {
+            assert_eq!(stopped_too_early(kind, message).is_some_and(|said| said.contains("stop it again once it runs")), early, "{message}");
         }
     }
 

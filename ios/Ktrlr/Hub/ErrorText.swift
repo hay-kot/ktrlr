@@ -8,6 +8,12 @@ extension Error {
         return actionFailure(kind: kind, message: message)
     }
 
+    /// What a person reads when a stop came before the session ran.
+    var stoppedTooEarly: String? {
+        guard case .Failed(let kind, let message)? = self as? HubError else { return nil }
+        return KtrlrCore.stoppedTooEarly(kind: kind, message: message)
+    }
+
     /// The call went out and got no answer.
     var mayHaveHappened: Bool {
         guard case .Failed(let kind, _)? = self as? HubError else { return false }

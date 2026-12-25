@@ -177,6 +177,28 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(lifecycle.failure?.message, "The hub is not connected.")
     }
 
+    func testAStopThatCameBeforeTheSessionRunsSaysThatTheStartGoesOn() async {
+        let target = SessionLifecycle.Target(id: "local/s-1", name: "api")
+        for state in ["stopped", "creating"] {
+            let hub = FakeHub()
+            hub.lifecycleError = .Failed(kind: "conflict", message: "session local/s-1 is \(state)")
+            let store = await live(hub)
+            let lifecycle = SessionLifecycle()
+
+            await lifecycle.run(.stop, on: target, store: store)
+            XCTAssertEqual(lifecycle.failure?.title, "Couldn't stop the session", state)
+            XCTAssertEqual(lifecycle.failure?.message, "It is not running yet, or it has already stopped. If it is starting, it goes on: stop it again once it runs.", state)
+            XCTAssertNil(lifecycle.failure?.retry, "\(state): the rows still say stopped, which Try again would take for a stop that worked")
+        }
+
+        let hub = FakeHub()
+        hub.lifecycleError = .Failed(kind: "conflict", message: "session local/s-1 is stopped")
+        let store = await live(hub)
+        let lifecycle = SessionLifecycle()
+        await lifecycle.run(.recycle, on: target, store: store)
+        XCTAssertEqual(lifecycle.failure?.message, "Session local/s-1 is stopped. Nothing changed.", "only a stop can meet a start this way")
+    }
+
     func testTryAgainReadsTheHubFirstAndSendsOnlyWhatDidNotHappen() async {
         let target = SessionLifecycle.Target(id: "local/s-1", name: "api")
         let loose = LooseTerminal(address: "box/t9", name: "zsh", machine: "box", status: nil, held: nil)

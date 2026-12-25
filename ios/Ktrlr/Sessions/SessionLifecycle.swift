@@ -173,6 +173,8 @@ final class SessionLifecycle {
         } isDone: { snapshot in
             let state = snapshot.sessions.first { $0.id == target.id }?.state
             return action == .start ? state == "active" : state == nil || state == "stopped"
+        } refusal: { error in
+            action == .stop ? error.stoppedTooEarly : nil
         }
         await send(work, store: store)
     }
@@ -186,6 +188,8 @@ final class SessionLifecycle {
         let call: @MainActor () async throws -> Void
         /// Whether the hub's rows show that it happened already.
         let isDone: @MainActor (Snapshot) -> Bool
+        /// The words for a failure that Try again cannot help, because `isDone` cannot tell it from a call that worked.
+        var refusal: @MainActor (any Error) -> String? = { _ in nil }
         var finished: @MainActor () -> Void = {}
     }
 
@@ -197,7 +201,11 @@ final class SessionLifecycle {
             try await work.call()
             work.finished()
         } catch {
-            fail(work, saying: error.actionText, store: store)
+            if let refused = work.refusal(error) {
+                failure = Failure(title: work.title, name: work.name, message: refused)
+            } else {
+                fail(work, saying: error.actionText, store: store)
+            }
         }
     }
 

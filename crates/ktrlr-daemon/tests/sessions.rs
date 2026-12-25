@@ -22156,6 +22156,27 @@ fn a_chat_that_ends_while_core_starts_its_agent_stays_ended() {
     assert_eq!(wrong, []);
 }
 
+/// The iPhone app reads these words to tell the person that the start goes on (`stopped_too_early` in crates/ktrlr-mobile/src/lifecycle.rs).
+#[cfg(unix)]
+#[test]
+fn a_stop_before_the_start_is_recorded_is_refused_and_works_once_the_session_runs() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "early", "path": h.folder("early"), "agent": "claude"}));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let (held, release) = hold_in(&h.fake.list_hold);
+    let starting = aside(&h, "session.start", json!({"session": id}));
+    held.recv_timeout(TIMEOUT).expect("the start looked at the terminals");
+    let refused = conn.call("session.stop", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict");
+    assert!(message(&refused).ends_with(" is stopped"), "{refused}");
+    release.send(()).unwrap();
+    starting.join().unwrap().expect("the start goes on");
+    assert_eq!(state_of(&h, &id), "active");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!(state_of(&h, &id), "stopped");
+}
+
 /// A shell of the session is started after its agents, by the same call.
 #[cfg(unix)]
 #[test]

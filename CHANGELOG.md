@@ -82,6 +82,7 @@
 - A question you answer in the iPhone app leaves the screen at once, in a terminal, a chat and **Needs you**, also when your computer is slow to report it. It comes back with the reason when the answer does not go through. A question with many options scrolls and no longer pushes the back button under the clock.
 - The iPhone app shows each question of an agent that asks several in its terminal, one after the other, with checkboxes and typed answers. Before, it stayed on the first one. The app looks at the terminal right before it sends an answer: when it asks something else by then, nothing is sent and you see the new question.
 - The iPhone app opens after one Face ID. Before, its connection to your computer could ask for Face ID at the same moment, which closed the unlock's own prompt, so the app stayed locked after your face matched. A prompt that closes because you leave the app, open Notification Center or get a call comes back when you return. If it closes a second time while the app is open, tap **Unlock**.
+- When you stop a session from the iPhone while it is still starting, the app says that the start goes on and that you can stop it once it runs. Before, it said that nothing changed, and **Try again** closed as if the session had stopped.
 
 ### Drive
 
