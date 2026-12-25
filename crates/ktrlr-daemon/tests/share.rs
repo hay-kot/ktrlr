@@ -4364,6 +4364,9 @@ fn a_host_approve_racing_the_worker_sends_once() {
     assert!(!s.host.paths.data_home.join("role-decide-gap").exists(), "the host approved inside the gap");
     let second = s.conn.call("share.approve", json!({"share": s.share, "proposal": "p1"})).unwrap_err();
     assert_eq!(kind(&second), "conflict", "a second approve finds it not waiting: {second}");
+    // The proposal turns approved under the state lock, and the send runs after the lock: wait for the message, then let the host's
+    // message show that no second copy follows it.
+    wait_for("codex reads the approved message", || s.reads_of("only once please") > 0);
     s.host_says("after both");
     let reads = s.reads_of("only once please");
     let decided = s.proposal("p1", "approved");
