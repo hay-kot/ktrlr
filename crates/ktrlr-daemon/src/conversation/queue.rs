@@ -252,10 +252,10 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
         prompt
     };
     let outcome = write(inner, &key, &prompt);
-    let reached_the_agent_or_not_sent = outcome.as_ref().err().is_none_or(already_not_sent);
+    let reached_the_agent_or_not_sent = outcome.as_ref().err().is_none_or(|error| not_sent_item(error).is_some());
     let mut state = inner.state();
     if reached_the_agent_or_not_sent {
-        finish(&mut state, &prompt.id);
+        finish(&mut state, &key, &prompt.id, item_of(&prompt, &outcome));
     } else if let Err(e) = state.sessions.queue_release(&prompt.id) {
         tracing::warn!(conversation = %key.address(), "cannot put a queued prompt back: {e}");
     }
@@ -333,9 +333,9 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
     if let Some(conversation) = state.conversations.by_key.get_mut(key) {
         conversation.queue_writing = false;
     }
-    finish(&mut state, &prompt.id);
+    finish(&mut state, key, &prompt.id, item_of(prompt, &outcome));
     if let Err(error) = outcome
-        && !already_not_sent(&error)
+        && not_sent_item(&error).is_none()
     {
         park_as_not_sent(inner, &mut state, key, prompt, &error.message);
     }
@@ -346,7 +346,8 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
     deliver_next(inner, key);
 }
 
-fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<(), RpcError> {
+/// Answers the id of the item the prompt became.
+fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<String, RpcError> {
     let input = ConversationSendIn {
         session: key.session.clone(),
         terminal: Some(key.agent.clone()),
@@ -356,15 +357,28 @@ fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<(),
         start: false,
         replaces: None,
     };
-    super::send_item(inner, input, prompt.verbatim, super::Sender::Queue).map(drop)
+    super::send_item(inner, input, prompt.verbatim, super::Sender::Queue).map(|(_, became)| match became {
+        super::Became::Item(id) | super::Became::Queued(id) => id,
+    })
+}
+
+/// The item that shows `prompt` after a write with `outcome`. One that failed before it had an item goes by its own id (`park_as_not_sent`).
+fn item_of(prompt: &QueuedPrompt, outcome: &Result<String, RpcError>) -> String {
+    match outcome {
+        Ok(item) => item.clone(),
+        Err(error) => not_sent_item(error).unwrap_or(&prompt.id).to_owned(),
+    }
 }
 
 /// A failed write that began has a message in the conversation, which `deliver_message` gave back as not sent.
-fn already_not_sent(error: &RpcError) -> bool {
-    error.data.detail.as_ref().is_some_and(|detail| detail.get("not_sent").is_some())
+fn not_sent_item(error: &RpcError) -> Option<&str> {
+    error.data.detail.as_ref()?.get("not_sent")?.as_str()
 }
 
-fn finish(state: &mut crate::State, id: &str) {
+fn finish(state: &mut crate::State, key: &ConvKey, id: &str, item: String) {
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.left_queue_as.insert(id.to_owned(), item);
+    }
     if let Err(e) = state.sessions.queue_mark_sent(id, stamp()) {
         tracing::warn!("cannot mark a queued prompt as sent: {e}");
     }

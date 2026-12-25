@@ -585,6 +585,8 @@ struct Conversation {
     unbegun: bool,
     /// A queued prompt was taken and its write has not ended: no other one goes until it does (`queue::deliver_next`).
     queue_writing: bool,
+    /// The item each queued prompt became when it left the queue, sent or not, by the prompt's id. A send that waits looks its own up.
+    left_queue_as: HashMap<String, String>,
     /// What the finished turns changed in the checkout, and the snapshot the running turn began from.
     turns: turn_changes::Turns,
 }
@@ -3013,8 +3015,6 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
         }
     }
     let input = ConversationSendIn { session: session.id.clone(), terminal: Some(slot.key.agent.clone()), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false, replaces: None };
-    let not_sent = |state: &State| state.conversations.by_key.get(&slot.key).map(|c| c.not_sent.iter().map(|item| item.id.clone()).collect()).unwrap_or_default();
-    let returned_before: BTreeSet<String> = not_sent(&inner.state());
     let (_, became) = send_item(inner, input, false, Sender::Person)?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
@@ -3022,7 +3022,7 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
             let state = inner.state();
             let status = status(&state);
             if let Became::Queued(id) = &became
-                && still_queued(inner, &state, &slot.key, id, status, &returned_before)?
+                && still_queued(inner, &state, &slot.key, id, status)?
             {
                 return Ok(true);
             }
@@ -3036,16 +3036,20 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
 }
 
 /// Whether the prompt `id` a caller waits for has yet to reach the agent. Fails when it will not without something else happening first.
-/// `returned_before` names the messages that were not sent already.
-fn still_queued(inner: &Inner, state: &State, key: &ConvKey, id: &str, status: ConversationStatus, returned_before: &BTreeSet<String>) -> Result<bool, RpcError> {
+fn still_queued(inner: &Inner, state: &State, key: &ConvKey, id: &str, status: ConversationStatus) -> Result<bool, RpcError> {
     let unavailable = |why: &str, hint: &str| Err(RpcError::new(ErrorKind::Unavailable, format!("the agent of session {} did not get the message: {why}", key.session)).hint(hint));
     match queue::state_of(state, key, id)? {
         None => unavailable("it was taken out of the queue", "send it again if the agent should still get it"),
         Some(sessions::QueueState::Sent) => {
             let conversation = state.conversations.by_key.get(key);
-            let returned = conversation.and_then(|c| c.not_sent.iter().find(|item| !returned_before.contains(&item.id))).and_then(|item| item.not_sent.as_ref());
+            let returned = conversation.and_then(|c| {
+                let item = c.left_queue_as.get(id)?;
+                c.not_sent.iter().find(|unsent| unsent.id == *item)?.not_sent.as_ref()
+            });
             returned.map_or(Ok(false), |not_sent| unavailable(&not_sent.reason, "conversation.show has it as an item with not_sent"))
         }
+        // On its way: what the agent does meanwhile can be its answer to this very message.
+        Some(sessions::QueueState::Written) => Ok(true),
         // A change of a setting ends the process and starts it again under the same hold.
         Some(_) if status == ConversationStatus::Stopped && !inner.conversation_starts.held(key) => {
             unavailable("it stopped, and the message waits in the queue", "the next message starts the agent and the queue goes on; ktrl conversation queue_remove takes the message out")

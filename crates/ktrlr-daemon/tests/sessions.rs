@@ -20251,7 +20251,12 @@ fn a_send_that_waits_sees_its_queued_message_through() {
 /// its turn to end, comes from the thread.
 #[cfg(unix)]
 fn waiting_send(h: &Harness, conn: &mut Conn, name: &str, first: &str, text: &str) -> (PathBuf, String, std::thread::JoinHandle<Result<Value, Value>>) {
-    let codex = executable(&h.dir.path().join("bin/codex"), &slow_queue_codex());
+    waiting_send_to(h, conn, &slow_queue_codex(), name, first, text)
+}
+
+#[cfg(unix)]
+fn waiting_send_to(h: &Harness, conn: &mut Conn, stub: &str, name: &str, first: &str, text: &str) -> (PathBuf, String, std::thread::JoinHandle<Result<Value, Value>>) {
+    let codex = executable(&h.dir.path().join("bin/codex"), stub);
     std::fs::write(format!("{}.asked", codex.display()), "").unwrap();
     let id = create_id(conn, json!({"name": name, "path": h.folder(name), "agent": codex.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -20299,6 +20304,29 @@ fn a_send_that_waits_fails_when_the_agent_does_not_get_its_message() {
     });
     fails("returned", "first", "die", "before it read this message", &mut |_, codex, _| open(codex));
     fails("asks", "ask", "second", "waits on an answer", &mut |_, codex, _| open(codex));
+}
+
+/// The agent got the waiting send's own message. Another one that comes back in the same turn is not its failure.
+#[cfg(unix)]
+#[test]
+fn a_send_that_waits_does_not_fail_for_another_message_that_came_back() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    // "second" begins a turn that does not end, so codex dies in it. Its reply is the last thing codex says: output that comes after a
+    // message was written counts as a sign that codex read it.
+    let turn = r#"*'"method":"turn/start"'*)"#;
+    let hang = r#"*'"method":"turn/start"'*'"text":"second"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n{"method":"turn/started","params":{"turn":{"id":"tu-1"}}}\n' "$id"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m-1","text":"on it"}}}\n' ;;
+    "#;
+    let stub = slow_queue_codex().replacen(turn, &format!("{hang}{turn}"), 1);
+    let (codex, id, sent) = waiting_send_to(&h, &mut conn, &stub, "other", "first", "second");
+    std::fs::write(format!("{}.open", codex.display()), "").unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && texts(v).contains(&"assistant: on it".to_owned()));
+    let _ = conn.call("conversation.send", json!({"session": id, "text": "die"}));
+    sent.join().unwrap().expect("the agent got the message");
+    let view = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
+    assert_eq!(unsent(&view).len(), 1, "the other message came back: {view}");
 }
 
 /// A queue the person stopped waits for a message, so the message must not wait for the queue.
