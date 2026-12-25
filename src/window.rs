@@ -22765,6 +22765,18 @@ mod tests {
         crate::daemon::apply_event_for_test(json!({"seq": 10, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
         view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
         assert_eq!(shown(&view, cx), before + 1, "fixed, then broken again, toasts again");
+        let dismissed = view.update(cx, |this, _| this.config_error_toasts[0].clone());
+        view.update_in(cx, |this, window, cx| this.close_overlay(&dismissed, window, cx));
+        cx.run_until_parked();
+        crate::daemon::apply_event_for_test(json!({"seq": 11, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "unknown field `logg`"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        crate::daemon::apply_event_for_test(json!({"seq": 12, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 4"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(shown(&view, cx), before + 2, "each new error toasts, and the one dismissed stays gone");
+        crate::daemon::apply_event_for_test(json!({"seq": 13, "machine": "local", "type": "config.changed", "data": {"file": "daemon.json", "error": null}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(&view, cx), before, "a good save closes every open error toast and leaves the rest");
 
         // The run opens as a tab, once, and holds each live line once.
         let opened = view.update_in(cx, |this, window, cx| this.run_as("run.open", json!({ "id": "r-2" }), false, window, cx));
