@@ -84,7 +84,7 @@
 
 #### Improvements
 
-- The iPhone app does less work while an agent writes: it draws its lists again and saves them only when something in them changed. When the connection drops, "as of" shows when your computer last answered, not when something last changed.
+- The iPhone app does less work while an agent writes: it draws its lists again and saves them only when something in them changed, and it asks your computer about a waiting question again only when that chat changed. When the connection drops, "as of" shows when your computer last answered, not when something last changed.
 
 #### Fixes
 

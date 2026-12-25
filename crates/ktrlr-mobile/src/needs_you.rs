@@ -156,6 +156,8 @@ pub struct RequestQuestion {
 /// A tool call of a conversation that waits for `conversation.answer`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConversationRequest {
+    /// The conversation's item that asks.
+    pub item: String,
     pub request: String,
     pub kind: RequestKind,
     pub at_ms: Option<i64>,
@@ -181,6 +183,89 @@ pub struct Evidence {
     pub requests: HashMap<(String, String), Reading<Vec<ConversationRequest>>>,
     /// The turn of the last read of every conversation, counted as in `Reading::turn`. A reading with an earlier turn is older and changes nothing.
     pub requests_turn: u64,
+    /// The same for the conversations that changed since: also when the read of one failed, an earlier reading of it is out of date.
+    pub changed_turns: HashMap<Changed, u64>,
+}
+
+/// The conversations an event is about.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Changed {
+    /// The session's id as the hub's lists have it.
+    session: String,
+    /// None for all agents of the session: an older ktrl does not say which one.
+    agent: Option<String>,
+}
+
+impl Changed {
+    /// None when the event names no session.
+    pub fn of(data: &Value) -> Option<Changed> {
+        let session = data["session"].as_str()?;
+        let session = if session.contains('/') { session.to_owned() } else { format!("local/{session}") };
+        Some(Changed { session, agent: data["agent_name"].as_str().map(str::to_owned) })
+    }
+
+    pub fn covers(&self, (session, agent): &(String, String)) -> bool {
+        self.session == *session && self.agent.as_ref().is_none_or(|changed| changed == agent)
+    }
+}
+
+/// Which conversations have requests to read again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RequestsToRead {
+    Of(Vec<Changed>),
+    All,
+}
+
+impl Default for RequestsToRead {
+    fn default() -> RequestsToRead {
+        RequestsToRead::Of(Vec::new())
+    }
+}
+
+impl RequestsToRead {
+    pub fn add(&mut self, changed: Option<Changed>) {
+        match (self, changed) {
+            (RequestsToRead::All, _) => {}
+            (this, None) => *this = RequestsToRead::All,
+            (RequestsToRead::Of(those), Some(changed)) if !those.contains(&changed) => those.push(changed),
+            _ => {}
+        }
+    }
+
+    pub fn covers(&self, conversation: &(String, String)) -> bool {
+        match self {
+            RequestsToRead::All => true,
+            RequestsToRead::Of(those) => those.iter().any(|changed| changed.covers(conversation)),
+        }
+    }
+}
+
+impl Evidence {
+    /// Takes in what was read of `conversations_to_read` in `turn`, where `again` says what was out of date.
+    pub fn take_requests(&mut self, turn: u64, again: &RequestsToRead, mut read: Vec<((String, String), Reading<Vec<ConversationRequest>>)>) {
+        if self.requests_turn >= turn {
+            return;
+        }
+        self.requests.retain(|conversation, reading| reading.turn > turn || !again.covers(conversation));
+        match again {
+            RequestsToRead::All => {
+                self.requests_turn = turn;
+                self.changed_turns.retain(|_, changed| *changed > turn);
+            }
+            RequestsToRead::Of(those) => self.changed_turns.extend(those.iter().map(|changed| (changed.clone(), turn))),
+        }
+        read.retain(|(conversation, reading)| !self.changed_turns.iter().any(|(changed, turn)| *turn > reading.turn && changed.covers(conversation)));
+        keep_newer(&mut self.requests, read);
+    }
+
+    /// Whether a `conversation.item` event changes or closes a request that is held. The daemon sends no `conversation.changed` when an
+    /// agent does that itself and still waits.
+    pub fn is_outdated_by(&self, data: &Value) -> bool {
+        let Some(changed) = Changed::of(data) else { return false };
+        let item = &data["item"];
+        let now = decode_requests_in(std::slice::from_ref(item)).pop();
+        self.requests.iter().any(|(conversation, held)| changed.covers(conversation) && held.value.iter().any(|request| item["id"] == request.item.as_str() && now.as_ref() != Some(request)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -724,7 +809,7 @@ pub fn decode_requests_in(items: &[Value]) -> Vec<ConversationRequest> {
                 }
                 _ => RequestKind::Permission { summary: ["command", "file_path", "description", "path"].iter().find_map(|k| tool["input"][k].as_str()).unwrap_or_default().to_owned(), tool: name },
             };
-            Some(ConversationRequest { request, kind, at_ms: item["started_at"].as_i64() })
+            Some(ConversationRequest { item: text(&item["id"]), request, kind, at_ms: item["started_at"].as_i64() })
         })
         .collect()
 }

@@ -1171,6 +1171,130 @@ async fn a_refresh_in_flight_does_not_bring_back_the_request_of_a_session_that_i
     assert_eq!((waiting(&snapshot), snapshot.sessions.len()), (vec![], 0));
 }
 
+/// Two sessions whose agents wait in their conversations, the second with two of them, each with its own request.
+async fn three_that_ask() -> (Rig, Pipes) {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let mut pair = conversation("local/s-2", "blocked", BEFORE);
+    pair["agents"].as_array_mut().unwrap().push(json!({"name": "pi", "driver": "pi", "view": "conversation", "state": "running", "status": "blocked"}));
+    daemon.handshake(&replies(vec![conversation("local/s-1", "blocked", BEFORE), pair, conversation("local/s-3", "working", BEFORE)])).await;
+    for (of, request) in [(["local/s-1", "claude"], "r1"), (["local/s-2", "claude"], "r2"), (["local/s-2", "pi"], "r3")] {
+        let read = daemon.calls.answer("conversation.show", permission(request)).await;
+        assert_eq!([&read["session"], &read["agent"]], of);
+    }
+    rig.heard.snapshot(|s| s.needs_you.len() == 3).await;
+    rig.heard.connected().await;
+    (rig, daemon)
+}
+
+#[tokio::test]
+async fn a_conversation_that_changes_is_read_again_and_the_others_that_ask_are_not() {
+    let (mut rig, mut daemon) = three_that_ask().await;
+    let holds = |s: &Snapshot, ids: &[&str]| {
+        let mut held = waiting(s);
+        held.retain(|id| id.starts_with("request:"));
+        held.sort_unstable();
+        held == ids
+    };
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-3", "agent_name": "claude", "status": "working"})).await;
+    daemon.events.event("conversation.changed", json!({"session": "local/s-2", "agent_name": "pi", "status": "blocked"})).await;
+    let read = daemon.calls.answer("conversation.show", permission("r4")).await;
+    assert_eq!([&read["session"], &read["agent"]], ["local/s-2", "pi"]);
+    rig.heard.snapshot(|s| holds(s, &["request:local/s-1:claude:r1", "request:local/s-2:claude:r2", "request:local/s-2:pi:r4"])).await;
+
+    daemon.events.event("conversation.changed", json!({"session": "s-1", "agent_name": "claude", "status": "blocked"})).await;
+    let read = daemon.calls.answer("conversation.show", json!({"items": []})).await;
+    assert_eq!([&read["session"], &read["agent"]], ["local/s-1", "claude"], "an id without its machine is the hub's own");
+    rig.heard.snapshot(|s| holds(s, &["request:local/s-2:claude:r2", "request:local/s-2:pi:r4"])).await;
+
+    daemon.events.event("session.updated", conversation("local/s-3", "blocked", AFTER)).await;
+    let read = daemon.calls.answer("conversation.show", permission("r5")).await;
+    assert_eq!(read["session"], "local/s-3");
+    rig.heard.snapshot(|s| holds(s, &["request:local/s-2:claude:r2", "request:local/s-2:pi:r4", "request:local/s-3:claude:r5"])).await;
+
+    daemon.events.event("session.created", conversation("box/s-2", "blocked", AFTER)).await;
+    daemon.calls.answer("conversation.show", permission("r6")).await;
+    daemon.events.event("conversation.changed", json!({"session": "box/s-2", "agent_name": "claude", "status": "blocked"})).await;
+    let read = daemon.calls.answer("conversation.show", permission("r7")).await;
+    assert_eq!(read["session"], "box/s-2", "the session of another machine with the same id is another one");
+    rig.heard.snapshot(|s| holds(s, &["request:box/s-2:claude:r7", "request:local/s-2:claude:r2", "request:local/s-2:pi:r4", "request:local/s-3:claude:r5"])).await;
+
+    daemon.events.event("ask.changed", json!({"id": "local/ask-1"})).await;
+    daemon.calls.answer("ask.list", json!({"asks": []})).await;
+}
+
+#[tokio::test]
+async fn a_change_that_names_no_agent_reads_every_agent_of_its_session() {
+    let (mut rig, mut daemon) = three_that_ask().await;
+    daemon.events.event("conversation.changed", json!({"session": "local/s-2", "terminal": "main", "status": "blocked"})).await;
+    for (agent, request) in [("claude", "r6"), ("pi", "r7")] {
+        let read = daemon.calls.answer("conversation.show", permission(request)).await;
+        assert_eq!([&read["session"], &read["agent"]], ["local/s-2", agent]);
+    }
+    rig.heard.snapshot(|s| ["request:local/s-1:claude:r1", "request:local/s-2:claude:r6", "request:local/s-2:pi:r7"].iter().all(|id| waiting(s).contains(id))).await;
+}
+
+/// While the conversation still waits, the daemon can send only the item.
+#[tokio::test]
+async fn a_request_that_its_agent_changes_or_closes_beside_another_does_so_at_once() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![conversation("local/s-1", "blocked", BEFORE)])).await;
+    let both: Vec<Value> = ["r1", "r2"].iter().map(|request| permission(request)["items"][0].clone()).collect();
+    daemon.calls.answer("conversation.show", json!({"items": both})).await;
+    rig.heard.snapshot(|s| s.needs_you.len() == 2).await;
+    rig.heard.connected().await;
+
+    let mut changed = both.clone();
+    changed[0]["tool"]["input"]["command"] = json!("make all");
+    daemon.events.event("conversation.item", json!({"session": "local/s-1", "agent_name": "claude", "item": both[1]})).await;
+    daemon.events.event("conversation.item", json!({"session": "local/s-1", "agent_name": "claude", "item": changed[0]})).await;
+    daemon.calls.answer("conversation.show", json!({"items": changed})).await;
+    rig.heard.snapshot(|s| s.needs_you.iter().any(|i| i.question.contains("make all"))).await;
+
+    let closed = json!({"id": "r1", "kind": "tool", "tool": {"name": "Bash", "status": "error", "input": {"command": "make"}}});
+    daemon.events.event("conversation.item", json!({"session": "local/s-1", "agent_name": "claude", "item": closed})).await;
+    daemon.calls.answer("conversation.show", permission("r2")).await;
+    rig.heard.snapshot(|s| waiting(s) == ["request:local/s-1:claude:r2"]).await;
+}
+
+#[tokio::test]
+async fn a_request_that_the_daemon_failed_to_read_is_read_again_with_the_next_event() {
+    let (mut rig, mut daemon) = three_that_ask().await;
+    daemon.events.event("conversation.changed", json!({"session": "local/s-1", "agent_name": "claude", "status": "blocked"})).await;
+    let failed = daemon.calls.request().await;
+    assert_eq!(failed["params"]["session"], "local/s-1");
+    daemon.calls.send(reply(failed["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Internal, "broken")))).await;
+    rig.heard.snapshot(|s| !waiting(s).contains(&"request:local/s-1:claude:r1")).await;
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-3", "agent_name": "claude", "status": "working"})).await;
+    let read = daemon.calls.answer("conversation.show", permission("r8")).await;
+    assert_eq!(read["session"], "local/s-1");
+    rig.heard.snapshot(|s| waiting(s).contains(&"request:local/s-1:claude:r8")).await;
+}
+
+#[tokio::test]
+async fn a_refresh_in_flight_does_not_bring_back_a_request_whose_change_could_not_be_read() {
+    let (mut rig, mut daemon, refreshing, held) = refresh_that_reads_a_request().await;
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-1", "agent_name": "claude", "status": "blocked"})).await;
+    let failed = daemon.calls.request().await;
+    assert_eq!(failed["method"], "conversation.show");
+    daemon.calls.send(reply(failed["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Unavailable, "busy")))).await;
+    rig.heard.snapshot(|s| waiting(s) != ["request:local/s-1:claude:r1"]).await;
+
+    daemon.calls.send(reply(held, Ok(permission("r1")))).await;
+    refreshing.await.unwrap().unwrap();
+    assert_ne!(waiting(&rig.hub.snapshot()), ["request:local/s-1:claude:r1"]);
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-3", "agent_name": "claude", "status": "working"})).await;
+    daemon.calls.answer("conversation.show", permission("r2")).await;
+    rig.heard.snapshot(|s| waiting(s) == ["request:local/s-1:claude:r2"]).await;
+}
+
 /// A session that stops makes the hub read every list again, and that read is newer than the one of the refresh.
 #[tokio::test]
 async fn a_refresh_in_flight_does_not_bring_back_what_a_later_read_of_the_lists_replaced() {
