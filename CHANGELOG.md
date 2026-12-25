@@ -36,6 +36,7 @@
 - A tool call that pi dropped because its message failed no longer shows as running.
 - Queued messages go out after you change Claude's effort or Codex's mode. Before, they could wait until your next message, which then went first. A message you send while the agent starts again goes behind them.
 - A message or a second change right after you change Claude's effort or Codex's mode no longer runs the agent with the old setting.
+- Switching an agent to its terminal, or closing it, while it starts no longer leaves a second agent running that no view shows.
 - A change of Claude's effort or Codex's mode right after Ktrlr restarted no longer loses a message or ends a turn that runs. Until Ktrlr has caught up with the agent, it asks you to try again in a moment.
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.
 - A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.

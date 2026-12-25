@@ -165,9 +165,9 @@ pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Sl
     Ok(Some(new.id))
 }
 
-/// Whether prompt `id` has not become a message yet: it waits, or is on its way to the agent.
-pub(super) fn holds(state: &crate::State, key: &ConvKey, id: &str) -> bool {
-    state.sessions.queue(&key.session, &key.agent).is_ok_and(|rows| rows.iter().any(|row| row.id == id && matches!(row.state, QueueState::Waiting | QueueState::Written)))
+/// Where prompt `id` stands. None when a person took it out.
+pub(super) fn state_of(state: &crate::State, key: &ConvKey, id: &str) -> Result<Option<QueueState>, RpcError> {
+    Ok(state.sessions.queue(&key.session, &key.agent).map_err(store_error)?.into_iter().find(|row| row.id == id).map(|row| row.state))
 }
 
 /// Puts messages the agent handed back when it was stopped first in the queue, in the order they were sent. A stopped turn does

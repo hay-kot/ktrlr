@@ -264,12 +264,14 @@ fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, view: AgentVie
 
 /// Removes the new agent `name` of a switch that could not start it.
 fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
-    let runtime = remove(&mut inner.state(), &ConvKey::new(session, name));
-    stop_process(runtime.and_then(|conversation| conversation.process));
+    let key = ConvKey::new(session, name);
+    let starting = hold_start(inner, &key);
     let mut state = inner.state();
     if let Err(e) = state.sessions.delete_agent(session, name) {
         tracing::warn!(session, agent = name, error = %e, "cannot take back the row of an agent whose switch failed");
     }
+    stop_process(remove(&mut state, &key).and_then(|conversation| conversation.process));
+    drop(starting);
     if let Ok(record) = resolve(&state, session) {
         publish(&mut state, &record, "session.updated");
     }
@@ -279,6 +281,7 @@ fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
 fn end_old_agent(inner: &Arc<Inner>, old: &Slot, terminal: Option<&Terminal>) {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
     let runtime = {
+        let _starting = hold_start(inner, &old.key);
         let mut state = inner.state();
         // A share of the old agent's conversation ends with it: the new agent's conversation is another one.
         crate::share::conversation_closed(&mut state, Some(&old.key));

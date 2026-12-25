@@ -986,7 +986,13 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
     if !to.holds_name() {
         pins::forget_session(&mut state, LOCAL_MACHINE, &next.id);
     }
-    publish(&mut state, &next, "session.updated")
+    let view = publish(&mut state, &next, "session.updated");
+    drop(state);
+    if !matches!(to, SessionState::Active | SessionState::Creating) {
+        // An agent could start until the state above was saved.
+        crate::conversation::stop_session(inner, &next.id);
+    }
+    view
 }
 
 /// Changes the stored session and publishes it. Terminals, when given, replace the live ones of an active session.
@@ -1773,6 +1779,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     crate::conversation::delete_attachments(inner, &session.id);
     if session.kind == Kind::Chat {
         chats::delete(inner, &session)?;
+        crate::conversation::forget(inner, &session.id);
         return Ok(SessionDeleteOut { id: session.id, removed: false });
     }
     refuse_at_risk(inner, &session, force)?;
@@ -1797,6 +1804,9 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     crate::reviews::forget_session(&mut state, &session.id);
     crate::share::session_deleted(&mut state, &session.id);
     state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
+    drop(state);
+    // An agent could start until the record was gone.
+    crate::conversation::forget(inner, &session.id);
     tracing::info!(session = %session.id, removed_folder = removed, "session deleted");
     Ok(SessionDeleteOut { id: session.id, removed })
 }

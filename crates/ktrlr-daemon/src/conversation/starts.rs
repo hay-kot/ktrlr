@@ -1,6 +1,10 @@
 //! One start at a time per agent. `ensure_process` finds no process, launches one off the lock and then puts it in the slot.
 //! Two callers that both found none (the view's load and the first send, t-ru9k9zgn) would each start one, and the second
 //! to finish would replace the first in the slot: a message already written to the first went to a process nothing reads.
+//!
+//! What ends an agent or moves it to its terminal goes by the same guard, or a start under way puts a process in a slot nobody shows. It
+//! either writes the agent's or the session's new state first and then waits for the start, since a later start reads that state under
+//! the guard and refuses, or keeps the guard until the new state is written.
 
 use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex};
@@ -23,6 +27,18 @@ impl Starts {
         }
         keys.insert(key.clone());
         Starting { starts: self, key: key.clone() }
+    }
+
+    /// Waits until no agent of `session` starts or changes. A caller that holds one of them would wait for itself.
+    pub(super) fn settle(&self, session: &str) {
+        let mut keys = crate::lock(&self.keys);
+        while keys.iter().any(|key| key.session == session) {
+            keys = self.done.wait(keys).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    pub(super) fn held(&self, key: &ConvKey) -> bool {
+        crate::lock(&self.keys).contains(key)
     }
 }
 

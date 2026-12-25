@@ -217,7 +217,7 @@ pub type AgentStartHook = Arc<dyn Fn(AgentStartStep) + Send + Sync>;
 /// Where the start of a conversation's agent process stands when [`DaemonOptions::agent_start_hook`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentStartStep {
-    /// A caller found no process, or has a new setting for the agent, before it waits for another caller's start of the same agent.
+    /// A caller found no process, or wants to change or end the agent, before it waits for another caller's start of the same agent.
     Wanted,
     /// The one caller that starts the process, before it launches anything.
     Launching,
