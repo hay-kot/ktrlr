@@ -57,6 +57,14 @@ impl Program {
         super::cut_words(line, &words, &drop)
     }
 
+    /// The fold of a process for `slot`, with what it needs to open its session: also for one an earlier daemon started and did not get to open.
+    fn new_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Fold {
+        let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &slot.session.path);
+        fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
+        fold.mcp_servers = mcp_servers(inner, slot.identity.as_ref().map_or(self.name, |identity| &identity.driver), self.name, &slot.session.id, slot.agent_name());
+        fold
+    }
+
     /// `command` in ACP mode: the ACP words right after the program word, the person's other flags kept.
     pub(super) fn acp_line(&self, command: &str) -> String {
         let words = super::shell_word_ranges(command);
@@ -167,19 +175,16 @@ impl AgentAdapter for Program {
     /// or loaded one comes from the requests it sent (`replay_sent`), not from the id the session holds now: a fresh
     /// session takes the agent's id once `session/new` answers. The mode, model and effort it asked for are in those
     /// requests too, so this one asks for none.
-    fn reattach_fold(&self, _inner: &Arc<Inner>, slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &slot.session.path);
+    fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        let mut fold = self.new_fold(inner, slot, settings);
         fold.next = adapter::reattach_ids();
         Ok(Box::new(fold))
     }
 
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
-        let session = &slot.session;
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name)?, settings, true);
         let command = self.without_resume_flags(&command);
-        let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &session.path);
-        fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
-        fold.mcp_servers = mcp_servers(inner, slot.identity.as_ref().map_or(self.name, |identity| &identity.driver), self.name, &slot.session.id, slot.agent_name());
+        let mut fold = self.new_fold(inner, slot, settings);
         let line = self.acp_line(&command);
         fold.known = Some((inner.acp_capabilities.clone(), line.clone()));
         Ok((line, Box::new(fold)))
@@ -877,7 +882,12 @@ impl FoldApi for Fold {
         matches!(record["result"]["action"].as_str(), Some("decline" | "cancel"))
     }
 
-    /// The earlier daemon's request is pending again, as it was there. `session/new` or `session/load` replays before
+    fn opened_new(&mut self) {
+        self.resume = None;
+    }
+
+    /// The earlier daemon's request is pending again, as it was there. It may have
+    /// asked for the settings too, and the agent may have changed them since, so this daemon does not ask for them. `session/new` or `session/load` replays before
     /// the `initialize` answer that made it, so that answer takes the same path again. A record with an id and no
     /// method is that daemon's answer to the agent's request of that id.
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
@@ -887,10 +897,12 @@ impl FoldApi for Fold {
             "initialize" => Pending::Initialize,
             "session/new" => {
                 self.resume = None;
+                self.wanted = Wanted::default();
                 Pending::New
             }
             "session/load" => {
                 self.resume = params["sessionId"].as_str().map(str::to_owned);
+                self.wanted = Wanted::default();
                 Pending::Load
             }
             "session/prompt" => {

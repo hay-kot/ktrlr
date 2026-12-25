@@ -669,6 +669,10 @@ impl FoldApi for Fold {
         json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "questions": tool_input.get("questions").is_some() })
     }
 
+    fn opened_new(&mut self) {
+        self.resume = None;
+    }
+
     /// A request of the earlier daemon's is pending again, so codex's reply to it folds as it did there. A record with
     /// an id and no method is that daemon's answer to codex's request of that id.
     fn replay_sent(&mut self, record: &Value) -> Option<String> {

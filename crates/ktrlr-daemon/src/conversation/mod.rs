@@ -4344,6 +4344,15 @@ fn replay_time(inner: &Arc<Inner>, key: &ConvKey, generation: u64, time: Option<
     conversation.replay_clock.last_write = unseen;
 }
 
+/// Before a replay, see `Fold::opened_new`.
+fn opened_new(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+    let mut state = inner.state();
+    let conversation = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation));
+    if let Some(driver) = conversation.and_then(|c| c.driver.as_mut()) {
+        driver.opened_new();
+    }
+}
+
 /// Replays a record an earlier daemon sent the agent (`host::Link::note_sent`): the fold takes back what it set up, and
 /// an approval it answered is no longer open.
 fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
@@ -4403,7 +4412,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     if let (Some(process), Some(driver)) = (&conversation.process, &mut conversation.driver) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
-        opening.into_iter().chain(owed).chain(driver.caught_up()).for_each(|record| drop(process.stdin.push(&record, None)));
+        opening.into_iter().chain(sent.again.clone()).chain(owed).chain(driver.caught_up()).for_each(|record| drop(process.stdin.push(&record, None)));
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);

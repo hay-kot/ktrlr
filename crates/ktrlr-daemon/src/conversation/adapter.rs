@@ -262,6 +262,10 @@ pub(crate) trait Fold: Send {
         Err(NO_SUBAGENT_STOP.to_owned())
     }
 
+    /// An earlier daemon had this process open a new conversation, so the one the agent's row names by now is not one to resume. Before the
+    /// replay, which can have the answer that asks for a resume first. A resume that daemon asked for as well comes back with its note.
+    fn opened_new(&mut self) {}
+
     /// The records to send once a replay of what the process said has ended, for what a replay cannot bring back.
     fn caught_up(&mut self) -> Vec<Value> {
         Vec::new()

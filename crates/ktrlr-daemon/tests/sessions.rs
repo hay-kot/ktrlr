@@ -13388,6 +13388,7 @@ fn a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_threa
       : > "$0.answered" ;;"#,
     );
     assert!(held.contains("$0.answered"), "the stub waits with its answer");
+    let held = held.replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n");
     executable(&codex, &held);
     let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
     let folder = h.folder("handshake-codex");
@@ -13403,6 +13404,62 @@ fn a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_threa
     let mut conn = h.conn();
     conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+
+    // This daemon's `thread/start` is noted after the answer to `initialize`, and the next one must not take the thread for one to resume.
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: seen two".to_owned()));
+    let lines = std::fs::read_to_string(beside("lines")).unwrap();
+    assert!(!lines.contains("thread/resume"), "{lines}");
+    assert_eq!(lines.matches(r#""method":"thread/start""#).count(), 1, "{lines}");
+}
+
+/// The daemon can go after a request went in and before it noted that. The next one cannot know, so codex gets it twice. codex refuses the
+/// second `initialize`, and it opens a thread for each `thread/start`.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_gets_its_first_request_twice_opens_one_thread() {
+    let mut h = Harness::start();
+    let codex = h.dir.path().join("bin/codex");
+    let held = STUB_CODEX_ECHO
+        .replace(
+            r#"*'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;"#,
+            r#"*'"method":"initialize"'*)
+      if [ -e "$0.asked" ]; then printf '{"id":%s,"error":{"code":-32600,"message":"Already initialized"}}\n' "$id"; continue; fi
+      : > "$0.asked"
+      while [ ! -e "$0.answer" ]; do sleep 0.02; done
+      printf '{"id":%s,"result":{}}\n' "$id" ;;"#,
+        )
+        .replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n");
+    assert!(held.contains("$0.answer") && held.contains("$0.lines"), "the stub waits and logs");
+    executable(&codex, &held);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
+    let folder = h.folder("twice-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "twice-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    h.conn().call("conversation.send", json!({"session": id, "text": "first"})).unwrap();
+    wait_until("codex to have the first request", || beside("asked").exists());
+    let (dir, _) = conversation_hosts(&h, bare(&id)).remove(0);
+    h.restart_after(|_| keep_only_the_first_request(&dir.join("noted")));
+    std::fs::write(beside("answer"), "").unwrap();
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+    assert!(view["error"].is_null(), "{view}");
+    let lines = std::fs::read_to_string(beside("lines")).unwrap();
+    let first: Vec<&str> = lines.lines().filter(|line| line.contains(r#""method":"initialize""#)).collect();
+    assert!(first.len() == 2 && first[0] == first[1], "the second one has the id of the first, so one answer counts: {lines}");
+    assert_eq!(lines.matches(r#""method":"thread/start""#).count(), 1, "{lines}");
+}
+
+/// Leaves only codex's first request in the notes, with no word that it went in.
+#[cfg(unix)]
+fn keep_only_the_first_request(noted: &Path) {
+    let notes = std::fs::read_to_string(noted).unwrap();
+    let first = notes.lines().find(|line| line.contains(r#""method":"initialize""#)).unwrap();
+    std::fs::write(noted, format!("{first}\n")).unwrap();
 }
 
 /// The daemon can also go before it sent the agent anything.
@@ -13416,11 +13473,7 @@ fn a_codex_that_a_daemon_started_and_sent_nothing_gets_its_first_request_from_th
 #[cfg(unix)]
 #[test]
 fn a_codex_whose_first_request_was_noted_and_not_written_gets_it_from_the_next_daemon() {
-    a_codex_without_its_first_request(|noted| {
-        let notes = std::fs::read_to_string(noted).unwrap();
-        let first = notes.lines().find(|line| line.contains(r#""method":"initialize""#)).unwrap();
-        std::fs::write(noted, format!("{first}\n")).unwrap();
-    });
+    a_codex_without_its_first_request(keep_only_the_first_request);
 }
 
 #[cfg(unix)]
@@ -13440,6 +13493,94 @@ fn a_codex_without_its_first_request(leave_notes: impl FnOnce(&Path)) {
     let mut conn = h.conn();
     conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+}
+
+/// The thread of a codex that this process started is the row's by then, and a later daemon must not ask for it again.
+#[cfg(unix)]
+#[test]
+fn a_restart_does_not_resume_the_thread_that_codex_started_for_this_process() {
+    let mut h = Harness::start();
+    let logged = STUB_CODEX_ECHO.replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n");
+    let codex = executable(&h.dir.path().join("bin/codex"), &logged);
+    let lines = PathBuf::from(format!("{}.lines", codex.display()));
+    let folder = h.folder("resume-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "resume-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    h.conn().call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen one".to_owned()));
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen one".to_owned()));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: seen two".to_owned()));
+    let sent = std::fs::read_to_string(lines).unwrap();
+    assert_eq!(sent.matches(r#""method":"thread/resume""#).count(), 0, "{sent}");
+    assert!(texts(&view).contains(&"user: one".to_owned()), "{view}");
+}
+
+/// The second daemon opened the session, so its request is noted after the answer to `initialize`. A third one must not take that session for one to load.
+#[cfg(unix)]
+#[test]
+fn a_second_restart_does_not_load_the_session_that_the_second_daemon_opened() {
+    let mut h = Harness::start();
+    let held = STUB_ACP
+        .replacen("    *'\"method\":\"initialize\"'*)\n", "    *'\"method\":\"initialize\"'*)\n      : > \"$0.asked\"; while [ ! -e \"$0.answer\" ]; do sleep 0.02; done\n", 1)
+        .replacen("\\\"loadSession\\\":$load}}}\" ;;", "\\\"loadSession\\\":$load}}}\"; : > \"$0.answered\" ;;", 1)
+        .replacen(
+            "      send '{\"jsonrpc\":\"2.0\",\"id\":2,",
+            "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n      send '{\"jsonrpc\":\"2.0\",\"id\":'\"$id\"',",
+            1,
+        );
+    assert!(held.contains("$0.answered") && held.contains("'\"$id\"'"), "the stub waits, and answers with the id it got");
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &held);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", gemini.display()));
+    std::fs::write(beside("load"), "").unwrap();
+    let folder = h.folder("acp-twice");
+    let id = create_id(&mut h.conn(), json!({"name": "acp-twice", "path": folder, "agent": gemini.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    h.conn().call("conversation.send", json!({"session": id, "text": "first"})).unwrap();
+    wait_until("the first request", || beside("asked").exists());
+    h.restart_after(|_| {
+        std::fs::write(beside("answer"), "").unwrap();
+        wait_until("the answer", || beside("answered").exists());
+    });
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let lines = || std::fs::read_to_string(beside("lines")).unwrap();
+    let prompt = test_support::wait_for_some("the prompt", || lines().lines().find(|l| l.contains("session/prompt") && l.contains("two")).map(str::to_owned));
+    assert!(!lines().contains("session/load"), "{}", lines());
+    assert!(prompt.contains(r#""sessionId":"acp-s1""#), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_acp_handshake_that_the_next_daemon_finishes_keeps_ktrls_mcp_server() {
+    let mut h = Harness::start();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agent_wiring": {"gemini": {"mcp": true}}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+    let held = STUB_ACP
+        .replacen("    *'\"method\":\"initialize\"'*)\n", "    *'\"method\":\"initialize\"'*)\n      : > \"$0.asked\"; while [ ! -e \"$0.answer\" ]; do sleep 0.02; done\n", 1)
+        .replacen("\\\"loadSession\\\":$load}}}\" ;;", "\\\"loadSession\\\":$load}}}\"; : > \"$0.answered\" ;;", 1);
+    assert!(held.contains("$0.asked") && held.contains("$0.answered"), "the stub waits with its answer");
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &held);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", gemini.display()));
+    let folder = h.folder("acp-mcp");
+    let id = create_id(&mut h.conn(), json!({"name": "acp-mcp", "path": folder, "agent": gemini.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    h.conn().call("conversation.send", json!({"session": id, "text": "first"})).unwrap();
+    wait_until("the first request", || beside("asked").exists());
+    h.restart_after(|_| {
+        std::fs::write(beside("answer"), "").unwrap();
+        wait_until("the answer", || beside("answered").exists());
+    });
+    let new = test_support::wait_for_some("session/new", || std::fs::read_to_string(beside("lines")).ok()?.lines().find(|l| l.contains(r#""method":"session/new""#)).map(str::to_owned));
+    assert!(new.contains(r#""name":"ktrl""#), "{new}");
 }
 
 /// t-bsioqh3w: a message that starts codex again shows as its row once, after the thread's history, while codex echoes it

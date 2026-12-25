@@ -262,16 +262,25 @@ fn is_lost(dir: &Path, request: &serde_json::Value) -> bool {
     request["method"].is_string() && !std::fs::read(dir.join("out")).unwrap_or_default().split(|b| *b == b'\n').any(is_answer)
 }
 
-/// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history. One of a request that the agent never got is left out.
-fn read_noted(dir: &Path, from: u64) -> std::collections::VecDeque<Noted> {
+/// What opens an agent's conversation. It waits forever without one of them, and only the daemon can send it.
+const OPENING: [&str; 6] = ["initialize", "initialized", "thread/start", "thread/resume", "session/new", "session/load"];
+
+/// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history. The second is the last record, when the
+/// agent never got it and needs it to open its conversation. It goes out again as it was, with its id: when the agent
+/// had it after all, the first answer counts and the second names no request. Any other lost request is left out.
+fn read_noted(dir: &Path, from: u64) -> (std::collections::VecDeque<Noted>, Option<serde_json::Value>) {
     let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
     let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str::<Noted>(line).ok()).filter(|n| n.at >= from).collect();
     let last = noted.iter().rposition(|n| n.sent.is_some() || n.wrote);
+    let mut again = None;
     if let Some(last) = last.filter(|last| !noted[*last].wrote && noted[*last].sent.as_ref().is_some_and(|request| is_lost(dir, request))) {
-        noted.remove(last);
+        again = noted[last].sent.clone().filter(|request| OPENING.iter().any(|method| request["method"] == *method));
+        if again.is_none() {
+            noted.remove(last);
+        }
     }
     noted.sort_by_key(|n| n.at);
-    noted.into()
+    (noted.into(), again)
 }
 
 /// How long a host waits for a daemon after its own one is gone. A daemon restart takes seconds; a daemon that
@@ -498,16 +507,23 @@ pub(super) struct SentBefore {
     /// The method of each request, with the log offset it was noted at.
     requests: Vec<(u64, String)>,
     nothing: bool,
+    /// The last of them, when it goes out again (`read_noted`).
+    pub(super) again: Option<serde_json::Value>,
 }
 
 impl SentBefore {
-    fn of(noted: &std::collections::VecDeque<Noted>, from: u64, replay_to: u64) -> SentBefore {
+    fn of(noted: &std::collections::VecDeque<Noted>, again: Option<serde_json::Value>, from: u64, replay_to: u64) -> SentBefore {
         let sent = || noted.iter().filter_map(|n| Some((n.at, n.sent.as_ref()?)));
         SentBefore {
             requests: sent().filter_map(|(at, record)| Some((at, record["method"].as_str()?.to_owned()))).collect(),
             // An agent that wrote something, or whose first notes are compacted away, had its first request.
+            again,
             nothing: from == 0 && replay_to == 0 && sent().next().is_none(),
         }
+    }
+
+    fn opened_new(&self) -> bool {
+        self.requests.iter().any(|(_, method)| method == "thread/start" || method == "session/new")
     }
 
     /// No daemon sent the agent anything yet.
@@ -532,8 +548,11 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let mut replaying = replay_to.is_some();
     let replay_to = replay_to.unwrap_or(0);
     let from = link.from.load(Ordering::SeqCst);
-    let mut noted = if replaying { read_noted(dir, from) } else { Default::default() };
-    let sent_before = SentBefore::of(&noted, from, replay_to);
+    let (mut noted, again) = if replaying { read_noted(dir, from) } else { Default::default() };
+    let sent_before = SentBefore::of(&noted, again, from, replay_to);
+    if sent_before.opened_new() {
+        super::opened_new(inner, key, generation);
+    }
     let opened = std::fs::File::open(dir.join("out")).and_then(|mut log| {
         std::io::Seek::seek(&mut log, std::io::SeekFrom::Start(from))?;
         Ok(log)
@@ -677,7 +696,7 @@ fn name_legacy_host(meta: &mut Meta, rows: &[sessions::AgentRecord]) -> bool {
 
 /// Whether a message for agent `key` is in the notes of a process it has.
 pub(super) fn was_sent_a_message(inner: &Inner, key: &ConvKey) -> bool {
-    hosts_of(inner, key).iter().any(|(dir, _)| read_noted(dir, 0).iter().any(|noted| noted.draft.is_some()))
+    hosts_of(inner, key).iter().any(|(dir, _)| read_noted(dir, 0).0.iter().any(|noted| noted.draft.is_some()))
 }
 
 /// Ends the hosted agents that must not run on because a restart cut off the switch from one to the other, and closes the rows of the new
