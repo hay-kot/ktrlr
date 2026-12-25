@@ -19038,6 +19038,140 @@ fn an_extension_with_a_stop_command_is_sent_the_id_of_the_subagent() {
     script.stop_read(2, "/helpers-stop a");
 }
 
+/// Writes the file pi keeps of session `id`'s conversation, and answers the folder in which pi-subagents puts its subagents.
+#[cfg(unix)]
+fn write_pi_session(h: &Harness, id: &str, entries: &[Value]) -> PathBuf {
+    let mut conn = h.conn();
+    let folder = conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned();
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let children = sessions.join(format!("2026-12-24T10-00-00-000Z_{}", held_conversation(&mut conn, id)));
+    let header = json!({"type": "session", "version": 3, "id": "p", "timestamp": "2026-12-24T10:00:00.000Z", "cwd": folder});
+    write_whole(&children.with_extension("jsonl"), &std::iter::once(&header).chain(entries).map(|e| format!("{e}\n")).collect::<String>());
+    children
+}
+
+/// The entries of a subagent's own session: its task, one command, and with `answer` its end.
+#[cfg(unix)]
+fn child_session(answer: Option<&str>) -> String {
+    let at = |entry: Value| {
+        let mut entry = entry;
+        entry["timestamp"] = json!("2026-12-24T10:01:00.000Z");
+        entry
+    };
+    let mut entries = vec![
+        at(json!({"type": "session", "version": 3, "id": "child", "cwd": "/work"})),
+        at(json!({"type": "message", "id": "a", "parentId": null, "message": {"role": "user", "content": "Task: look around", "timestamp": 1}})),
+        at(
+            json!({"type": "message", "id": "b", "parentId": "a", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "ls", "name": "bash", "arguments": {"command": "ls"}}], "stopReason": "toolUse", "timestamp": 2}}),
+        ),
+    ];
+    if let Some(answer) = answer {
+        entries.push(at(json!({"type": "message", "id": "c", "parentId": "b", "message": {"role": "toolResult", "toolCallId": "ls", "toolName": "bash", "content": [{"type": "text", "text": "a.rs"}], "isError": false, "timestamp": 3}})));
+        entries.push(at(json!({"type": "message", "id": "d", "parentId": "c", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}], "stopReason": "stop", "timestamp": 4}})));
+    }
+    entries.iter().map(|entry| format!("{entry}\n")).collect()
+}
+
+/// The transcript is the subagent's own file. Nothing goes to pi for it, so it opens while the subagent works, after its end, without pi,
+/// and in a daemon that never saw the subagent.
+#[cfg(unix)]
+#[test]
+fn a_pi_subagents_transcript_opens_while_it_works_and_long_after_without_a_word_to_pi() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-open-child");
+    let mut conn = h.conn();
+    let runner = Runner::start();
+    script.status("r1", "running", runner.0.id(), json!({}));
+    let launch = script.launch("call_1", "r1", "Look around");
+    let children_folder = write_pi_session(
+        &h,
+        &id,
+        &[
+            json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
+            json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call_1", "name": "subagent", "arguments": {"agent": "worker", "task": "Look around"}}], "stopReason": "toolUse", "timestamp": 2}}),
+            json!({"type": "message", "id": "e3", "parentId": "e2", "message": {"role": "toolResult", "toolCallId": "call_1", "toolName": "subagent", "content": [], "details": launch[1]["result"]["details"], "isError": false, "timestamp": 3}}),
+        ],
+    );
+    script.say(&[launch.to_vec(), vec![settled()]].concat());
+    conversation_until(&mut conn, &id, |v| children(v) == [child_row("Look around", "running")] && v["items"].as_array().unwrap().iter().any(|i| i["tool"]["subagents"][0]["has_transcript"] == true));
+    let open = |conn: &mut Conn| conn.call("conversation.subagent_show", json!({"session": id, "call": "call_1", "subagent": "0"}));
+    let pis_input = format!("{}.in", script.pi.display());
+    let read_by_pi = || std::fs::read_to_string(&pis_input).unwrap();
+    // The daemon's own question after each turn, which can come after the rows.
+    test_support::wait_for("pi to be asked how full its context is", || read_by_pi().lines().last().is_some_and(|line| line.contains("get_session_stats")));
+    let before = read_by_pi();
+
+    let early = open(&mut conn).unwrap();
+    assert_eq!((&early["items"], &early["status"], &early["machine"]), (&json!([]), &json!("running"), &json!("local")), "it has written nothing yet: {early}");
+    let file = children_folder.join("r1/run-0/session.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    write_whole(&file, &child_session(None));
+    let at_work = open(&mut conn).unwrap();
+    assert_eq!((texts(&at_work)[0].as_str(), &at_work["items"][1]["tool"]["status"]), ("user: Task: look around", &json!("running")), "{at_work}");
+    assert!(!at_work.to_string().contains("session.jsonl"), "a path went out: {at_work}");
+
+    write_whole(&file, &child_session(Some("All is well.")));
+    script.status("r1", "complete", runner.0.id(), json!({}));
+    script.say(&[run_notice("r1", "completed")]);
+    conversation_until(&mut conn, &id, |v| children(v) == [child_row("Look around", "done")]);
+    let whole = |shown: &Value| shown["status"] == "done" && shown["items"][1]["tool"]["output"] == "a.rs" && texts(shown).last().is_some_and(|text| text == "assistant: All is well.");
+    let ended = open(&mut conn).unwrap();
+    assert!(whole(&ended), "{ended}");
+    let newest = conn.call("conversation.subagent_show", json!({"session": id, "call": "call_1", "subagent": "0", "limit": 1})).unwrap();
+    assert!(newest["items"].as_array().unwrap().len() == 1 && newest["truncated"] == true, "{newest}");
+    assert_eq!(read_by_pi(), before, "an open sent pi something");
+
+    script.exit();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    assert!(whole(&open(&mut conn).unwrap()), "without pi");
+    std::fs::remove_dir_all(script.runs.join("r1")).unwrap();
+    h.restart();
+    let later = open(&mut h.conn()).unwrap();
+    assert!(texts(&later).last().is_some_and(|text| text == "assistant: All is well."), "in a new daemon, with the run's folder gone: {later}");
+
+    std::fs::remove_file(&file).unwrap();
+    let mut conn = h.conn();
+    let error = open(&mut conn).unwrap_err();
+    assert!(kind(&error) == "not_found" && !format!("{error:?}").contains("session.jsonl"), "{error:?}");
+    for (call, subagent) in [("call_1", "9"), ("nope", "0")] {
+        let error = conn.call("conversation.subagent_show", json!({"session": id, "call": call, "subagent": subagent})).unwrap_err();
+        assert_eq!(kind(&error), "not_found", "{call} {subagent}");
+    }
+}
+
+/// An extension names the file itself. One outside pi's sessions folder is not opened, and a subagent without one says so.
+#[cfg(unix)]
+#[test]
+fn a_transcript_an_extension_names_opens_only_in_pis_sessions_folder() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-open-contract");
+    let inside = write_pi_session(&h, &id, &[]).join("helper.jsonl");
+    let outside = h.dir.path().join("helper.jsonl");
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    for file in [&inside, &outside] {
+        std::fs::write(file, child_session(Some("All is well."))).unwrap();
+    }
+    let row = |id: &str| json!({"id": id, "title": id, "status": "running"});
+    let with_file = |id: &str, file: &Path| json!({"id": id, "title": id, "status": "running", "session_file": file});
+    let details = json!({"ktrlr": {"version": 1, "subagents": [with_file("in", &inside), with_file("out", &outside), row("none")]}});
+    script.say(&[
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "ask_helpers", "args": {}}),
+        json!({"type": "tool_execution_update", "toolCallId": "call_1", "toolName": "ask_helpers", "partialResult": {"content": [], "details": details}}),
+    ]);
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| children(v).len() == 3);
+    let call = view["items"].as_array().unwrap().iter().find(|i| i["id"] == "call_1").unwrap();
+    let known: Vec<bool> = call["tool"]["subagents"].as_array().unwrap().iter().map(|child| child["has_transcript"] == true).collect();
+    assert_eq!(known, [true, true, false]);
+    assert!(!view.to_string().contains("helper.jsonl"), "a path went out: {view}");
+    let mut open = |child: &str| conn.call("conversation.subagent_show", json!({"session": id, "call": "call_1", "subagent": child}));
+    assert!(texts(&open("in").unwrap()).iter().any(|text| text == "assistant: All is well."));
+    let refused = open("out").unwrap_err();
+    assert!(kind(&refused) == "invalid" && !format!("{refused:?}").contains("helper.jsonl"), "{refused:?}");
+    assert_eq!(kind(&open("none").unwrap_err()), "not_found");
+}
+
 /// Any extension can go on reporting its subagents after their call has ended. A replay must not start past a call whose subagents
 /// still run, and once they ended it can: what they came to is kept.
 #[cfg(unix)]
@@ -20655,4 +20789,56 @@ done
     conn.call("conversation.answer", json!({"session": id, "request": "d1", "answers": {"answer": ["Yes"]}})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && prompts() == 2);
     conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transcript_a_widget_named_is_still_known_after_a_moved_replay_start() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let (id, mut script) = PiScript::start(&h, "pi-transcript-kept");
+    let mut conn = h.conn();
+    let folder = conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned();
+    let details = json!({"ktrlr": {"version": 1, "subagents": [{"id": "a", "title": "Find it", "status": "running"}]}});
+    let result = json!({"content": [{"type": "text", "text": "started"}], "details": details});
+    let widget = |status: &str| {
+        let report = json!({"version": 1, "call": "call_1", "subagents": [{"id": "a", "status": status, "session_file": "/s/a.jsonl"}]});
+        json!({"type": "extension_ui_request", "id": "k", "method": "setWidget", "widgetKey": "ktrlr-subagents", "widgetLines": [format!("KTRLR_SUBAGENTS_JSON:{report}")]})
+    };
+    script.say(&[
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "ask_helpers", "args": {}}),
+        widget("running"),
+        json!({"type": "tool_execution_end", "toolCallId": "call_1", "toolName": "ask_helpers", "result": result, "isError": false}),
+        settled(),
+    ]);
+    let is = |status: &'static str| move |v: &Value| v["status"] == "idle" && children(v) == [child_row("Find it", status)];
+    conversation_until(&mut conn, &id, is("running"));
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let entries = [
+        json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
+        json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call_1", "name": "ask_helpers", "arguments": {}}], "stopReason": "toolUse", "timestamp": 2}}),
+        json!({"type": "message", "id": "e3", "parentId": "e2", "message": {"role": "toolResult", "toolCallId": "call_1", "toolName": "ask_helpers", "content": result["content"], "details": details, "isError": false, "timestamp": 3}}),
+    ];
+    let conversation = held_conversation(&mut conn, &id);
+    std::fs::write(sessions.join(format!("2026-12-24T10-00-00-000Z_{conversation}.jsonl")), entries.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+    let replay_from = |h: &Harness| {
+        let meta: Value = serde_json::from_slice(&std::fs::read(conversation_hosts(h, bare(&id))[0].0.join("meta.json")).unwrap()).unwrap();
+        meta["replay_from"].as_u64().unwrap()
+    };
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    prompted(&h, &id, 2);
+    script.say(&[settled()]);
+    conversation_until(&mut conn, &id, is("running"));
+    assert_eq!(replay_from(&h), 0, "the subagent still runs");
+    script.say(&[widget("done")]);
+    conversation_until(&mut conn, &id, is("done"));
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    prompted(&h, &id, 3);
+    script.say(&[settled()]);
+    conversation_until(&mut conn, &id, is("done"));
+    assert!(replay_from(&h) > 0, "the send moved the replay start");
+    h.restart();
+    let view = conversation_until(&mut h.conn(), &id, is("done"));
+    let call = view["items"].as_array().unwrap().iter().find(|i| i["id"] == "call_1").unwrap();
+    assert_eq!(call["tool"]["subagents"][0]["has_transcript"], true, "{call}");
 }

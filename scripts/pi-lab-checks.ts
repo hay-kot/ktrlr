@@ -10,10 +10,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-type Child = { id: string; title: string; status: string; last?: string; error?: string; started_at?: number; ended_at?: number; can_stop?: boolean; stop_note?: string };
+type Child = { id: string; title: string; status: string; last?: string; error?: string; started_at?: number; ended_at?: number; has_transcript?: boolean; can_stop?: boolean; stop_note?: string };
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; request?: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
 type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string; extension_statuses?: Shown[]; extension_widgets?: Shown[] };
 type Shown = { key: string; text: string };
+type Transcript = { status: string; items: Item[]; truncated: boolean };
 type Ask = { id: string; status: string; questions: { id: string }[] };
 
 const lab = process.env.KTRLR_PI_LAB;
@@ -64,6 +65,12 @@ class Session {
   stopSubagent(child?: Child) {
     const call = this.view().items.filter((i) => i.tool?.subagents?.length).at(-1)!;
     ktrl("conversation", "subagent_stop", this.id, call.id, ...(child ? [child.id] : []));
+  }
+  /** The transcript of the subagent at place `at` among all that the view lists. */
+  transcript(at = 0): Transcript {
+    const listed = this.view().items.flatMap((i) => (i.tool?.subagents ?? []).map((child) => [i.id, child.id]));
+    if (!listed[at]) throw new Error(`the view lists ${listed.length} subagents`);
+    return ktrl("conversation", "subagent_show", this.id, ...listed[at]);
   }
   /** The stops of subagents that pi was sent. */
   stopsSent(): string[] {
@@ -208,6 +215,15 @@ const TWO_LATE = (first: number, second: number) =>
 /** The view once `count` subagents run a tool and say that they can be stopped. */
 const stoppable = (s: Session, count: number) =>
   until("subagents that can be stopped", () => { const now = s.view(); return children(now).filter((c) => c.status === "running" && c.can_stop && c.last).length === count && now; }, 60);
+const said = (shown: Transcript) => shown.items.map((i) => i.text ?? `${i.tool?.name} ${i.tool?.status}`);
+/** The transcript of a subagent at work, once it shows the command that runs. */
+const atCommand = (s: Session, at = 0) =>
+  until("running command in the transcript", () => { const shown = s.transcript(at); return ["queued", "running"].includes(shown.status) && shown.items.some((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes("sleep")) && shown; }, 60);
+/** Checks that a transcript is whole: it starts with the task, has the command's end, and ends with the answer. */
+function whole(shown: Transcript, answer: string, when: string) {
+  const first = shown.items[0];
+  assert(first?.kind === "user" && first.text?.includes("sleep") && !shown.items.some((i) => i.tool?.status === "running") && new RegExp(answer, "i").test(shown.items.at(-1)?.text ?? ""), `${when}: ${JSON.stringify(said(shown))}`);
+}
 const refusals = (s: Session) => s.log("out").split("\n").filter((line) => line.includes('"notifyType":"error"'));
 /** The end of a background run, as the package tells its parent. */
 const told = (s: Session) => until("notice of the run's end", () => /"customType":"subagent-notify"/.test(s.log("out")), 90);
@@ -246,6 +262,20 @@ function piOf(s: Session): number {
   const files = Bun.spawnSync(["lsof", "-a", "-p", String(pis[0]), "-d", "1", "-Fn"]).stdout.toString();
   if (!files.split("\n").some((line) => line.startsWith("n") && line.endsWith(join(folder, "out")))) throw new NotRun(`process ${pis[0]} does not write to the lab's ${join(folder, "out")}`);
   return pis[0];
+}
+
+/** The run of the subagent `key` in the status file of the workflow in `folder`. */
+function childRun(folder: string, key: string): string | undefined {
+  const file = join(folder, "status.json");
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).steps?.find((step: { workflowKey?: string }) => step.workflowKey === key)?.runId : undefined;
+}
+/** The process that runs the lone subagent whose run is in `folder`. Your own subagents run on this machine too, so it counts only when it has the lab's agent folder in its environment. */
+function runnerOf(folder: string): number {
+  const { pid, mode } = JSON.parse(readFileSync(join(folder, "status.json"), "utf8"));
+  // The pid of a workflow is that of its pi.
+  if (mode !== "single" || !Number.isInteger(pid) || pid <= 1) throw new NotRun(`the run in ${folder} is ${mode} with process ${pid}`);
+  if (!`${ps("-E", "-o", "command=", "-p", String(pid))} `.includes(` PI_CODING_AGENT_DIR=${lab}/agent `)) throw new NotRun(`process ${pid} is not the lab's`);
+  return pid;
 }
 
 /** What pi-subagents reads from its own config when pi starts. A check without one runs on the package's defaults. */
@@ -378,6 +408,150 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const ended = await allDone(s);
     s.keep({ between: children(between), ended: children(ended) });
     return "one done while the other worked, then both, on one row";
+  },
+
+  /** A background subagent opens while it works, and again after its end, and pi is sent nothing for it. */
+  async showchild(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(25));
+    const sent = s.log("noted");
+    const live = await atCommand(s);
+    assert(s.log("noted") === sent, "an open sent pi something");
+    await allDone(s);
+    const ended = s.transcript();
+    s.keep({ live, ended });
+    whole(ended, "late", "at the end");
+    return `at work with ${said(live).length} items, then whole with ${said(ended).length}; pi was sent nothing for it`;
+  },
+
+  /** Each of two that pi waits for has its own transcript during the turn, and the turn goes on. */
+  async showforeground(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 25, then reply with only the word one.", "Run the bash command sleep 26, then reply with only the word two."));
+    await twoOpen(s, pairs);
+    const live = [await atCommand(s, 0), await atCommand(s, 1)];
+    const during = s.view().status;
+    const view = await s.idle(120);
+    const ended = [s.transcript(0), s.transcript(1)];
+    s.keep({ live, during, children: children(view), ended });
+    assert(during === "working", `the turn was ${during} after the opens`);
+    assert(!said(live[0]).join().includes("sleep 26") && !said(live[1]).join().includes("sleep 25,"), "the two transcripts are mixed up");
+    whole(ended[0], "one", "the first at the end");
+    whole(ended[1], "two", "the second at the end");
+    return "both opened during the turn, which went on, and are whole after it";
+  },
+
+  /** One detached from its call opens while it works on in the background. */
+  async showdetached(s) {
+    needs("pi-subagents");
+    s.send("Call your subagent tool once, with async false: agent delegate, task 'Run the bash command sleep 35, then reply with only the word late.' If it is detached, do not wait for it and do not ask for its status. Then reply with only the word started.");
+    await until("subagent at its command", () => {
+      const now = s.view();
+      if (now.status === "idle" && !foreground(now).length) throw new NotRun("the model started no foreground subagent");
+      return children(now)[0]?.last?.includes("sleep");
+    }, 60);
+    s.send("/subagents-detach");
+    const view = await s.idle(60);
+    assert(children(view)[0]?.status === "running", `after the detach: ${JSON.stringify(children(view))}`);
+    const live = await atCommand(s);
+    await until("end of the subagent", () => !children(s.view()).some(open), 90);
+    const ended = s.transcript();
+    s.keep({ live, ended });
+    whole(ended, "late", "at the end");
+    return "at work after the detach, then whole";
+  },
+
+  /** A fork starts from a copy of the conversation, which its transcript leaves out. */
+  async showfork(s) {
+    needs("pi-subagents");
+    await s.turn("Remember the word plum. Reply with only the word noted.");
+    await launched(s, LATE(20).replace("async true:", "async true and context fork:"));
+    const live = await atCommand(s);
+    await allDone(s);
+    const ended = s.transcript();
+    s.keep({ live, ended, forks: [...new Bun.Glob("**/forks/**/*.jsonl").scanSync(join(lab!, "agent/sessions"))].length });
+    if (![...new Bun.Glob("**/forks/**/*.jsonl").scanSync(join(lab!, "agent/sessions"))].some((file) => file.includes(s.view().agent_session_id!))) throw new NotRun("the model did not ask for a fork");
+    for (const shown of [live, ended]) assert(!said(shown).some((text) => text.includes("Remember the word plum")), `the parent's messages show: ${JSON.stringify(said(shown))}`);
+    whole(ended, "late", "at the end");
+    return "its own task, command and answer, and nothing of the parent";
+  },
+
+  /** Without pi, in a new daemon, and with the folder of the run gone, the transcript is the same. */
+  async showlater(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(12));
+    await allDone(s);
+    await told(s);
+    await s.idle(60);
+    const ended = s.transcript();
+    const folder = s.log("out").match(/"asyncDir":"([^"]+)"/)?.[1];
+    if (!folder?.startsWith(`${lab}/`)) throw new NotRun(`the run's folder is not in the lab: ${folder}`);
+    process.kill(piOf(s), "SIGKILL");
+    await until("stopped conversation", () => s.view().status === "stopped", 20);
+    rmSync(folder, { recursive: true });
+    restartDaemon();
+    const later = s.transcript();
+    s.keep({ ended, later });
+    whole(later, "late", "later");
+    assert(JSON.stringify(said(later)) === JSON.stringify(said(ended)), `at the end ${JSON.stringify(said(ended))}, later ${JSON.stringify(said(later))}`);
+    return "the same without pi, in a new daemon and with the run's folder gone";
+  },
+
+  /** A subagent that its workflow starts long after ktrlr first looked at the run opens while it works. */
+  async showlate(s) {
+    needs("pi-subagents");
+    writeFileSync(join(lab!, "repos", s.repo, "wf.js"), `const first = await ${agent("first", 12)};\nconst second = await ${agent("second", 30)};\nreturn second.output;\n`);
+    await launched(s, SCRIPT);
+    const second = () => children(s.view()).find((child) => child.id === "second");
+    await until("second subagent at work", () => second()?.status === "running", 60);
+    await until("transcript of the second subagent", () => second()?.has_transcript, 15);
+    const live = await atCommand(s, 1);
+    assert(second()?.status === "running" && !s.log("out").includes('"customType":"subagent-notify"'), "the run had ended when the transcript opened");
+    await allDone(s);
+    const ended = s.transcript(1);
+    s.keep({ live, ended });
+    whole(ended, "second", "at the end");
+    return `at work with ${said(live).length} items while the run went on, then whole with ${said(ended).length}`;
+  },
+
+  /** A subagent that failed and that the resumed workflow runs again opens as its new try, while that works and after it. */
+  async showresumed(s) {
+    needs("pi-subagents");
+    writeFileSync(join(lab!, "repos", s.repo, "wf.js"), `const all = await Promise.all([${agent("again", 20)}, ${agent("steady", 90)}]);\nreturn all.map((one) => one.output).join(" ");\n`);
+    await launched(s, SCRIPT, 2);
+    const place = (key: string) => children(s.view()).findIndex((child) => child.id === key);
+    const status = (key: string) => children(s.view())[place(key)]?.status;
+    await until("transcript of the subagent", () => children(s.view())[place("again")]?.has_transcript, 15);
+    const first = await atCommand(s, place("again"));
+    const old = s.log("out").match(/"asyncDir":"([^"]+)"/)?.[1];
+    if (!old?.startsWith(`${lab}/`)) throw new NotRun(`the run's folder is not in the lab: ${old}`);
+    const firstRun = childRun(old, "again");
+    process.kill(runnerOf(join(old, "..", firstRun!)), "SIGKILL");
+    await until("failed subagent beside one at work", () => status("again") === "failed" && status("steady") === "running", 45).catch((error) => { throw new NotRun(`${error.message}: ${states(children(s.view()))}`); });
+    const rows = (view: View) => view.items.filter((i) => i.tool?.subagents?.length).map((i) => [i.id, states(i.tool!.subagents!)]);
+    const before = rows(s.view());
+    process.kill(piOf(s), "SIGKILL");
+    await until("stopped conversation", () => s.view().status === "stopped", 20);
+    await reopened(s);
+    const next = await until("resumed workflow", () => s.model().match(/Auto-resumed as ([\w-]+)/)?.[1], 60).catch((error) => { throw new NotRun(error.message); });
+    const secondRun = await until("new run of the failed subagent", () => { const run = childRun(join(old, "..", next), "again"); return run !== firstRun && run; }, 60).catch((error) => { throw new NotRun(error.message); });
+
+    const tools = (shown: Transcript) => shown.items.filter((i) => i.tool).map((i) => i.id);
+    const isNew = (shown: Transcript) => tools(shown).length > 0 && !tools(shown).some((id) => tools(first).includes(id));
+    const opened = s.transcript(place("again"));
+    const live = await until("new try in the transcript while it works", () => { const shown = s.transcript(place("again")); return shown.status === "running" && isNew(shown) && shown; }, 30);
+    await until("end of both subagents", () => status("again") === "done" && status("steady") === "done", 150);
+    const after = rows(await settled(s));
+    const ended = s.transcript(place("again"));
+    const steady = s.transcript(place("steady"));
+    const notices = s.model().split("\n").filter((line) => line.includes('"customType":"subagent-notify"')).map((line) => JSON.parse(line).details);
+    s.keep({ firstRun, secondRun, before, after, notices, first, opened, live, ended, steady });
+    assert(isNew(ended), `at the end it shows the first try: ${JSON.stringify(said(ended))}`);
+    whole(ended, "again", "the new try at the end");
+    whole(steady, "steady", "the one that went on");
+    // Not what this check is about, so it is said and not a fail.
+    const extra = after.length > 1 ? `; the subagents are on ${after.length} rows: ${JSON.stringify(after)}` : "";
+    return `the first try was killed; the new one opened at work${isNew(opened) ? "" : ", after its first try showed for a moment,"} and is whole after it, as is the one that went on${extra}`;
   },
 
   /** One subagent of a background workflow stops while the other goes on to its end. */
@@ -948,7 +1122,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "showchild", "showforeground", "showdetached", "showfork", "showlater", "showlate", "showresumed", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

@@ -56,8 +56,9 @@ use ktrlr_ops::agent::conversation::{
     ConversationAttached, ConversationClose, ConversationCloseIn, ConversationDismiss, ConversationDismissIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage,
     ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn,
     ConversationQueue, ConversationQueueMove, ConversationQueueRemove, ConversationQueueSend, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus,
-    ConversationSubagentStop, ConversationSubagentStopIn, ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop, ConversationView,
-    ConversationViewIn, EventKind, ExtensionText, HarnessEvent, Item, ItemKind, ModeInfo, ModelChoice, NotSent, Subagent, SubagentStatus, ToolStatus,
+    ConversationSubagent, ConversationSubagentShow, ConversationSubagentShowIn, ConversationSubagentStop, ConversationSubagentStopIn, ConversationSwitch, ConversationTaskIn, ConversationTaskOutput,
+    ConversationTaskOutputShow, ConversationTaskStop, ConversationView, ConversationViewIn, EventKind, ExtensionText, HarnessEvent, Item, ItemKind, ModeInfo, ModelChoice, NotSent, Subagent,
+    SubagentStatus, ToolStatus,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -859,7 +860,7 @@ impl Conversation {
             changed = true;
         }
         changed |= pi::background::agent_gone(&mut self.transcript);
-        changed |= !self.mark_stoppable(self.calls_with_subagents()).is_empty();
+        changed |= !self.mark_subagents(self.calls_with_subagents()).is_empty();
         if in_turn(was) {
             let id = format!("cut-off-{now}");
             let event = HarnessEvent { kind: EventKind::Interrupted, summary: CUT_OFF.to_owned(), failed: false };
@@ -873,23 +874,26 @@ impl Conversation {
         self.transcript.items.iter().filter(|item| item.tool.as_ref().is_some_and(|tool| !tool.subagents.is_empty())).map(|item| item.id.clone()).collect()
     }
 
-    /// Says on each subagent of `calls` whether `conversation.subagent_stop` can stop it now. Answers the ids of the items this changed.
-    fn mark_stoppable(&mut self, calls: BTreeSet<String>) -> Vec<String> {
+    /// Says on each subagent of `calls` whether `conversation.subagent_stop` can stop it now, and whether `conversation.subagent_show` knows its
+    /// transcript. Answers the ids of the items this changed.
+    fn mark_subagents(&mut self, calls: BTreeSet<String>) -> Vec<String> {
         let mut changed = Vec::new();
         for call in calls {
             let Some(tool) = self.transcript.get(&call).and_then(|item| item.tool.as_ref()).filter(|tool| !tool.subagents.is_empty()) else { continue };
-            let mark = |child: &Subagent| match self.can_stop_subagent(&call, &child.id) {
-                _ if !child.status.open() => (false, None),
-                Ok(()) => (true, None),
-                Err(note) => (false, Some(note)),
+            let mark = |child: &Subagent| {
+                let (can_stop, stop_note) = match self.can_stop_subagent(&call, &child.id) {
+                    _ if !child.status.open() => (false, None),
+                    Ok(()) => (true, None),
+                    Err(note) => (false, Some(note)),
+                };
+                Subagent { can_stop, stop_note, has_transcript: self.transcript.runs.source_of(&call, &child.id).is_some(), ..child.clone() }
             };
-            let marks: Vec<(bool, Option<String>)> = tool.subagents.iter().map(mark).collect();
-            if tool.subagents.iter().zip(&marks).all(|(child, (can_stop, note))| child.can_stop == *can_stop && child.stop_note == *note) {
+            let marked: Vec<Subagent> = tool.subagents.iter().map(mark).collect();
+            if tool.subagents == marked {
                 continue;
             }
-            let subagents = self.transcript.get_mut(&call).and_then(|item| item.tool.as_mut()).map(|tool| &mut tool.subagents);
-            for (child, (can_stop, note)) in subagents.into_iter().flatten().zip(marks) {
-                (child.can_stop, child.stop_note) = (can_stop, note);
+            if let Some(tool) = self.transcript.get_mut(&call).and_then(|item| item.tool.as_mut()) {
+                tool.subagents = marked;
             }
             changed.push(call);
         }
@@ -1881,7 +1885,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     let conversation = entry(&mut state, &slot.key, agent);
     if !conversation.history_read {
         conversation.transcript = transcript;
-        conversation.mark_stoppable(conversation.calls_with_subagents());
+        conversation.mark_subagents(conversation.calls_with_subagents());
         conversation.keep_unsent_images();
         conversation.history_read = true;
     }
@@ -3290,7 +3294,7 @@ fn look_at_background_runs(inner: &Arc<Inner>, key: &ConvKey) -> bool {
     let gone = conversation.process.is_none();
     let mut changed: BTreeSet<String> = read.iter().flat_map(|(found, look)| pi::background::found(&mut conversation.transcript, look, found, gone)).collect();
     let moved = conversation.transcript.runs.take_moved();
-    changed.extend(conversation.mark_stoppable(changed.union(&moved).cloned().collect()));
+    changed.extend(conversation.mark_subagents(changed.union(&moved).cloned().collect()));
     let mut items = Vec::new();
     for id in &changed {
         let Some(item) = conversation.transcript.get_mut(id) else { continue };
@@ -3769,6 +3773,7 @@ fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Convers
         widgets: conversation.widgets.clone(),
         times: run_times(&conversation.transcript.items),
         background: pi::background::kept(&conversation.transcript),
+        transcripts: conversation.transcript.runs.sources().clone(),
     };
     link.compact(history_mark(inner, slot, agent), &kept, inner.options.conversation_compact_after);
 }
@@ -3796,6 +3801,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let mend = found.torn.then(|| stdin.mend());
     let mut times = BTreeMap::new();
     let mut background = Vec::new();
+    let mut transcripts = pi::background::Sources::new();
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
@@ -3824,6 +3830,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             conversation.widgets = kept.widgets;
             times = kept.times;
             background = kept.background;
+            transcripts = kept.transcripts;
         }
     }
     let mended = slot.key.clone();
@@ -3839,7 +3846,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
                 }),
                 _ => Transcript::default(),
             };
-            pi::background::restore(&mut transcript, background);
+            pi::background::restore(&mut transcript, background, transcripts);
             for item in &mut transcript.items {
                 adapter::set_tool_kind(agent.adapter(), item);
                 restore_times(item, &times);
@@ -4076,7 +4083,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
             lost.iter().for_each(|id| link.note_gone(id));
         }
     }
-    conversation.mark_stoppable(conversation.calls_with_subagents());
+    conversation.mark_subagents(conversation.calls_with_subagents());
     if let (Some(process), Some(driver)) = (&conversation.process, &mut conversation.driver) {
         driver.caught_up().iter().for_each(|record| drop(process.stdin.push(record, None)));
     }
@@ -4279,7 +4286,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         subagents_moved.extend(conversation.calls_with_subagents());
     }
     subagents_moved.extend(changed.iter().cloned());
-    for id in conversation.mark_stoppable(subagents_moved) {
+    for id in conversation.mark_subagents(subagents_moved) {
         if !changed.contains(&id) {
             changed.push(id);
         }
@@ -4490,6 +4497,36 @@ fn task_stop(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<Conversati
         stdin.write(record)?;
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false)
+}
+
+/// Reads the transcript of a subagent from its file. Nothing is asked of the agent, so it works for one that does not run and in a
+/// session that is stopped.
+fn subagent_show(inner: &Arc<Inner>, input: ConversationSubagentShowIn) -> Result<ConversationSubagent, RpcError> {
+    let ConversationSubagentShowIn { call, subagent, limit, .. } = input;
+    let session = resolve(&inner.state(), &input.session)?;
+    let slot = slot(inner, &session, input.terminal.as_deref())?;
+    let agent = in_view(&slot)?;
+    if !agent.adapter().history_from_process() {
+        read_history(inner, &slot, agent);
+    }
+    let not_found = |what: String| RpcError::new(ErrorKind::NotFound, what);
+    let (status, source) = {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &slot.key, agent);
+        replay_conflict(conversation, &session.id, "open the subagent again")?;
+        let item = conversation.transcript.get(&call).ok_or_else(|| not_found(format!("no call {call} in this conversation")))?;
+        let child = item.tool.as_ref().and_then(|tool| tool.subagents.iter().find(|child| child.id == subagent));
+        let status = child.ok_or_else(|| not_found(format!("call {call} started no subagent {subagent}")))?.status;
+        let source = conversation.transcript.runs.source_of(&call, &subagent).cloned();
+        (status, source.ok_or_else(|| not_found(format!("nothing says where subagent {subagent} keeps its transcript")))?)
+    };
+    let read = match agent.adapter().read_subagent(inner, &slot, &source, status.open(), limit as usize) {
+        Ok(read) => read,
+        Err(pi::transcript::Refusal::NotThere) if status.open() => pi::transcript::Read { items: Vec::new(), truncated: false },
+        Err(pi::transcript::Refusal::NotThere) => return Err(not_found("The transcript of this subagent is gone, or it never wrote one.".to_owned())),
+        Err(pi::transcript::Refusal::Invalid(why)) => return Err(RpcError::new(ErrorKind::Invalid, why)),
+    };
+    Ok(ConversationSubagent { session: session.id, machine: session.machine, call, subagent, status, items: read.items, truncated: read.truncated })
 }
 
 fn subagent_stop(inner: &Arc<Inner>, input: ConversationSubagentStopIn) -> Result<ConversationView, RpcError> {
@@ -4802,6 +4839,10 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationSubagentStop>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
         subagent_stop(inner, input)
+    });
+    router.bind_free::<ConversationSubagentShow>(|inner, caller, mut input| {
+        input.terminal = agent_of(inner, caller, &input.session, &input)?;
+        subagent_show(inner, input)
     });
     router.bind_free::<ConversationClose>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;

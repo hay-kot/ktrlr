@@ -10,6 +10,7 @@ use ktrlr_proto::RpcError;
 use serde_json::Value;
 
 use super::attachments::Attachments;
+use super::pi::transcript;
 use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
@@ -147,6 +148,11 @@ pub(crate) trait AgentAdapter: Sync {
     /// file; codex's `read_history` asks its process instead.
     fn read_file_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
         self.read_history(inner, slot)
+    }
+
+    /// Reads the transcript of a subagent of the conversation, one that `source` leads to. `at_work`: it can still write.
+    fn read_subagent(&self, _inner: &Inner, _slot: &Slot, _source: &transcript::Source, _at_work: bool, _limit: usize) -> Result<transcript::Read, transcript::Refusal> {
+        Err(transcript::Refusal::NotThere)
     }
 
     /// Whether `write_history` works: the agent keeps its conversation in a file ktrlr can write.

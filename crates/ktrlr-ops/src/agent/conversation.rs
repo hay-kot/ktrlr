@@ -383,6 +383,9 @@ pub struct Subagent {
     /// Why it cannot be stopped, in one sentence for the person. Only while it is queued or running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_note: Option<String>,
+    /// Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_transcript: bool,
 }
 
 /// Where a background shell stands.
@@ -1780,6 +1783,85 @@ impl Op for ConversationSubagentStop {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationSubagentShowIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The id of the tool call that started the subagent: an item whose `tool.subagents` lists it.
+    #[arg(index = 2)]
+    pub call: String,
+    /// The subagent's id in that call.
+    #[arg(index = 3)]
+    pub subagent: String,
+    /// The most items to answer, the newest ones (1-500).
+    #[arg(long, default_value_t = default_subagent_limit())]
+    #[serde(default = "default_subagent_limit")]
+    pub limit: u32,
+}
+
+fn default_subagent_limit() -> u32 {
+    100
+}
+
+impl Validate for ConversationSubagentShowIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.call.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "call is empty"));
+        }
+        if self.subagent.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "subagent is empty"));
+        }
+        if !(1..=500).contains(&self.limit) {
+            return Err(RpcError::new(ErrorKind::Invalid, "limit must be 1-500"));
+        }
+        self.agent_name().map(drop)
+    }
+}
+
+/// What a subagent said and did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationSubagent {
+    pub session: String,
+    pub machine: String,
+    pub call: String,
+    pub subagent: String,
+    pub status: SubagentStatus,
+    /// Its messages and tool calls, oldest first. An id is unique in this list only: a forked subagent repeats ids of the
+    /// conversation that started it. Empty while a subagent at work has written nothing yet.
+    pub items: Vec<Item>,
+    /// Older items are left out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+pub struct ConversationSubagentShow;
+
+impl Op for ConversationSubagentShow {
+    const SPEC: Spec = Spec {
+        name: "conversation.subagent_show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read what one subagent of a call said and did (experimental)",
+        guidance: "Answer the newest messages and tool calls of the subagent `subagent` that a call started, while it runs and after it ended. The daemon of the session's machine reads the subagent's own session file and sends the agent nothing, so it works without the agent's process too. \
+                   A subagent at work shows its last finished message and the tool it runs, not text as it streams. Images are not available. No event says that a transcript grew: call it again, and stop when status is neither queued nor running. \
+                   Only pi's subagent extensions have such files so far: tool.subagents says so in has_transcript. \
+                   Fails with kind not_found for a call or a subagent the conversation does not have, or when no transcript of an ended one is found, kind invalid when the file is not one ktrlr opens, such as one outside pi's sessions folder, and kind conflict while the daemon still catches up with the agent.",
+    };
+    type In = ConversationSubagentShowIn;
+    type Out = ConversationSubagent;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ConversationCloseIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
@@ -1863,6 +1945,7 @@ names_agent!(
     ConversationImageIn,
     ConversationTaskIn,
     ConversationSubagentStopIn,
+    ConversationSubagentShowIn,
     ConversationNewIn
 );
 

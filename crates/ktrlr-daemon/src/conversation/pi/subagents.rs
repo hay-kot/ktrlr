@@ -6,6 +6,7 @@
 //! tool call.
 
 pub(in crate::conversation) mod background;
+pub(in crate::conversation) mod transcript;
 
 use super::THINKING_LEVELS;
 use crate::conversation::clip_words;

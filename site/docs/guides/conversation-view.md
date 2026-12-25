@@ -274,7 +274,7 @@ The line under the box has a subagents chip:
 
 The chip shows only running subagents and the ones that ended since your last message or `/clear`. When none is left, the chip goes.
 
-Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. A failed pi subagent shows why it failed in place of its last step, and one on another model than the conversation's shows that model. Pick one to go to its card. A Claude background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
+Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. A failed pi subagent shows why it failed in place of its last step, and one on another model than the conversation's shows that model. Pick one to go to its card. For a pi subagent this also [opens its transcript](#read-a-pi-subagents-transcript). A Claude background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
 ### pi subagents
 
@@ -299,6 +299,30 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 - A subagent that you detach from its call with `/subagents-detach` goes on in the background too. It runs inside pi, so it ends when pi ends.
 - A subagent that you start with a slash command, such as `/run`, has a row of its own.
 - A workflow is not a subagent. Only the subagents that it starts count.
+
+### Read a pi subagent's transcript
+
+You can read what a subagent wrote and which tools it ran, while it works and after it ended:
+
+1. Click the subagents chip.
+2. Pick the subagent.
+
+ktrlr opens the card of its call, with the subagent's messages and tool calls in it. You can also open the card yourself. A card with several subagents lists them, and a click on one opens it there. A pick from the chip's list shows only the subagent you picked and closes the others in that card. The report of the call stays below.
+
+- While the subagent works and its transcript is on screen, ktrlr reads it again every 2 seconds. You see finished messages and the tool that runs, not text as it streams.
+- You can only read a transcript. ktrlr reads the file that pi keeps of the subagent and sends pi nothing. So it also opens when pi does not run.
+- ktrlr opens a transcript at its newest 100 messages and tool calls. It says so when there are older ones.
+- Images in a transcript show as not available.
+- A subagent that another subagent started has no transcript here. You see its call and result in the transcript of the one that started it.
+- ktrlr opens only files in pi's sessions folder. When you give `pi-subagents` another `sessionDir`, you see an error in place of the transcript.
+- Guests of a shared session cannot open a transcript. The iPhone app does not show them yet.
+- This is tested with version 0.90.0 of `pi-subagents`. The `subagent` example that comes with pi keeps no transcripts. Another extension can [name its session files](pi-extensions.md#let-ktrlr-open-a-transcript).
+
+An agent or a script can do the same:
+
+```sh
+ktrl conversation subagent_show <session> <call> <subagent>
+```
 
 ### Stop a pi subagent
 

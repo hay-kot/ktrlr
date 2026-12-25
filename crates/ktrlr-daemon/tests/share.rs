@@ -2034,6 +2034,9 @@ fn a_guest_daemon_joins_waits_is_let_in_reads_the_conversation_and_hears_the_end
     assert!(listed["joined"][0].get("rows").is_none(), "a list carries no rows: {listed}");
     assert_eq!(hconn.call("share.list", json!({})).unwrap()["joined"], json!([]), "the host joined nothing");
 
+    let refused = gconn.call("conversation.subagent_show", json!({"session": id, "call": "toolu_1", "subagent": "0"})).unwrap_err();
+    assert_eq!(kind(&refused), "not_found", "a guest opens no subagent of the host: {refused:?}");
+
     hconn.call("share.stop", json!({"share": share})).unwrap();
     let ended = joined_until(&mut gconn, &id, |v| v["state"] == "ended");
     assert_eq!((ended["ended"]["reason"].clone(), ended["working"].clone()), (json!("stopped"), json!(false)), "{ended}");

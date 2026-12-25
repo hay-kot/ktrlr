@@ -4645,6 +4645,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -5970,6 +5974,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -7215,6 +7223,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -8780,6 +8792,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -10025,6 +10041,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -11281,6 +11301,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -12525,6 +12549,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -13960,6 +13988,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -15209,6 +15241,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -16454,6 +16490,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -17705,6 +17745,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -18970,6 +19014,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -20216,6 +20264,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -21457,6 +21509,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -21965,6 +22021,732 @@
         "type": "object"
       },
       "summary": "Show a session's agent conversation as items (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the newest messages and tool calls of the subagent `subagent` that a call started, while it runs and after it ended. The daemon of the session's machine reads the subagent's own session file and sends the agent nothing, so it works without the agent's process too. A subagent at work shows its last finished message and the tool it runs, not text as it streams. Images are not available. No event says that a transcript grew: call it again, and stop when status is neither queued nor running. Only pi's subagent extensions have such files so far: tool.subagents says so in has_transcript. Fails with kind not_found for a call or a subagent the conversation does not have, or when no transcript of an ended one is found, kind invalid when the file is not one ktrlr opens, such as one outside pi's sessions folder, and kind conflict while the daemon still catches up with the agent.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.\nAbsent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "call": {
+            "description": "The id of the tool call that started the subagent: an item whose `tool.subagents` lists it.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "The most items to answer, the newest ones (1-500).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "subagent": {
+            "description": "The subagent's id in that call.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The same as agent, as older clients name it. Both given and different fails with kind invalid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "call",
+          "subagent"
+        ],
+        "title": "ConversationSubagentShowIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.subagent_show",
+      "output_schema": {
+        "$defs": {
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes, as far as it knows. False for a file that was gone when the history was read or when `conversation.image` asked for it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "note": {
+                "description": "Why the daemon cannot answer the image's bytes, as words a person reads (\"Image not shared: too large\"). None while the bytes are only on their way, and always None for a session's own conversation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "not_sent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotSent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a message of the person's that the agent never took: why, and what to send again."
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "NotSent": {
+            "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
+            "properties": {
+              "attachments": {
+                "description": "The files that went with it, as absolute paths on the session's machine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hint": {
+                "description": "What became of the agent when the failure ended it, and what a new send does. The conversation's `error` says the\nsame, so a client that shows this leaves that out.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Why, in words for the person.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Subagent": {
+            "description": "One subagent of a tool call.",
+            "properties": {
+              "can_stop": {
+                "description": "Whether `conversation.subagent_stop` can stop it now. False once it has ended, and from a daemon older than the field.",
+                "type": "boolean"
+              },
+              "ended_at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why it failed, in one line.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Its profile (`worker`, `Explore`), when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last": {
+                "description": "What it did last, in one line (`bash: cargo test`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "The model it runs on, written as the conversation's own `model` is, so the two can be compared.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start and end (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/SubagentStatus"
+              },
+              "stop_note": {
+                "description": "Why it cannot be stopped, in one sentence for the person. Only while it is queued or running.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "tokens": {
+                "description": "The tokens it used so far.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "type": "object"
+          },
+          "SubagentStatus": {
+            "description": "Where a subagent stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "It has not started yet. A view counts it as running.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "`error` says why, when the agent does.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it, or the call it belongs to.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its call ended before anyone said how the subagent did: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "nested_in": {
+                "description": "The id of the call that made this one: a tool can run other tools (pi's `parentToolCallId`). A view shows it under\nthat call, and one that started subagents in a row of its own too. Not the item's `parent`, which marks a subagent's\nown record. Absent for a call the agent made itself.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              },
+              "subagents": {
+                "description": "The subagents this call started, in the order the agent lists them. Empty for any other call, and from an adapter\nthat does not report them: claude's Agent call stands for its one subagent itself.",
+                "items": {
+                  "$ref": "#/$defs/Subagent"
+                },
+                "type": "array"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.\nAlso a question that nobody answered in the time its agent gave it, which its `output` then says.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a subagent said and did.",
+        "properties": {
+          "call": {
+            "type": "string"
+          },
+          "items": {
+            "description": "Its messages and tool calls, oldest first. An id is unique in this list only: a forked subagent repeats ids of the\nconversation that started it. Empty while a subagent at work has written nothing yet.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/SubagentStatus"
+          },
+          "subagent": {
+            "type": "string"
+          },
+          "truncated": {
+            "description": "Older items are left out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "call",
+          "subagent",
+          "status",
+          "items"
+        ],
+        "title": "ConversationSubagent",
+        "type": "object"
+      },
+      "summary": "Read what one subagent of a call said and did (experimental)",
       "toolset": "sessions"
     },
     {
@@ -22709,6 +23491,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -23976,6 +24762,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -25307,6 +26097,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -84540,6 +85334,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -85598,6 +86396,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -86662,6 +87464,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -87839,6 +88645,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -89893,6 +90703,10 @@
                   "null"
                 ]
               },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
                 "type": "string"
@@ -90810,6 +91624,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",
@@ -96990,6 +97808,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "has_transcript": {
+                "description": "Whether `conversation.subagent_show` knows where its transcript is. Opening it can still fail. False from a daemon older than the field.",
+                "type": "boolean"
               },
               "id": {
                 "description": "The agent's own id for it, unique inside the call only. A view keys its rows by the call's id and this one.",

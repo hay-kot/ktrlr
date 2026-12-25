@@ -27,7 +27,7 @@ pub(super) enum Run {
 }
 
 impl Run {
-    fn status(self) -> RunStatus {
+    pub(super) fn status(self) -> RunStatus {
         match self {
             Run::Running => RunStatus::Running,
             Run::Done => RunStatus::Succeeded,
@@ -274,6 +274,11 @@ fn listed(call: &str, child: &Value, cut_off: bool, window: Window, position: us
     }
 }
 
+/// The subagent `child` that the call `call` lists, as its row in the call's card shows it. `cut_off`: as for `listed`.
+pub(super) fn child_of(call: &str, child: &Value, cut_off: bool) -> Subagent {
+    listed(call, child, cut_off, Window::default(), 0)
+}
+
 /// The subagents the chip and its list show: every running one, then the ones that ended in the current window.
 pub(super) fn shown(subagents: Vec<Subagent>) -> Vec<Subagent> {
     let (running, ended): (Vec<_>, Vec<_>) = subagents.into_iter().partition(Subagent::listed_as_running);
@@ -330,7 +335,7 @@ pub(super) fn subagent_entries(subagents: Vec<Subagent>, parent: Option<&str>) -
 }
 
 /// A finished subagent's duration, or why there is none.
-fn how_long(s: &Subagent) -> Option<String> {
+pub(super) fn how_long(s: &Subagent) -> Option<String> {
     match (s.run, s.started_at, s.ended_at) {
         (Run::Stopped, ..) => Some("Stopped".to_owned()),
         (Run::Done | Run::Failed, Some(start), Some(end)) => Some(super::duration_words(end.saturating_sub(start))),

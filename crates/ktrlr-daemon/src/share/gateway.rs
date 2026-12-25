@@ -955,7 +955,7 @@ mod tests {
                 summary: None,
                 output_file: Some("/home/host/b1.output".into()),
             }),
-            subagents: vec![Subagent { id: "0".into(), title: "private child".into(), ..Subagent::default() }],
+            subagents: vec![Subagent { id: "0".into(), title: "private child".into(), has_transcript: true, ..Subagent::default() }],
             nested_in: Some("t0".into()),
         });
         let row = serde_json::to_value(row_of(&shell)).unwrap();
@@ -964,7 +964,7 @@ mod tests {
             json!({"id": "t1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "ls"}, "output": "a.txt", "status": "asking", "nested_in": "t0"}, "streaming": true, "parent": "agent-1"})
         );
         let text = row.to_string();
-        for private in ["r1", "private plan", "private child", "tokens", "b1.output", "/home/host"] {
+        for private in ["r1", "private plan", "private child", "has_transcript", "tokens", "b1.output", "/home/host"] {
             assert!(!text.contains(private), "{private} reached the row: {text}");
         }
     }

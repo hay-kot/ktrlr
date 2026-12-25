@@ -32,7 +32,18 @@ struct Late {
 pub(crate) fn limit(method: &str) -> Option<Duration> {
     match method {
         "conversation.image" => Some(IMAGE),
-        "conversation.files" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "drive.list" | "drive.read" | "drive.file" | "drive.table" | "drive.comments" | "drive.resolve"
+        "conversation.files"
+        | "conversation.subagent_show"
+        | "file.read"
+        | "file.bytes"
+        | "file.list"
+        | "file.watch"
+        | "drive.list"
+        | "drive.read"
+        | "drive.file"
+        | "drive.table"
+        | "drive.comments"
+        | "drive.resolve"
         | "glossary.match" => Some(READ),
         _ => None,
     }
@@ -137,6 +148,7 @@ mod tests {
         for op in [
             "conversation.image",
             "conversation.files",
+            "conversation.subagent_show",
             "file.read",
             "file.bytes",
             "file.list",

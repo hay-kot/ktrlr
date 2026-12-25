@@ -30,6 +30,7 @@ mod quotes;
 mod session_info;
 mod share;
 mod shells;
+mod subagent_transcript;
 mod todos;
 pub(crate) mod tracker;
 mod turn_card;
@@ -363,6 +364,8 @@ pub struct ConversationView {
     menu_list: ui::MenuList,
     /// The background shells popover's output reads and the shells the person dismissed.
     shells: shells::Shells,
+    /// What the open cards of the conversation's subagents show.
+    transcripts: subagent_transcript::Transcripts,
     /// The share popover hung from the bar's share chip is open.
     share_open: bool,
     /// A joined share's conversation (a guest reads it): the host's name. It has no composer, header or way to answer the agent, and
@@ -1111,6 +1114,7 @@ impl ConversationView {
                             cx.notify();
                         }
                         view.tracker.forget_jump();
+                        view.transcripts.forget_pick();
                         if view.jump_wanted() != view.jump_shown.get() || view.tracker_moved() {
                             cx.notify();
                         }
@@ -1179,6 +1183,7 @@ impl ConversationView {
             chip_menu: None,
             subagent_rows: Default::default(),
             shells: shells::Shells::default(),
+            transcripts: Default::default(),
             share_open: false,
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             joined: None,
@@ -1444,6 +1449,7 @@ impl ConversationView {
         if !self.open.remove(&key) {
             self.open.insert(key);
         }
+        self.transcripts.folds_changed();
         let run = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == first_id).map(|ix| run_bounds(&c.items, ix))));
         if let Some(run) = run {
             self.list.remeasure_items(run);
@@ -1493,6 +1499,7 @@ impl ConversationView {
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.tracker.forget_jump();
+        self.transcripts.forget_pick();
         self.list.set_follow_mode(FollowMode::Tail);
         self.unseen = 0;
         cx.notify();
@@ -2063,6 +2070,9 @@ impl ConversationView {
         if !self.open.remove(key) {
             self.open.insert(key.to_owned());
         }
+        self.transcripts.folds_changed();
+        // An item of a subagent's transcript sits in the row of the subagent's call.
+        let id = session_info::call_of(id);
         // The whole run: a subagent call's records are rows of their own below it.
         if let Some(run) = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| run_bounds(&c.items, ix)))) {
             self.list.remeasure_items(run);
@@ -2724,6 +2734,7 @@ impl ConversationView {
     }
 
     fn remeasure_item(&mut self, id: &str) {
+        let id = session_info::call_of(id);
         if let Some(ix) = daemon::with_conversation(&self.session, &self.agent, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id))) {
             self.list.remeasure_items(ix..ix + 1);
         }
@@ -2843,6 +2854,8 @@ impl ConversationView {
         if !questions.is_empty() {
             return self.question_card(id, questions, asking, tool, cx);
         }
+        let transcripts = open.then(|| self.transcripts_section(id, tool, window, cx)).flatten();
+        let report = open && (transcripts.is_none() || tool["output"].as_str().is_some_and(|output| !output.is_empty()));
         div()
             .flex()
             .flex_col()
@@ -2866,7 +2879,8 @@ impl ConversationView {
                         })),
                 )
             })
-            .when(open, |d| d.child(self.tool_body(id, kind, tool, window, cx)))
+            .children(transcripts)
+            .when(report, |d| d.child(self.tool_body(id, kind, tool, window, cx)))
             .into_any_element()
     }
 
@@ -3418,7 +3432,13 @@ impl ConversationView {
                     self.keep_subagent_rows();
                     self.stop_subagents(call, Some(subagent), cx);
                 }
-                None => self.reveal(session_info::call_of(id), cx),
+                None => {
+                    let opened = self.open_transcript(id);
+                    self.reveal(session_info::call_of(id), cx);
+                    if opened {
+                        self.hold_at(session_info::call_of(id));
+                    }
+                }
             },
             (ChipMenu::Shells | ChipMenu::Widgets, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
@@ -5166,7 +5186,7 @@ mod tests {
         assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb at the feed's right edge takes the drag");
     }
 
-    struct Pane(gpui::Entity<super::ConversationView>);
+    pub(super) struct Pane(pub(super) gpui::Entity<super::ConversationView>);
 
     impl gpui::Render for Pane {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
@@ -5391,14 +5411,14 @@ mod tests {
         view.read_with(cx, |view, _| assert_eq!(view.error.as_deref(), Some("boom"), "other errors stay"));
     }
 
-    fn redraw(cx: &mut gpui::VisualTestContext) {
+    pub(super) fn redraw(cx: &mut gpui::VisualTestContext) {
         for _ in 0..3 {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
     }
 
-    fn call_with_children() -> serde_json::Value {
+    pub(super) fn call_with_children() -> serde_json::Value {
         json!({"id": "call", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "status": "running", "input": {}, "subagents": [
             {"id": "a", "title": "Find it", "status": "running", "model": "openai/gpt-x"},
             {"id": "b", "title": "Map it", "status": "running", "model": "anthropic/opus"},

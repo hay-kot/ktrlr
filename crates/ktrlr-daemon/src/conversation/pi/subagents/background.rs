@@ -12,8 +12,10 @@ use std::time::{Duration, Instant, SystemTime};
 use ktrlr_ops::agent::conversation::{Item, ItemKind, Subagent, SubagentStatus, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
+use super::transcript::Source;
 use super::{
-    CONTRACT_VERSION, Children, MAX_ID, MAX_TITLE, Report, UNTITLED, first_line, last_step, merge, model_of, one_line, rows, session_title, starts_foreground_children, status_of, text, was_stopped,
+    CONTRACT_VERSION, Children, MAX_CHILDREN, MAX_ID, MAX_TITLE, Report, UNTITLED, first_line, last_step, merge, model_of, one_line, rows, session_title, starts_foreground_children, status_of, text,
+    was_stopped,
 };
 use crate::conversation::{Transcript, adapter, record_time};
 use crate::platform;
@@ -26,6 +28,8 @@ const SNAPSHOT_VERSION: u64 = 1;
 const REPORT_WIDGET: &str = "ktrlr-subagents";
 const REPORT_LINE: &str = "KTRLR_SUBAGENTS_JSON:";
 const NOTICE: &str = "subagent-notify";
+/// What the package calls a value in its message that is the path of a session. Others are ids.
+const SESSION_FILE: &str = "Session file";
 /// Why a workflow stopped, when the pi it ran in is gone.
 const OWNER_EXITED: &str = "owner-exited";
 /// The package's command that stops a run, or one agent of it.
@@ -60,9 +64,14 @@ pub(in crate::conversation) struct Runs {
     agents: BTreeSet<String>,
     /// The calls of extensions that write ktrlr's own contract and named a command that stops one subagent.
     stop_commands: BTreeMap<String, String>,
-    /// Something changed that decides which subagents can be stopped.
+    /// Where the transcripts are.
+    sources: Sources,
+    /// Something changed that decides which subagents can be stopped, or whose transcripts can be read.
     moved: bool,
 }
+
+/// Where the transcript of each subagent is, by call and subagent. A run that ends leaves it: that is when people open one.
+pub(in crate::conversation) type Sources = BTreeMap<String, BTreeMap<String, Source>>;
 
 #[derive(Clone)]
 struct Run {
@@ -76,6 +85,8 @@ struct Run {
     standing: Standing,
     /// When a snapshot last listed it.
     heard_at: Option<Instant>,
+    /// It has an agent at work whose transcript can still be unknown, or that of an earlier try. A snapshot names none, only the status file.
+    awaits_transcript: bool,
     /// When its status file was last read, and whether that was after its end.
     looked_at: Option<Instant>,
     end_read: bool,
@@ -142,6 +153,8 @@ struct Step {
     nested: bool,
     /// Its run, for an agent of a workflow. It is a process of its own, which can outlive the workflow.
     run: Option<String>,
+    /// The file of its session.
+    file: Option<PathBuf>,
     report: Report,
     started_at: Option<u64>,
     ended_at: Option<u64>,
@@ -174,6 +187,7 @@ pub(in crate::conversation) enum Found {
 
 /// Takes in what the call `id` says while it runs. The runs it waits for are its own: the package lists them among its background runs too.
 pub(in crate::conversation) fn call_reports(items: &mut Transcript, id: &str, details: &Value) {
+    items.runs.note_named(id, details);
     if details["ktrlr"]["version"] == CONTRACT_VERSION {
         items.runs.note_stop_command(id, &details["ktrlr"]);
     }
@@ -235,6 +249,9 @@ fn start(items: &mut Transcript, id: &str, run: &str, details: &Value) {
     let folder = text(&details["asyncDir"]).map(PathBuf::from);
     if !items.runs.add(run, Run { folder, single: details["mode"] == "single", ..Run::of(id) }) {
         return;
+    }
+    if details["mode"] == "single" {
+        items.runs.note_source(id, "0", Source { file: None, run: Some(run.to_owned()) });
     }
     // Its one subagent is known at once, by the words the call gave it. Those of several come with the first report.
     if details["mode"] == "single"
@@ -383,7 +400,8 @@ pub(in crate::conversation) fn notice(items: &mut Transcript, message: &Value) -
             Vec::new()
         } else {
             let kind = text(&row["agent"]).filter(|agent| !agent.starts_with("chain:") && !agent.starts_with("parallel:")).map(|agent| one_line(agent, MAX_TITLE));
-            vec![Step { id: "0".to_owned(), report: Report { kind, status: Some(status), ..Report::default() }, ..Step::default() }]
+            let file = Source::named(&row["sessionValue"]).filter(|_| row["sessionLabel"] == SESSION_FILE);
+            vec![Step { id: "0".to_owned(), file, report: Report { kind, status: Some(status), ..Report::default() }, ..Step::default() }]
         };
         // A step of a workflow speaks through the workflow's own end.
         let is_step = row["workflowRunId"].is_string() && row["workflowRunId"] != id;
@@ -441,8 +459,21 @@ fn see(items: &mut Transcript, run: &str, seen: &Seen) -> Option<String> {
     if open {
         items.runs.by_id.get_mut(run)?.handles.extend(seen.steps.iter().map(|step| (share.name(&step.id, seen.single), step.handle())));
     }
+    let before = items.get(&id)?.tool.as_ref()?.subagents.clone();
+    let mut awaits_transcript = false;
+    for step in seen.steps.iter().filter(|step| !step.nested) {
+        let name = share.name(&step.id, seen.single);
+        // A resumed workflow lists again what was done before it, with the run that did it.
+        if items.runs.source_of(&id, &name).is_none() || share.holds(&name) {
+            let itself = seen.single.then(|| run.to_owned());
+            items.runs.note_source(&id, &name, Source { file: step.file.clone(), run: step.run.clone().or(itself) });
+        }
+        // A resumed workflow can wait for the first try of an agent before it starts another, so the known transcript can be that of the first.
+        let can_change = share.keeps_done || items.runs.source_of(&id, &name).is_none();
+        awaits_transcript |= step.report.status == Some(SubagentStatus::Running) && can_change;
+    }
+    items.runs.by_id.get_mut(run)?.awaits_transcript |= awaits_transcript;
     let tool = items.get_mut(&id)?.tool.as_mut()?;
-    let before = tool.subagents.clone();
     seen.put(&mut tool.subagents, &share, seen.leaves_out && will_be_read);
     let changed = tool.subagents != before;
     if share.keeps_done {
@@ -577,7 +608,7 @@ impl Step {
         // Named as the status file names it: by its place, when it has no key.
         let id = format!("{inside}{}", id.strip_prefix("step:").unwrap_or(id));
         let (started_at, ended_at) = (node["startedAt"].as_u64(), node["endedAt"].as_u64());
-        Some(Step { id, word, nested: !inside.is_empty(), run: None, report, started_at, ended_at, detached: node["state"] == "detached" })
+        Some(Step { id, word, nested: !inside.is_empty(), run: None, file: None, report, started_at, ended_at, detached: node["state"] == "detached" })
     }
 
     fn filed(row: &Value, at: usize) -> Step {
@@ -598,7 +629,17 @@ impl Step {
         };
         let run = text(&row["runId"]);
         let (id, word) = key.or(run).map_or_else(|| (at.to_string(), format!("step:{at}")), |id| (id.to_owned(), id.to_owned()));
-        Step { id, word, nested: false, run: run.map(str::to_owned), report, started_at: row["startedAt"].as_u64(), ended_at: row["endedAt"].as_u64(), detached: row["status"] == "detached" }
+        Step {
+            id,
+            word,
+            nested: false,
+            run: run.map(str::to_owned),
+            file: Source::named(&row["sessionFile"]),
+            report,
+            started_at: row["startedAt"].as_u64(),
+            ended_at: row["endedAt"].as_u64(),
+            detached: row["status"] == "detached",
+        }
     }
 
     fn noticed(row: &Value) -> Option<Step> {
@@ -642,6 +683,7 @@ fn later_reports(items: &mut Transcript, request: &Value) -> Vec<String> {
             changed.push(call.clone());
         }
         items.runs.note_stop_command(&call, &report);
+        items.runs.note_named(&call, &json!({ "ktrlr": &report }));
         items.runs.reported.insert(call, Some(report));
     }
     changed
@@ -730,6 +772,7 @@ impl Run {
             folder: None,
             standing: Standing::Live,
             heard_at: None,
+            awaits_transcript: false,
             looked_at: None,
             end_read: false,
             ended_at: None,
@@ -746,7 +789,7 @@ impl Run {
         let lately = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < every);
         match self.standing {
             // The first look finds what the widget does not say, such as its title.
-            Standing::Live => !lately(self.looked_at) && (self.looked_at.is_none() || !lately(self.heard_at)),
+            Standing::Live => !lately(self.looked_at) && (self.looked_at.is_none() || self.awaits_transcript || !lately(self.heard_at)),
             Standing::Ended => self.waited_for_as.is_none() && !self.end_read,
             Standing::Paused | Standing::Lost => false,
         }
@@ -821,12 +864,64 @@ impl Runs {
         Some(beside.or_else(usual)?.join(run))
     }
 
-    /// The calls whose subagents can have become stoppable, or the other way round, since the last time this was asked.
+    pub(in crate::conversation) fn source_of(&self, call: &str, child: &str) -> Option<&Source> {
+        self.sources.get(call)?.get(child)
+    }
+
+    /// Adds to what is known of the transcript of `child`. A subagent that ran again has a new one, and the file of the old one is not its own.
+    fn note_source(&mut self, call: &str, child: &str, source: Source) {
+        let known = self.source_of(call, child).cloned();
+        let room = child.len() <= MAX_ID && (known.is_some() || self.sources.get(call).is_none_or(|children| children.len() < MAX_CHILDREN));
+        if source == Source::default() || !room {
+            return;
+        }
+        let new = match &known {
+            Some(known) if source.run.is_none() || known.run.is_none() || source.run == known.run => {
+                Source { file: source.file.or_else(|| known.file.clone()), run: source.run.or_else(|| known.run.clone()) }
+            }
+            _ => source,
+        };
+        if known.as_ref() != Some(&new) {
+            self.sources.entry(call.to_owned()).or_default().insert(child.to_owned(), new);
+            self.moved = true;
+        }
+    }
+
+    /// Notes the transcripts that the details of `call` name: those of the subagents it waits for, or any in ktrlr's own contract.
+    fn note_named(&mut self, call: &str, details: &Value) {
+        if details["ktrlr"]["version"] == CONTRACT_VERSION {
+            for row in rows(&details["ktrlr"]["subagents"]) {
+                if let Some(child) = row["id"].as_str() {
+                    self.note_source(call, child, Source::of(&row["session_file"], None));
+                }
+            }
+        } else if starts_foreground_children(details) && details["mode"] == "workflow" {
+            for row in rows(&details["workflowChildren"]["children"]) {
+                if let Some(child) = row["childId"].as_str() {
+                    self.note_source(call, child, Source::of(&row["sessionFile"], row["runId"].as_str()));
+                }
+            }
+        } else if starts_foreground_children(details) {
+            if details["mode"] == "single" {
+                self.note_source(call, "0", Source::of(&Value::Null, details["runId"].as_str()));
+            }
+            for (at, row) in rows(&details["results"]).enumerate() {
+                let child = row["index"].as_u64().unwrap_or(at as u64).to_string();
+                self.note_source(call, &child, Source::of(&row["sessionFile"], None));
+            }
+        }
+    }
+
+    pub(in crate::conversation) fn sources(&self) -> &Sources {
+        &self.sources
+    }
+
+    /// The calls whose subagents can have become stoppable, or the other way round, or got a transcript, since the last time this was asked.
     pub(in crate::conversation) fn take_moved(&mut self) -> BTreeSet<String> {
         if !std::mem::take(&mut self.moved) {
             return BTreeSet::new();
         }
-        self.by_id.values().map(|run| run.item.clone()).chain(self.stop_commands.keys().cloned()).collect()
+        self.by_id.values().map(|run| run.item.clone()).chain(self.stop_commands.keys().chain(self.sources.keys()).cloned()).collect()
     }
 
     /// Keeps the command that a report in ktrlr's own contract names. A later report that leaves it out changes nothing.
@@ -849,7 +944,8 @@ impl Runs {
         self.by_id.values().any(|run| run.folder.is_some() && (run.standing == Standing::Live || run.is_due(Duration::ZERO)))
     }
 
-    /// The runs whose status file is to be read now: those no snapshot listed for `every`, and each one once after its end.
+    /// The runs whose status file is to be read now: those no snapshot listed for `every` or that have a transcript to name, and each one
+    /// once after its end.
     pub(in crate::conversation) fn due(&self, every: Duration) -> Vec<Look> {
         let mut due: Vec<_> = self.by_id.iter().filter(|(_, run)| run.is_due(every)).collect();
         // A resumed run first: it names the agents that the run before it must leave alone.
@@ -967,6 +1063,8 @@ pub(in crate::conversation) fn found(items: &mut Transcript, look: &Look, found:
     let Some(run) = items.runs.by_id.get_mut(&look.run) else { return Vec::new() };
     run.looked_at = Some(Instant::now());
     run.end_read = look.ended;
+    // Only a look answers it: a widget can say that the agent has ended before any look named its transcript.
+    run.awaits_transcript = false;
     let mut changed: Vec<String> = Vec::new();
     match found {
         Found::Status(seen, alive) => {
@@ -1018,8 +1116,13 @@ pub(in crate::conversation) fn kept(items: &Transcript) -> Vec<Item> {
     items.items.iter().filter(|item| ids.contains(&item.id)).cloned().collect()
 }
 
-/// Puts back what `kept` gave, over what the session file has.
-pub(in crate::conversation) fn restore(items: &mut Transcript, kept: Vec<Item>) {
+/// Puts back what `kept` and `Runs::sources` gave, over what the session file has.
+pub(in crate::conversation) fn restore(items: &mut Transcript, kept: Vec<Item>, sources: Sources) {
+    for (call, children) in sources {
+        for (child, source) in children {
+            items.runs.note_source(&call, &child, source);
+        }
+    }
     for item in kept {
         if let Some(run) = item.id.strip_prefix("run-") {
             items.runs.add(run, Run::of(&item.id));
@@ -1081,6 +1184,99 @@ mod tests {
 
     fn children(items: &Transcript) -> Vec<(&str, &str, SubagentStatus)> {
         items.items.iter().flat_map(|item| &item.tool.as_ref().unwrap().subagents).map(|child| (child.id.as_str(), child.title.as_str(), child.status)).collect()
+    }
+
+    /// The file and the run that are known for the transcript of a subagent.
+    fn source<'a>(items: &'a Transcript, call: &str, child: &str) -> Option<(Option<&'a str>, Option<&'a str>)> {
+        items.runs.source_of(call, child).map(|source| (source.file.as_ref().and_then(|file| file.to_str()), source.run.as_deref()))
+    }
+
+    #[test]
+    fn a_background_run_is_known_by_its_id_and_later_by_the_file_its_status_and_its_end_name() {
+        let mut items = launched_run();
+        assert_eq!(source(&items, "c", "0"), Some((None, Some("r"))), "the call saves no more");
+        let status = json!({"runId": "r", "mode": "single", "state": "running", "steps": [{"agent": "worker", "status": "running", "sessionFile": "/s/r.jsonl"}]});
+        see(&mut items, "r", &Seen::filed(&status));
+        list(&mut items, json!([single("running", "running")]));
+        assert_eq!(source(&items, "c", "0"), Some((Some("/s/r.jsonl"), Some("r"))), "a widget that names none takes none away");
+
+        let mut told = launched_run();
+        notify(&mut told, json!({"runId": "r", "agent": "worker", "status": "completed", "sessionLabel": "Session file", "sessionValue": "/s/r.jsonl"}));
+        assert_eq!(source(&told, "c", "0"), Some((Some("/s/r.jsonl"), Some("r"))));
+        let mut elsewhere = launched_run();
+        notify(&mut elsewhere, json!({"runId": "r", "agent": "worker", "status": "completed", "sessionLabel": "Session", "sessionValue": "an id"}));
+        assert_eq!(source(&elsewhere, "c", "0"), Some((None, Some("r"))));
+    }
+
+    #[test]
+    fn each_child_of_a_background_workflow_is_known_by_its_own_run_also_when_it_outlives_the_workflow() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        list(
+            &mut items,
+            json!([{"id": "w", "kind": "workflow", "state": "running", "children": [{"id": "a", "kind": "step", "state": "running", "agent": "worker"}, {"id": "b", "kind": "step", "state": "running", "agent": "worker"}]}]),
+        );
+        assert_eq!(source(&items, "c", "a"), None, "the widget names no run");
+        notify(
+            &mut items,
+            json!({"runId": "w", "workflowRunId": "w", "status": "failed", "childRuns": [{"runId": "ra", "workflowKey": "a", "status": "completed"}, {"runId": "rb", "workflowKey": "b", "status": "running"}]}),
+        );
+        assert_eq!((source(&items, "c", "a"), source(&items, "c", "b")), (Some((None, Some("ra"))), Some((None, Some("rb")))));
+        notify(&mut items, json!({"runId": "rb", "agent": "worker", "status": "completed", "sessionLabel": "Session file", "sessionValue": "/s/rb.jsonl"}));
+        assert_eq!(source(&items, "c", "b"), Some((Some("/s/rb.jsonl"), Some("rb"))));
+        assert_eq!(source(&items, "c", "w"), None, "a workflow is no subagent");
+    }
+
+    #[test]
+    fn the_children_a_call_waits_for_are_known_by_the_files_in_its_details() {
+        let mut items = Transcript::default();
+        call(&mut items, "one", json!({}));
+        let lone = |results: Value| json!({"mode": "single", "runId": "r1", "progress": [{"index": 0, "agent": "worker", "status": "running"}], "results": results});
+        call_reports(&mut items, "one", &lone(json!([])));
+        assert_eq!(source(&items, "one", "0"), Some((None, Some("r1"))));
+        end(&mut items, "one", lone(json!([{"index": 0, "agent": "worker", "exitCode": 0, "detached": true, "sessionFile": "/s/r1.jsonl"}])));
+        assert_eq!(source(&items, "one", "0"), Some((Some("/s/r1.jsonl"), Some("r1"))));
+        notify(&mut items, json!({"runId": "r1", "agent": "worker", "status": "completed"}));
+        assert_eq!(source(&items, "one", "0"), Some((Some("/s/r1.jsonl"), Some("r1"))), "a detached one keeps its file");
+
+        call(&mut items, "two", json!({}));
+        let row = |key: &str, state: &str| json!({"childId": key, "state": state, "runId": format!("r{key}"), "sessionFile": format!("/s/{key}.jsonl")});
+        end(&mut items, "two", json!({"mode": "workflow", "runId": "w", "results": [], "workflowChildren": {"children": [row("a", "completed"), row("b", "failed")]}}));
+        assert_eq!((source(&items, "two", "a"), source(&items, "two", "b")), (Some((Some("/s/a.jsonl"), Some("ra"))), Some((Some("/s/b.jsonl"), Some("rb")))));
+    }
+
+    #[test]
+    fn a_subagent_that_ran_again_has_the_transcript_of_its_new_run() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        let row = |run: &str, file: Value| json!({"mode": "workflow", "runId": "w", "results": [], "workflowChildren": {"children": [{"childId": "a", "state": "running", "runId": run, "sessionFile": file}]}});
+        call_reports(&mut items, "c", &row("r1", json!("/s/r1.jsonl")));
+        call_reports(&mut items, "c", &row("r2", Value::Null));
+        assert_eq!(source(&items, "c", "a"), Some((None, Some("r2"))));
+    }
+
+    #[test]
+    fn an_extension_names_the_transcript_in_its_details_or_in_its_widget() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        let report = |file: &str| json!({"version": 1, "call": "c", "subagents": [{"id": "a", "status": "running", "session_file": file}, {"id": "b", "status": "running"}]});
+        end(&mut items, "c", json!({"ktrlr": report("/s/a.jsonl")}));
+        assert_eq!((source(&items, "c", "a"), source(&items, "c", "b")), (Some((Some("/s/a.jsonl"), None)), None));
+        widget(&mut items, &json!({"widgetKey": REPORT_WIDGET, "widgetLines": [format!("{REPORT_LINE}{}", report("/s/later.jsonl"))]}));
+        assert_eq!(source(&items, "c", "a"), Some((Some("/s/later.jsonl"), None)));
+    }
+
+    #[test]
+    fn a_transcript_is_still_known_after_a_compacted_replay() {
+        let mut items = launched_run();
+        notify(&mut items, json!({"runId": "r", "agent": "worker", "status": "completed", "sessionLabel": "Session file", "sessionValue": "/s/r.jsonl"}));
+        list(&mut items, json!([{"id": "own", "kind": "subagent", "label": "scout", "state": "complete"}]));
+        let (rows, sources) = (kept(&items), items.runs.sources().clone());
+        let sources: Sources = serde_json::from_value(serde_json::to_value(sources).unwrap()).unwrap();
+        let mut read = Transcript::default();
+        restore(&mut read, rows, sources);
+        assert_eq!((source(&read, "c", "0"), source(&read, "run-own", "0")), (Some((Some("/s/r.jsonl"), Some("r"))), Some((None, Some("own")))));
     }
 
     /// How each kind of subagent is stopped, as real stops of 0.90.0 showed.
@@ -1624,7 +1820,7 @@ mod tests {
         let mut read = launched_run();
         look_up(&mut read);
         assert_eq!(children(&read)[0].2, SubagentStatus::Lost, "its file is gone");
-        restore(&mut read, kept);
+        restore(&mut read, kept, Sources::new());
         assert_eq!(children(&read), children(&items));
         assert!(list(&mut read, json!([{"id": "own", "kind": "subagent", "label": "scout", "state": "running"}])).is_empty(), "and it knows them for ended");
         assert!(!at_work(&read) && !read.runs.to_watch());
@@ -1696,11 +1892,11 @@ mod tests {
         assert_eq!(children(&first), [("a", "Subagent", SubagentStatus::Done)]);
 
         let mut second = history();
-        restore(&mut second, kept(&first)); // compaction, then the first restart
+        restore(&mut second, kept(&first), Sources::new()); // compaction, then the first restart
         assert_eq!(children(&second), [("a", "Subagent", SubagentStatus::Done)]);
 
         let mut third = history();
-        restore(&mut third, kept(&second)); // the next compaction, then a second restart
+        restore(&mut third, kept(&second), Sources::new()); // the next compaction, then a second restart
         assert_eq!(children(&third), [("a", "Subagent", SubagentStatus::Done)]);
     }
 
@@ -1938,5 +2134,76 @@ mod tests {
         found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: true }, &Found::Status(Seen::filed(&old), Some(false)), true);
         let child = &items.items[0].tool.as_ref().unwrap().subagents[0];
         assert_eq!((child.status, child.started_at, child.ended_at), (SubagentStatus::Done, Some(10), Some(20)));
+    }
+
+    #[test]
+    fn a_child_the_first_look_at_a_running_workflow_missed_still_gets_its_transcript() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        // The look right after the launch: the workflow has started no agent yet.
+        let filed = Found::Status(Seen::filed(&json!({"runId": "w", "mode": "workflow", "state": "running", "steps": []})), Some(true));
+        found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: false }, &filed, false);
+        let every = Duration::from_secs(3);
+        items.runs.by_id.get_mut("w").unwrap().looked_at = Instant::now().checked_sub(every * 2);
+        let step = |id: &str| json!({"id": id, "kind": "step", "label": id, "state": "running", "agent": "worker"});
+        list(&mut items, json!([{"id": "w", "kind": "workflow", "state": "running", "children": [step("a"), step("b")]}]));
+        assert_eq!(children(&items).len(), 2);
+        assert_eq!(items.runs.due(every).len(), 1, "the widget lists the run and names no transcript");
+        let step = |id: &str| json!({"agent": "worker", "workflowKey": id, "runId": format!("r{id}"), "status": "running"});
+        let filed = Found::Status(Seen::filed(&json!({"runId": "w", "mode": "workflow", "state": "running", "steps": [step("a"), step("b")]})), Some(true));
+        found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: false }, &filed, false);
+        items.runs.by_id.get_mut("w").unwrap().looked_at = Instant::now().checked_sub(every * 2);
+        assert_eq!((source(&items, "c", "a"), source(&items, "c", "b")), (Some((None, Some("ra"))), Some((None, Some("rb")))));
+        assert!(items.runs.due(every).is_empty(), "then the widget is enough again");
+    }
+
+    #[test]
+    fn a_child_that_a_resumed_workflow_ran_again_has_the_transcript_of_that_run() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        notify(&mut items, json!({"agent": "workflow", "status": "failed", "runId": "w", "workflowRunId": "w", "resumeNotice": "Auto-resumed as n."}));
+        let filed = |run: &str, state: &str, child: &str, status: &str| {
+            let step = json!({"agent": "worker", "workflowKey": "two", "runId": child, "status": status, "startedAt": 10, "endedAt": 20});
+            Found::Status(Seen::filed(&json!({"runId": run, "mode": "workflow", "state": state, "endedAt": 50, "steps": [step]})), Some(false))
+        };
+        let look = |run: &str| Look { run: run.into(), folder: PathBuf::new(), ended: true };
+        found(&mut items, &look("w"), &filed("w", "failed", "first", "failed"), true);
+        assert_eq!(source(&items, "c", "two"), Some((None, Some("first"))));
+        let node = |state: &str| json!([{"id": "n", "kind": "workflow", "state": state, "children": [{"id": "two", "kind": "step", "label": "two", "state": state, "agent": "worker"}]}]);
+        list(&mut items, node("running"));
+        list(&mut items, node("complete"));
+        found(&mut items, &look("n"), &filed("n", "complete", "second", "completed"), false);
+        assert_eq!(children(&items)[0].2, SubagentStatus::Done);
+        assert_eq!(source(&items, "c", "two"), Some((None, Some("second"))), "it shows the failed try");
+    }
+
+    /// 0.90.0 lists such an agent as running before it has a run, or with its first run while it waits to see how that one ended.
+    #[test]
+    fn a_child_that_a_resumed_workflow_runs_again_has_its_new_transcript_while_it_works() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        let every = Duration::from_secs(3);
+        let look = |items: &mut Transcript, run: &str, state: &str, child: Option<&str>| {
+            let step = json!({"agent": "worker", "workflowKey": "two", "runId": child, "status": state});
+            let filed = Seen::filed(&json!({"runId": run, "mode": "workflow", "state": state, "steps": [step]}));
+            found(items, &Look { run: run.into(), folder: PathBuf::new(), ended: state != "running" }, &Found::Status(filed, Some(true)), false);
+            items.runs.by_id.get_mut(run).unwrap().looked_at = Instant::now().checked_sub(every * 2);
+        };
+        notify(&mut items, json!({"agent": "workflow", "status": "failed", "runId": "w", "workflowRunId": "w", "resumeNotice": "Auto-resumed as n."}));
+        look(&mut items, "w", "failed", Some("first"));
+        let node = json!([{"id": "n", "kind": "workflow", "state": "running", "children": [{"id": "two", "kind": "step", "label": "two", "state": "running", "agent": "worker"}]}]);
+        for named in [None, Some("first")] {
+            look(&mut items, "n", "running", named);
+            list(&mut items, node.clone());
+            assert_eq!(items.runs.due(every).len(), 1, "its file named {named:?}, which is not the new run");
+        }
+        list(&mut items, json!([{"id": "n", "kind": "workflow", "state": "running", "children": [{"id": "two", "kind": "step", "label": "two", "state": "failed", "agent": "worker"}]}]));
+        assert_eq!(items.runs.due(every).len(), 1, "the new try ended before a look at the file");
+        look(&mut items, "n", "running", Some("second"));
+        assert_eq!(children(&items)[0].2, LIVE);
+        assert_eq!(source(&items, "c", "two"), Some((None, Some("second"))));
     }
 }

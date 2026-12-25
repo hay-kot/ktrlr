@@ -293,6 +293,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationTaskOutputShow>(),
                 info::<agent::conversation::ConversationTaskStop>(),
                 info::<agent::conversation::ConversationSubagentStop>(),
+                info::<agent::conversation::ConversationSubagentShow>(),
                 info::<agent::conversation::ConversationClose>(),
                 info::<agent::conversation::ConversationNew>(),
                 info::<agent::conversation::ConversationAdopt>(),

@@ -6351,6 +6351,28 @@ fn two_machines_conversation_subagent_stop() {
     assert!(!c.f.machines.local.path("agent/pi.stdin").exists(), "the local pi got input");
 }
 
+/// Both machines have a session with this id and a file of this subagent. The remote's is the one that opens.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_subagent_show() {
+    let c = Conversations::with_agent("pi", STUB_PI_SUBAGENT);
+    c.switch("conversation");
+    c.ktrl("send", &[&Fixture::qualified(), "look around"]);
+    let view = c.until(|v| v["items"].as_array().is_some_and(|items| items.iter().any(|item| item["tool"]["subagents"][0]["has_transcript"] == true)));
+    let conversation = open_agent(&c.f.there())["conversation"].as_str().unwrap_or_else(|| panic!("no conversation id: {view}")).to_owned();
+    let folder = common::canonical(&c.f.folder.path()).to_string_lossy().trim_start_matches('/').replace('/', "-");
+    for (scratch, said) in [(&c.f.machines.local, "from local"), (&c.f.machines.remote, "from the box")] {
+        let own = scratch.path(&format!("pi/sessions/--{folder}--/2026-12-24T10-00-00-000Z_{conversation}"));
+        let child = own.join("r1/run-0");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(own.with_extension("jsonl"), "{\"type\":\"session\"}\n").unwrap();
+        let message = json!({"type": "message", "id": "a", "parentId": null, "message": {"role": "user", "content": said, "timestamp": 1}});
+        std::fs::write(child.join("session.jsonl"), format!("{{\"type\":\"session\"}}\n{message}\n")).unwrap();
+    }
+    let shown = c.ktrl("subagent_show", &[&Fixture::qualified(), "sub", "0"]);
+    assert_eq!((&shown["session"], &shown["machine"], &shown["items"][0]["text"]), (&json!("box/s-same0001"), &json!("box"), &json!("from the box")), "{shown}");
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_close() {

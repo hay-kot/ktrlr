@@ -40,6 +40,7 @@ ktrlr reads the object, not the name of the tool. Other keys in `details` can st
 | `error` | string | Why it failed. ktrlr shows the first line, and only with the status `failed`. |
 | `tokens` | whole number | The tokens it used until now. |
 | `model` | string | Its model as `provider/id`. ktrlr shows it when it is not the model of the conversation. |
+| `session_file` | string | The full path of its pi session file. ktrlr can then [open its transcript](#let-ktrlr-open-a-transcript). |
 
 - In an update, a field that you leave out keeps its last value. A subagent that you leave out stays in the list as it was.
 - pi saves only the result. When ktrlr opens an old conversation, it shows only what the result has.
@@ -148,6 +149,19 @@ pi.registerCommand("helpers-stop", {
 - You can also send `stop_command` in a line of the widget.
 - After the stop, report the subagent as `stopped`. ktrlr does not change the row before that.
 - When the command cannot stop the subagent, throw an error or send an `error` notice before the handler returns. The person can then click **Stop** again at once. Otherwise they can after 15 seconds.
+
+## Let ktrlr open a transcript
+
+A person can read a subagent's messages and tool calls when it is a pi of its own that keeps a session file. Name that file in `session_file`:
+
+```json
+{ "id": "a1", "title": "Find the limiter", "status": "running", "session_file": "/Users/me/.pi/agent/sessions/helpers/a1.jsonl" }
+```
+
+- Start the subagent's pi with `--session <file>`, not with `--no-session` as the example above does.
+- Put the file in pi's sessions folder. ktrlr opens no file outside it, also not through a symlink.
+- Send `session_file` in the result of your tool too. ktrlr then finds the file when it opens an old conversation.
+- The path stays on the machine of the session. ktrlr does not show it.
 
 ## Related
 

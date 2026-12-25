@@ -24,7 +24,7 @@ use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
-pub(super) use subagents::background;
+pub(super) use subagents::{background, transcript};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -121,6 +121,10 @@ pub(crate) fn sessions_dir_from_env() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     Some(agent_dir_from_env()?.join("sessions"))
+}
+
+fn sessions_dir(inner: &Inner) -> Option<PathBuf> {
+    inner.options.pi_sessions_dir.clone().or_else(sessions_dir_from_env)
 }
 
 /// pi's own folder: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
@@ -311,6 +315,20 @@ pub(super) fn load(text: &str) -> Transcript {
 /// branch by appending under an earlier entry. The last entry is where pi continues, so its line of parents is what
 /// the agent remembers. A move with `/tree` that appended nothing yet still reads as the branch before it.
 fn load_entries(entries: Vec<Value>) -> Transcript {
+    let mut items = branch_of(entries);
+    items.items.iter_mut().for_each(settle);
+    items
+}
+
+/// As `load_entries`, for a session whose pi still runs: the calls at the end that have no result yet are at work.
+fn load_at_work(entries: Vec<Value>) -> Transcript {
+    let mut items = branch_of(entries);
+    let before = items.items.iter().rposition(|item| item.tool.is_none()).map_or(0, |last| last + 1);
+    items.items[..before].iter_mut().for_each(settle);
+    items
+}
+
+fn branch_of(entries: Vec<Value>) -> Transcript {
     let by_id: std::collections::HashMap<&str, &Value> = entries.iter().filter_map(|e| Some((e["id"].as_str()?, e))).collect();
     let mut branch = Vec::new();
     let mut at = entries.iter().rev().find(|e| e["type"] != "session" && e["id"].is_string());
@@ -333,7 +351,6 @@ fn load_entries(entries: Vec<Value>) -> Transcript {
             _ => {}
         }
     }
-    items.items.iter_mut().for_each(settle);
     items
 }
 
@@ -1255,6 +1272,12 @@ impl AgentAdapter for Adapter {
         Ok(Transcript::default())
     }
 
+    fn read_subagent(&self, inner: &Inner, slot: &Slot, source: &transcript::Source, at_work: bool, limit: usize) -> Result<transcript::Read, transcript::Refusal> {
+        let sessions = sessions_dir(inner).ok_or(transcript::Refusal::NotThere)?;
+        let conversation = slot.conversation().and_then(|id| session_file(&sessions, &slot.session.path, id));
+        source.read(&transcript::Ask { conversation: conversation.as_deref(), sessions: &sessions, at_work, limit })
+    }
+
     /// pi's own echo of a prompt folds to nothing (`message_end` keeps no user message live), so a replay shows the
     /// person's messages once, from the daemon's notes. A reply the old daemon sent (a cancelled editor dialog, a stats
     /// request) is not sent again: a replay sends nothing. A fresh fold counts its request ids on from the
@@ -1291,8 +1314,7 @@ impl AgentAdapter for Adapter {
     }
 
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
-        let dir = inner.options.pi_sessions_dir.clone().or_else(sessions_dir_from_env)?;
-        Some(Box::new(Store(dir)))
+        Some(Box::new(Store(sessions_dir(inner)?)))
     }
 
     fn with_choice(&self, line: &str, model: Option<&str>, effort: Option<&str>) -> String {

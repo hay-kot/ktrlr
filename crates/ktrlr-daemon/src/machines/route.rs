@@ -78,6 +78,7 @@ const BY_SESSION: &[&str] = &[
     "conversation.task_output",
     "conversation.task_stop",
     "conversation.subagent_stop",
+    "conversation.subagent_show",
     "share.create",
 ];
 /// Ops whose target is a share id under `share`: the share lives on the machine its id names.
@@ -114,6 +115,7 @@ const READS: &[&str] = &[
     "conversation.past",
     "conversation.image",
     "conversation.task_output",
+    "conversation.subagent_show",
     "task.show",
     "task.list",
     "task.next",

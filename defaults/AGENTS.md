@@ -2453,6 +2453,14 @@ doesn't show.
   `pi-subagents` works as it is; another extension
   names its slash command in `"stop_command"` beside `"subagents"`, and it gets
   the subagent's id.
+- `conversation.subagent_show {session, agent?, call, subagent, limit?}` reads
+  one pi subagent's own messages and tool calls, while it works and after it
+  ended, also without pi. pi is sent nothing. The person picks the subagent in
+  the list, or opens the call's card. A row with `has_transcript` has one to
+  read. No event says that it grew, so read it again while `status` is
+  `running`. `pi-subagents` works as it is; another extension names pi's
+  session file in `"session_file"` on the subagent, and ktrlr opens it only in
+  pi's sessions folder. Guests of a shared session cannot read one.
 - A call that a pi tool made (`codemode`, or any tool that runs other tools)
   names that tool's call in `tool.nested_in`. It shows under that call's card
   when the card is open and counts in the run line; one that started subagents
@@ -4124,7 +4132,8 @@ unavailable (exit 5) with the reason and both paths.
   that task's last lines and the web addresses it printed, also after the task or
   the agent ended; `ktrl conversation task_stop <session> <call>` stops it while
   the agent runs. `ktrl conversation subagent_stop <session> <call> [<subagent>]`
-  stops one pi subagent of a call, or all of them. A `box/` session id runs the
+  stops one pi subagent of a call, or all of them, and `ktrl conversation
+  subagent_show <session> <call> <subagent> [--limit 100]` reads one's transcript. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - Asks: a question an agent puts to the person, with options, from any agent

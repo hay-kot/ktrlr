@@ -70,6 +70,9 @@ pub(super) struct Kept {
     /// The calls and rows of background subagents (`pi::background::kept`).
     #[serde(default)]
     pub background: Vec<ktrlr_ops::agent::conversation::Item>,
+    /// Where the transcripts of subagents are (`pi::background::Runs::sources`).
+    #[serde(default)]
+    pub transcripts: super::pi::background::Sources,
 }
 
 /// When a tool call and each of its subagents started and ended.
