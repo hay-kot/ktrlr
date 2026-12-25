@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# Runs UI tests of the iOS app that need a hub, each class on a scratch hub of its own with made-up agents and data:
+#
+#   KTRLR_SIM=<your simulator> scripts/ios-ui-tests [Banner|CommandMenu|NewSession|AddDevice|Routes|TerminalPolish ...]
+#
+# With no name it runs them all. Run `mise run ios-core` first. Logs, screenshots and the hubs stay in the folder it prints
+# (KTRLR_UI_TESTS_DIR picks another; keep it short, a core's socket path has a limit of 103 bytes). KTRLR_UI_TESTS_NO_BUILD=1 reuses the
+# last builds. `mise run test` does not run these.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ -n "${KTRLR_SIM:-}" ] || { echo "ios-ui-tests: set KTRLR_SIM to a simulator of your own: the tests replace the app on it" >&2; exit 2; }
+sim=$(sh scripts/ios-sim udid)
+[ $# -gt 0 ] || set -- Banner CommandMenu NewSession AddDevice Routes TerminalPolish
+dir=${KTRLR_UI_TESTS_DIR:-$(mktemp -d /var/tmp/kui.XXXXXX)}
+mkdir -p "$dir"
+echo "ios-ui-tests: $dir"
+
+fixtures=$PWD/ios/KtrlrUITests/fixture
+ktrl=$PWD/target/debug/ktrl
+examples=$PWD/crates/ktrlr-mobile/target/debug/examples
+real_hc=${KTRLR_HC:-$HOME/.local/share/ktrlr/bin/hc}
+daemon_port=7791 core_port=7792 hub_port=7793 second_port=7794 closed_port=7795
+core_session=ktrlr-ui second_session=ktrlr-ui-2
+pids=()
+failed=0
+
+# A clean environment: an agent terminal's KTRLR_* and HC_* would reach the real daemon and core.
+# Started with `run_as=exec` in the background, its pid is the program's own, so that stop_hub ends the program and not a shell around it.
+clean() {
+  ${run_as:-} env -i HOME="$home" USER=demo LOGNAME=demo SHELL=/bin/zsh LANG=en_US.UTF-8 TERM=xterm-256color PATH="$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" \
+    KTRLR_APP_HOME="$root/app" KTRLR_HC_SESSION="$core_session" HC_SESSION="$core_session" KTRLR_HC="$real_hc" KTRLR_HOST_NAME=studio "$@"
+}
+
+stop_hub() {
+  for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" 2>/dev/null || true; done
+  pids=()
+  if [ -n "${root:-}" ]; then
+    clean "$ktrl" daemon stop >/dev/null 2>&1 || true
+    clean "$real_hc" server stop >/dev/null 2>&1 || true
+    [ ! -e "$root/second" ] || core_session=$second_session clean "$real_hc" server stop >/dev/null 2>&1 || true
+    # An agent of the conversation view outlives its daemon by 15 minutes, but ends at once when its folder is gone.
+    [ ! -d "$root/app/data/conversation-hosts" ] || mv "$root/app/data/conversation-hosts" "$root/app/data/ended-hosts"
+  fi
+  root=
+}
+trap stop_hub EXIT
+# xcodebuild takes a ctrl-c as the end of its tests, and the next class would start.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+new_home() {
+  # Before root is set: stop_hub would stop the hub of whoever made that folder.
+  [ ! -e "$dir/$1" ] || { echo "ios-ui-tests: $dir/$1 is there already, give a new KTRLR_UI_TESTS_DIR" >&2; exit 2; }
+  root=$dir/$1
+  home=$root/home
+  mkdir -p "$root/shots"
+  scripts/demo-home "$home" >/dev/null
+  export TEST_RUNNER_POKE_SHOT_DIR=$root/shots
+}
+
+free_port() {
+  ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 || { echo "ios-ui-tests: port $1 is taken" >&2; exit 1; }
+}
+
+listening() {
+  for _ in $(seq 1 600); do
+    ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+  echo "ios-ui-tests: nothing listens on port $1 after 60 s" >&2
+  return 1
+}
+
+bridge() {
+  free_port "$daemon_port"
+  free_port "$core_port"
+  run_as=exec clean KTRLR_POKE_KTRL="$ktrl" KTRLR_POKE_HC="$real_hc" KTRLR_POKE_HC_SESSION="$core_session" \
+    "$examples/poke_bridge" --daemon-port "$daemon_port" --core-port "$core_port" >"$root/bridge.log" 2>&1 &
+  pids+=($!)
+  listening "$core_port"
+  export TEST_RUNNER_KTRLR_POKE_DAEMON=127.0.0.1:$daemon_port TEST_RUNNER_KTRLR_POKE_CORE=127.0.0.1:$core_port
+}
+
+# An ssh hub on a port, in a folder of its own.
+demo_hub() {
+  free_port "$1"
+  run_as=exec clean KTRLR_DEMO_NO_BUILD=1 KTRLR_DEMO_KTRL="$ktrl" KTRLR_DEMO_HUB_PORT="$1" KTRLR_DEMO_HUB_HOME="$2" KTRLR_DEMO_HUB_HC_SESSION="$core_session" \
+    sh scripts/ios-demo-hub >"$2.log" 2>&1 &
+  pids+=($!)
+  listening "$1"
+}
+
+session() {
+  mkdir -p "$home/code/$1"
+  clean "$ktrl" session create "$1" --path "$home/code/$1" --no-agent --wait >/dev/null
+}
+
+xcode() {
+  nice -n 10 xcodebuild "$1" -project ios/Ktrlr.xcodeproj -scheme KtrlrPoke -destination "platform=iOS Simulator,id=$sim" -derivedDataPath ios/build "${@:2}"
+}
+
+# run <log name> <class or class/test>. A skipped test counts as failed, since this script gives each one what it needs, and so does a
+# name that matches no test, which xcodebuild calls a success.
+run() {
+  local log=$dir/$1.log ok=1
+  xcode test-without-building -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 -resultBundlePath "$dir/$1.xcresult" -only-testing:"KtrlrUITests/$2" >"$log" 2>&1 || ok=0
+  grep -E "Test Case.*(passed|failed|skipped)|error:" "$log" | cut -c1-400 | sort -u || true
+  ! grep -qE "Test Case.*skipped" "$log" || ok=0
+  grep -qE "Test Case.*passed" "$log" || ok=0
+  [ $ok = 1 ] || { failed=1; echo "ios-ui-tests: $2 did not pass, see $log"; }
+}
+
+banner_agent() {
+  session "$1"
+  clean "$ktrl" session open "$1" agent --role agent --agent codex --argv sh --argv "$fixtures/banner-agent.sh" --argv "$root/go" "${@:2}" >/dev/null
+}
+
+Banner() {
+  mkdir -p "$root/go"
+  banner_agent waiting --argv 0 --argv "Which lands first?" --argv "The catalog" --argv "The search"
+  banner_agent one --argv 1 --argv "Ship the migration now or after review?" --argv "Now" --argv "After review"
+  banner_agent two --argv 2 --argv "Keep the old index?" --argv "Keep it" --argv "Drop it"
+  banner_agent three --argv 2 --argv "Rename the column too?" --argv "Rename it" --argv "Leave it"
+  banner_agent done --argv 3
+  bridge
+  TEST_RUNNER_POKE_BANNER_DIR=$root/go TEST_RUNNER_POKE_BANNER_ONE=one TEST_RUNNER_POKE_BANNER_TWO=two TEST_RUNNER_POKE_BANNER_THREE=three \
+    TEST_RUNNER_POKE_BANNER_DONE=done run Banner BannerUITests
+}
+
+chat() {
+  mkdir -p "$home/code/$1"
+  clean "$ktrl" session create "$1" --path "$home/code/$1" --agent "$2" --wait >/dev/null
+  clean "$ktrl" conversation switch "$1" conversation --force >/dev/null
+}
+
+CommandMenu() {
+  chat with-claude claude
+  chat with-codex codex
+  # A new codex chat has no process, and so no skills to list, until its first message.
+  clean "$ktrl" conversation send with-codex "Say hello" >/dev/null
+  bridge
+  TEST_RUNNER_POKE_CLAUDE_SESSION=with-claude TEST_RUNNER_POKE_CODEX_SESSION=with-codex run CommandMenu CommandMenuUITests
+}
+
+NewSession() {
+  clean git init -q --bare -b main "$root/pantry.git"
+  clean git clone -q "$root/pantry.git" "$home/code/pantry" 2>/dev/null
+  echo "# pantry" >"$home/code/pantry/README.md"
+  clean git -C "$home/code/pantry" add README.md
+  clean git -C "$home/code/pantry" commit -q -m "docs: start the pantry"
+  clean git -C "$home/code/pantry" push -q origin HEAD:main
+  session pantry
+  local past
+  past=$(clean /usr/bin/python3 "$fixtures/past-conversations.py" "$home" "$home/code/pantry")
+  bridge
+  TEST_RUNNER_POKE_NEW_REPO=pantry TEST_RUNNER_POKE_BAD_REMOTE=file://$root/no-such-folder/none.git TEST_RUNNER_POKE_PAST_ID=$past run NewSession NewSessionUITests
+}
+
+add_device_env() {
+  export TEST_RUNNER_ADD_DEVICE_HOST=127.0.0.1 TEST_RUNNER_ADD_DEVICE_PORT=$hub_port TEST_RUNNER_ADD_DEVICE_USER=demo TEST_RUNNER_ADD_DEVICE_SESSION=pantry-search
+  export TEST_RUNNER_ADD_DEVICE_AUTHORIZED=$root/hub/ssh/authorized_keys TEST_RUNNER_ADD_DEVICE_TERMINAL="bash demo-terminal.sh"
+  TEST_RUNNER_ADD_DEVICE_FINGERPRINT=$(grep -oE 'SHA256:[A-Za-z0-9+/]+' "$root/hub.log" | head -1)
+  TEST_RUNNER_ADD_DEVICE_PAIR_LINK=$(grep -oE 'ktrlr://pair[^ ]+' "$root/hub.log" | head -1)
+  export TEST_RUNNER_ADD_DEVICE_FINGERPRINT TEST_RUNNER_ADD_DEVICE_PAIR_LINK
+  ssh-keygen -q -t ed25519 -N '' -C demo -f "$root/other-key"
+  TEST_RUNNER_ADD_DEVICE_OTHER_KEY=$(cut -d' ' -f1,2 "$root/other-key.pub")
+  export TEST_RUNNER_ADD_DEVICE_OTHER_KEY
+}
+
+AddDevice() {
+  demo_hub "$hub_port" "$root/hub"
+  add_device_env
+  run AddDevice AddDeviceUITests
+}
+
+Routes() {
+  demo_hub "$hub_port" "$root/hub"
+  add_device_env
+  # Adding the first hub is how the app's key gets to a hub.
+  run Routes-add AddDeviceUITests/testAddTheDemoHubTrustItAndLandOnItsSessions
+  core_session=$second_session demo_hub "$second_port" "$root/second"
+  cat "$root/hub/ssh/authorized_keys" >>"$root/second/ssh/authorized_keys"
+  free_port "$closed_port"
+  local key
+  key=$(sed -n 's/^demo_hub: host key line //p' "$root/hub.log")
+  TEST_RUNNER_ROUTES_HOST=127.0.0.1 TEST_RUNNER_ROUTES_PORT_HOME=$hub_port TEST_RUNNER_ROUTES_PORT_AWAY=$second_port TEST_RUNNER_ROUTES_CLOSED_PORT=$closed_port \
+    TEST_RUNNER_ROUTES_USER=demo TEST_RUNNER_ROUTES_HOST_KEY=$key run Routes RoutesUITests
+}
+
+# Each test answers the fixture's menu, so each gets a terminal of its own.
+TerminalPolish() {
+  session polish
+  bridge
+  local test
+  for test in $(sed -n 's/^    func \(test[A-Za-z0-9]*\)().*/\1/p' ios/KtrlrUITests/TerminalPolishUITests.swift); do
+    cp "$fixtures/fixture.sh" "$root/$test.sh"
+    (cd "$root" && clean "$real_hc" run --bg bash "$test.sh" >/dev/null)
+    TEST_RUNNER_POKE_FIXTURE_NAME="bash $test.sh" run "TerminalPolish-$test" "TerminalPolishUITests/$test"
+  done
+}
+
+for name; do
+  declare -F "$name" >/dev/null && [[ $name =~ ^(Banner|CommandMenu|NewSession|AddDevice|Routes|TerminalPolish)$ ]] || { echo "ios-ui-tests: no class $name" >&2; exit 2; }
+done
+if [ "${KTRLR_UI_TESTS_NO_BUILD:-}" != 1 ]; then
+  scripts/cargo build --locked -p ktrl
+  scripts/cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example poke_bridge --example demo_hub
+  xcode build-for-testing -quiet
+fi
+xcrun simctl bootstatus "$sim" -b >/dev/null
+for name; do
+  echo "== $name"
+  new_home "$name"
+  "$name"
+  stop_hub
+done
+exit $failed

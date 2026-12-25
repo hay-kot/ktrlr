@@ -52,7 +52,11 @@ final class NewSessionUITests: XCTestCase {
         XCTAssertTrue(nameField.waitForExistence(timeout: 30))
         nameField.tap()
         nameField.typeText(name)
-        let prompt = app.descendants(matching: .any)["new-session-prompt"]
+        let create = app.buttons["new-session-create"]
+        let isInView = expectation(for: NSPredicate { _, _ in nameField.frame.maxY <= create.frame.minY }, evaluatedWith: app)
+        XCTAssertEqual(XCTWaiter().wait(for: [isInView], timeout: 10), .completed, "the name shows above the buttons while it is typed")
+        let prompt = app.descendants(matching: .any)["new-session-prompt"].firstMatch
+        app.waitUntilStill(prompt)
         prompt.tap()
         prompt.typeText("Say hello from the phone")
         try save(app, hub.shots, "new-session-filled.png")

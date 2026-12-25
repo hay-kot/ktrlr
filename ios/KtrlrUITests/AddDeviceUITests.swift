@@ -189,6 +189,29 @@ final class AddDeviceUITests: XCTestCase {
         try save(app, hub.shots, "pairing-sessions.png")
     }
 
+    /// Needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK too.
+    func testAPairingLinkOpensOverTheConnectionError() throws {
+        let hub = try hub()
+        guard let link = ProcessInfo.processInfo.environment["ADD_DEVICE_PAIR_LINK"], let url = URL(string: link) else { throw XCTSkip("needs TEST_RUNNER_ADD_DEVICE_PAIR_LINK") }
+        continueAfterFailure = false
+        // Nothing listens on port 1, so the hub cannot be reached.
+        let device = """
+            [{"id": "6B29FC40-CA47-4067-8C9F-9E7D4D0A1B02", "name": "Old hub", "host": "\(hub.host)", "port": 1, "user": "\(hub.user)", "pinnedHostKey": "\(hub.otherKey)"}]
+            """
+        let app = launch(["KTRLR_SEED_DEVICES": device])
+        let strip = app.buttons["connection-strip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 60), "the strip says that the hub cannot be reached")
+        try waitFor(strip, "isEnabled == true", "the strip has an error to show")
+        strip.tap()
+        XCTAssertTrue(app.staticTexts["connection-error"].waitForExistence(timeout: 30), "a tap shows the error")
+
+        app.open(url)
+        let fingerprint = app.staticTexts["trust-fingerprint"]
+        XCTAssertTrue(fingerprint.waitForExistence(timeout: 30), "the link opens Add a device, not the error that was open")
+        XCTAssertEqual(fingerprint.label, hub.fingerprint)
+        try save(app, hub.shots, "pairing-over-error.png")
+    }
+
     func testAChangedHostKeyBlocksWithNoWayToTrustIt() throws {
         let hub = try hub()
         continueAfterFailure = false
@@ -229,10 +252,11 @@ final class AddDeviceUITests: XCTestCase {
     }
 
     private func replace(in field: XCUIElement, with text: String) throws {
-        // A double tap on the text, which sits at the field's trailing edge, selects it, so typing takes its place.
-        field.tap()
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).doubleTap()
-        field.typeText(text)
+        // The text sits at the field's trailing edge, so a tap there puts the cursor after it, for the deletes to take it away.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
+        let old = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + text)
+        XCTAssertEqual(field.value as? String, text, "the new text takes the old one's place")
     }
 
     /// Scrolls the sheet until the element is on screen; its content is a List, which draws lazily.

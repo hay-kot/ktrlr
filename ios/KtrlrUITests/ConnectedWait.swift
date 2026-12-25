@@ -7,6 +7,16 @@ extension XCUIApplication {
         XCTAssertEqual(XCTWaiter().wait(for: [connected], timeout: 60), .completed, "the New menu is enabled, so the hub is connected", file: file, line: line)
     }
 
+    /// Waits until `element` has the same frame twice in a row: a tap on a list that still scrolls stops the scroll and does nothing else.
+    func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        var last = CGRect.null
+        let still = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            defer { last = element.frame }
+            return element.frame == last
+        }, object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 30), .completed, "the element stops moving", file: file, line: line)
+    }
+
     /// Scrolls the tree until `row` is in it and clear of the header and the connection strip: the list holds only the rows near the screen,
     /// and one under the strip counts as hittable while a tap there lands on the strip.
     func reach(_ row: XCUIElement, _ message: String, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
