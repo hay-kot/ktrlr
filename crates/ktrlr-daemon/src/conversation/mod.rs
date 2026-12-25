@@ -2009,7 +2009,12 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
     if !conversation.history_read {
+        // The history has no run that still waits for its message: its row goes after the history.
+        let waiting: Vec<Item> = conversation.pending_shell.iter().filter_map(|run| conversation.transcript.get(&run.row).cloned()).collect();
         conversation.transcript = transcript;
+        for row in waiting {
+            conversation.transcript.entry(&row.id, || row.clone());
+        }
         conversation.mark_subagents(conversation.calls_with_subagents());
         conversation.transcript.keep_images(&conversation.not_sent);
         conversation.history_read = true;
@@ -2966,6 +2971,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         conversation.error = None;
         conversation.refresh_activity();
         let mut runs = if plain { std::mem::take(&mut conversation.pending_shell) } else { Vec::new() };
+        let took_runs = !runs.is_empty();
         let text = if runs.is_empty() { input.text.clone() } else { format!("{}{}", shell::for_agent(agent, &runs), input.text) };
         let records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
         let draft = Draft { text: input.text.clone(), attachments: input.attachments.clone() };
@@ -2997,6 +3003,8 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         if input.replaces.is_some() {
             unsent::keep(inner, &state, &slot.key);
             publish_restarted(&mut state, &slot.key);
+        } else if took_runs {
+            unsent::keep(inner, &state, &slot.key);
         }
         if began {
             turn_changes::keep(inner, &state, &slot.key);

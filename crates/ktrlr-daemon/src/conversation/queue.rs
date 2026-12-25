@@ -208,8 +208,9 @@ pub(super) fn put_back(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvK
         ids.push(message.id);
         runs.extend(message.runs);
     }
-    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+    if let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|_| !runs.is_empty()) {
         conversation.pending_shell.splice(0..0, runs);
+        unsent::keep(inner, state, key);
     }
     ids
 }

@@ -35,7 +35,7 @@ pub(crate) struct Running {
 }
 
 /// A finished run the agent has not seen yet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Run {
     /// The id of its row.
     pub(crate) row: String,
@@ -180,6 +180,7 @@ fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, mut run: Ru
         run.noted_in = Some(link.run());
     }
     conversation.pending_shell.push(run);
+    super::unsent::keep(inner, &state, key);
     publish_item(&mut state, key, &item);
     publish_changed(&mut state, key);
 }

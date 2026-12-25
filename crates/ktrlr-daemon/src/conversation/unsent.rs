@@ -1,11 +1,14 @@
 //! The messages an agent never took, kept on the session's machine until the person sends them again. The agent's own
 //! transcript does not have them, so without this a restart of the agent or the daemon would lose the person's words.
+//! Beside them, in a file of their own, the `!command` runs that wait for the message that carries them to the agent: an
+//! older daemon reads the messages file as a list of messages only, so a run in it would come back as one.
 
 use std::path::PathBuf;
 
 use ktrlr_ops::agent::conversation::Item;
+use serde::{Deserialize, Serialize};
 
-use super::{Agent, ConvKey, entry};
+use super::{Agent, ConvKey, entry, shell};
 use crate::{Inner, State};
 
 fn folder(inner: &Inner, session: &str) -> PathBuf {
@@ -13,30 +16,53 @@ fn folder(inner: &Inner, session: &str) -> PathBuf {
 }
 
 fn file(inner: &Inner, key: &ConvKey) -> PathBuf {
-    let safe: String = key.agent.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
-    folder(inner, &key.session).join(format!("{safe}.json"))
+    folder(inner, &key.session).join(format!("{}.json", safe_name(key)))
 }
 
-/// Writes the conversation's unsent messages as they are now.
-pub(super) fn keep(inner: &Inner, state: &State, key: &ConvKey) {
-    let Some(conversation) = state.conversations.by_key.get(key) else { return };
-    let path = file(inner, key);
-    let kept = if conversation.not_sent.is_empty() {
-        match std::fs::remove_file(&path) {
+/// A `.` never comes out of `safe_name`, so this name is no agent's messages file.
+fn runs_file(inner: &Inner, key: &ConvKey) -> PathBuf {
+    folder(inner, &key.session).join(format!("{}.runs.json", safe_name(key)))
+}
+
+fn safe_name(key: &ConvKey) -> String {
+    key.agent.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect()
+}
+
+/// A run and its row: with no agent process, no log holds the row.
+#[derive(Serialize, Deserialize)]
+struct WaitingRun {
+    run: shell::Run,
+    row: Item,
+}
+
+/// Writes `bytes` to `path` in the session's private folder, or removes `path` when there is nothing to keep.
+fn write_or_remove(inner: &Inner, session: &str, path: &PathBuf, bytes: Option<Vec<u8>>) -> std::io::Result<()> {
+    match bytes {
+        None => match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
-        }
-    } else {
-        let messages = serde_json::to_vec(&conversation.not_sent).expect("items are JSON");
-        crate::platform::create_private_dir(&folder(inner, &key.session)).and_then(|()| crate::paths::write_atomic_private(&path, &messages))
-    };
-    if let Err(e) = kept {
-        tracing::warn!(conversation = %key.address(), "cannot keep the messages that were not sent: {e}");
+        },
+        Some(bytes) => crate::platform::create_private_dir(&folder(inner, session)).and_then(|()| crate::paths::write_atomic_private(path, &bytes)),
     }
 }
 
-/// Puts the messages an earlier process or daemon kept back in the conversation.
+/// Writes the conversation's unsent messages and waiting runs as they are now.
+pub(super) fn keep(inner: &Inner, state: &State, key: &ConvKey) {
+    let Some(conversation) = state.conversations.by_key.get(key) else { return };
+    let messages = (!conversation.not_sent.is_empty()).then(|| serde_json::to_vec(&conversation.not_sent).expect("items are JSON"));
+    if let Err(e) = write_or_remove(inner, &key.session, &file(inner, key), messages) {
+        tracing::warn!(conversation = %key.address(), "cannot keep the messages that were not sent: {e}");
+    }
+    let runs: Vec<WaitingRun> = conversation.pending_shell.iter().filter_map(|run| conversation.transcript.get(&run.row).map(|row| WaitingRun { run: run.clone(), row: row.clone() })).collect();
+    let runs = (!runs.is_empty()).then(|| serde_json::to_vec(&runs).expect("runs are JSON"));
+    if let Err(e) = write_or_remove(inner, &key.session, &runs_file(inner, key), runs) {
+        tracing::warn!(conversation = %key.address(), "cannot keep the commands that wait for a message: {e}");
+    }
+}
+
+/// Puts the messages and waiting runs an earlier process or daemon kept back in the conversation.
 pub(super) fn bring_back(inner: &Inner, key: &ConvKey, agent: Agent) {
+    bring_back_runs(inner, key, agent);
     let Ok(bytes) = std::fs::read(file(inner, key)) else { return };
     let items: Vec<Item> = match serde_json::from_slice(&bytes) {
         Ok(items) => items,
@@ -50,6 +76,26 @@ pub(super) fn bring_back(inner: &Inner, key: &ConvKey, agent: Agent) {
     if conversation.not_sent.is_empty() {
         conversation.not_sent = items;
         conversation.transcript.keep_images(&conversation.not_sent);
+    }
+}
+
+/// The row goes in now; while the agent's history loads, the rows of waiting runs move after it.
+fn bring_back_runs(inner: &Inner, key: &ConvKey, agent: Agent) {
+    let Ok(bytes) = std::fs::read(runs_file(inner, key)) else { return };
+    let runs: Vec<WaitingRun> = match serde_json::from_slice(&bytes) {
+        Ok(runs) => runs,
+        Err(e) => {
+            tracing::warn!(conversation = %key.address(), "cannot read the commands that wait for a message: {e}");
+            return;
+        }
+    };
+    let mut state = inner.state();
+    let conversation = entry(&mut state, key, agent);
+    if conversation.pending_shell.is_empty() {
+        for WaitingRun { run, row } in runs {
+            conversation.transcript.entry(&row.id, || row.clone());
+            conversation.pending_shell.push(run);
+        }
     }
 }
 

@@ -21285,6 +21285,50 @@ fn a_command_noted_by_a_process_that_ended_keeps_its_row_over_a_restart() {
     }
 }
 
+/// t-so46od9k: a run that ended while no agent process ran waits, with its row, in a private file beside the unsent messages
+/// until a message carries it to the agent, also over a restart of the daemon.
+#[cfg(unix)]
+#[test]
+fn a_command_that_waits_for_its_message_keeps_its_row_and_reaches_the_agent_over_a_restart() {
+    for (program, stub) in [("claude", LINES_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI), ("gemini", STUB_ACP)] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let bin = h.dir.path().join("bin");
+        let real = executable(&bin.join(format!("{program}-stub")), stub);
+        let agent = executable(&bin.join(program), &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nexec '{}' \"$@\"\n", real.display()));
+        let id = create_id(&mut conn, json!({"name": program, "path": h.folder(program), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v) == ["one"]);
+        let pid = beside(&agent, "pids").lines().last().unwrap().to_owned();
+        std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+        conn.call("conversation.shell", json!({"session": id, "command": "echo between"})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        shell_row(&mut conn, &id, "done");
+        let kept = h.paths.data_home.join("unsent-messages").join(bare(&id)).join(format!("{program}.runs.json"));
+        let rows = |view: &Value| asked_rows(view).into_iter().filter(|row| row != "one").collect::<Vec<_>>();
+
+        h.restart();
+        let mut conn = h.conn();
+        let waiting = |v: &Value| v["shell_waiting"].as_u64().unwrap_or(0);
+        conversation_until(&mut conn, &id, |v| rows(v) == ["!echo between"] && waiting(v) == 1);
+        assert!(kept.exists(), "{program}: the run waits in {}", kept.display());
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        let live = conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v).last().is_some_and(|t| t == "two"));
+        assert_eq!(rows(&live), ["!echo between", "two"], "{program}: {live}");
+        assert_eq!(waiting(&live), 0, "{program}: the message took the run: {live}");
+        assert!(!kept.exists(), "{program}: the message took the run, so its file goes");
+        if matches!(program, "claude" | "gemini") {
+            let read = beside(&real, "lines");
+            assert!(read.contains("echo between") && read.contains("two"), "{program} got the run with the message: {read}");
+        }
+
+        h.restart();
+        let mut conn = h.conn();
+        conversation_until(&mut conn, &id, |v| rows(v) == rows(&live));
+    }
+}
+
 /// t-5030i6q3: a send while a `!command` runs moves no replay start past the place the command's row goes back to.
 #[cfg(unix)]
 #[test]
