@@ -104,6 +104,8 @@ struct Fake {
     launch_label_hold: Mutex<Hold>,
     /// Core ends no terminal while this is set.
     refuse_kill: AtomicBool,
+    /// How many of the next sends core refuses because the terminal's output has not settled, in its own words.
+    unsettled_sends: AtomicUsize,
     /// How many callers found a conversation's agent with no process, or had a new setting for it (`AgentStartStep::Wanted`).
     starts_wanted: AtomicUsize,
     /// How many of them went on to launch one (`AgentStartStep::Launching`).
@@ -258,6 +260,7 @@ impl Fake {
                 late_hold: Mutex::default(),
                 launch_label_hold: Mutex::default(),
                 refuse_kill: AtomicBool::new(false),
+                unsettled_sends: AtomicUsize::new(0),
                 starts_wanted: AtomicUsize::new(0),
                 starts_launched: AtomicUsize::new(0),
             }),
@@ -348,6 +351,10 @@ impl Terminals for Fake {
     fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError> {
         let mut core = self.core.lock().unwrap();
         core.terminals.get(terminal).ok_or_else(|| missing(terminal))?;
+        if self.unsettled_sends.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+            let said = format!("herdr-core: terminal.send: {terminal} is still starting: its output has not settled (nothing was typed; check hc read {terminal}, then retry)");
+            return Err(RpcError::new(ErrorKind::Internal, said));
+        }
         core.sent.push((terminal.into(), text.into()));
         core.sent_if.push(options.only_if.clone());
         Ok(SendResult { turn: 1, status: Some("working".into()), started: Some(true), wait: None })
@@ -14289,6 +14296,28 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
     assert!(typed.contains("SUMMARY-FOR-THE-TERMINAL") && typed.contains("continues a conversation the person had with claude"), "{typed}");
 }
 
+/// codex reports idle while its screen still draws, and core types nothing then.
+#[test]
+fn a_handoff_that_core_would_not_type_yet_reaches_the_terminal_a_moment_later() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("handoff-early");
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "handoff-early", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = held_conversation(&mut conn, &id);
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    h.fake.unsettled_sends.store(2, Ordering::SeqCst);
+    conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    let address = agent_terminals(&h, &id)[0].address.clone();
+    h.fake.core.lock().unwrap().terminals.get_mut(&address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    let kept = h.paths.data_home.join("handoffs").join(bare(&id));
+    wait_until("the handoff to go out", || std::fs::read_dir(&kept).unwrap().next().is_none());
+    let sent = h.fake.core.lock().unwrap().sent.clone();
+    assert!(sent.len() == 1 && sent[0].0 == address && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
+}
+
 fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {
     let mut params = json!({"session": session, "to": to});
     if !how.is_null() {
@@ -23563,6 +23592,49 @@ fn an_agent_opened_again_after_a_switch_and_the_one_it_was_switched_to_both_go_o
     wait_until("the daemon to decide", || !has_launch_label(&h, &marked.address));
     let both = vec!["claude".to_owned(), "pi".to_owned()];
     assert_eq!(terminals_and_running_rows(&h, &id), (both.clone(), both));
+}
+
+/// The database can refuse to close the old agent. The switch fails then with both agents running, and no later daemon may end one for it.
+#[cfg(unix)]
+#[test]
+fn a_switch_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER no_close BEFORE UPDATE ON session_agents WHEN NEW.name = 'claude' AND NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap();
+    release.send(()).unwrap();
+    let refused = switch.join().unwrap().unwrap_err();
+    assert_eq!(refused["message"], "internal error", "the switch says that it failed: {refused}");
+    db.execute_batch("DROP TRIGGER no_close").unwrap();
+    wait_until("the marks to go", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.launch") || t.labels.contains_key("ktrlr.replaces")));
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    // Answers from core's terminals, so the daemon has read them.
+    h.conn().call("session.list", json!({})).unwrap();
+    let both = vec!["claude".to_owned(), "pi".to_owned()];
+    assert_eq!(terminals_and_running_rows(&h, &id), (both.clone(), both));
+}
+
+/// A daemon can go again while it settles a cut-off switch: it closed the new agent's row and did not end its process. The mark is still there,
+/// so the next one ends it.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_switch_that_the_next_daemon_did_not_finish_either_is_settled_by_the_one_after() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let before = conversation_hosts(&h, bare(&id));
+    h.restart_after(|paths| {
+        let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();
+        assert_eq!(db.execute("UPDATE session_agents SET state = 'closed' WHERE name = 'pi'", []).unwrap(), 1);
+    });
+    assert_eq!(hosted_agents(&h, &id), ["claude"]);
+    wait_until("the new agent's process to end", || before.iter().filter(|(_, pid)| process_runs(*pid)).count() == 1);
 }
 
 /// The switch closed the old agent and the daemon went before the new one had the summary.

@@ -2322,6 +2322,8 @@ fn go_on_with_queue(inner: &Arc<Inner>, session: &Session, key: &ConvKey) {
 
 /// How long a terminal-only command waits for the agent terminal it was switched to.
 const READY_LIMIT: Duration = Duration::from_secs(30);
+/// What core says when it refused a send before it typed anything, so that a second try cannot send the text twice.
+const CORE_TYPED_NOTHING: &str = "nothing was typed";
 const READY_POLL: Duration = Duration::from_millis(250);
 
 /// Sends `text` to the agent terminal at `address` once its program reports idle, in the background: the switch answers
@@ -2344,10 +2346,17 @@ fn send_once_idle(inner: &Inner, address: &str, text: &str) -> bool {
         }
         match inner.terminals.get(address) {
             Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
-                if let Err(e) = inner.terminals.send(address, text, &core_client::types::SendOptions::default()) {
-                    tracing::warn!(terminal = %address, "cannot send {text:?} to the agent terminal: {}", e.message);
+                match inner.terminals.send(address, text, &core_client::types::SendOptions::default()) {
+                    // An agent can report idle while its screen still draws, or show a dialog right after. Core types nothing then.
+                    Err(e) if e.kind() == ErrorKind::Conflict || e.message.contains(CORE_TYPED_NOTHING) => {
+                        tracing::debug!(terminal = %address, "the agent terminal takes no message yet: {}", e.message);
+                    }
+                    Err(e) => {
+                        tracing::warn!(terminal = %address, "cannot send the first message to the agent terminal: {}", e.message);
+                        return true;
+                    }
+                    Ok(_) => return true,
                 }
-                return true;
             }
             Ok(t) if !t.is_live() => return true,
             Err(e) if e.kind() == ErrorKind::NotFound => return true,
@@ -2356,7 +2365,7 @@ fn send_once_idle(inner: &Inner, address: &str, text: &str) -> bool {
         // A poll, not a watch: a watch's next change may never come, and this thread must end at the deadline.
         std::thread::sleep(READY_POLL);
     }
-    tracing::warn!(terminal = %address, "the agent terminal did not get ready to take {text:?}");
+    tracing::warn!(terminal = %address, "the agent terminal did not get ready to take its first message");
     true
 }
 
