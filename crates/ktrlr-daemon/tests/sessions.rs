@@ -21325,7 +21325,46 @@ fn a_command_that_waits_for_its_message_keeps_its_row_and_reaches_the_agent_over
 
         h.restart();
         let mut conn = h.conn();
-        conversation_until(&mut conn, &id, |v| rows(v) == rows(&live));
+        conversation_until(&mut conn, &id, |v| rows(v) == rows(&live) && waiting(v) == 0);
+    }
+}
+
+/// t-so46od9k review: a new conversation starts with no `!command` of the old one waiting for its message, also when the
+/// daemon restarted in between and the old run waited only in its file.
+#[cfg(unix)]
+#[test]
+fn a_new_conversation_gets_no_command_that_waited_in_the_old_one() {
+    for restart in [false, true] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let bin = h.dir.path().join("bin");
+        let real = executable(&bin.join("claude-stub"), LINES_CLAUDE);
+        let agent = executable(&bin.join("claude"), &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nexec '{}' \"$@\"\n", real.display()));
+        let id = create_id(&mut conn, json!({"name": "renew", "path": h.folder("renew"), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v) == ["one"]);
+        let pid = beside(&agent, "pids").lines().last().unwrap().to_owned();
+        std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+        conn.call("conversation.shell", json!({"session": id, "command": "echo old"})).unwrap();
+        shell_row(&mut conn, &id, "done");
+        let kept = h.paths.data_home.join("unsent-messages").join(bare(&id)).join("claude.runs.json");
+        assert!(kept.exists(), "the run waits in {}", kept.display());
+        let mut conn = if restart {
+            h.restart();
+            h.conn()
+        } else {
+            conn
+        };
+
+        conn.call("conversation.new", json!({"session": id, "force": true})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "fresh"})).unwrap();
+        let live = conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v).last().is_some_and(|t| t == "fresh"));
+        assert_eq!(live["shell_waiting"].as_u64().unwrap_or(0), 0, "restart {restart}: {live}");
+        assert!(!asked_rows(&live).iter().any(|row| row.contains("echo old")), "restart {restart}: no old row in the new conversation: {live}");
+        assert!(!beside(&real, "lines").contains("echo old"), "restart {restart}: the new conversation got the old run: {}", beside(&real, "lines"));
+        assert!(!kept.exists(), "restart {restart}: the old run's file goes");
     }
 }
 

@@ -99,6 +99,13 @@ fn bring_back_runs(inner: &Inner, key: &ConvKey, agent: Agent) {
     }
 }
 
+/// Drops the runs that waited for a message of a conversation that is over: a new one must not carry the old one's output.
+pub(super) fn forget_runs(inner: &Inner, key: &ConvKey) {
+    if let Err(e) = write_or_remove(inner, &key.session, &runs_file(inner, key), None) {
+        tracing::warn!(conversation = %key.address(), "cannot drop the commands that waited for a message: {e}");
+    }
+}
+
 /// Removes what is kept for a session that goes.
 pub(super) fn forget(inner: &Inner, session: &str) {
     let _ = std::fs::remove_dir_all(folder(inner, session));

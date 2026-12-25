@@ -5084,6 +5084,7 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     let slot = self::slot(inner, &session, Some(&slot.key.agent))?;
     let old_terminal = slot_terminal(&agent_sessions::live_terminals(inner, &session), &slot.key).cloned();
     take_away(inner, &slot.key);
+    unsent::forget_runs(inner, &slot.key);
     // The final publish below sends the emptied queue.
     queue::forget_conversation(inner, &slot.key);
     let fresh = (!agent_picks_its_id(inner, slot.identity.as_ref())).then(sessions::new_uuid);
