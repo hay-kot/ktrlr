@@ -16407,6 +16407,10 @@ mod tests {
 
     /// `in_own_process` for a test outside this module: `test` is its full path, and `name` what it asks `running_alone` for.
     pub(crate) fn run_in_own_process(test: &str, name: &str, env: &[(&str, &str)]) {
+        // A test that names itself here would start itself again in every child, without end.
+        if let Ok(running) = std::env::var("KTRLR_TEST_WINDOW") {
+            panic!("{running} already runs in its own process and starts no other: {name}");
+        }
         let home = crate::test_tmp().join(format!("ktrlr-window-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -16419,6 +16423,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[test]
+    fn a_test_in_its_own_process_starts_no_other() {
+        in_own_process("nested_own_process");
+    }
+
+    #[test]
+    fn nested_own_process() {
+        if !running_alone("nested_own_process") {
+            return;
+        }
+        // No test has this name, so a missing check starts one child that runs nothing, not a chain of them.
+        let nested = std::panic::catch_unwind(|| in_own_process("no_such_test")).expect_err("a child starts no child");
+        let why = nested.downcast_ref::<String>().expect("a message");
+        assert_eq!(why, "nested_own_process already runs in its own process and starts no other: no_such_test");
     }
 
     #[cfg(unix)]
