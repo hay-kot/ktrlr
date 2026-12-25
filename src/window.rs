@@ -41,7 +41,7 @@ use ktrlr_shell::action::ShellAction;
 use ktrlr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -53,6 +53,8 @@ const HANDLE: f32 = 6.0;
 /// How long the window's constructor waits for `launch_prefetch`. It starts before the fonts, mods and window load,
 /// so it is almost always done already; past this, the window opens and reads the layout itself.
 const LAUNCH_LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// Between two replays of terminals off screen: enough for a frame and the keys typed meanwhile.
+const REPLAY_GAP: std::time::Duration = std::time::Duration::from_millis(8);
 const RISK_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
@@ -979,6 +981,8 @@ pub struct AppWindow {
     launch_subscription: Option<Option<crate::launch_prefetch::Subscription>>,
     /// Terminals attached before the window opened, until `sync` gives them their views.
     launch_terminals: HashMap<String, crate::launch_prefetch::Preattached>,
+    /// Terminals adopted off screen, in tab order, until `replay_kept_terminals` got to them.
+    kept_replays: VecDeque<WeakEntity<TerminalView>>,
     draining: bool,
     changing_terminals: HashSet<String>,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
@@ -1349,6 +1353,7 @@ impl AppWindow {
             documents_watching: false,
             launch_subscription: None,
             launch_terminals: HashMap::new(),
+            kept_replays: VecDeque::new(),
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
@@ -1874,6 +1879,7 @@ impl AppWindow {
             w.documents_updated(None, vec![prefetched.layout], window, cx);
         }
         w.sync(window, cx);
+        w.replay_kept_terminals(cx);
         crate::launch_prefetch::detach_all(&w.core, std::mem::take(&mut w.launch_terminals));
         crate::launch_log::mark("views_built", "constructor");
         w.restore_focus(window, cx);
@@ -5274,6 +5280,24 @@ impl AppWindow {
             .collect();
     }
 
+    /// Replays the terminals that the first frame does not show, one at a time with a gap after each: all of them at
+    /// once held the UI thread for a third of a second after every update. One that comes on screen sooner replays
+    /// when it renders.
+    fn replay_kept_terminals(&mut self, cx: &mut Context<Self>) {
+        if self.kept_replays.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REPLAY_GAP).await;
+                let next = this.update(cx, |this, _| std::iter::from_fn(|| this.kept_replays.pop_front()).filter_map(|view| view.upgrade()).next());
+                let Ok(Some(view)) = next else { return };
+                view.update(cx, |view, cx| view.replay(cx));
+            }
+        })
+        .detach();
+    }
+
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.start_view.as_ref().is_some_and(|shown| *shown != self.model.active) {
@@ -5336,7 +5360,7 @@ impl AppWindow {
             let preattached = self.launch_terminals.remove(&address);
             let view = cx.new(|cx| {
                 let mut view = match preattached {
-                    Some(pre) => TerminalView::adopt(self.core.clone(), address.clone(), pre, cx),
+                    Some(pre) => TerminalView::adopt(self.core.clone(), address.clone(), pre, displayed.contains(&id), cx),
                     None => TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx),
                 };
                 if !displayed.contains(&id) {
@@ -5344,6 +5368,9 @@ impl AppWindow {
                 }
                 view
             });
+            if view.read(cx).keeps_replay() {
+                self.kept_replays.push_back(view.downgrade());
+            }
             self.tell_term(&view, &address, cx);
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
@@ -5592,7 +5619,10 @@ impl AppWindow {
             })
             .detach();
         } else if let Some(term) = self.pane_term(&pane) {
-            term.view.clone().update(cx, |v, cx| v.drop_paths(paths, cx));
+            term.view.clone().update(cx, |v, cx| {
+                v.replay(cx);
+                v.drop_paths(paths, cx);
+            });
         }
     }
 
@@ -5605,7 +5635,16 @@ impl AppWindow {
             .or_else(|| self.model.focused_pane().and_then(|p| self.pane_term(&p)))
     }
 
-    fn shown_terminal_view(&self, address: &str, window: &Window, cx: &App) -> Result<Entity<TerminalView>, String> {
+    /// `focused_terminal`'s view, with its screen, for a command that reads or drives it: a tab that just came forward
+    /// can still keep its replay.
+    fn focused_terminal_view(&self, window: &Window, cx: &mut App) -> Option<Entity<TerminalView>> {
+        let view = self.focused_terminal(window, cx)?.view.clone();
+        view.update(cx, |view, cx| view.replay(cx));
+        Some(view)
+    }
+
+    /// The view of a running terminal, with its screen: a replay it still keeps is drawn first.
+    fn shown_terminal_view(&self, address: &str, window: &Window, cx: &mut App) -> Result<Entity<TerminalView>, String> {
         if !self.live.contains_key(address) {
             return Err(format!("no running terminal {address:?}"));
         }
@@ -5616,7 +5655,9 @@ impl AppWindow {
             let view = t.view.read(cx);
             (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane.as_deref() == Some(pane.as_str()))
         });
-        best.map(|(_, t)| t.view.clone()).ok_or_else(|| format!("terminal {address:?} is running but not shown in this window, so it has no view"))
+        let view = best.map(|(_, t)| t.view.clone()).ok_or_else(|| format!("terminal {address:?} is running but not shown in this window, so it has no view"))?;
+        view.update(cx, |view, cx| view.replay(cx));
+        Ok(view)
     }
 
     fn publish_selection(&self, address: &str, window: &Window, cx: &mut Context<Self>) {
@@ -5640,7 +5681,7 @@ impl AppWindow {
 
         let view = match Self::owned(args, "terminal") {
             Some(address) => self.shown_terminal_view(&address, window, cx)?,
-            None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or("no focused terminal to scroll")?,
+            None => self.focused_terminal_view(window, cx).ok_or("no focused terminal to scroll")?,
         };
 
         view.update(cx, |view, cx| view.scroll_history(target, cx));
@@ -10751,7 +10792,7 @@ impl AppWindow {
                 let Some(keys) = Self::arg(a, "keys") else { return self.fail("terminal.send_key keys must be a string") };
                 let view = match Self::arg(a, "terminal") {
                     Some(address) => self.shown_terminal_view(address, window, cx),
-                    None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to send a key to".into()),
+                    None => self.focused_terminal_view(window, cx).ok_or_else(|| "no focused terminal to send a key to".into()),
                 };
                 if let Err(error) = view.and_then(|view| view.update(cx, |view, cx| view.send_key(keys, cx))) {
                     self.fail(error);
@@ -10764,13 +10805,13 @@ impl AppWindow {
                     view.clone().update(cx, |v, cx| v.open_find(window, cx));
                     return;
                 }
-                let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
-                t.view.update(cx, |view, cx| view.open_search(window, cx));
+                let Some(view) = self.focused_terminal_view(window, cx) else { return self.fail("no focused terminal to search") };
+                view.update(cx, |view, cx| view.open_search(window, cx));
                 return;
             }
             "terminal.copy" | "terminal.paste" | "terminal.paste_image" => {
-                if let Some(t) = self.focused_terminal(window, cx) {
-                    t.view.update(cx, |v, cx| match name {
+                if let Some(view) = self.focused_terminal_view(window, cx) {
+                    view.update(cx, |v, cx| match name {
                         "terminal.paste" => v.paste(person, cx),
                         "terminal.paste_image" => v.paste_image(person, cx),
                         // A command, not a key: copy and leave the selection.
@@ -10784,7 +10825,7 @@ impl AppWindow {
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),
-                    None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to select".into()),
+                    None => self.focused_terminal_view(window, cx).ok_or_else(|| "no focused terminal to select".into()),
                 };
                 match view {
                     Ok(view) => view.update(cx, |view, cx| view.select_all(cx)),
@@ -10795,7 +10836,7 @@ impl AppWindow {
             "terminal.select" | "terminal.adjust_selection" | "terminal.clear_selection" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),
-                    None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to select".into()),
+                    None => self.focused_terminal_view(window, cx).ok_or_else(|| "no focused terminal to select".into()),
                 };
                 let result = view.and_then(|view| view.update(cx, |view, cx| view.selection_command(name, a, cx)));
                 if let Err(error) = result {
@@ -18411,6 +18452,107 @@ mod tests {
         cx.run_until_parked();
         let calls = calls.lock().unwrap();
         assert_eq!(calls.iter().filter(|m| *m == "terminal.attach").count(), 1, "{calls:?}");
+    }
+
+    #[test]
+    fn launch_replays_off_screen_terminals_after_the_window() {
+        in_own_process("launch_replays");
+    }
+
+    /// Only the terminal on screen replays in the constructor. The others are attached and replay one at a time after
+    /// it, so many of them do not hold the first frame back.
+    #[gpui::test]
+    fn launch_replays(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("launch_replays") {
+            return;
+        }
+        let mut model = crate::model::Model::default();
+        model.add_space("s1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+        for (space, tab, pane, address) in [("s2", "b", "pb", "t2"), ("s3", "c", "pc", "t3"), ("s4", "d", "pd", "t4")] {
+            model.add_space(space, "", "/r/app", crate::model::Tab::new(tab, "", pane, address));
+        }
+        let document = serde_json::to_value(crate::mirror::Document::capture(&model, None)).unwrap();
+        let live = |address: &str| json!({ "address": address, "state": "live", "cols": 80, "rows": 24 });
+        let terminals = json!([live("t1"), live("t2"), live("t3"), live("t4")]);
+        let channel = std::sync::atomic::AtomicU32::new(9);
+        let core = core_client::Core::scripted(move |method, params| match method {
+            "events.subscribe" => Ok(json!({ "channel": 1, "seq": 0, "terminals": terminals })),
+            "doc.get" => Ok(json!({ "value": document, "version": 3 })),
+            "terminal.attach" => Ok(json!({ "channel": channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed), "terminal": { "address": params["terminal"] } })),
+            _ => Err(json!({ "message": format!("{method}: not in this test") })),
+        });
+        crate::launch_prefetch::start(core.clone());
+        let layout = json!({ "id":"root", "type":"block", "content":{"terminal":"t1"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        view.update(cx, |this, cx| {
+            let shown = this.terms["root"].view.read(cx);
+            assert!(shown.is_attached() && !shown.keeps_replay(), "the terminal on screen has replayed");
+            for pane in ["pb", "pc", "pd"] {
+                let hidden = this.terms[pane].view.read(cx);
+                assert!(hidden.is_attached() && hidden.keeps_replay(), "{pane} is attached, and its replay waits");
+            }
+        });
+        view.update_in(cx, |this, window, cx| {
+            this.live.insert("t4".into(), json!({ "address": "t4" }));
+            let asked = this.shown_terminal_view("t4", window, cx).expect("its view");
+            assert!(!asked.read(cx).keeps_replay(), "a command gets the terminal with its screen");
+        });
+        for left in [1, 0] {
+            cx.executor().advance_clock(super::REPLAY_GAP);
+            cx.run_until_parked();
+            let waiting = view.update(cx, |this, cx| this.terms.values().filter(|t| t.view.read(cx).keeps_replay()).count());
+            assert_eq!(waiting, left, "one replay after each gap");
+        }
+    }
+
+    #[test]
+    fn a_command_on_a_tab_that_just_came_forward_gets_its_screen() {
+        in_own_process("commands_replay_first");
+    }
+
+    /// A command without a terminal's name takes the focused one, which can still keep its replay: a covered window
+    /// draws no frame between a switch and the command. The program's modes (bracketed paste, cursor keys) are in it.
+    #[gpui::test]
+    fn commands_replay_first(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("commands_replay_first") {
+            return;
+        }
+        let mut model = crate::model::Model::default();
+        for (space, tab, pane, address) in [("s1", "a", "pa", "t1"), ("s2", "b", "pb", "t2"), ("s3", "c", "pc", "t3")] {
+            model.add_space(space, "", "/r/app", crate::model::Tab::new(tab, "", pane, address));
+        }
+        model.select_tab("a");
+        let document = serde_json::to_value(crate::mirror::Document::capture(&model, None)).unwrap();
+        let live = |address: &str| json!({ "address": address, "state": "live", "cols": 80, "rows": 24 });
+        let terminals = json!([live("t1"), live("t2"), live("t3")]);
+        let channel = std::sync::atomic::AtomicU32::new(9);
+        let core = core_client::Core::scripted(move |method, params| match method {
+            "events.subscribe" => Ok(json!({ "channel": 1, "seq": 0, "terminals": terminals })),
+            "doc.get" => Ok(json!({ "value": document, "version": 3 })),
+            "terminal.attach" => Ok(json!({ "channel": channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed), "terminal": { "address": params["terminal"] } })),
+            _ => Err(json!({ "message": format!("{method}: not in this test") })),
+        });
+        crate::launch_prefetch::start(core.clone());
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes":"active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            for (pane, address) in [("pb", "t2"), ("pc", "t3")] {
+                this.live.insert(address.into(), json!({ "address": address }));
+                assert!(this.terms[pane].view.read(cx).keeps_replay(), "{pane} waits");
+                let reply = this.run_as("nav.go", json!({ "pane": pane }), false, window, cx);
+                assert!(reply.get("error").is_none(), "{reply}");
+                assert_eq!(this.model.focused_pane().as_deref(), Some(pane));
+                if pane == "pb" {
+                    let reply = this.run_as("terminal.send_key", json!({ "keys": "up" }), false, window, cx);
+                    assert!(reply.get("error").is_none(), "{reply}");
+                } else {
+                    this.drop_on_session("s3", vec!["/r/app/a.txt".into()], window, cx);
+                }
+                assert!(!this.terms[pane].view.read(cx).keeps_replay(), "{pane} replayed before it took input");
+            }
+        });
     }
 
     /// The constructor leaves the menus built with the layout it shows checked, with no menus built before it: the
@@ -27657,6 +27799,8 @@ export default class Probe extends View {
         const command = await nextCommand();
         if (command === "read") {
           setShared("probe.rows", terminalRows("t1", 0, 1));
+        } else if (command === "read-waiting") {
+          setShared("probe.waiting", terminalRows("t9", 0, 1));
         } else if (command === "validate") {
           const rejected = [[-1, 1], [0.5, 1], [0, -1], [0, 0.5]].map(([from, count]) => {
             try { terminalRows("t1", from, count); } catch (_) { return true; }
@@ -27727,6 +27871,18 @@ export default class Probe extends View {
         assert!(rows["total"].as_u64().unwrap() >= 61);
         command(cx, "validate");
         assert_eq!(crate::mods::shared("probe.rejected"), Some(json!([true, true, true, true])));
+
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(core_client::Stream::Data(b"restored".to_vec())).unwrap();
+        let pre = crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: json!({}) }, size: (40, 5) };
+        let waiting = cx.update(|_, cx| cx.new(|cx| crate::terminal::TerminalView::adopt(core_client::Core::offline(), "t9".into(), pre, false, cx)));
+        crate::mods::track_pane_view("waiting".into(), &waiting);
+        cx.run_until_parked();
+        assert!(waiting.read_with(cx, |term, _| term.keeps_replay()), "nothing has asked for its screen yet");
+        command(cx, "read-waiting");
+        let rows = crate::mods::shared("probe.waiting").unwrap();
+        assert_eq!(rows["rows"][0]["cells"][0]["text"], "r", "a mod gets the screen of a terminal that has not replayed: {rows}");
+        crate::mods::untrack_pane_view("waiting");
 
         let from_bottom = pane.update(cx, |term, _| term.scroll_metrics().unwrap().from_bottom);
         command(cx, "remember");

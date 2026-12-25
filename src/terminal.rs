@@ -29,6 +29,11 @@ const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 /// Keeps the first history paint together; live output gets the shorter `OUTPUT_TIME_PER_TURN`.
 const FIRST_PAINT_TIME: Duration = Duration::from_millis(250);
 
+/// Credited at once for a terminal that keeps its replay. The core sends 256 KiB and then waits for credit, which only
+/// drawn output gives: the kept replay of a long, wide history (3000 lines of 150 columns are 360 KiB) would end before
+/// the screen, and whoever asks for the screen would get old history. It also bounds what a waiting terminal holds.
+const REPLAY_CREDIT: usize = 1024 * 1024;
+
 fn output_turn(first: Stream, rx: &async_channel::Receiver<Stream>, budget: Duration) -> impl Iterator<Item = Stream> + '_ {
     let deadline = Instant::now() + budget;
     let mut first = Some(first);
@@ -274,6 +279,10 @@ pub struct TerminalView {
     published_from_bottom: Option<u64>,
     _render_hold: Option<(Instant, Task<()>)>,
     _reader: Option<Task<()>>,
+    /// The output of a terminal adopted off screen, until `replay`.
+    kept_replay: Option<async_channel::Receiver<Stream>>,
+    /// What is left of `REPLAY_CREDIT`: output that the core was already credited for.
+    credited_ahead: usize,
 }
 
 thread_local! {
@@ -458,23 +467,46 @@ impl TerminalView {
     }
 
     /// A view on a terminal that was attached before the window opened (`launch_prefetch`): the replay that has
-    /// arrived is drawn from the first frame, with no attach round trip and no wait for the pane's layout.
-    pub fn adopt(core: Arc<Core>, address: String, pre: crate::launch_prefetch::Preattached, cx: &mut Context<Self>) -> Self {
+    /// arrived is drawn from the first frame, with no attach round trip and no wait for the pane's layout. A replay
+    /// takes milliseconds of the UI thread, so a view nobody sees yet keeps it for `replay`, which its first render
+    /// calls at the latest.
+    pub fn adopt(core: Arc<Core>, address: String, pre: crate::launch_prefetch::Preattached, on_screen: bool, cx: &mut Context<Self>) -> Self {
         let mut view = Self::build(core.clone(), address, pre.size, cx);
         view.grid.borrow_mut().attach_ready = true;
         view.reset_grid(core);
         view.selection_changed(cx);
-        if let Some(rx) = view.attached(Ok(pre.attached), pre.size, cx) {
-            let open = match rx.try_recv() {
-                Ok(first) => view.ingest(output_turn(first, &rx, FIRST_PAINT_TIME), cx),
-                Err(_) => true,
-            };
-            crate::launch_log::mark("adopted", &view.address);
-            if open {
-                view._reader = Some(cx.spawn(async move |this, cx| pump(this, rx, OUTPUT_TIME_PER_TURN, cx).await));
-            }
+        view.kept_replay = view.attached(Ok(pre.attached), pre.size, cx);
+        if on_screen {
+            view.replay(cx);
+        } else if view.kept_replay.is_some() {
+            view.credit_ahead();
         }
         view
+    }
+
+    /// Draws the replay that `adopt` kept and follows the output from there. Does nothing without one.
+    pub fn replay(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = self.kept_replay.take() else { return };
+        let open = match rx.try_recv() {
+            Ok(first) => self.ingest(output_turn(first, &rx, FIRST_PAINT_TIME), cx),
+            Err(_) => true,
+        };
+        crate::launch_log::mark("adopted", &self.address);
+        if open {
+            self._reader = Some(cx.spawn(async move |this, cx| pump(this, rx, OUTPUT_TIME_PER_TURN, cx).await));
+        }
+    }
+
+    fn credit_ahead(&mut self) {
+        let g = self.grid.borrow();
+        if let Some(ch) = g.channel {
+            g.core.credit(ch, REPLAY_CREDIT);
+            self.credited_ahead = REPLAY_CREDIT;
+        }
+    }
+
+    pub fn keeps_replay(&self) -> bool {
+        self.kept_replay.is_some()
     }
 
     fn build(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
@@ -548,6 +580,8 @@ impl TerminalView {
             published_from_bottom: None,
             _render_hold: None,
             _reader: None,
+            kept_replay: None,
+            credited_ahead: 0,
         }
     }
 
@@ -573,6 +607,8 @@ impl TerminalView {
     /// Attaches off the UI thread: a terminal on a machine still dialing can
     /// take seconds, and the window must keep drawing meanwhile.
     fn connect(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+        self.kept_replay = None;
+        self.credited_ahead = 0;
         let fit_ready = self.reset_grid(core.clone());
         self.selection_changed(cx);
         let address = self.address.clone();
@@ -784,7 +820,11 @@ impl TerminalView {
                         #[cfg(not(target_os = "linux"))]
                         let _ = primary;
                         if let Some(ch) = g.channel {
-                            g.core.credit(ch, bytes.len());
+                            let ahead = bytes.len().min(self.credited_ahead);
+                            self.credited_ahead -= ahead;
+                            if bytes.len() > ahead {
+                                g.core.credit(ch, bytes.len() - ahead);
+                            }
                             // What the core leaves to viewers (e.g. kitty graphics replies).
                             let replies = g.vt.take_replies();
                             g.core.automatic_input(ch, &replies);
@@ -1485,8 +1525,12 @@ impl TerminalView {
         self.grid.borrow().vt.text_rows(from, count)
     }
 
-    /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen.
+    /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen, and while the replay waits:
+    /// the empty screen has none of the history yet. The replay reports them (`ScrollChanged`).
     pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
+        if self.keeps_replay() {
+            return None;
+        }
         let g = self.grid.borrow();
         if g.vt.alt_screen() {
             return None;
@@ -3469,6 +3513,7 @@ impl EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("terminal", cx);
+        self.replay(cx);
         self.publish_scroll_if_changed(cx);
         input_latency::finish(&self.latency, Instant::now(), || Some(input_latency::Source::terminal(&self.address, self.runs_agent)));
         crate::bench::count(&crate::bench::TERMINAL);
@@ -4001,7 +4046,7 @@ mod tests {
         let (tx, stream) = async_channel::unbounded();
         tx.try_send(super::Stream::Data(b"restored line\r\n".to_vec())).unwrap();
         let pre = crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: serde_json::json!({ "title": "kept" }) }, size: (40, 5) };
-        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t1".into(), pre, cx));
+        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t1".into(), pre, true, cx));
         view.read_with(cx, |view, _| {
             assert!(screen(view).starts_with("restored line"), "{:?}", screen(view));
             assert_eq!(view.grid.borrow().channel, Some(7));
@@ -4010,6 +4055,108 @@ mod tests {
         tx.try_send(super::Stream::Data(b"live line\r\n".to_vec())).unwrap();
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(screen(view).starts_with("restored line\nlive line"), "{:?}", screen(view)));
+    }
+
+    /// A terminal adopted off screen keeps its replay until it renders or the window gets to it, and loses none of the
+    /// output or the end that came meanwhile.
+    #[gpui::test]
+    fn a_terminal_adopted_off_screen_replays_when_it_renders(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let text = |view: &super::TerminalView| -> String { view.text_rows(0, 10).rows.iter().flat_map(|r| r.cells.iter()).map(|c| c.text.as_str()).collect() };
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(super::Stream::Data(b"restored line\r\n".to_vec())).unwrap();
+        let pre = |stream| crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: json!({ "title": "kept" }) }, size: (40, 5) };
+        let first = pre(stream);
+        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t1".into(), first, false, cx));
+        tx.try_send(super::Stream::Data(b"later line\r\n".to_vec())).unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.keeps_replay());
+            assert!(!text(view).contains("restored line"), "off screen, the replay waits");
+            assert!(view.scroll_metrics().is_none(), "the empty screen says nothing about the history");
+            assert_eq!((view.grid.borrow().channel, view.title.as_str()), (Some(7), "kept"), "attached and named meanwhile");
+        });
+        let shown = view.clone();
+        let window = cx.add_window(move |_, _| Shows(shown));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.keeps_replay());
+            assert!(text(view).contains("restored line") && text(view).contains("later line"), "{:?}", text(view));
+            assert!(view.scroll_metrics().is_some());
+        });
+        tx.try_send(super::Stream::Data(b"live line\r\n".to_vec())).unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(text(view).contains("live line"), "{:?}", text(view)));
+        window.update(cx, |_, window, _| window.remove_window()).unwrap();
+
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(super::Stream::Closed(json!({ "reason": "exited" }))).unwrap();
+        let ended = pre(stream);
+        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t2".into(), ended, false, cx));
+        assert!(!view.read_with(cx, |view, _| view.has_ended()));
+        view.update(cx, |view, cx| view.replay(cx));
+        assert!(view.read_with(cx, |view, _| view.has_ended()), "the end in the replay counts");
+    }
+
+    #[gpui::test]
+    fn a_reconnect_drops_the_kept_replay(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(super::Stream::Data(b"stale line\r\n".to_vec())).unwrap();
+        let pre = crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: json!({}) }, size: (40, 5) };
+        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t1".into(), pre, false, cx));
+        view.update(cx, |view, cx| view.reattach(core_client::Core::offline(), cx));
+        assert_eq!(view.read_with(cx, |view, _| (view.keeps_replay(), view.credited_ahead)), (false, 0), "the new connection paints the screen again, on credit of its own");
+    }
+
+    /// The core sends the start of a long paint and waits for credit, so a terminal that keeps its replay asks for the
+    /// rest up front, and pays that credit back before it gives more.
+    #[gpui::test]
+    fn a_kept_replay_holds_the_whole_paint(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use std::io::Write as _;
+        use std::time::Duration;
+        struct CoreInput(async_channel::Sender<super::Stream>, std::sync::mpsc::Sender<usize>);
+        impl std::io::Write for CoreInput {
+            fn write(&mut self, frame: &[u8]) -> std::io::Result<usize> {
+                if frame.len() >= 13 && frame[..4] == 7u32.to_le_bytes() && frame[4] == core_client::CREDIT {
+                    let _ = self.0.try_send(super::Stream::Data(b"current screen\r\n".to_vec()));
+                    self.0.close();
+                    let _ = self.1.send(u32::from_le_bytes(frame[9..13].try_into().unwrap()) as usize);
+                }
+                Ok(frame.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(super::Stream::Data(b"old history\r\n".to_vec())).unwrap();
+        let (hello, mut answer) = std::io::pipe().unwrap();
+        answer.write_all(b"{\"id\":0,\"result\":{}}\n").unwrap();
+        let (credited, credits) = std::sync::mpsc::channel();
+        let core = core_client::Core::connect_stream(hello, CoreInput(tx, credited), Default::default()).unwrap();
+        let pre = crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: json!({}) }, size: (40, 5) };
+        let view = cx.new(|cx| super::TerminalView::adopt(core, "t1".into(), pre, false, cx));
+        assert_eq!(credits.recv_timeout(Duration::from_secs(10)), Ok(super::REPLAY_CREDIT), "credited while it waits");
+        let text = view.update(cx, |view, cx| {
+            view.replay(cx);
+            view.text_rows(0, 10).rows.iter().flat_map(|r| r.cells.iter()).map(|c| c.text.as_str()).collect::<String>()
+        });
+        assert!(text.contains("old history") && text.contains("current screen"), "{text:?}");
+        let drawn = b"old history\r\ncurrent screen\r\n".len();
+        view.update(cx, |view, cx| view.ingest_test_output(&vec![b' '; super::REPLAY_CREDIT], cx));
+        assert_eq!(credits.recv_timeout(Duration::from_secs(10)), Ok(drawn), "only what went past the credit given up front");
+        drop(answer);
+    }
+
+    struct Shows(gpui::Entity<super::TerminalView>);
+
+    impl gpui::Render for Shows {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size_full().child(self.0.clone())
+        }
     }
 
     #[gpui::test]

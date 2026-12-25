@@ -135,6 +135,7 @@
 #### Improvements
 
 - On macOS, Linux and Windows the app installs herdr-core only when the download is the exact release this version of the app was made for. It checks the download against a checksum that ships in the app. A mirror you set with `HERDR_RELEASES_URL` and an install in WSL work as before.
+- The window comes up sooner after a start or an update when many terminals are open. The terminals on screen are drawn first, and the others follow a moment later.
 
 #### Fixes
 

@@ -163,6 +163,49 @@ fn initial_pane_size(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_hidden_tab_replays_before_it_is_resized() {
+    in_own_process("hidden_tab_replays_first");
+}
+
+#[gpui::test]
+fn hidden_tab_replays_first(cx: &mut gpui::TestAppContext) {
+    if !running_alone("hidden_tab_replays_first") { return; }
+    let plain = serde_json::json!({"id": "context", "type": "block", "content": {"panes": "active"}});
+    let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain);
+    let (tx, stream) = async_channel::unbounded();
+    tx.try_send(core_client::Stream::Data(b"\x1b[5;1Hlast row".to_vec())).unwrap();
+    let attached = core_client::Attached { size_control: false, channel: 7, stream, terminal: serde_json::json!({}) };
+    view.update_in(cx, |this, window, cx| {
+        this.folders.retain(|id, _| id == "size-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("ta", "", "a", "probe-a"));
+        this.model.add_tab("space", super::Tab::new("tb", "", "b", "probe-b"));
+        this.model.select_tab("tb");
+        this.launch_terminals.insert("probe-a".into(), crate::launch_prefetch::Preattached { attached, size: (40, 5) });
+        this.sync(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let two_ticks = |cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| {
+        this.fit_hidden_tabs(window, cx);
+        this.fit_hidden_tabs(window, cx);
+        let hidden = this.terms["a"].view.read(cx);
+        (hidden.keeps_replay(), hidden.dimensions())
+    });
+    assert_eq!(two_ticks(cx), (true, (40, 5)), "a replay that waits keeps the size of its attach");
+    view.update(cx, |this, cx| this.replay_kept_terminals(cx));
+    cx.executor().advance_clock(super::REPLAY_GAP);
+    cx.run_until_parked();
+    let last_row = view.update(cx, |this, cx| {
+        let hidden = this.terms["a"].view.read(cx);
+        assert_eq!(hidden.dimensions(), (40, 5));
+        hidden.text_rows(4, 1).rows[0].cells.iter().map(|c| c.text.as_str()).collect::<String>()
+    });
+    assert!(last_row.starts_with("last row"), "{last_row:?}");
+    let (waits, fitted) = two_ticks(cx);
+    assert!(!waits && fitted.0 > 40 && fitted.1 > 5, "sized for its pane once it has replayed: {fitted:?}");
+}
+
+#[test]
 fn hidden_tabs_follow_the_window() {
     in_own_process("hidden_tabs_follow");
 }

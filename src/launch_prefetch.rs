@@ -1,7 +1,8 @@
 //! The window's first core reads, made on a thread as soon as the core answers, before fonts, mods and the window
 //! load. The window's own first read waits for the main thread, which is busy with the first frames, so restored panes
 //! appeared a beat after the window, and their terminals a beat after that. With these, the window builds its panes in
-//! its constructor and draws their terminals' screens from the first frame.
+//! its constructor and draws the terminals on screen from the first frame. The others replay right after it
+//! (`AppWindow::replay_kept_terminals`).
 
 use crate::mirror_sync::{Outcome, Work};
 use core_client::{Attached, Core};

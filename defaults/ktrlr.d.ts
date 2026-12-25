@@ -452,7 +452,8 @@ export function agents(): readonly AgentInfo[];
 
 /** History scroll as Ghostty reports it, read fresh by panes().
  *  Rows from the top of retained history; `from_bottom` is 0 at the end.
- *  PaneInfo.scroll is null on the alternate screen or with no view.
+ *  PaneInfo.scroll is null on the alternate screen, with no view, and for a moment after
+ *  the app starts, until the screen of a terminal in a hidden tab is restored.
  *  Mods refresh only on transitions between end/history/alternate screen,
  *  not on scrolling or output within one of those states that only changes the numbers. */
 export interface PaneScroll {

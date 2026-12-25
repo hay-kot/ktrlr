@@ -1618,20 +1618,27 @@ fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
     let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
     let rows = ktrlr_shell::with_current(|window, cx| {
-        SNAPSHOT.with_borrow(|snapshot| {
+        let view = SNAPSHOT.with_borrow(|snapshot| {
             let own_pane = snapshot.panes.as_array().into_iter().flatten().find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
             PANE_VIEWS.with_borrow(|views| {
                 views
                     .iter()
                     .filter_map(|(pane, view)| {
                         let view = view.upgrade()?;
-                        let view = view.read(cx);
-                        (view.address == terminal).then_some((pane, view))
+                        (view.read(cx).address == terminal).then_some((pane, view))
                     })
-                    .max_by_key(|(pane, view)| (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str())))
-                    .map(|(_, view)| view.text_rows(from, count))
+                    .max_by_key(|(pane, view)| {
+                        let view = view.read(cx);
+                        (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str()))
+                    })
+                    .map(|(_, view)| view)
             })
-        })
+        })?;
+        // Outside the borrows: a replay can publish, which reads both again.
+        Some(view.update(cx, |view, cx| {
+            view.replay(cx);
+            view.text_rows(from, count)
+        }))
     })
     .flatten();
 

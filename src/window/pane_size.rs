@@ -312,6 +312,10 @@ impl AppWindow {
     /// redraw. Once the window settles (the same at two ticks), they are sized as their
     /// panes would be, so the programs redraw out of sight.
     pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) {
+        // A replay is drawn at the size it was attached with, so the fit comes after it.
+        if !self.kept_replays.is_empty() {
+            return;
+        }
         let Some((_, area)) = self.context_area() else { return };
         let cell = crate::terminal::cell_size(window);
         let now = (area, cell);
