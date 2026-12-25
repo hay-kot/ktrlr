@@ -209,10 +209,16 @@ pub(crate) fn cap(text: &str, max: usize) -> String {
     format!("{head}{note}{tail}")
 }
 
+/// The line before the runs in pi's words. Words a person typed can look like a run, so only what follows this line reads back as
+/// runs (`read_back_words`).
+const WORDS_MARK: &str = "<!-- ktrlr !command runs -->\n";
+
 /// The finished runs as the start of the next message to `agent`: claude's own bash-mode tags, which its history
-/// reader turns back into command rows; for any other agent, pi's own words for a run.
+/// reader turns back into command rows; for any other agent, pi's own words for a run, after `WORDS_MARK`.
 pub(crate) fn for_agent(agent: Agent, runs: &[Run]) -> String {
-    runs.iter()
+    let mark = if matches!(agent, Agent::Claude) || runs.is_empty() { "" } else { WORDS_MARK };
+    let runs: String = runs
+        .iter()
         .map(|run| {
             let ended = ending(run).trim().to_owned();
             if matches!(agent, Agent::Claude) {
@@ -221,10 +227,18 @@ pub(crate) fn for_agent(agent: Agent, runs: &[Run]) -> String {
             } else {
                 let output = cap(&format!("{}{}", run.stdout, run.stderr), TO_AGENT);
                 let ended = if ended.is_empty() { String::new() } else { format!("{ended}\n") };
-                format!("Ran `{}`\n```\n{}\n```\n{ended}\n", run.command, output.trim_end())
+                let fence = fence_for(&output);
+                format!("Ran `{}`\n{fence}\n{}\n{fence}\n{ended}\n", run.command, output.trim_end())
             }
         })
-        .collect()
+        .collect();
+    format!("{mark}{runs}")
+}
+
+/// A fence longer than any run of backticks in `output`, so no line of the output closes it.
+fn fence_for(output: &str) -> String {
+    let longest = output.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
 }
 
 /// A run as claude's history keeps it: the command, its output and its error output.
@@ -253,10 +267,10 @@ pub(crate) fn read_back(text: &str) -> Option<(Vec<ReadRun>, &str)> {
 /// A run that did not end well has its ending line as its error output, which `history_row` reads.
 pub(crate) fn read_back_words(text: &str) -> Option<(Vec<ReadRun>, &str)> {
     let mut runs = Vec::new();
-    let mut rest = text;
+    let mut rest = text.strip_prefix(WORDS_MARK)?;
     while let Some(after) = rest.strip_prefix("Ran `") {
-        let (command, after) = after.split_once("`\n```\n")?;
-        let (output, after) = after.split_once("\n```\n")?;
+        let (command, fence, after) = command_and_fence(after)?;
+        let (output, after) = after.split_once(&format!("\n{fence}\n"))?;
         let (ended, after) = match after.strip_prefix('\n') {
             Some(after) => ("", after),
             None => {
@@ -268,6 +282,16 @@ pub(crate) fn read_back_words(text: &str) -> Option<(Vec<ReadRun>, &str)> {
         rest = after;
     }
     (!runs.is_empty()).then_some((runs, rest))
+}
+
+/// A run's command, the fence of its output and what follows that fence: the command ends at the first backtick whose next line is
+/// a fence.
+fn command_and_fence(text: &str) -> Option<(&str, &str, &str)> {
+    text.match_indices("`\n").find_map(|(at, _)| {
+        let line = &text[at + 2..];
+        let (fence, after) = line.split_once('\n')?;
+        (fence.len() >= 3 && fence.bytes().all(|b| b == b'`')).then_some((&text[..at], fence, after))
+    })
 }
 
 /// The row of a run read back from history: `for_agent` ends the error output with how a run ended when it did not
@@ -320,6 +344,17 @@ mod tests {
         assert_eq!(words, "fix it");
         assert_eq!(read_back_words("Ran `ls` by hand, no fence"), None);
         assert_eq!(read_back_words("just words"), None);
+        assert_eq!(read_back_words("Ran `ls`\n```\nfoo\n```\n\nwhat is that?"), None, "typed words without the mark stay words");
+    }
+
+    #[test]
+    fn output_with_fences_and_backticks_reads_back_whole() {
+        for out in ["a\n```\n\nb\n", "a\n```\nb\n", "```\nx\n```\n", "a `b` ````c````\n", "`"] {
+            let runs = [run("cat x", out, "", Some(0))];
+            let text = format!("{}fix", for_agent(Agent::Pi, &runs));
+            let read = read_back_words(&text);
+            assert_eq!(read.as_ref().map(|(r, w)| (r[0].1.as_str(), *w)), Some((out.trim_end(), "fix")), "{out:?} -> {read:?}");
+        }
     }
 
     #[test]
@@ -329,8 +364,9 @@ mod tests {
             for_agent(Agent::Claude, &runs),
             "<bash-input>git status</bash-input>\n<bash-stdout>clean\n</bash-stdout><bash-stderr></bash-stderr>\n\n<bash-input>false</bash-input>\n<bash-stdout></bash-stdout><bash-stderr>(exit code 1)</bash-stderr>\n\n"
         );
-        assert_eq!(for_agent(Agent::Pi, &runs[..1]), "Ran `git status`\n```\nclean\n```\n\n");
-        assert_eq!(for_agent(Agent::Codex, &runs[1..]), "Ran `false`\n```\n\n```\n(exit code 1)\n\n");
+        assert_eq!(for_agent(Agent::Pi, &runs[..1]), "<!-- ktrlr !command runs -->\nRan `git status`\n```\nclean\n```\n\n");
+        assert_eq!(for_agent(Agent::Codex, &runs[1..]), "<!-- ktrlr !command runs -->\nRan `false`\n```\n\n```\n(exit code 1)\n\n");
+        assert_eq!(for_agent(Agent::Pi, &[]), "");
         let long = run("yes", &"y\n".repeat(TO_AGENT), "", Some(0));
         assert!(for_agent(Agent::Claude, &[long]).contains("characters cut"), "the agent gets at most TO_AGENT characters of a run");
     }

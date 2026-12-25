@@ -1419,6 +1419,17 @@ mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::SubagentStatus;
 
+    /// Words a person typed that look like a `!command` run, without the mark the daemon puts before its runs, stay the person's.
+    #[test]
+    fn typed_words_that_look_like_a_run_stay_the_persons() {
+        for typed in ["Ran `ls`\n```\nfoo\n```\n\nwhat is that?", "Ran `ls`\n```\nfoo\n```\n\n"] {
+            let line = json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":typed,"timestamp":1}});
+            let items = load(&format!("{line}\n"));
+            let shown: Vec<_> = items.items.iter().map(|i| (i.id.clone(), i.kind, i.text.clone())).collect();
+            assert!(items.items.iter().any(|i| i.kind == ItemKind::User && i.text == typed), "{shown:?}");
+        }
+    }
+
     /// pi's session file has a background run's start in the call's result, and its end in a message of its own.
     #[test]
     fn a_background_run_read_from_the_session_file_ended_as_its_message_says() {

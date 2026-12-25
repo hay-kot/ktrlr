@@ -23470,7 +23470,7 @@ fn a_pi_command_row_stays_a_row_after_a_moved_replay_start() {
         conversation_until(&mut conn, &id, |v| v["status"] == "idle" && user_rows(v).last().is_some_and(|t| t == "two"));
         let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
         std::fs::create_dir_all(&sessions).unwrap();
-        let carried = "Ran `echo between`\n```\nbetween\n```\n\ntwo";
+        let carried = "<!-- ktrlr !command runs -->\nRan `echo between`\n```\nbetween\n```\n\ntwo";
         let entries = [
             json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
             json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "text", "text": "looked"}], "stopReason": "stop", "timestamp": 2}}),
