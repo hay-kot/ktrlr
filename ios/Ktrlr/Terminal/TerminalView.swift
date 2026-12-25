@@ -424,6 +424,16 @@ final class TerminalView: UIView {
         demoShown = true
         setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0))
     }
+
+    /// UIKit ends the composition about half a second after the terminal takes the keyboard, when the keyboard sets up its first input
+    /// mode. The demo has no input method that would start it again, so it does that itself.
+    func demoCompositionSurvivesUnmark() -> Bool {
+        guard demoShown, composition.isComposing else { return false }
+        composition.clear()
+        demoShown = false
+        DispatchQueue.main.async { self.demoCompositionIfAsked() }
+        return true
+    }
     #else
     private func demoCompositionIfAsked() {}
     #endif

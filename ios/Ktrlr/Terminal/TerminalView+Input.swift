@@ -61,6 +61,9 @@ extension TerminalView: UITextInput {
     }
 
     func unmarkText() {
+        #if DEBUG
+        if demoCompositionSurvivesUnmark() { return }
+        #endif
         if let text = composition.commit() {
             stopMomentum()
             terminal?.text(text: text)
