@@ -72,6 +72,7 @@ use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
 use leaving::Leaving;
+use starts::Starting;
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
@@ -2554,7 +2555,7 @@ fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option
 /// the host would send it: an agent with no steer holds it in the queue until the turn ends. It is only ever text: it never goes to
 /// `conversation.shell`, it carries no author and no note, and the agent is not left a way to read a word of it as a command
 /// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
-/// Answers the id of the user row the message became, or none when it was queued behind a running turn: its row appears when the turn ends.
+/// Answers the id of the user row the message became, or none when it was queued: its row appears when it goes to the agent.
 ///
 /// `braked` is for an Editor's message, which no person approved: it is written only while the brake still holds, checked under the same
 /// state lock hold that puts the message in the agent's pipe. codex takes its approval policy and sandbox when its process starts, and a
@@ -2569,13 +2570,13 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     if !braked && queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
         return Ok(None);
     }
-    send_item(inner, input, true, braked).map(|(_, item)| Some(item))
+    send_item(inner, input, true, if braked { Sender::Editor } else { Sender::Person }).map(|(_, item)| item)
 }
 
-/// Whether a message sent to conversation `key` now would wait in the queue behind a running turn instead of reaching the agent. A message
-/// that skips the host's approval never waits: the host's mode may change before the turn ends.
+/// Whether a message sent to conversation `key` now would wait in the queue instead of reaching the agent. A message that skips the
+/// host's approval never waits: the host's mode may change before it goes.
 pub(crate) fn send_would_wait(state: &State, key: &ConvKey) -> bool {
-    queue::waits_for_turn_end(state, key)
+    queue::waits_for_turn_end(state, key) || queue::goes_before_a_message(state, key)
 }
 
 /// Refuses when the slot of `agent` in `session` no longer holds the conversation a share began on, or may be about to leave it
@@ -2601,12 +2602,24 @@ pub(crate) fn can_take_message(inner: &Arc<Inner>, session: &str, agent: &str) -
     conversation_session(inner, session, Some(agent)).map(|_| ())
 }
 
-fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
-    send_item(inner, input, verbatim, false).map(|(view, _)| view)
+/// Who a message comes from, which says what it waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// Goes behind the prompts that wait when the agent is about to take those.
+    Person,
+    /// A guest's message that no person approved: written now, under the brake, or refused.
+    Editor,
+    /// A prompt whose turn in the queue has come.
+    Queue,
 }
 
-/// `send_with`, and the id of the user row the message became.
-fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, braked: bool) -> Result<(ConversationView, String), RpcError> {
+fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
+    send_item(inner, input, verbatim, Sender::Person).map(|(view, _)| view)
+}
+
+/// `send_with`, and the id of the user row the message became: none when it was queued.
+fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, sender: Sender) -> Result<(ConversationView, Option<String>), RpcError> {
+    let braked = sender == Sender::Editor;
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
     }
@@ -2622,6 +2635,12 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, brak
         let (stdin, mut state) = running(inner, &slot, agent)?;
         if braked {
             still_braked(&state, &slot.key)?;
+        }
+        if sender == Sender::Person && queue::goes_before_a_message(&state, &slot.key) && queue::add_last(inner, &mut state, &slot, &input, verbatim)? {
+            drop(state);
+            end_unless_ready(inner, &slot.key);
+            queue::deliver_next(inner, &slot.key);
+            return view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, None));
         }
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
@@ -2713,7 +2732,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, brak
     if let Ok(Err(refused)) = told.recv_timeout(SEND_ANSWERS) {
         return Err(refused);
     }
-    view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, item_id))
+    view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Some(item_id)))
 }
 
 /// Above every system's highest pid. `stop_process` kills the group of the pid it is given, and group 1 reads as "every process" on Linux.
@@ -2744,11 +2763,11 @@ pub(crate) fn install_a_braked_conversation_that_cannot_steer(state: &mut State,
     conversation.host_check = Some(Ok(()));
 }
 
-/// Refuses an Editor's message when the brake no longer holds or the message would wait for a turn to end.
+/// Refuses an Editor's message when the brake no longer holds or the message would wait in the queue.
 fn still_braked(state: &State, key: &ConvKey) -> Result<(), RpcError> {
     let not_sent = |why: String| RpcError::new(ErrorKind::Conflict, format!("{why}, so the message was not sent"));
     braking::brake(state, key).map_err(not_sent)?;
-    if queue::waits_for_turn_end(state, key) {
+    if send_would_wait(state, key) {
         return Err(not_sent("the agent would hold the message until its turn ends".to_owned()));
     }
     Ok(())
@@ -2849,6 +2868,30 @@ fn deliver_message(inner: &Arc<Inner>, key: &ConvKey, id: &str, stdin: &Input, t
     }
     tracing::warn!(conversation = %key.address(), ended = ended.is_some(), "a message did not reach the agent: {reason}");
     not_sent(reason)
+}
+
+/// Sees to it that an agent that is starting gets ready or ends. Queued prompts wait for it, and no send waits with them that would notice.
+fn end_unless_ready(inner: &Arc<Inner>, key: &ConvKey) {
+    let starting = |inner: &Inner| inner.state().conversations.by_key.get(key).filter(|c| c.status == ConversationStatus::Starting).and_then(|c| c.process.as_ref().map(|p| p.generation));
+    let Some(generation) = starting(inner) else { return };
+    let (watcher, watched) = (Arc::clone(inner), key.clone());
+    let spawned = std::thread::Builder::new().name("conversation-start".into()).spawn(move || {
+        let (inner, key) = (watcher, watched);
+        let deadline = Instant::now() + inner.options.agent_patience.starts;
+        let waits = || {
+            let state = inner.state();
+            state.conversations.by_key.get(&key).is_some_and(|c| c.status == ConversationStatus::Starting && c.process.as_ref().is_some_and(|p| p.generation == generation))
+        };
+        while waits() && !inner.stopping.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return end_agent(&inner, &key, generation, "The agent did not start, so Ktrlr ended it. Your next message starts it once more, and the queued messages go first.");
+            }
+            std::thread::sleep(WAIT_POLL);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(conversation = %key.address(), "cannot watch the agent's start: {e}");
+    }
 }
 
 /// Ends the process of generation `generation` of conversation `key`, which does not react, and says so in `error`. The
@@ -3294,8 +3337,21 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
     moved
 }
 
+/// The conversation agent a call gives a new setting, and the guard that keeps any other caller from starting it until the setting is in
+/// its row and it runs again. A start reads the row under the same guard, so no process has another setting than the row. The slot is read
+/// under it too: a change that came first may have moved the row.
+fn to_change<'a>(inner: &'a Arc<Inner>, session: &str, agent: Option<&str>) -> Result<(Starting<'a>, Slot, Agent), RpcError> {
+    let key = conversation_session(inner, session, agent)?.0.key;
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    let starting = inner.conversation_starts.begin(&key);
+    let (slot, agent) = conversation_session(inner, &key.session, Some(&key.agent))?;
+    Ok((starting, slot, agent))
+}
+
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
-    let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
+    let (starting, slot, agent) = to_change(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
     let (live, (stopped, items_changed)) = {
         let mut state = inner.state();
@@ -3322,6 +3378,9 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
     };
     let ended = stopped.is_some();
     stop_process(stopped);
+    if ended {
+        changing(inner);
+    }
     let mode = input.mode.clone();
     agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.mode = Some(mode))?;
     if let Some((stdin, records)) = live {
@@ -3329,20 +3388,27 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             stdin.write(record)?;
         }
     }
-    show_new_setting(inner, &slot.key, agent, ended, items_changed)
+    show_new_setting(inner, &slot, agent, ended, items_changed, &starting)
+}
+
+fn changing(inner: &Inner) {
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Changing);
+    }
 }
 
 /// Tells the view about a new mode, model or effort. When the change `ended` the agent's process, prompts that wait in the queue start it
-/// again: only a running one takes them (`queue::deliver_next`), and the person's next message would go before them.
-fn show_new_setting(inner: &Arc<Inner>, key: &ConvKey, agent: Agent, ended: bool, items_changed: bool) -> Result<ConversationView, RpcError> {
+/// again: only a running one takes them (`queue::deliver_next`).
+fn show_new_setting(inner: &Arc<Inner>, slot: &Slot, agent: Agent, ended: bool, items_changed: bool, starting: &Starting) -> Result<ConversationView, RpcError> {
+    let key = &slot.key;
     let mut state = inner.state();
     if items_changed {
         publish_restarted(&mut state, key);
     }
     if ended && queue::goes_on(&state, key) {
         drop(state);
-        // The slot is read anew: the one the caller holds has the old setting.
-        let started = conversation_session(inner, &key.session, Some(&key.agent)).and_then(|(slot, agent)| ensure_process(inner, &slot, agent));
+        let started = start_process(inner, slot, agent, starting);
+        end_unless_ready(inner, key);
         state = inner.state();
         if let Err(e) = started {
             entry(&mut state, key, agent).error = Some(e.message);
@@ -3375,7 +3441,7 @@ fn check_choice(agent: Agent, models: &[ModelChoice], current: Option<&str>, mod
 }
 
 fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<ConversationView, RpcError> {
-    let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
+    let (starting, slot, agent) = to_change(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
     let (model, effort) = (input.model.as_deref(), input.effort.as_deref());
     let settings = settings_of(&slot.agent);
@@ -3414,6 +3480,9 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
     };
     let ended = stopped.is_some();
     stop_process(stopped);
+    if ended {
+        changing(inner);
+    }
     let (model_value, effort_value) = (model.map(str::to_owned), effort_prop);
     agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| {
         if let Some(model) = model_value {
@@ -3428,12 +3497,12 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             stdin.write(record)?;
         }
     }
-    show_new_setting(inner, &slot.key, agent, ended, items_changed)
+    show_new_setting(inner, &slot, agent, ended, items_changed, &starting)
 }
 
 /// The running process's stdin, starting the process when none runs.
 fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input, RpcError> {
-    let (key, session, command) = (&slot.key, &slot.session, slot.command.as_str());
+    let key = &slot.key;
     let running = || inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin)));
     if let Some(stdin) = running() {
         return Ok(stdin);
@@ -3441,10 +3510,16 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     if let Some(hook) = &inner.options.agent_start_hook {
         hook(crate::AgentStartStep::Wanted);
     }
-    let _starting = inner.conversation_starts.begin(key);
+    let starting = inner.conversation_starts.begin(key);
     if let Some(stdin) = running() {
         return Ok(stdin);
     }
+    start_process(inner, slot, agent, &starting)
+}
+
+/// Starts the agent of a conversation that has no process, for the caller that holds its start.
+fn start_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent, _starting: &Starting) -> Result<Input, RpcError> {
+    let (key, session, command) = (&slot.key, &slot.session, slot.command.as_str());
     if let Some(hook) = &inner.options.agent_start_hook {
         hook(crate::AgentStartStep::Launching);
     }
@@ -3455,7 +3530,9 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         return Err(agent_sessions::wrong_state(&stored));
     }
     crate::agent_trust::trust_for_claude(inner, slot.identity.as_ref(), std::path::Path::new(&session.path));
-    let settings = settings_of(&slot.agent);
+    // Not the slot's: a new mode or effort may be in the row since the caller read it.
+    let row = agent_rows::row(&inner.state(), &key.session, &key.agent)?;
+    let settings = settings_of(&row);
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;

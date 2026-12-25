@@ -3214,7 +3214,7 @@ mod tests {
             "the queue is entered from `conversation.send` and from send_approved alone"
         );
         let queue = non_test_code(include_str!("../conversation/queue.rs"));
-        assert!(queue.contains("send_with(inner, input, prompt.verbatim)"), "a queued prompt is written with the mark it was queued with");
+        assert!(queue.contains("send_item(inner, input, prompt.verbatim, super::Sender::Queue)"), "a queued prompt is written with the mark it was queued with");
         assert_eq!(queue.matches("verbatim: false").count(), 1, "only the person's own queued prompt is not verbatim");
         let conversation = non_test_code(include_str!("../conversation/mod.rs"));
         assert!(conversation.contains("hold_until_turn_ends(inner, &input, true)"), "an approved message is queued as verbatim");

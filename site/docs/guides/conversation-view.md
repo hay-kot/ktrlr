@@ -143,7 +143,9 @@ To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, 
 
 Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once. The queue goes on when the next turn ends by itself, or press **Send now** to send a message.
 
-A new effort for Claude, or a new mode for Codex, starts the agent again. If messages are queued and you did not stop the queue, it goes on with the new setting.
+A new effort for Claude, or a new mode for Codex, needs a new agent process. If messages are queued and you did not stop the queue, Ktrlr starts that process at once and the queue goes on. Otherwise your next message starts it.
+
+A message you send while the agent starts goes behind the queued ones. If you stopped the queue, your message goes first.
 
 With pi, a message that pi has not read yet when you press **Stop** goes to the front of the queue. Pi then also drops the notices its extensions had waiting, such as one about a finished subagent. **Stop** leaves those notices alone when none of your messages wait. Pi does not get your message until you send it again or the next turn ends by itself. If pi gives back a text that Ktrlr did not send, such as one from an extension, it shows as not sent.
 

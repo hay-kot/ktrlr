@@ -2244,7 +2244,8 @@ doesn't show.
   is open beside it.
 - While the agent works, Enter sends the message and Cmd+Enter (Ctrl+Enter off
   macOS) queues it: the daemon keeps it (`conversation.queue`) and writes it
-  when the turn ends. With the agent idle both keys send. The send button's
+  when the turn ends. With the agent idle both keys send. A message sent while
+  the agent starts goes behind the queued ones, unless Stop stopped the queue. The send button's
   tooltip and the composer's placeholder follow the view's `steer`: native
   means Enter steers the turn, `after_turn` (or not known yet) means Enter
   sends after this turn. A queued message carries the quote cards and files as

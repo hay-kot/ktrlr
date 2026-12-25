@@ -10,7 +10,7 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{QueueState, QueuedPrompt, Timestamp};
 
-use super::{ConvKey, HandedBack, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, send_with, slot, take_unsent, unsent, view_of};
+use super::{ConvKey, HandedBack, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, slot, take_unsent, unsent, view_of};
 use crate::errors::store_error;
 
 /// The id prefix of a message that `hold_until_turn_ends` queued, as opposed to a prompt the person queued.
@@ -100,7 +100,22 @@ fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), Rp
 /// runs, or the item it replaces is not there (`send` then fails with not_found).
 pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool) -> Result<Option<ConversationView>, RpcError> {
     let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
-    let new = QueuedPrompt {
+    let new = held(&key, machine, input, verbatim);
+    let mut state = inner.state();
+    // The turn's end writes the head of the queue under the same lock, so a turn that ends after this check finds the row.
+    if !waits_for_turn_end(&state, &key) || !replaced_is_there(&state, &key, input) {
+        return Ok(None);
+    }
+    state.sessions.queue_add(&new).map_err(store_error)?;
+    put_first(&mut state, &key, &new.id)?;
+    take_replaced(inner, &mut state, &key, input)?;
+    publish_changed(&mut state, &key);
+    view_of(&state, &key, agent_word(&state, &key), false).map(Some)
+}
+
+/// `input` as a row of the queue.
+fn held(key: &ConvKey, machine: String, input: &ConversationSendIn, verbatim: bool) -> QueuedPrompt {
+    QueuedPrompt {
         id: format!("{STEER_PREFIX}{}", sessions::new_uuid()),
         machine,
         session: key.session.clone(),
@@ -111,24 +126,41 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
         created_at: stamp(),
         state: QueueState::Waiting,
         verbatim,
-    };
-    let mut state = inner.state();
-    let replaced_is_there = |state: &crate::State| input.replaces.as_ref().is_none_or(|id| state.conversations.by_key.get(&key).is_some_and(|c| c.not_sent.iter().any(|item| item.id == *id)));
-    // The turn's end writes the head of the queue under the same lock, so a turn that ends after this check finds the row.
-    if !waits_for_turn_end(&state, &key) || !replaced_is_there(&state) {
-        return Ok(None);
     }
-    state.sessions.queue_add(&new).map_err(store_error)?;
-    put_first(&mut state, &key, &new.id)?;
-    if let Some(replaces) = &input.replaces {
-        if let Some(conversation) = state.conversations.by_key.get_mut(&key) {
-            take_unsent(conversation, replaces)?;
-        }
-        unsent::keep(inner, &state, &key);
-        publish_restarted(&mut state, &key);
+}
+
+fn replaced_is_there(state: &crate::State, key: &ConvKey, input: &ConversationSendIn) -> bool {
+    input.replaces.as_ref().is_none_or(|id| state.conversations.by_key.get(key).is_some_and(|c| c.not_sent.iter().any(|item| item.id == *id)))
+}
+
+/// Takes the unsent message that `input` sends again out of the conversation.
+fn take_replaced(inner: &Inner, state: &mut crate::State, key: &ConvKey, input: &ConversationSendIn) -> Result<(), RpcError> {
+    let Some(replaces) = &input.replaces else { return Ok(()) };
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        take_unsent(conversation, replaces)?;
     }
-    publish_changed(&mut state, &key);
-    view_of(&state, &key, agent_word(&state, &key), false).map(Some)
+    unsent::keep(inner, state, key);
+    publish_restarted(state, key);
+    Ok(())
+}
+
+/// Whether queued prompts go to the agent before a message sent now: no turn runs that the message could join, and the agent takes them
+/// as soon as it is ready, or takes one at this moment. Not for a queue the person stopped, which waits for just such a message.
+pub(super) fn goes_before_a_message(state: &crate::State, key: &ConvKey) -> bool {
+    let about_to_take = |c: &super::Conversation| c.process.is_some() && !c.replaying && !super::in_turn(c.status);
+    let Some(conversation) = state.conversations.by_key.get(key).filter(|c| about_to_take(c)) else { return false };
+    !is_stopped(state, key) && (conversation.queue_writing || !waiting(state, key).is_empty())
+}
+
+/// Puts a sent message behind the prompts that wait. False when the unsent message it replaces is not there: `send` then says so.
+pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Slot, input: &ConversationSendIn, verbatim: bool) -> Result<bool, RpcError> {
+    if !replaced_is_there(state, &slot.key, input) {
+        return Ok(false);
+    }
+    state.sessions.queue_add(&held(&slot.key, slot.session.machine.clone(), input, verbatim)).map_err(store_error)?;
+    take_replaced(inner, state, &slot.key, input)?;
+    publish_changed(state, &slot.key);
+    Ok(true)
 }
 
 /// Puts messages the agent handed back when it was stopped first in the queue, in the order they were sent. A stopped turn does
@@ -234,15 +266,17 @@ pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool
     }
 }
 
-/// Whether prompts wait that go out as soon as the agent can take one: the person did not stop the queue.
+/// Whether the person stopped the queue. A mark that cannot be read counts as one: they may not want the prompts now.
+fn is_stopped(state: &crate::State, key: &ConvKey) -> bool {
+    state.sessions.queue_stopped(&key.session, &key.agent).unwrap_or_else(|e| {
+        tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
+        true
+    })
+}
+
+/// Whether prompts wait that go out as soon as the agent can take one.
 pub(super) fn goes_on(state: &crate::State, key: &ConvKey) -> bool {
-    match state.sessions.queue_stopped(&key.session, &key.agent) {
-        Ok(stopped) => !stopped && !waiting(state, key).is_empty(),
-        Err(e) => {
-            tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
-            false
-        }
-    }
+    !is_stopped(state, key) && !waiting(state, key).is_empty()
 }
 
 /// Writes the first waiting prompt when the conversation is idle, its process runs and the person did not stop the queue. One
@@ -254,13 +288,8 @@ pub(super) fn deliver_next(inner: &Arc<Inner>, key: &ConvKey) {
         if !ready {
             return;
         }
-        match state.sessions.queue_stopped(&key.session, &key.agent) {
-            Ok(false) => {}
-            Ok(true) => return,
-            Err(e) => {
-                tracing::warn!(conversation = %key.address(), "cannot read whether the queue is stopped: {e}");
-                return;
-            }
+        if is_stopped(&state, key) {
+            return;
         }
         let prompt = match state.sessions.queue_take_head(&key.session, &key.agent) {
             Ok(Some(prompt)) => prompt,
@@ -320,7 +349,7 @@ fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<(),
         start: false,
         replaces: None,
     };
-    send_with(inner, input, prompt.verbatim).map(drop)
+    super::send_item(inner, input, prompt.verbatim, super::Sender::Queue).map(drop)
 }
 
 /// A failed write that began has a message in the conversation, which `deliver_message` gave back as not sent.

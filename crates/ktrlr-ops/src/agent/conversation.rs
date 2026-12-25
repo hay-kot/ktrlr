@@ -800,6 +800,7 @@ impl Op for ConversationSend {
         summary: "Send a message to a session's agent in the conversation view (experimental)",
         guidance: "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. \
                    A message sent while the agent works steers the running turn: the agent takes it at its next safe step (the view's steer says how: native, or after_turn when the agent has no steer and the daemon queues the message at the front of the conversation's queue to go when the turn ends). \
+                   A message sent while the agent starts goes behind the prompts that wait in the queue, unless conversation.interrupt stopped the queue. \
                    attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: \
                    claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; \
                    pi gets an image as an image on the prompt and any other file as a path in the text. \
