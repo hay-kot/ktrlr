@@ -1763,7 +1763,7 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     assert_eq!(changed["error"], Value::Null);
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"][0]["name"], "acme/app", "applied without a restart");
 
-    std::fs::write(&file, r#"{"workspaces": "not a list"}"#).unwrap();
+    write_whole(&file, r#"{"workspaces": "not a list"}"#);
     let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
     assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
@@ -4140,7 +4140,7 @@ fn a_code_session_start_after_a_stop_mints_a_new_token() {
 /// Writes `daemon.json` and waits until the daemon has applied it (or refused it).
 fn set_config(h: &Harness, sub: &mut Conn, config: Value) -> Value {
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+    write_whole(&h.paths.config_home.join("daemon.json"), &config.to_string());
     sub.event_matching(|kind, _| kind == "config.changed" || kind == "config.invalid")
 }
 
@@ -4171,7 +4171,7 @@ fn rules_and_agents_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
     assert_eq!((got["agent"]["command"].as_str(), got["agent"]["source"].as_str(), got["branch_template"].as_str()), (Some("pi --fast"), Some("default"), Some("me/{slug}")), "{got}");
 
     for bad in [r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#, r#"{"rules": [{"setup": ["x"]}]}"#, r#"{"agents": {"profiles": {"x": {"command": " "}}}}"#] {
-        std::fs::write(h.paths.config_home.join("daemon.json"), bad).unwrap();
+        write_whole(&h.paths.config_home.join("daemon.json"), bad);
         let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
         assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
         assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
@@ -9752,7 +9752,7 @@ fn share_in_daemon_json_reloads_live_and_a_bad_edit_keeps_the_last_good_value() 
     assert_eq!(conn.call("share.settings", json!({})).unwrap()["enabled"], false);
 
     for bad in ["ftp://x", "ws://relay.example.com/codes"] {
-        std::fs::write(&file, json!({"share": {"code_server": bad}}).to_string()).unwrap();
+        write_whole(&file, &json!({"share": {"code_server": bad}}).to_string());
         let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
         assert!(invalid["error"].as_str().unwrap().contains("share.code_server"), "{invalid}");
         assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("share.code_server"));
