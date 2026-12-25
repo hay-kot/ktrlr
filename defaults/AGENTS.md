@@ -2464,7 +2464,8 @@ doesn't show.
 - A call that a pi tool made (`codemode`, or any tool that runs other tools)
   names that tool's call in `tool.nested_in`. It shows under that call's card
   when the card is open and counts in the run line; one that started subagents
-  always has its card in the open run. Read back from pi's session file, such a
+  always has its card in the open run. It stands after its caller's other
+  calls, also when the person sent a message since. Read back from pi's session file, such a
   call has no output and no subagents, and a call keeps at most 256 of them.
 - While pi tries a failed model call again, the conversation's `activity` says
   "Retrying 2 of 5"; while it compacts in a turn, "Compacting the
@@ -4135,7 +4136,8 @@ unavailable (exit 5) with the reason and both paths.
   stops one pi subagent of a call, or all of them, and `ktrl conversation
   subagent_show <session> <call> <subagent> [--limit 100]` reads one's transcript. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
-  `conversation.item` (one changed item) and `conversation.changed` (the view).
+  `conversation.item` (one changed item) and `conversation.changed` (the view;
+  when it has `items`, they replace the whole list).
 - Asks: a question an agent puts to the person, with options, from any agent
   and any view. `ktrl ask create "How should tags be stored?" --option "Join
   table::easy to filter" --option "JSON column" [--header Storage] [--multi]

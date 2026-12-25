@@ -487,10 +487,9 @@ fn nested_calls(items: &mut Transcript, id: &str, nested: &Value) -> Vec<String>
                 Some("error") => ToolStatus::Failed,
                 _ => ToolStatus::Lost,
             },
-            nested_in: Some(caller.to_owned()),
             ..ToolCall::default()
         };
-        items.entry(call_id, || Item { tool: Some(tool), ..new_item(call_id, ItemKind::Tool) });
+        items.nest(Item { tool: Some(tool), ..new_item(call_id, ItemKind::Tool) }, caller);
         changed.push(call_id.to_owned());
     }
     let inside = format!("{id}/");
@@ -1361,6 +1360,9 @@ fn prompt_images(attachments: &Attachments) -> (Vec<Value>, Vec<String>) {
 
 fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<String> {
     let Some(id) = record["toolCallId"].as_str() else { return Vec::new() };
+    if let Some(caller) = record["parentToolCallId"].as_str().filter(|_| items.get(id).is_none()) {
+        items.nest(new_item(id, ItemKind::Tool), caller);
+    }
     let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
     if tool.name.is_empty() {
         tool.name = record["toolName"].as_str().unwrap_or_default().to_owned();
@@ -1496,6 +1498,25 @@ mod tests {
         let (changed, ..) = fold.apply(&mut items, &json!({"type": "message_end", "message": script_result()}));
         assert_eq!(changed, ["call_1", "call_1/2", "call_1/2/1", "call_1/3"], "the call that is known and over stays as it was");
         assert_eq!(nested(&items)[..3], [("call_1", None, ToolStatus::Done, "4 calls"), ("call_1/1", Some("call_1"), ToolStatus::Done, "a.rs"), ("call_1/3", Some("call_1"), ToolStatus::Lost, "")]);
+    }
+
+    #[test]
+    fn a_call_that_a_tool_makes_goes_after_its_callers_rows_whatever_came_since() {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        let mut start = |items: &mut Transcript, id: &str, caller: Value| {
+            fold.apply(items, &json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "codemode", "args": {}, "parentToolCallId": caller}));
+        };
+        start(&mut items, "a", Value::Null);
+        start(&mut items, "b", Value::Null);
+        start(&mut items, "a/1", json!("a"));
+        items.entry("u", || new_item("u", ItemKind::User));
+        for (id, caller) in [("b/1", "b"), ("a/1/1", "a/1"), ("a/2", "a"), ("a/1/2", "a/1"), ("x/1", "x")] {
+            start(&mut items, id, json!(caller));
+        }
+        let order: Vec<&str> = items.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(order, ["a", "a/1", "a/1/1", "a/1/2", "a/2", "b", "b/1", "u", "x/1"], "a call whose caller is not here goes last");
+        assert!(order.iter().all(|id| items.get(id).unwrap().id == *id), "the index follows");
     }
 
     #[test]

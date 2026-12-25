@@ -82,6 +82,18 @@ use ::workspaces::driver::{self, Driver, IdSource, InTerminal, Launch, cut_words
 
 /// How often a growing text item goes out while it streams. A turn streams hundreds of deltas; clients only need to keep up with reading.
 const STREAM_PUBLISH: Duration = Duration::from_millis(50);
+/// How long after a whole list the next one goes out for calls that went in before other items. A script can make hundreds of calls, and
+/// the list has the whole conversation.
+const PLACED_PUBLISH: Duration = Duration::from_millis(500);
+/// The same while guests follow: a guest takes one list a second (`GuestTiming::snapshots_per_sec`) and slows a host that sends more.
+const PLACED_PUBLISH_SHARED: Duration = Duration::from_secs(2);
+/// What those lists may take of a client's link, which can be a phone's: a long conversation has megabytes.
+const PLACED_BYTES_PER_SEC: usize = 1 << 20;
+
+fn list_pause(bytes: usize, is_shared: bool) -> Duration {
+    let least = if is_shared { PLACED_PUBLISH_SHARED } else { PLACED_PUBLISH };
+    least.max(Duration::from_secs_f64(bytes as f64 / PLACED_BYTES_PER_SEC as f64))
+}
 
 /// How long the thread that closes expired questions sleeps at most before it looks again.
 const EXPIRY_STEP_MS: u64 = 1000;
@@ -100,6 +112,8 @@ pub(crate) struct Transcript {
     runs: pi::background::Runs,
     /// `restart` emptied it or an item moved since the runtime last looked: clients must take the whole list for the items they hold.
     restarted: bool,
+    /// The calls that other calls made since the runtime last looked, and whether each went in before other items.
+    nested: Vec<(String, bool)>,
 }
 
 impl Transcript {
@@ -133,10 +147,36 @@ impl Transcript {
     fn move_after(&mut self, from: usize, after: Option<&str>) {
         let to = after.map_or(Some(0), |after| self.index.get(after).map(|at| at + 1));
         if let Some(to) = to.filter(|to| *to < from) {
-            self.items[to..=from].rotate_right(1);
-            self.index = self.items.iter().enumerate().map(|(at, item)| (item.id.clone(), at)).collect();
+            self.shift(from, to);
             self.restarted = true;
         }
+    }
+
+    fn shift(&mut self, from: usize, to: usize) {
+        self.items[to..=from].rotate_right(1);
+        for at in to..=from {
+            self.index.insert(self.items[at].id.clone(), at);
+        }
+    }
+
+    /// Adds `item`, a call that call `caller` made, after the rows of its caller: the person can send a message, or another call can start,
+    /// before a tool makes its next call. It goes last when `caller` is not here.
+    pub(crate) fn nest(&mut self, mut item: Item, caller: &str) {
+        let id = item.id.clone();
+        item.tool.get_or_insert_default().nested_in = Some(caller.to_owned());
+        self.entry(&id, || item);
+        let last = self.items.len() - 1;
+        let Some(&above) = self.index.get(caller).filter(|above| **above < last) else { return self.nested.push((id, false)) };
+        let mut callers = HashSet::from([caller]);
+        let inside = self.items[above + 1..last].iter().take_while(|item| {
+            let is_inside = item.tool.as_ref().and_then(|tool| tool.nested_in.as_deref()).is_some_and(|caller| callers.contains(caller));
+            is_inside && callers.insert(&item.id)
+        });
+        let to = above + 1 + inside.count();
+        if to < last {
+            self.shift(last, to);
+        }
+        self.nested.push((id, to < last));
     }
 
     fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
@@ -521,6 +561,11 @@ struct Conversation {
     /// deltas of a burst would otherwise wait for the item's next change.
     unsent: HashSet<String>,
     flush_due: bool,
+    /// The calls that went in before other items and that no client has yet: only the whole list says where they are, so they do not go out
+    /// alone. When that list may go out again, and whether a thread waits for it.
+    unplaced: HashSet<String>,
+    list_after: Option<Instant>,
+    list_due: bool,
     /// When the running turn started (ms since the epoch), and the live line's words as last published.
     turn_started_at: Option<u64>,
     activity: Option<String>,
@@ -812,7 +857,9 @@ impl Conversation {
             self.unread.retain(|unread| unread.id != pending.id);
             runs.append(&mut pending.runs);
             // A skill or command the person typed shows as its own kind of row; given back, it is their words again.
-            let mut item = shown.filter(|item| item.kind == ItemKind::User).unwrap_or_else(|| Item { text: pending.draft.text.clone(), ..adapter::item(pending.id.clone(), ItemKind::User) });
+            let started_at = shown.as_ref().and_then(|item| item.started_at);
+            let mut item =
+                shown.filter(|item| item.kind == ItemKind::User).unwrap_or_else(|| Item { started_at, text: pending.draft.text.clone(), ..adapter::item(pending.id.clone(), ItemKind::User) });
             item.not_sent = Some(NotSent { reason: reason.to_owned(), hint: None, text: pending.draft.text, attachments: pending.draft.attachments });
             self.not_sent.push(item);
         }
@@ -836,13 +883,25 @@ impl Conversation {
         }
     }
 
+    /// Keeps back the new nested calls that a client would put in the wrong place. One at the end of the transcript is among them when a
+    /// message of this turn was not sent: `items` has that message after the calls, and a client already shows it before them.
+    fn hold_unplaced(&mut self) {
+        let nested = std::mem::take(&mut self.transcript.nested);
+        if self.replaying {
+            return;
+        }
+        let is_unsent_in_turn = self.turn_started_at.is_some_and(|turn| self.not_sent.iter().any(|item| item.started_at > Some(turn)));
+        self.unplaced.extend(nested.into_iter().filter(|(_, before_others)| *before_others || is_unsent_in_turn).map(|(id, _)| id));
+    }
+
     /// The transcript with the messages that were not sent where the person wrote them. What was read back from the agent's own
     /// history is older than any of them, and its messages carry no time. Only codex's history has one: that of its replay.
     fn items(&self) -> Vec<Item> {
         let mut items = self.transcript.items.clone();
         let history = items.iter().rposition(|item| item.started_at.is_none()).map_or(0, |last| last + 1);
         for unsent in &self.not_sent {
-            let later = |mine: u64| items[history..].iter().position(|item| item.started_at.is_some_and(|other| other > mine));
+            let is_nested = |item: &Item| item.tool.as_ref().is_some_and(|tool| tool.nested_in.is_some());
+            let later = |mine: u64| items[history..].iter().position(|item| !is_nested(item) && item.started_at.is_some_and(|other| other > mine));
             let at = unsent.started_at.and_then(later).map_or(items.len(), |at| history + at);
             items.insert(at, unsent.clone());
         }
@@ -1052,7 +1111,12 @@ fn activity(status: ConversationStatus, agent: Option<Agent>, items: &[Item]) ->
         ConversationStatus::Stopped | ConversationStatus::Idle => None,
         ConversationStatus::Starting => Some(format!("Starting {}", agent.map_or("the agent", Agent::as_str))),
         ConversationStatus::Blocked => Some("Waiting for your answer".to_owned()),
-        ConversationStatus::Working => Some(items.iter().rev().take_while(|i| i.kind != ItemKind::User).find_map(live_step).unwrap_or_else(|| "Working".to_owned())),
+        ConversationStatus::Working => {
+            let since_message = items.iter().rev().take_while(|i| i.kind != ItemKind::User).find_map(live_step);
+            // A call that a tool makes after the message stands with its caller, before the message.
+            let nested = || items.iter().rev().filter(|i| i.tool.as_ref().is_some_and(|t| t.nested_in.is_some())).find_map(live_step);
+            Some(since_message.or_else(nested).unwrap_or_else(|| "Working".to_owned()))
+        }
     }
 }
 
@@ -1823,16 +1887,28 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     crate::agent_alerts::view_agent_moved(state, &key.session, &key.agent);
 }
 
-/// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.
+/// The whole conversation with its items, after the agent's record replaced them or a call went in before others: a client replaces what it
+/// holds.
 fn publish_restarted(state: &mut State, key: &ConvKey) {
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.unplaced.clear();
+    }
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
     let shared = for_guests(state, key, view.items.clone());
     let sources = image_sources(state, key, &shared);
     state.shares.restarted(key, &shared, share_status(view.status, view.turn_started_at), &sources);
+    let bytes = serde_json::to_vec(&view).map_or(0, |line| line.len());
+    let pause = list_pause(bytes, state.shares.is_for(key));
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.list_after = Some(Instant::now() + pause);
+    }
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
+    if state.conversations.by_key.get(key).is_some_and(|conversation| conversation.unplaced.contains(&item.id)) {
+        return;
+    }
     if !held_from_guests(state, key, &item.id) {
         let sources = image_sources(state, key, std::slice::from_ref(item));
         state.shares.item(key, item, &sources);
@@ -4468,7 +4544,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let flush = !replaying && (!conversation.unsent.is_empty() || conversation.extension_ui_due) && !std::mem::replace(&mut conversation.flush_due, true);
     // A replay publishes nothing until it catches up (`caught_up`).
-    let restarted = restarted || !handed_back.is_empty();
+    conversation.hold_unplaced();
+    let list_paced = conversation.list_after.is_none_or(|at| now >= at);
+    let restarted = restarted || !handed_back.is_empty() || !conversation.unplaced.is_empty() && list_paced;
+    let send_list_later = !replaying && !restarted && !conversation.unplaced.is_empty() && !std::mem::replace(&mut conversation.list_due, true);
     status_moved |= !handed_back.is_empty();
     let gone = queue::put_back(inner, &mut state, key, handed_back);
     if !replaying {
@@ -4488,6 +4567,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             crate::share::conversation_closed(&mut state, Some(key));
         }
         // After the end above: a turn that left by itself must not hand the guests what was sent during it.
+        if let Some(conversation) = state.conversations.by_key.get(key) {
+            settled_for_guests.retain(|item| !conversation.unplaced.contains(&item.id));
+        }
         let sources = image_sources(&state, key, &settled_for_guests);
         for item in &settled_for_guests {
             state.shares.item(key, item, &sources);
@@ -4544,6 +4626,23 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             flush_unsent(inner, key);
         }
     }
+    if send_list_later {
+        // The wait can be seconds, and must not keep a daemon that stopped alive.
+        let (sender, list_key) = (Arc::downgrade(inner), key.clone());
+        let spawned = std::thread::Builder::new().name("conversation-list".into()).spawn(move || {
+            while let Some(wait) = sender.upgrade().and_then(|inner| send_placed(&inner, &list_key)) {
+                std::thread::sleep(wait);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(session = session_id, "cannot schedule the conversation's list: {e}");
+            let mut state = inner.state();
+            if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+                conversation.list_due = false;
+            }
+            publish_restarted(&mut state, key);
+        }
+    }
     if turn_began {
         recheck_codex_host(inner, key, generation);
     }
@@ -4575,6 +4674,23 @@ fn flush_unsent(inner: &Arc<Inner>, key: &ConvKey) {
     if changed {
         publish_changed(&mut state, key);
     }
+}
+
+/// Sends the whole list for the calls that went in before other items, unless it went out since. Answers how long to wait when it may not
+/// go out yet.
+fn send_placed(inner: &Arc<Inner>, key: &ConvKey) -> Option<Duration> {
+    let mut state = inner.state();
+    let conversation = state.conversations.by_key.get_mut(key)?;
+    // A replay sends the list when it catches up.
+    let is_needed = !conversation.unplaced.is_empty() && !conversation.replaying;
+    let wait = conversation.list_after.map(|at| at.saturating_duration_since(Instant::now())).filter(|wait| is_needed && !wait.is_zero());
+    if wait.is_none() {
+        conversation.list_due = false;
+        if is_needed {
+            publish_restarted(&mut state, key);
+        }
+    }
+    wait
 }
 
 fn stop_process(process: Option<Process>) {
@@ -5523,6 +5639,9 @@ mod tests {
         assert_eq!(working(&[finished.clone()]).as_deref(), Some("Working"), "a finished tool is no longer what happens");
         let earlier_turn = [item(ItemKind::Thinking, true, None), item(ItemKind::User, false, None)];
         assert_eq!(working(&earlier_turn).as_deref(), Some("Working"), "only the running turn counts");
+        let mut nested = item(ItemKind::Tool, false, tool("Read", json!({"file_path": "/w/a.rs"}), ToolStatus::Running));
+        nested.tool.as_mut().unwrap().nested_in = Some("call".into());
+        assert_eq!(working(&[nested, item(ItemKind::User, false, None)]).as_deref(), Some("Reading a.rs"), "a tool goes on calling others after a message");
     }
 
     #[test]
@@ -5555,6 +5674,56 @@ mod tests {
         let mut conversation = Conversation { not_sent: vec![timed(ItemKind::Assistant, 50)], ..Conversation::default() };
         conversation.transcript.items = vec![item(ItemKind::User, false, None), timed(ItemKind::Tool, 100), item(ItemKind::Assistant, false, None), timed(ItemKind::User, 200)];
         assert_eq!(conversation.items().iter().map(|i| i.started_at).collect::<Vec<_>>(), [None, Some(100), None, Some(50), Some(200)], "not inside the turn of an old tool call");
+    }
+
+    #[test]
+    fn a_nested_call_after_a_message_of_this_turn_that_was_not_sent_waits_for_the_whole_list() {
+        let held = |unsent_at: u64| {
+            let unsent = Item { started_at: Some(unsent_at), ..adapter::item("m", ItemKind::User) };
+            let mut conversation = Conversation { not_sent: vec![unsent], turn_started_at: Some(10), ..Conversation::default() };
+            conversation.transcript.entry("a", || adapter::item("a", ItemKind::Tool));
+            conversation.transcript.nest(adapter::item("a/1", ItemKind::Tool), "a");
+            conversation.hold_unplaced();
+            conversation.unplaced
+        };
+        assert_eq!(held(20), HashSet::from(["a/1".to_owned()]));
+        assert!(held(5).is_empty(), "a message of an earlier turn stands before the caller");
+    }
+
+    #[test]
+    fn a_command_of_this_turn_that_was_not_sent_holds_the_nested_calls_after_it() {
+        let call = |id: &str, at| Item { started_at: Some(at), ..adapter::item(id, ItemKind::Tool) };
+        let row = Item { started_at: Some(20), ..adapter::item("m", ItemKind::Event) };
+        let pending = Pending { id: "m".into(), began: false, draft: Draft { text: "/skill:deploy".into(), ..Draft::default() }, runs: Vec::new(), way: Way::Held };
+        let mut conversation = Conversation { pending: vec![pending], turn_started_at: Some(10), ..Conversation::default() };
+        conversation.transcript.entry("a", || call("a", 11));
+        conversation.transcript.entry("m", || row);
+        conversation.give_back("cut", |_| true);
+        conversation.transcript.nest(call("a/1", 30), "a");
+        conversation.hold_unplaced();
+        let shown: Vec<String> = conversation.items().into_iter().map(|item| item.id).collect();
+        assert_eq!(shown, ["a", "a/1", "m"].map(str::to_owned), "the list has the message after the call");
+        assert!(conversation.unplaced.contains("a/1"), "a client shows the message first, so the call waits for the list");
+    }
+
+    #[test]
+    fn a_whole_list_waits_longer_when_it_is_big_or_when_guests_follow() {
+        assert_eq!(list_pause(40_000, false), PLACED_PUBLISH);
+        assert_eq!(list_pause(8 * PLACED_BYTES_PER_SEC, false), Duration::from_secs(8));
+        let a_guest_takes = Duration::from_secs(1) / crate::share::guest::GuestTiming::default().snapshots_per_sec as u32;
+        assert!(list_pause(0, true) > a_guest_takes, "the guest would fall behind");
+    }
+
+    #[test]
+    fn a_message_not_sent_does_not_part_a_call_from_the_calls_it_made() {
+        let call = |id: &str, at, caller: Option<&str>| {
+            let made = ToolCall { nested_in: caller.map(str::to_owned), ..ToolCall::default() };
+            Item { started_at: Some(at), tool: Some(made), ..adapter::item(id, ItemKind::Tool) }
+        };
+        let unsent = Item { started_at: Some(2), ..adapter::item("m", ItemKind::User) };
+        let mut conversation = Conversation { not_sent: vec![unsent], ..Conversation::default() };
+        conversation.transcript.items = vec![call("a", 1, None), call("a/1", 3, Some("a")), call("b", 4, None)];
+        assert_eq!(conversation.items().iter().map(|i| i.id.clone()).collect::<Vec<_>>(), ["a", "a/1", "m", "b"]);
     }
 
     #[test]

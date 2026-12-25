@@ -321,7 +321,7 @@ pub struct ConversationView {
     facts: Facts,
     /// The held conversation's `revision` the list matches, and each item's, so a change remeasures only what moved.
     seen_revision: u64,
-    seen_items: Vec<u64>,
+    seen_items: Vec<daemon::ItemMark>,
     /// Whether the list's last row drew the turn's activity line when it was last measured.
     seen_live: bool,
     /// The session's name the header drew: a rename is news for this view, other sessions' changes are not.
@@ -694,6 +694,26 @@ fn run_bounds(items: &[Value], ix: usize) -> Range<usize> {
     let start = items[..ix].iter().rposition(|i| !is_run_item(i)).map_or(0, |p| p + 1);
     let end = items[ix..].iter().position(|i| !is_run_item(i)).map_or(items.len(), |p| ix + p);
     start..end
+}
+
+/// What `now` has that `seen` does not: the places of the rows that came in, and the range from the first to the last held row that
+/// changed. When a held row is gone or moved, the rows pair by their place, so new ones count as added at the end.
+fn row_changes(seen: &[daemon::ItemMark], now: &[daemon::ItemMark]) -> (Vec<Range<usize>>, Option<Range<usize>>) {
+    let mut held = seen.iter().copied().peekable();
+    let mut before: Vec<Option<daemon::ItemMark>> = now.iter().map(|mark| held.next_if(|was| was.row == mark.row)).collect();
+    if held.peek().is_some() {
+        before = (0..now.len()).map(|ix| seen.get(ix).copied()).collect();
+    }
+    let mut added: Vec<Range<usize>> = Vec::new();
+    for ix in (0..now.len()).filter(|ix| before[*ix].is_none()) {
+        match added.last_mut().filter(|range| range.end == ix) {
+            Some(range) => range.end += 1,
+            None => added.push(ix..ix + 1),
+        }
+    }
+    let changed = |ix: &usize| before[*ix].is_some_and(|was| was != now[*ix]);
+    let changed = (0..now.len()).find(changed).zip((0..now.len()).rfind(changed)).map(|(first, last)| first..last + 1);
+    (added, changed)
 }
 
 fn is_live(item: &Value) -> bool {
@@ -1249,45 +1269,48 @@ impl ConversationView {
         }
     }
 
-    /// Brings the list up to the held conversation: new items are added, changed ones remeasured, and a conversation
-    /// read again from the start replaces them all. Whether anything moved.
+    /// Brings the list up to the held conversation: new items are added where they went in, changed ones remeasured, and a
+    /// conversation read again from the start replaces them all. Whether anything moved.
     fn sync_list(&mut self) -> bool {
         // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
         // from the run's start. The range is worked out against the held items, so one remeasure covers it.
-        let Some((revision, items, remeasure, live, facts, arrived)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((revision, items, added, remeasure, live, facts, arrived)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
-                let revisions = c.item_revisions.clone();
-                let old = self.seen_items.len();
-                let changed = |ix: &usize| revisions.get(*ix) != self.seen_items.get(*ix);
-                let mut range = (0..old.min(revisions.len())).find(changed).zip((0..old.min(revisions.len())).rfind(changed)).map(|(first, last)| run_bounds(&c.items, first).start..last + 1);
-                if old > 0 && revisions.len() > old && c.items.get(old).is_some_and(is_run_item) && c.items.get(old - 1).is_some_and(is_run_item) {
-                    let join = run_bounds(&c.items, old - 1).start..old;
-                    range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
+                let marks = c.item_marks.clone();
+                let (added, changed) = row_changes(&self.seen_items, &marks);
+                let mut range = changed.map(|r| run_bounds(&c.items, r.start).start..r.end);
+                for at in added.iter().map(|rows| rows.start).filter(|at| *at > 0) {
+                    if is_run_item(&c.items[at]) && is_run_item(&c.items[at - 1]) {
+                        let join = run_bounds(&c.items, at - 1).start..at;
+                        range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
+                    }
                 }
                 let facts = Facts::of(c);
                 let arrived: Vec<(usize, Pixels)> = facts.turn_cards.arrived_above(&self.facts.turn_cards, &c.items).map(|(ix, turn)| (ix, turn_card::height(turn))).collect();
-                (c.revision, revisions, range, live(&c.view), facts, arrived)
+                (c.revision, marks, added, range, live(&c.view), facts, arrived)
             })
         }) else {
             return false;
         };
+        let old = self.seen_items.len();
+        let shorter = items.len() < old;
+        if !shorter {
+            // First, so every place below is one in the new list.
+            for rows in &added {
+                self.list.splice(rows.start..rows.start, rows.len());
+            }
+            if !self.list.is_following_tail() && old > 0 {
+                self.unseen += items.len() - old;
+            }
+        }
         // Before any remeasure: the rows' last measured places are what keep the reply still.
         for (ix, grows) in arrived {
             self.keep_still_under(ix, grows);
         }
-        let old = self.seen_items.len();
-        if items.len() < old {
+        if shorter {
             self.list.reset(items.len() + 1);
-        } else {
-            if let Some(range) = remeasure {
-                self.list.remeasure_items(range);
-            }
-            if items.len() > old {
-                self.list.splice(old..old, items.len() - old);
-                if !self.list.is_following_tail() && old > 0 {
-                    self.unseen += items.len() - old;
-                }
-            }
+        } else if let Some(range) = remeasure {
+            self.list.remeasure_items(range);
         }
         if std::mem::replace(&mut self.seen_live, live) != live {
             self.list.remeasure_items(items.len()..items.len() + 1);
@@ -5638,6 +5661,75 @@ mod tests {
         redraw(cx);
         let (following, unseen) = view.read_with(cx, |v, _| (v.list.is_following_tail(), v.unseen));
         assert!(following && unseen == 0 && !shown(cx), "the jump follows the end again and the button goes");
+    }
+
+    /// t-k091cqm7: a call that a tool makes after the person's message comes in above it. What someone reads further down stays still.
+    #[gpui::test]
+    fn a_row_that_comes_in_above_does_not_move_what_the_person_reads(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-row-above";
+        let call = |id: &str, caller: serde_json::Value| json!({"id": id, "kind": "tool", "tool": {"name": "read", "input": {"path": "a.rs"}, "status": "done", "nested_in": caller}});
+        let mut items = vec![json!({"id": "u1", "kind": "user", "text": "Go"}), call("c", serde_json::Value::Null), call("c/1", json!("c"))];
+        items.extend((0..60).map(|n| json!({"id": format!("a{n}"), "kind": "assistant", "text": format!("Reply {n}.")})));
+        let view_of = |items: &[serde_json::Value]| json!({"session": session, "machine": "local", "agent_name": "pi", "view": "conversation", "agent": "pi", "status": "working", "items": items});
+        daemon::set_conversation(session, "pi", view_of(&items));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.read_with(cx, |v, _| v.list.scroll_by(gpui::px(-700.0)));
+        redraw(cx);
+        let top = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.list.logical_scroll_top());
+        let before = top(cx);
+        assert!(before.item_ix > 3 && !view.read_with(cx, |v, _| v.list.is_following_tail()), "{before:?}");
+
+        items.insert(3, call("c/2", json!("c")));
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.changed", "data": view_of(&items)}));
+        view.update(cx, |view, _| {
+            let _ = view.sync_list();
+        });
+        redraw(cx);
+        let after = top(cx);
+        assert_eq!((after.item_ix, after.offset_in_item), (before.item_ix + 1, before.offset_in_item));
+        assert_eq!(view.read_with(cx, |v, _| v.list.item_count()), items.len() + 1);
+    }
+
+    #[gpui::test]
+    fn a_row_that_comes_in_above_while_the_last_one_grows_does_not_move_what_the_person_reads(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-row-above-grows";
+        let call = |id: &str, caller: serde_json::Value| json!({"id": id, "kind": "tool", "tool": {"name": "read", "input": {"path": "a.rs"}, "status": "done", "nested_in": caller}});
+        let mut items = vec![json!({"id": "u1", "kind": "user", "text": "Go"}), call("c", serde_json::Value::Null), call("c/1", json!("c"))];
+        items.extend((0..60).map(|n| json!({"id": format!("a{n}"), "kind": "assistant", "text": format!("Reply {n}.")})));
+        let view_of = |items: &[serde_json::Value]| json!({"session": session, "machine": "local", "agent_name": "pi", "view": "conversation", "agent": "pi", "status": "working", "items": items});
+        daemon::set_conversation(session, "pi", view_of(&items));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.read_with(cx, |v, _| v.list.scroll_by(gpui::px(-700.0)));
+        redraw(cx);
+        let top = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.list.logical_scroll_top());
+        let before = top(cx);
+        assert!(before.item_ix > 3 && !view.read_with(cx, |v, _| v.list.is_following_tail()), "{before:?}");
+
+        items.insert(3, call("c/2", json!("c")));
+        items.last_mut().unwrap()["text"] = json!("Reply 59. And more.");
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.changed", "data": view_of(&items)}));
+        view.update(cx, |view, _| {
+            let _ = view.sync_list();
+        });
+        redraw(cx);
+        let after = top(cx);
+        assert_eq!((after.item_ix, after.offset_in_item), (before.item_ix + 1, before.offset_in_item));
     }
 
     /// t-u0xhz4by: a pane opened on this machine's session by its qualified id (`local/s-1`) follows the daemon's

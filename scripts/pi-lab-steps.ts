@@ -1,6 +1,6 @@
-// The extension of the steps, later, beside, besidequiet, outlivespaused, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
+// The extension of the steps, nestedlate, later, beside, besidequiet, outlivespaused, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
 //
-// look_around calls other tools as any extension can, and send_helpers reports two helpers after its call has ended. While the lab's file `offline` exists, this pi reaches no model, so pi's own
+// look_around calls other tools as any extension can, keep_looking does so for a quarter of a minute, and send_helpers reports two helpers after its call has ended. While the lab's file `offline` exists, this pi reaches no model, so pi's own
 // retries run. /squash compacts the conversation, and /fold makes this extension append a compaction of its own when the next turn ends.
 // /screen shows a status, two widgets and a notice, and /blank takes them away. /form asks two dialogs at once, and /brief one with a time;
 // both say in a notice what they got. /rpc asks pi-subagents for a method of its extension RPC, as another extension would: it starts
@@ -38,6 +38,17 @@ export default function (pi: ExtensionAPI) {
       ];
       for (const [name, args] of steps) await ctx.executeTool(name, args, { signal });
       return { content: [{ type: "text", text: `${steps.length} calls` }], details: {} };
+    },
+  });
+
+  pi.registerTool({
+    name: "keep_looking",
+    label: "Keep looking",
+    description: "Looks at the folder again and again for a while.",
+    parameters: Type.Object({}),
+    async execute(_id, _args, signal, _onUpdate, ctx) {
+      for (let at = 0; at < 15; at++) await ctx.executeTool("bash", { command: `sleep 1; echo ${at}` }, { signal });
+      return { content: [{ type: "text", text: "15 calls" }], details: {} };
     },
   });
 

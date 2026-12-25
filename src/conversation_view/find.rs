@@ -22,7 +22,7 @@ pub(super) struct Hit {
 #[derive(Clone)]
 struct Indexed {
     id: String,
-    revision: u64,
+    mark: daemon::ItemMark,
     parts: Vec<Arc<str>>,
 }
 
@@ -141,7 +141,7 @@ impl ConversationView {
         self.find.open && self.find.input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// Brings the hits up to the conversation and the query: the items whose revision moved are read again, on the
+    /// Brings the hits up to the conversation and the query: the items whose mark moved are read again, on the
     /// background executor, and the query is matched there too. One run at a time; a change during one runs again after it.
     pub(super) fn refresh_find(&mut self, cx: &mut Context<Self>) {
         if !self.find.open || self.find.query.is_empty() {
@@ -164,15 +164,16 @@ impl ConversationView {
         let index = &self.find.index;
         let Some((changed, len)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             let c = c?;
-            let changed: Vec<(usize, String, u64, Value)> = c
+            let changed: Vec<(usize, String, daemon::ItemMark, Value)> = c
                 .items
                 .iter()
+                .zip(&c.item_marks)
                 .enumerate()
-                .filter(|(ix, _)| index.get(*ix).and_then(Option::as_ref).map(|i| i.revision) != c.item_revisions.get(*ix).copied())
+                .filter(|(ix, (_, mark))| index.get(*ix).and_then(Option::as_ref).map(|i| i.mark) != Some(**mark))
                 // Only bubbles and replies are searched: a tool row's output can be large, and this runs while drawing.
-                .map(|(ix, item)| {
+                .map(|(ix, (item, mark))| {
                     let searched = matches!(item["kind"].as_str(), Some("user" | "assistant"));
-                    (ix, text_owned(item, "id"), c.item_revisions.get(ix).copied().unwrap_or_default(), if searched { item.clone() } else { Value::Null })
+                    (ix, text_owned(item, "id"), *mark, if searched { item.clone() } else { Value::Null })
                 })
                 .collect();
             Some((changed, c.items.len()))
@@ -188,7 +189,7 @@ impl ConversationView {
             .collect();
         let query = wanted.1.clone();
         let work = cx.background_executor().spawn(async move {
-            let indexed: Vec<(usize, Indexed)> = changed.into_iter().map(|(ix, id, revision, item)| (ix, Indexed { id, revision, parts: parts(&item).into_iter().map(Arc::from).collect() })).collect();
+            let indexed: Vec<(usize, Indexed)> = changed.into_iter().map(|(ix, id, mark, item)| (ix, Indexed { id, mark, parts: parts(&item).into_iter().map(Arc::from).collect() })).collect();
             let mut rows = kept;
             rows.extend(indexed.iter().flat_map(|(ix, i)| i.parts.iter().enumerate().map(move |(part, text)| (*ix, part, text.clone()))));
             rows.sort_by_key(|(ix, part, _)| (*ix, *part));
@@ -199,6 +200,8 @@ impl ConversationView {
             let (indexed, hits) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let find = &mut this.find;
+                let was = find.current.and_then(|at| find.hits.get(at).cloned());
+                let was_in = was.as_ref().and_then(|was| Some(find.index.get(was.item)?.as_ref()?.id.clone()));
                 find.index.resize(len, None);
                 find.index.truncate(len);
                 for (ix, i) in indexed {
@@ -206,8 +209,8 @@ impl ConversationView {
                     find.index[ix] = Some(i);
                 }
                 find.by_id.retain(|_, ix| *ix < len);
-                let was = find.current.and_then(|at| find.hits.get(at).cloned());
-                find.current = was.and_then(|was| hits.iter().position(|h| *h == was));
+                let now_in = was_in.and_then(|id| find.by_id.get(&id).copied());
+                find.current = was.zip(now_in).and_then(|(was, item)| hits.iter().position(|h| *h == Hit { item, ..was }));
                 find.hits = hits;
                 find.searched = Some(wanted);
                 find.task = None;
@@ -387,6 +390,37 @@ mod tests {
         let (hits, current) = view.read_with(cx, |v, _| (v.find.hits.clone(), v.find.current));
         assert_eq!(hits.len(), replies);
         assert!(current.is_some_and(|at| hits[at].item >= top), "newer goes down from the top of the feed, in the new hits");
+    }
+
+    #[gpui::test]
+    fn a_match_stays_on_its_row_when_another_comes_in_above(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let session = "s-find-row-above";
+        let call = |id: &str, caller: serde_json::Value| json!({"id": id, "kind": "tool", "tool": {"name": "read", "input": {"path": "a.rs"}, "status": "done", "nested_in": caller}});
+        let mut items = vec![json!({"id": "u1", "kind": "user", "text": "Go"}), call("c", serde_json::Value::Null), call("c/1", json!("c"))];
+        items.extend((0..60).map(|n| json!({"id": format!("a{n}"), "kind": "assistant", "text": if n == 40 { "The needle.".to_owned() } else { format!("Reply {n}.") }})));
+        let view_of = |items: &[serde_json::Value]| json!({"session": session, "machine": "local", "agent_name": "pi", "view": "conversation", "agent": "pi", "status": "working", "items": items});
+        crate::daemon::set_conversation(session, "pi", view_of(&items));
+        let props = json!({"session": session, "agent": "pi"});
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane(cx.new(|cx| ConversationView::from_props(&props, window, cx))));
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.update_in(cx, |v, window, cx| v.find_act(&json!({"query": "needle"}), window, cx)).unwrap();
+        redraw(cx);
+        let at = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.find.hits.iter().map(|h| h.item).collect::<Vec<_>>());
+        assert_eq!(at(cx), [43]);
+        view.update(cx, |v, cx| v.step_find(true, cx));
+
+        items.insert(3, call("c/2", json!("c")));
+        crate::daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.changed", "data": view_of(&items)}));
+        view.update(cx, |v, cx| {
+            let _ = v.sync_list();
+            v.refresh_find(cx);
+            cx.notify();
+        });
+        redraw(cx);
+        assert_eq!(at(cx), [44], "the hit still names the row with the word");
+        assert_eq!(view.read_with(cx, |v, _| v.find.current), Some(0), "and stays the current one");
     }
 
     #[gpui::test]

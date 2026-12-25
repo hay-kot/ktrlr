@@ -680,7 +680,7 @@ impl Op for ConversationShow {
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
                    A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude, codex and pi, and gemini, copilot and opencode through ACP, have one so far). \
                    agent picks one of the session's agents by name (terminal is its old name): each agent has its own conversation, view and settings. Absent, it is the calling agent when it runs in this session, else the session's only agent. A session with several agents fails and lists them. A name that is no agent of the session, or an agent that is closed, fails with kind invalid and lists the names. \
-                   Events: conversation.item carries one changed item with the session and agent_name (and terminal, the same name, for an older app or hub); conversation.changed carries the view without items.",
+                   Events: conversation.item carries one changed item with the session and agent_name (and terminal, the same name, for an older app or hub); conversation.changed carries the view, with items only when the whole list replaces what a client holds: the agent's record was read again, or an item went in before others.",
     };
     type In = ConversationRef;
     type Out = ConversationView;

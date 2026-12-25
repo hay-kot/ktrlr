@@ -6,7 +6,7 @@
 
 mod chat;
 mod gateway;
-mod guest;
+pub(crate) mod guest;
 mod images;
 mod invites;
 mod ops;

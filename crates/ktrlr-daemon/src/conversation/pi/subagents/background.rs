@@ -1191,6 +1191,7 @@ pub(in crate::conversation) fn look_up(items: &mut Transcript) {
     items.retain(|item| !gone.contains(&item.id));
     // No client has this list yet, so none has to take it again for a row that moved.
     items.restarted = false;
+    items.nested.clear();
 }
 
 /// The rows a replay from here on could not build again: pi's session file does not have what a widget or a status file said.

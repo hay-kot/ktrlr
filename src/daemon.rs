@@ -987,6 +987,19 @@ struct Shared {
     watchers: Vec<async_channel::Sender<()>>,
 }
 
+/// Which row an item is, whatever its place in the list, and its change counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemMark {
+    pub row: u64,
+    pub revision: u64,
+}
+
+impl ItemMark {
+    fn new(revision: u64) -> Self {
+        ItemMark { row: next_conversation_revision(), revision }
+    }
+}
+
 /// A session's conversation as the conversation view shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Conversation {
@@ -994,8 +1007,8 @@ pub struct Conversation {
     pub view: Arc<Value>,
     /// The items, oldest first; an event replaces the one with its id or appends a new one.
     pub items: Vec<Value>,
-    /// Each item's change counter, beside `items`: a view remeasures only the items whose counter moved.
-    pub item_revisions: Vec<u64>,
+    /// Beside `items`: a view remeasures only the items whose mark moved, and finds a row that changed its place.
+    pub item_marks: Vec<ItemMark>,
     /// Rises with every change to the view or an item, so a view that saw this number has nothing to draw again.
     pub revision: u64,
     /// Events for it were lost: the daemon dropped a lagging stream's queue and sent a `missed` snapshot, or the stream
@@ -1013,7 +1026,18 @@ impl Conversation {
         });
         let items = items.unwrap_or_default();
         let revision = next_conversation_revision();
-        Conversation { view: Arc::new(reply), item_revisions: vec![revision; items.len()], items, revision, stale: false }
+        Conversation { view: Arc::new(reply), item_marks: items.iter().map(|_| ItemMark::new(revision)).collect(), items, revision, stale: false }
+    }
+
+    /// Each item that `before` has stays the same row, with its counter when nothing in it changed.
+    fn keep_marks_of(&mut self, before: &Conversation) {
+        let held: HashMap<&str, usize> = before.items.iter().enumerate().filter_map(|(at, item)| Some((item["id"].as_str()?, at))).collect();
+        for (item, mark) in self.items.iter().zip(&mut self.item_marks) {
+            if let Some(&at) = item["id"].as_str().and_then(|id| held.get(id)) {
+                let was = before.item_marks[at];
+                *mark = if before.items[at] == *item { was } else { ItemMark { row: was.row, ..*mark } };
+            }
+        }
     }
 
     fn put(&mut self, item: Value) {
@@ -1022,11 +1046,11 @@ impl Conversation {
         match self.items.iter().rposition(|i| i["id"] == item["id"]) {
             Some(at) => {
                 self.items[at] = item;
-                self.item_revisions[at] = self.revision;
+                self.item_marks[at].revision = self.revision;
             }
             None => {
                 self.items.push(item);
-                self.item_revisions.push(self.revision);
+                self.item_marks.push(ItemMark::new(self.revision));
             }
         }
     }
@@ -1038,9 +1062,12 @@ impl Conversation {
                 self.put(data["item"].take());
                 false
             }
-            // The agent's own record replaced the conversation (a resume, a reattach's replay): the event carries every item.
+            // The agent's own record replaced the conversation (a resume, a reattach's replay), or an item went in before others: the
+            // event carries every item.
             _ if data["items"].is_array() => {
-                *self = Conversation::from_reply(data);
+                let mut next = Conversation::from_reply(data);
+                next.keep_marks_of(self);
+                *self = next;
                 true
             }
             _ => self.set_view(data),
@@ -3940,8 +3967,8 @@ mod tests {
         shared.apply_event(Event { seq: 4, machine: "local".into(), kind: "conversation.changed".into(), data: changed });
         let held = &shared.conversations[&("s-1".to_owned(), "claude".to_owned())];
         assert_eq!(held.items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["hi", "Hello"], "an item with a held id is replaced");
-        let [first, streamed] = held.item_revisions[..] else { panic!("one revision per item") };
-        assert!(first < streamed && streamed < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
+        let [first, streamed] = held.item_marks[..] else { panic!("one mark per item") };
+        assert!(first.revision < streamed.revision && streamed.revision < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
         assert_eq!(held.view["status"], "working");
         assert!(held.view.get("items").is_none());
     }
@@ -4041,7 +4068,7 @@ mod tests {
         let ids: Vec<&str> = held.items.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(ids.len(), all.as_array().unwrap().len() + 1, "every item, not the answer's 189");
         assert_eq!(ids.last(), Some(&"after"), "the newest item is last");
-        assert_eq!((held.items.len(), held.item_revisions.len()), (ids.len(), ids.len()));
+        assert_eq!((held.items.len(), held.item_marks.len()), (ids.len(), ids.len()));
         assert_eq!(held.view["status"], "idle", "the newer event's status wins over the answer's");
         assert!(!held.stale);
         assert!(shared.reading.is_empty(), "the read is over");

@@ -1077,6 +1077,60 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     return "nine calls under the one that made them, one with its subagent; the same after a restart";
   },
 
+  /** A tool goes on calling others after a message was sent: its calls stay together under it, for a client that follows the events too. */
+  async nestedlate(s) {
+    needsSteps();
+    let feed = s.view().items;
+    const events = Bun.spawn([script, "ktrl", "events", "--topic", "sessions"], { stdout: "pipe", stderr: "ignore" });
+    void (async () => {
+      let rest = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of events.stdout) {
+        const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+        rest = lines.pop()!;
+        for (const { type, data } of lines.filter(Boolean).map((line) => JSON.parse(line).params ?? {})) {
+          if (!data?.session || data.session.replace("local/", "") !== s.id.replace("local/", "")) continue;
+          if (type === "conversation.changed" && data.items) feed = data.items;
+          if (type !== "conversation.item") continue;
+          const at = feed.findIndex((i) => i.id === data.item.id);
+          feed = at < 0 ? [...feed, data.item] : feed.with(at, data.item);
+        }
+      }
+    })();
+    try {
+      const nested = (items: Item[]) => items.filter((i) => i.tool?.nested_in);
+      s.send("Call your keep_looking tool once. Then reply with only the word finished.");
+      await until("calls of the tool", () => { const view = s.view(); if (view.status === "idle" && view.items.length > 1) throw new NotRun("the model did not call keep_looking"); return nested(view.items).length >= 2; });
+      const early = nested(s.view().items).length;
+      s.send("Also say the word mango.");
+      const during = await until("calls after the message", () => { const view = s.view(); return nested(view.items).length >= early + 4 && view; }, 60);
+      if (during.status !== "working") throw new NotRun("the tool ended before its later calls showed");
+      const ended = await s.idle(120);
+      await until("the same list from the events", () => feed.length === ended.items.length, 10);
+      const followed = feed.map((i) => i.id);
+      restartDaemon();
+      const after = await s.idle(30);
+      const loaded = await reopened(s);
+      s.keep({ early, during: during.items, ended: ended.items, followed, after: after.items, loaded: loaded.items });
+      const placed = (items: Item[]) => {
+        const at = items.findIndex((i) => i.tool?.name === "keep_looking");
+        const rows = items.slice(at + 1, at + 1 + nested(items).length);
+        const message = items.findIndex((i) => i.kind === "user" && i.text?.includes("mango"));
+        return rows.length > 0 && rows.every((i) => i.tool?.nested_in === items[at].id) && message > at + rows.length;
+      };
+      for (const [when, view] of Object.entries({ "while the tool ran": during, live: ended, "after a restart": after, "read back": loaded })) {
+        assert(placed(view.items), `${when}: ${view.items.map((i) => `${i.kind} ${i.id}`).join(", ")}`);
+      }
+      assert(during.activity?.startsWith("Running"), `the live line said ${during.activity}`);
+      assert(nested(ended.items).length === 15 && nested(loaded.items).length === 15, `${nested(ended.items).length} calls live, ${nested(loaded.items).length} read back`);
+      assert(followed.join() === ended.items.map((i) => i.id).join(), `a client that follows the events has ${followed.join(", ")}`);
+      return `${early} calls before the message and ${15 - early} after it, all under their caller: live, by the events, after a restart and read back`;
+    } finally {
+      // Not awaited: the ktrl that the script started holds the pipe until the lab goes down.
+      events.kill();
+    }
+  },
+
   /** pi cannot reach the model at first: the live line counts its tries, and the turn ends without an error once it can. */
   async retry(s) {
     needsSteps();
@@ -1355,7 +1409,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "outlivespaused", "beside", "besidequiet", "slash", "slashgone", "detach", "later", "showchild", "showforeground", "showdetached", "showfork", "showlater", "showlate", "showresumed", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "outlivespaused", "beside", "besidequiet", "slash", "slashgone", "detach", "later", "showchild", "showforeground", "showdetached", "showfork", "showlater", "showlate", "showresumed", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "nestedlate", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

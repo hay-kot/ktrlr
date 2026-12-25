@@ -16,7 +16,7 @@
 
 #### Improvements
 
-- Tools that a pi tool runs, such as those of a `codemode` script, show under that tool's card when you open it, on the desktop and on the iPhone. A run with many of them stays short. A call that started subagents always has its own card.
+- Tools that a pi tool runs, such as those of a `codemode` script, show under that tool's card when you open it, on the desktop and on the iPhone. That goes for the ones it runs after you send a message too. A run with many of them stays short. A call that started subagents always has its own card.
 - The live line says which try it is while pi tries a failed model call again, such as "Retrying 2 of 5".
 - A pi conversation shows a divider where pi compacted it, as Claude's does. Click it to read the summary.
 - pi's `find` and `ls` count as searches in a run's line, and `ls` shows the folder it listed.

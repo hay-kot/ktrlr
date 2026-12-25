@@ -73,7 +73,7 @@ impl State {
     fn apply(&mut self, kind: &str, mut data: Value) {
         match kind {
             "conversation.item" => self.put(data["item"].take()),
-            // The agent's own record replaced the conversation: the event carries every item.
+            // The agent's own record replaced the conversation, or an item went in before others: the event carries every item.
             _ if data["items"].is_array() => self.replace_all(data),
             _ => self.meta = data,
         }

@@ -116,7 +116,7 @@ A `/` command you type shows as a command row with its output, not as a chat bub
 
 While a turn runs, **Stop** ends it. A light moves through the words of what runs now, unless your system asks for reduced motion. Tool calls fold into one line, such as "Explored 2 files · ran 1 command · 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
 
-A pi tool can run other tools. Open its card to see those calls under it. They count in the run's line. A call that started subagents always has its own card in the open run.
+A pi tool can run other tools. Open its card to see those calls under it, also the ones it makes after you send a message. They count in the run's line. A call that started subagents always has its own card in the open run.
 
 When a model call fails, pi tries again. The line that names the current step then says which try it is, such as "Retrying 2 of 5".
 

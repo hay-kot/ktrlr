@@ -19018,6 +19018,82 @@ fn the_late_row_of_a_run_beside_a_workflow_has_its_place_and_time_for_every_clie
     check(&feed, &shown(&h), "after a restart");
 }
 
+/// A tool goes on calling others after the person sent a message. The calls stay under it for a client that follows the events and for one
+/// that reads the conversation, over a restart too, and many of them do not send the whole list each.
+#[cfg(unix)]
+#[test]
+fn calls_a_pi_tool_makes_after_a_message_stay_under_it_for_every_client() {
+    const LATE: usize = 40;
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-calls-after-message");
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let shown = |h: &Harness| h.conn().call("conversation.show", json!({"session": id})).unwrap()["items"].as_array().unwrap().clone();
+    let mut feed = shown(&h);
+    let call = |n: usize| {
+        let (id, result) = (format!("call_1/{n}"), json!({"content": [{"type": "text", "text": "ok"}]}));
+        [
+            json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "read", "args": {"path": "a.rs"}, "parentToolCallId": "call_1"}),
+            json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "read", "parentToolCallId": "call_1", "result": result, "isError": false}),
+        ]
+    };
+    script.say(&[vec![json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "codemode", "args": {}})], call(1).to_vec()].concat());
+    follow(&mut sub, &id, &mut feed, |feed| ids(feed).contains(&"call_1/1"));
+    h.conn().call("conversation.send", json!({"session": id, "text": "and the tests"})).unwrap();
+    prompted(&h, &id, 2);
+
+    script.say(&(2..2 + LATE).flat_map(call).collect::<Vec<_>>());
+    let mut lengths = std::collections::BTreeSet::new();
+    let last = format!("call_1/{}", 1 + LATE);
+    follow(&mut sub, &id, &mut feed, |feed| {
+        lengths.insert(feed.len());
+        feed.iter().any(|item| item["id"] == last.as_str() && item["tool"]["status"] == "done")
+    });
+    assert!(lengths.len() < LATE / 2, "a list for nearly every call: {lengths:?}");
+    let live = shown(&h);
+    assert_eq!(ids(&feed), ids(&live));
+    let calls: Vec<String> = std::iter::once("call_1".to_owned()).chain((1..2 + LATE).map(|n| format!("call_1/{n}"))).collect();
+    let (message, rows) = ids(&live)[1..].split_last().map(|(last, rows)| ((*last).to_owned(), rows.to_vec())).unwrap();
+    assert_eq!(rows, calls);
+    assert_eq!(live.last().unwrap()["text"], "and the tests", "{message}");
+
+    h.restart();
+    let after = conversation_until(&mut h.conn(), &id, |v| v["items"].as_array().is_some_and(|items| items.len() == live.len()));
+    assert_eq!(ids(after["items"].as_array().unwrap()), ids(&live), "after a restart");
+}
+
+/// A long conversation is megabytes, and a client can be a phone.
+#[cfg(unix)]
+#[test]
+fn a_big_list_waits_longer_before_it_goes_out_again_for_a_late_call() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-big-list");
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let mut feed = Vec::new();
+    let call = |n: usize, text: &str| {
+        let id = format!("call_1/{n}");
+        [
+            json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "read", "args": {}, "parentToolCallId": "call_1"}),
+            json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "read", "parentToolCallId": "call_1", "result": {"content": [{"type": "text", "text": text}]}, "isError": false}),
+        ]
+    };
+    let page = "0123456789abcdef".repeat(1000);
+    script.say(&[json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "codemode", "args": {}})]);
+    script.say(&(1..=140).flat_map(|n| call(n, &page)).collect::<Vec<_>>());
+    follow(&mut sub, &id, &mut feed, |feed| feed.iter().any(|item| item["id"] == "call_1/140" && item["tool"]["status"] == "done"));
+    h.conn().call("conversation.send", json!({"session": id, "text": "and the tests"})).unwrap();
+    prompted(&h, &id, 2);
+
+    let before = Instant::now();
+    script.say(&call(141, "ok"));
+    follow(&mut sub, &id, &mut feed, |feed| ids(feed).contains(&"call_1/141"));
+    script.say(&call(142, "ok"));
+    follow(&mut sub, &id, &mut feed, |feed| ids(feed).contains(&"call_1/142"));
+    // timing: the wait between two lists of over 2 MB is what is under test
+    assert!(before.elapsed() >= Duration::from_secs(2), "the second list came after {:?}", before.elapsed());
+}
+
 /// pi's answer to `get_commands`, with the package's stop.
 #[cfg(unix)]
 fn stop_command_listed(name: &str) -> Value {
