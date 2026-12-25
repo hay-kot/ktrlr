@@ -3,7 +3,8 @@
 // As a program (cc standin.c): a server that accepts every stream and never sends an event. It registers under the name in
 // argv[1], prints "registered" for each stream and "stopped" for each that stops, and ends when its stdin closes. With a
 // number in argv[2] it answers that many streams, prints "held" for the next ones and leaves them without an answer; -1 answers
-// all. With a number in argv[3] it waits that many milliseconds before each answer to a stream that registers.
+// all. With a number in argv[3] it waits that many milliseconds before each answer to a stream that registers. With "refuse" in
+// argv[4] it prints "refused" for the next ones and answers them with an error.
 // As a library (cc -dynamiclib -DLOOKUP standin.c), loaded with DYLD_INSERT_LIBRARIES: sends the process's lookup of
 // com.apple.FSEvents to the name in FSEVENTS_STANDIN, after it refused the first FSEVENTS_REFUSALS of them. dyld ignores such a
 // replacement in a main program. Prints "waiting" when a lookup finds no server.
@@ -66,7 +67,7 @@ typedef struct {
   mach_msg_header_t header;
   NDR_record_t ndr;
   kern_return_t result;
-} Unregistered;
+} Result;
 
 static void *end_with_stdin(void *unused) {
   char byte;
@@ -95,7 +96,7 @@ int main(int argc, char **argv) {
   for (;;) {
     if (mach_msg(&request.header, MACH_RCV_MSG, 0, sizeof request, ports, 0, 0)) return 1;
     if (request.header.msgh_id == UNREGISTER) {
-      Unregistered answer = {.ndr = NDR_record};
+      Result answer = {.ndr = NDR_record};
       answer.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.header.msgh_bits), 0);
       answer.header.msgh_size = sizeof answer;
       answer.header.msgh_remote_port = request.header.msgh_remote_port;
@@ -108,6 +109,17 @@ int main(int argc, char **argv) {
     if (request.header.msgh_id != REGISTER) {
       fprintf(stderr, "unknown request %d\n", request.header.msgh_id);
       return 1;
+    }
+    if (!answers && argc > 4) {
+      Result answer = {.ndr = NDR_record, .result = KERN_FAILURE};
+      answer.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.header.msgh_bits), 0);
+      answer.header.msgh_size = sizeof answer;
+      answer.header.msgh_remote_port = request.header.msgh_remote_port;
+      answer.header.msgh_id = REGISTERED;
+      if (mach_msg(&answer.header, MACH_SEND_MSG, sizeof answer, 0, 0, 0, 0)) return 1;
+      puts("refused");
+      fflush(stdout);
+      continue;
     }
     if (!answers) {
       puts("held");

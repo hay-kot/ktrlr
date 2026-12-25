@@ -131,6 +131,36 @@ fn lose_a_stream(after_a_restart: bool) {
     }
 }
 
+/// A stream that cannot be made again is tried again, and one that is lost in a restart during those tries comes back too.
+#[test]
+fn a_lost_watch_is_tried_again_and_hides_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = compile(&dir.path().join("standin"), &[]);
+    // As in `lose_a_stream`, one of the streams is notify's own.
+    for answers in ["5", "6"] {
+        let name = format!("dev.ktrlr.test.fsevents.again.{answers}.{}", std::process::id());
+        let start = |args: &[&str]| Process::start(Command::new(&server).arg(&name).args(args));
+        let first = start(&[]);
+        let watcher = watcher(dir.path(), &name, 0, "watcher_process");
+        watcher.wait_for_lines("the watches to be live", "watching", 1);
+
+        drop(first);
+        let loses_one = start(&[answers]);
+        loses_one.wait_for_lines("a registration to wait for the second server", "held", 1);
+        drop(loses_one);
+        let refuses_it = start(&[&WATCHES.to_string(), "0", "refuse"]);
+        refuses_it.wait_for_lines("the other streams to register with the third server", "registered", WATCHES);
+        refuses_it.wait_for_lines("the lost stream to be tried twice", "refused", 2);
+
+        drop(refuses_it);
+        let loses_another = start(&[answers]);
+        loses_another.wait_for_lines("a registration to wait for the fourth server", "held", 1);
+        drop(loses_another);
+        let last = start(&[]);
+        last.wait_for_lines("every stream, also notify's own, to register with the last server", "registered", WATCHES + 1);
+    }
+}
+
 /// Restarts the stand-in once under `watches` watches, the new one with `delay_ms` before each answer. Returns how many streams
 /// registered with the new one and how many rescans the handlers got.
 fn restart(watches: usize, delay_ms: u64) -> (usize, usize) {
