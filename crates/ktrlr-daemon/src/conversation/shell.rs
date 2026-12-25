@@ -21,11 +21,15 @@ use crate::Inner;
 pub(crate) const TO_AGENT: usize = 30_000;
 /// How much of a run's output its transcript row keeps.
 const IN_ROW: usize = 64 * 1024;
+/// How the id of a run's row starts.
+pub(super) const ROW: &str = "shell-";
 /// How often a running command's row goes out while its output grows.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 
 /// The command that runs now in a conversation.
 pub(crate) struct Running {
+    /// The id of its row.
+    pub(super) row: String,
     tree: Tree,
     stopped: Arc<AtomicBool>,
 }
@@ -33,6 +37,8 @@ pub(crate) struct Running {
 /// A finished run the agent has not seen yet.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run {
+    /// The id of its row.
+    pub(crate) row: String,
     pub(crate) command: String,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
@@ -53,9 +59,9 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
     }
     let mut child = start(&command, &slot.session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot start the shell: {e}")))?;
     let stopped = Arc::new(AtomicBool::new(false));
-    conversation.shell = Some(Running { tree: Tree::attach(&child), stopped: Arc::clone(&stopped) });
     // Unique across daemons, as a message's id is: the next daemon puts the row back from the notes.
-    let id = format!("shell-{}", sessions::new_uuid());
+    let id = format!("{ROW}{}", sessions::new_uuid());
+    conversation.shell = Some(Running { row: id.clone(), tree: Tree::attach(&child), stopped: Arc::clone(&stopped) });
     let item = conversation.transcript.entry(&id, || row(&id, &command)).clone();
     let started_at = conversation.process.as_ref().and_then(|p| p.host.as_ref()).map(|link| link.applied());
     publish_item(&mut state, &slot.key, &item);
@@ -97,7 +103,14 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
                 }
             }
             let code = child.wait().ok().and_then(|status| status.code());
-            let run = Run { command, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned(), code, stopped: stopped.load(Ordering::Relaxed) };
+            let run = Run {
+                row: id.clone(),
+                command,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                code,
+                stopped: stopped.load(Ordering::Relaxed),
+            };
             finish(&inner, &key, &id, &String::from_utf8_lossy(&shown), run, started_at);
         })
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot watch the command: {e}")))?;
@@ -253,7 +266,7 @@ mod tests {
     }
 
     fn run(command: &str, stdout: &str, stderr: &str, code: Option<i32>) -> Run {
-        Run { command: command.into(), stdout: stdout.into(), stderr: stderr.into(), code, stopped: false }
+        Run { row: String::new(), command: command.into(), stdout: stdout.into(), stderr: stderr.into(), code, stopped: false }
     }
 
     #[test]

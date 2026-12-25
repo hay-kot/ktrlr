@@ -799,6 +799,10 @@ impl FoldApi for Fold {
         }
     }
 
+    fn loads_history(&self) -> bool {
+        self.loading || (self.resume.is_some() && self.session.is_none())
+    }
+
     fn holds_messages(&self) -> bool {
         !self.queued.is_empty()
     }

@@ -13256,6 +13256,7 @@ fn a_message_not_sent_to_codex_stays_after_the_history_an_old_codex_reads() {
 /// `last_answer` is the history's answer the view shows.
 #[cfg(unix)]
 fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
+    use base64::Engine as _;
     let mut h = Harness::start();
     let mut conn = h.conn();
     let stub = STUB_CODEX.replacen("#!/bin/sh\n", "#!/bin/sh\n[ -e \"$0.deaf\" ] && exec sleep 600\n", 1);
@@ -13278,7 +13279,9 @@ fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
     let mut conn = h.conn();
     conn.call("session.start", json!({"session": id})).unwrap();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(b"png");
+    let shot = conn.call("conversation.attach", json!({"session": id, "name": "shot.png", "data": data})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [shot["path"]]})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
 
     std::fs::remove_file(format!("{}.deaf", codex.display())).unwrap();
@@ -13291,6 +13294,8 @@ fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&last_answer.to_owned()) && !unsent(v).is_empty());
     let last = view["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["not_sent"]["text"], "look", "the message stands after the history: {view}");
+    let image = conn.call("conversation.image", json!({"session": id, "image": last["images"][0]["id"]})).unwrap();
+    assert_eq!(image["data"], data.as_str(), "its image still reads: {view}");
 }
 
 /// codex's app server for one thread `th-1` whose history is a "hello" turn. A turn echoes the person's message as
@@ -17059,6 +17064,160 @@ fn an_acp_conversation_resumes_in_its_terminal_and_through_session_load_after_a_
     assert!(read["text"].as_str().unwrap().contains("made it earlier"), "what this daemon saw stays readable: {read}");
     conn.call("session.start", json!({"session": id})).unwrap();
     wait_until("the agent to load its conversation again", || lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).count() == before + 2);
+}
+
+/// The agent replays the whole conversation when it starts again, and what the person sent meanwhile is not in it.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_while_an_acp_agent_loads_its_conversation_stays_behind_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let load = r#"*'"method":"session/load"'*)"#;
+    let held = format!(r#"{load} while [ ! -e "$0.go" ]; do sleep 0.05; done"#);
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &STUB_ACP.replacen(load, &held, 1));
+    std::fs::write(format!("{}.load", gemini.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "acpwait", "path": h.folder("acpwait"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to be asked for its conversation", || beside(&gemini, "lines").contains(r#""method":"session/load""#));
+    conn.call("conversation.shell", json!({"session": id, "command": "echo loading"})).unwrap();
+    shell_row(&mut conn, &id, "done");
+    conn.call("conversation.send", json!({"session": id, "text": "and another"})).unwrap();
+    std::fs::write(format!("{}.go", gemini.display()), "").unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(asked_rows(&view), ["make a file", "!echo loading", "and another"], "{view}");
+}
+
+/// The notes of both have the same place in codex's log, and the command's is written when it ends, after the message's.
+#[cfg(unix)]
+#[test]
+fn a_command_and_a_message_sent_while_it_runs_keep_their_order_after_a_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, codex) = codex_that_loads_its_thread(&h, &mut conn, History::Whole);
+    let send = |conn: &mut Conn, text: &str| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap());
+    send(&mut conn, "two");
+    wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
+    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done", codex.display());
+    conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
+    send(&mut conn, "three");
+    flag(&codex, "ran");
+    shell_row(&mut conn, &id, "done");
+    flag(&codex, "open");
+    let command = format!("!{running}");
+    let expected = ["one", "two", command.as_str(), "three"];
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
+    assert_eq!(asked_rows(&view), expected, "live: {view}");
+    h.restart();
+    let view = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !user_rows(v).is_empty());
+    assert_eq!(asked_rows(&view), expected, "after a restart: {view}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_runs_when_codex_names_a_new_thread_still_reads_as_running() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), QUEUE_CODEX);
+    flag(&codex, "asked");
+    let id = create_id(&mut conn, json!({"name": "fresh", "path": h.folder("fresh"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done", codex.display());
+    conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
+    shell_row(&mut conn, &id, "running");
+    flag(&codex, "ran");
+    shell_row(&mut conn, &id, "done");
+    assert!(view["items"].as_array().unwrap().iter().any(|i| i["tool"]["status"] == "running"), "{view}");
+}
+
+/// The same for a message sent before the agent has even answered `initialize`, and in the replay of the next daemon.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_before_an_acp_agent_greets_stays_behind_its_conversation_also_after_a_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let hello = r#"*'"method":"initialize"'*)"#;
+    let held = format!(r#"{hello} while [ -e "$0.hold" ] && [ ! -e "$0.go" ]; do sleep 0.05; done"#);
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &STUB_ACP.replacen(hello, &held, 1));
+    flag(&gemini, "load");
+    let id = create_id(&mut conn, json!({"name": "acphello", "path": h.folder("acphello"), "agent": gemini.to_string_lossy()}));
+    let answered = |conn: &mut Conn| {
+        conversation_until(conn, &id, |v| v["status"] == "blocked");
+        conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+        conversation_until(conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1")
+    };
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    answered(&mut conn);
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let greetings = || beside(&gemini, "lines").matches(r#""method":"initialize""#).count();
+    let before = greetings();
+    flag(&gemini, "hold");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the new agent to be greeted", || greetings() > before);
+    conn.call("conversation.send", json!({"session": id, "text": "and another"})).unwrap();
+    flag(&gemini, "go");
+    let view = answered(&mut conn);
+    assert_eq!(user_rows(&view), ["make a file", "and another"], "{view}");
+
+    h.restart();
+    let view = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !user_rows(v).is_empty());
+    assert_eq!(user_rows(&view), ["make a file", "and another"], "after a restart: {view}");
+}
+
+/// Each earlier row that the agent replays goes in above the message, and a list for each of them would send a long conversation many times over.
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_for_a_long_acp_history_does_not_send_the_list_for_each_row() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let load = r#"*'"method":"session/load"'*)"#;
+    let long = format!(
+        r#"{load} while [ ! -e "$0.go" ]; do sleep 0.05; done
+      n=0; while [ $n -lt 200 ]; do n=$((n + 1)); update "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"old-$n\",\"title\":\"step $n\",\"status\":\"completed\"}}"; done"#
+    );
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &STUB_ACP.replacen(load, &long, 1));
+    std::fs::write(format!("{}.load", gemini.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "acplong", "path": h.folder("acplong"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to be asked for its conversation", || beside(&gemini, "lines").contains(r#""method":"session/load""#));
+    conn.call("conversation.send", json!({"session": id, "text": "and another"})).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    std::fs::write(format!("{}.go", gemini.display()), "").unwrap();
+    let (mut lists, mut blocked, mut whole) = (0, false, false);
+    sub.event_matching(|kind, data| {
+        if kind == "conversation.changed" {
+            let items = data["items"].as_array().filter(|items| !items.is_empty());
+            lists += usize::from(items.is_some());
+            whole |= items.is_some_and(|items| items.iter().any(|item| item["id"] == "old-200"));
+            blocked |= data["status"] == "blocked";
+        }
+        blocked && whole
+    });
+    assert!(lists < 50, "{lists} whole lists for a load of 200 rows");
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    let rows = view["items"].as_array().unwrap();
+    assert!(rows.len() > 200, "{} rows", rows.len());
+    assert_eq!(user_rows(&view), ["make a file", "and another"]);
+    let place = |id: &str| rows.iter().position(|row| row["id"] == id).unwrap();
+    assert!(place("old-200") < rows.iter().position(|row| row["text"] == "and another").unwrap(), "{view}");
 }
 
 // The no-main-agent design (t-w301wvgn): every agent of a session or chat is a row, and the daemon opens, closes, stops, starts,
@@ -20895,6 +21054,195 @@ fn slow_queue_codex() -> String {
         r#"*'"method":"thread/resume"'*) printf '%s\n' "$line" >> "$0.threads"; while [ -e "$0.asked" ] && [ ! -e "$0.open" ]; do sleep 0.05; done; printf "#,
         1,
     )
+}
+
+/// How the codex of `codex_that_loads_its_thread` gives its earlier turns.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum History {
+    /// All of them in the answer to `thread/resume`.
+    Whole,
+    /// A page with "one", then a page with "one b".
+    Paged,
+    /// To `thread/read`, as a codex from before pages does.
+    Read,
+}
+
+/// A codex conversation with the turn "one" whose next message starts codex again, on the same thread. That codex answers `thread/resume` once
+/// `.open` exists. After that it says `.paging` and gives its earlier turns once `.page` exists, and says `.paging2` and gives the second
+/// page once `.page2` exists.
+#[cfg(unix)]
+fn codex_that_loads_its_thread(h: &Harness, conn: &mut Conn, history: History) -> (String, PathBuf) {
+    let one = r#"{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"one"}]}]}"#;
+    let gate = |said: &str, opens: &str| format!(r#": > "$0.{said}"; while [ ! -e "$0.{opens}" ]; do sleep 0.05; done"#);
+    let (first, second) = (gate("paging", "page"), gate("paging2", "page2"));
+    let turns = if history == History::Read {
+        r#"printf '{"id":%s,"error":{"code":-32601,"message":"unknown method"}}\n' "$id""#.to_owned()
+    } else {
+        format!(r#"{first}; printf '{{"id":%s,"result":{{"data":[{one}],"nextCursor":"c2"}}}}\n' "$id""#)
+    };
+    let list = format!(
+        r#"*'"method":"thread/turns/list"'*'"c2"'*) {second}; printf '{{"id":%s,"result":{{"data":[{}],"nextCursor":null}}}}\n' "$id" ;;
+    *'"method":"thread/turns/list"'*) {turns} ;;
+    *'"method":"thread/read"'*) {first}; printf '{{"id":%s,"result":{{"thread":{{"id":"th-q","turns":[{one}]}}}}}}\n' "$id" ;;
+    *'"method":"initialize"'*)"#,
+        one.replace("tu-0", "tu-0b").replace("u-0\"", "u-0b\"").replace("one", "one b")
+    );
+    let stub = slow_queue_codex().replacen(r#"*'"method":"initialize"'*)"#, &list, 1).replacen(r#""turns":[]"#, r#""turns":['"$(cat "$0.whole" 2>/dev/null)"']"#, 1);
+    assert!(stub.contains("thread/turns/list") && stub.contains("$0.whole"));
+    let codex = executable(&h.dir.path().join("bin/codex"), &stub);
+    flag(&codex, "asked");
+    flag(&codex, "open");
+    let folder = h.folder("load");
+    let id = create_id(conn, json!({"name": "load", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(conn, &id, |v| v["status"] == "idle" && user_rows(v) == ["one"]);
+
+    // Only a thread with a rollout is resumed.
+    let day = h.paths.data_home.join("codex/sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-25T00-00-00-th-q.jsonl"), format!("{}\n", json!({"type": "session_meta", "payload": {"id": "th-q", "cwd": folder}}))).unwrap();
+    std::fs::remove_file(format!("{}.open", codex.display())).unwrap();
+    if history == History::Whole {
+        std::fs::write(format!("{}.whole", codex.display()), one).unwrap();
+    }
+    // The new mode needs a new process, which the next message starts.
+    conn.call("conversation.mode", json!({"session": id, "mode": "read-only"})).unwrap();
+    (id, codex)
+}
+
+#[cfg(unix)]
+fn flag(agent: &Path, name: &str) {
+    std::fs::write(format!("{}.{name}", agent.display()), "").unwrap();
+}
+
+#[cfg(unix)]
+fn flagged(agent: &Path, name: &str) -> bool {
+    Path::new(&format!("{}.{name}", agent.display())).exists()
+}
+
+#[cfg(unix)]
+fn sent_as(view: &Value, text: &str) -> (Value, Option<u64>) {
+    let row = view["items"].as_array().unwrap().iter().find(|i| i["text"] == text).unwrap_or(&Value::Null);
+    (row["id"].clone(), row["started_at"].as_u64())
+}
+
+/// codex's own record of the thread has none of the messages that wait for it. They go to codex once all of it is in, and their rows stay
+/// behind it, at the time the person sent them. The next daemon replays the same records and has to end up with the same.
+#[cfg(unix)]
+fn messages_stay_behind_the_history(history: History, more_while_it_loads: bool) {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, codex) = codex_that_loads_its_thread(&h, &mut conn, history);
+    let send = |conn: &mut Conn, text: &str| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap());
+    let show = |conn: &mut Conn| conn.call("conversation.show", json!({"session": id})).unwrap();
+    // A client that only follows the events, as the app and the phone do.
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let mut feed = show(&mut conn)["items"].as_array().unwrap().clone();
+    send(&mut conn, "two");
+    wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
+    let before = show(&mut conn);
+    assert_eq!(user_rows(&before), ["one", "two"], "{history:?}: the row shows before codex answers: {before}");
+    let mut sent = vec![("two", sent_as(&before, "two"))];
+    flag(&codex, "open");
+    if history != History::Whole {
+        wait_until("codex to be asked for its turns", || flagged(&codex, "paging"));
+        if more_while_it_loads {
+            send(&mut conn, "three");
+            let loading = show(&mut conn);
+            assert_eq!(user_rows(&loading), ["two", "three"], "{history:?}: {loading}");
+            sent.push(("three", sent_as(&loading, "three")));
+        }
+        flag(&codex, "page");
+    }
+    if history == History::Paged {
+        wait_until("codex to be asked for the second page", || flagged(&codex, "paging2"));
+        if more_while_it_loads {
+            send(&mut conn, "four");
+            let between = show(&mut conn);
+            assert_eq!(user_rows(&between), ["one", "two", "three", "four"], "{between}");
+            sent.push(("four", sent_as(&between, "four")));
+        }
+        flag(&codex, "page2");
+    }
+    let earlier: &[&str] = if history == History::Paged { &["one", "one b"] } else { &["one"] };
+    let check = |view: &Value, when: &str| {
+        let expected: Vec<&str> = earlier.iter().copied().chain(sent.iter().map(|(text, _)| *text)).collect();
+        assert_eq!(user_rows(view), expected, "{history:?}, {when}: {view}");
+        for (text, first) in &sent {
+            assert!(first.1.is_some() && sent_as(view, text) == *first, "{history:?}, {when}: {text:?} keeps its id and the time it was sent at, {first:?}: {view}");
+        }
+        assert!(earlier.iter().all(|text| sent_as(view, text).1.is_none()), "{history:?}, {when}: history has no time: {view}");
+    };
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
+    check(&view, "live");
+    let live = view["items"].as_array().unwrap();
+    follow(&mut sub, &id, &mut feed, |feed| ids(feed) == ids(live));
+    h.restart();
+    let view = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && !user_rows(v).is_empty());
+    check(&view, "after a restart");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_for_codexs_thread_stays_behind_its_history_also_after_a_restart() {
+    for history in [History::Whole, History::Paged, History::Read] {
+        messages_stay_behind_the_history(history, false);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn messages_sent_while_codex_loads_its_thread_stay_behind_all_of_it() {
+    for history in [History::Paged, History::Read] {
+        messages_stay_behind_the_history(history, true);
+    }
+}
+
+/// The person's rows in order: their messages, and their commands as `!command`.
+#[cfg(unix)]
+fn asked_rows(view: &Value) -> Vec<String> {
+    let row = |i: &Value| match i["kind"].as_str() {
+        Some("user") => i["text"].as_str().map(str::to_owned),
+        _ if i["tool"]["name"] == "!" => i["tool"]["input"]["command"].as_str().map(|command| format!("!{command}")),
+        _ => None,
+    };
+    view["items"].as_array().unwrap().iter().filter_map(row).collect()
+}
+
+/// A `!command` is the daemon's own run: codex's record of the thread never has its row.
+#[cfg(unix)]
+#[test]
+fn a_command_run_before_codex_has_loaded_its_thread_keeps_its_row() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, codex) = codex_that_loads_its_thread(&h, &mut conn, History::Read);
+    conn.call("conversation.shell", json!({"session": id, "command": "echo stopped"})).unwrap();
+    shell_row(&mut conn, &id, "done");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
+    conn.call("conversation.shell", json!({"session": id, "command": "echo starting"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "done").count() == 2);
+    flag(&codex, "open");
+    wait_until("codex to be asked for its turns", || flagged(&codex, "paging"));
+    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done; echo paged", codex.display());
+    conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
+    flag(&codex, "page");
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
+    flag(&codex, "ran");
+    let ended = shell_row(&mut conn, &id, "done");
+    assert_eq!(ended["tool"]["output"], "paged\n", "the row still follows its command: {ended}");
+    let running = format!("!{running}");
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(asked_rows(&view), ["one", "!echo stopped", "two", "!echo starting", &running], "{view}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && !user_rows(v).is_empty());
+    // No process ran at the first command, so no log has it.
+    assert_eq!(asked_rows(&view), ["one", "two", "!echo starting", &running], "{view}");
 }
 
 /// The sandbox of the codex that took the last prompt.

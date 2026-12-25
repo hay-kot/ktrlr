@@ -319,6 +319,12 @@ pub(crate) trait Fold: Send {
         false
     }
 
+    /// Whether the agent's own record of the conversation is still to come, or on its way in. It replaces what the daemon shows, and what
+    /// the person sent and ran meanwhile is not in it.
+    fn loads_history(&self) -> bool {
+        false
+    }
+
     /// Whether the agent's first record, whatever it is, shows it is up. codex is ready only once it names its thread.
     fn ready_on_record(&self) -> bool {
         true
@@ -388,7 +394,12 @@ pub(super) fn set_tool_kind(adapter: &dyn AgentAdapter, item: &mut Item) {
 
 /// An item from a loaded history is finished: nothing in it streams or waits any more, so no tool stays running or
 /// asking, and no approval request outlives the process that held it.
+///
+/// Not a `!command`: the daemon runs it, whatever process the agent has, and ends its row itself.
 pub(super) fn settle(item: &mut Item) {
+    if item.id.starts_with(super::shell::ROW) {
+        return;
+    }
     item.streaming = false;
     let Some(tool) = item.tool.as_mut() else { return };
     lose_subagents(tool);

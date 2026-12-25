@@ -38,6 +38,9 @@
 - A tool call that pi dropped because its message failed no longer shows as running.
 - Queued messages go out after you change Claude's effort or Codex's mode. Before, they could wait until your next message, which then went first. A message you send while the agent starts again goes behind them.
 - A message or a second change right after you change Claude's effort or Codex's mode no longer runs the agent with the old setting.
+- A message you send while Codex or an ACP agent still loads its conversation, for example right after a switch back from the terminal, stays in the conversation, after the earlier messages. Before, the agent answered it but your message was gone or stood above them.
+- A `!` command you run before Codex or an ACP agent has loaded its conversation keeps its row, in its place and with its output. Before, the row was gone, stood above the earlier messages, or read as done while the command still ran.
+- An image in a message that did not reach Codex or an ACP agent still opens after the agent loaded its conversation.
 - Switching an agent to its terminal, or closing it, while it starts no longer leaves a second agent running that no view shows.
 - Closing an agent, or stopping, deleting or recycling its session, while it switches to its terminal no longer leaves the agent running there. A session you stop at that moment also brings the agent back when it starts again. Before, the agent stayed closed.
 - Stopping, closing, deleting or recycling while an agent starts in a terminal no longer leaves that agent running. This covers a session or chat that starts, an agent you open, and a switch to another agent. A shell that starts in a session you stop goes too. All of this also holds when Ktrlr restarts before the terminal is there.

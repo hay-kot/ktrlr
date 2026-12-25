@@ -49,7 +49,7 @@ pub(super) fn bring_back(inner: &Inner, key: &ConvKey, agent: Agent) {
     let conversation = entry(&mut state, key, agent);
     if conversation.not_sent.is_empty() {
         conversation.not_sent = items;
-        conversation.keep_unsent_images();
+        conversation.transcript.keep_images(&conversation.not_sent);
     }
 }
 

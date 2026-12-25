@@ -143,6 +143,40 @@ impl Transcript {
         self.index.get(id).map(|at| &mut self.items[*at])
     }
 
+    /// Takes out the items `waits` picks. The flag says whether they were the last ones.
+    fn take_waiting(&mut self, waits: impl Fn(&Item) -> bool) -> (Vec<Item>, bool) {
+        let waiting: Vec<Item> = self.items.iter().filter(|item| waits(item)).cloned().collect();
+        let were_last = self.items.iter().rev().take_while(|item| waits(item)).count() == waiting.len();
+        if were_last {
+            // For each record of a long history, so without a look at the whole index.
+            self.items.truncate(self.items.len() - waiting.len());
+            for item in &waiting {
+                self.index.remove(&item.id);
+            }
+        } else {
+            self.retain(|item| !waits(item));
+        }
+        (waiting, were_last)
+    }
+
+    /// Puts items that `take_waiting` took out back, last.
+    fn put_last(&mut self, waiting: Vec<Item>) {
+        self.keep_images(&waiting);
+        for item in waiting {
+            let id = item.id.clone();
+            self.entry(&id, || item);
+        }
+    }
+
+    /// Has `conversation.image` find the images of `items`, which a `restart` or a new read of the transcript forgot.
+    fn keep_images(&mut self, items: &[Item]) {
+        for image in items.iter().flat_map(|item| &item.images) {
+            if let Some(path) = &image.path {
+                self.images.keep_file(&image.id, path);
+            }
+        }
+    }
+
     /// Moves the item at `from` behind the item `after`, or to the start when that is None. It stays when `after` is gone.
     fn move_after(&mut self, from: usize, after: Option<&str>) {
         let to = after.map_or(Some(0), |after| self.index.get(after).map(|at| at + 1));
@@ -150,6 +184,18 @@ impl Transcript {
             self.shift(from, to);
             self.restarted = true;
         }
+    }
+
+    /// Moves the last item, a `!command`, before the ones that began after it. Its note is from its end, so what the person sent while it ran
+    /// comes first in a replay.
+    fn put_before_later(&mut self, id: &str) {
+        let last = self.items.len() - 1;
+        if self.index.get(id) != Some(&last) {
+            return;
+        }
+        let began = self.items[last].started_at;
+        let later = self.items[..last].iter().rev().take_while(|item| began.is_some() && item.started_at > began).count();
+        self.shift(last, last - later);
     }
 
     fn shift(&mut self, from: usize, to: usize) {
@@ -873,15 +919,6 @@ impl Conversation {
     fn hint_unsent(&mut self, hint: &str, which: impl Fn(&Item) -> bool) {
         for not_sent in self.not_sent.iter_mut().filter(|item| which(item)).filter_map(|item| item.not_sent.as_mut()) {
             not_sent.hint = Some(hint.to_owned());
-        }
-    }
-
-    /// The unsent messages' images, put where `conversation.image` finds them after the transcript was read anew.
-    fn keep_unsent_images(&mut self) {
-        for image in self.not_sent.iter().flat_map(|item| &item.images) {
-            if let Some(path) = &image.path {
-                self.transcript.images.keep_file(&image.id, path);
-            }
         }
     }
 
@@ -1974,7 +2011,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     if !conversation.history_read {
         conversation.transcript = transcript;
         conversation.mark_subagents(conversation.calls_with_subagents());
-        conversation.keep_unsent_images();
+        conversation.transcript.keep_images(&conversation.not_sent);
         conversation.history_read = true;
     }
     drop(state);
@@ -4083,7 +4120,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             }
             if let Some(conversation) = reader.state().conversations.by_key.get_mut(&slot.key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) {
                 conversation.transcript = transcript;
-                conversation.keep_unsent_images();
+                conversation.transcript.keep_images(&conversation.not_sent);
             }
             host::tail(&reader, &slot.key, generation, &link, pid, Some(replay_to));
         })
@@ -4193,11 +4230,10 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
     conversation.transcript.entry(&item.id, || item.clone());
-    for image in &item.images {
-        if let Some(path) = &image.path {
-            conversation.transcript.images.keep_file(&image.id, path);
-        }
+    if item.id.starts_with(shell::ROW) {
+        conversation.transcript.put_before_later(&item.id);
     }
+    conversation.transcript.keep_images(std::slice::from_ref(item));
     if let Some(at) = item.started_at {
         conversation.replay_clock.newest = conversation.replay_clock.newest.max(at);
     }
@@ -4346,7 +4382,27 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         committed();
         return;
     };
+    // The agent's record of the conversation has neither the messages nor the `!command` runs that wait for it. They are out of the driver's
+    // sight while it applies that record, which would drop or settle them, and they stay behind what it adds.
+    let (waiting, were_last) = if driver.loads_history() {
+        // Each of them, also one a replay has as arrived: the notes have a reply at the offset before the record it answers, so a message
+        // that the last page released counts as arrived before that page.
+        let pending = conversation.pending.iter();
+        let runs = conversation.pending_shell.iter().chain(pending.clone().flat_map(|p| &p.runs)).map(|run| &run.row);
+        let ids: HashSet<&String> = pending.map(|p| &p.id).chain(runs).chain(conversation.shell.as_ref().map(|running| &running.row)).collect();
+        // A replay has no runs, only the rows its notes put back, and before the agent has loaded they are all of this process.
+        conversation.transcript.take_waiting(|item| ids.contains(&item.id) || conversation.replaying && item.id.starts_with(shell::ROW))
+    } else {
+        (Vec::new(), true)
+    };
+    let others = conversation.transcript.items.len();
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    if !waiting.is_empty() {
+        if !conversation.replaying && (!were_last || conversation.transcript.items.len() != others) {
+            conversation.unplaced.extend(changed.iter().cloned());
+        }
+        conversation.transcript.put_last(waiting);
+    }
     // Before that, what the agent says is its own start, not a sign that it has the message.
     if driver.is_reply(record) || matches!(signal, Signal::TurnBegan | Signal::TurnDone { .. } | Signal::Asking { .. }) {
         conversation.process.iter().for_each(|process| process.stdin.has_read());
@@ -4355,6 +4411,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.pending.retain(|p| !p.arrived());
     }
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
+    if restarted {
+        conversation.transcript.keep_images(&conversation.not_sent);
+    }
     // A replay keeps a time too when no daemon had: the next replay must not work it out anew.
     let has_time = record_time(record).is_some() || conversation.replaying && conversation.replay_clock.noted.is_some();
     let wall = if conversation.replaying { conversation.replay_clock.at(record) } else { now_ms() };
@@ -5248,7 +5307,7 @@ mod tests {
 
     #[test]
     fn the_view_counts_the_shell_runs_that_go_in_front_of_the_next_message() {
-        let run = |command: &str| shell::Run { command: command.into(), stdout: String::new(), stderr: String::new(), code: Some(0), stopped: false };
+        let run = |command: &str| shell::Run { row: String::new(), command: command.into(), stdout: String::new(), stderr: String::new(), code: Some(0), stopped: false };
         let mut conversation = Conversation::default();
         assert_eq!(conversation.shell_waiting(), 0);
         conversation.pending_shell.push(run("ls"));
