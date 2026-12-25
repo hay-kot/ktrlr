@@ -6526,6 +6526,29 @@ fn two_machines_conversation_interrupt() {
     wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
 }
 
+/// A person interrupts an agent because something goes wrong, so it must not wait for a start on the same machine.
+#[cfg(unix)]
+#[test]
+fn a_remote_interrupt_does_not_wait_for_another_call_to_the_machine() {
+    let c = Conversations::new();
+    c.ask();
+    let (local, remote) = (&c.f.machines.local, &c.f.machines.remote);
+    let qualified = Fixture::qualified();
+    wait_for("the connection for ends", || ends_opened(local) == 1);
+    remote.write_file("run-holds", "");
+    std::thread::scope(|scope| {
+        let open = scope.spawn(|| local.run(&["session", "open", &qualified, "shell"]));
+        wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| !runs.is_empty()));
+        let interrupted = local.run(&["conversation", "interrupt", &qualified]);
+        let core_answered = remote.path("terminals.json").exists() || open.is_finished();
+        std::fs::remove_file(remote.path("run-holds")).unwrap();
+        assert!(interrupted.status.success(), "{}", stderr(&interrupted));
+        assert!(!core_answered, "the interrupt waited for the start of the shell");
+        open.join().unwrap();
+    });
+    wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
+}
+
 /// A message the box's claude ended on comes back through the hub as not sent. The local session with the same id holds no
 /// such item, so a dismiss that works ran on the box.
 #[cfg(unix)]

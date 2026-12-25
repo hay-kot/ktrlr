@@ -2,7 +2,7 @@
 //! container `scripts/box up` starts (remote-machines design, "Outside CI").
 //! Manual only: `mise run box-test`. Without the box every test here is ignored.
 //! A box started with `scripts/box up --stable` runs the last stable release's
-//! ktrl: then only the compatibility test runs, and the others skip.
+//! ktrl: the tests that need this build's ktrl there then skip.
 //!
 //! The hub runs in a scratch daemon with its own core session. Its ssh is the
 //! box's wrapper (`ssh -F <box config>`): first on PATH for the daemon, and
@@ -61,13 +61,15 @@ impl TheBox {
         format!("/home/can/.local/share/ktrlr/bin/ktrl-{}", self.ktrl_version)
     }
 
-    /// The box's sshd host key, as `ssh-keyscan` reads it through the wrapper's port.
+    /// The box's sshd host key, as `ssh-keyscan` reads it through the wrapper's port. An sshd that starts again closes connections for a moment.
     fn trust_host_key(&self) {
         let config = std::fs::read_to_string(self.ssh.join("config")).unwrap();
         let port = config.lines().find_map(|l| l.trim().strip_prefix("Port ")).unwrap().trim().to_owned();
-        let scan = spawn::output(Command::new("ssh-keyscan").args(["-p", &port, "-t", "ed25519", "127.0.0.1"]).stdin(Stdio::null())).unwrap();
-        assert!(!scan.stdout.is_empty(), "ssh-keyscan read no key: {}", String::from_utf8_lossy(&scan.stderr));
-        std::fs::write(self.known_hosts(), scan.stdout).unwrap();
+        let key = test_support::wait_for_some("sshd to give its host key", || {
+            let scan = spawn::output(Command::new("ssh-keyscan").args(["-p", &port, "-t", "ed25519", "127.0.0.1"]).stdin(Stdio::null())).unwrap();
+            Some(scan.stdout).filter(|key| !key.is_empty())
+        });
+        std::fs::write(self.known_hosts(), key).unwrap();
     }
 }
 
@@ -104,6 +106,10 @@ impl Hub<'_> {
         let output = self.run(args);
         assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         common::parse_line(&output.stdout)
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.scratch.path("data/daemon.log")).unwrap_or_default()
     }
 
     fn hc(&self, args: &[&str]) -> Output {
@@ -158,7 +164,7 @@ impl Hub<'_> {
 impl Drop for Hub<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let log = std::fs::read_to_string(self.scratch.path("data/daemon.log")).unwrap_or_default();
+            let log = self.log();
             let tail: Vec<&str> = log.lines().rev().take(40).collect();
             eprintln!("hub daemon.log, last lines:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
         }
@@ -585,4 +591,107 @@ fn a_hub_links_the_last_stable_ktrl_and_refuses_only_what_its_surface_lacks() {
     assert_eq!(created["machine"], BOX, "{created}");
     let listed = the_box.exec(&[&the_box.remote_ktrl(), "task", "list"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(&title), "the stable ktrl stored the hub's task: {}", String::from_utf8_lossy(&listed.stderr));
+}
+
+/// Links the box and waits until its daemon answers. That daemon finds its core beside its ktrl, where `machine.update` puts it: here the
+/// test does, since an update would also replace a stable ktrl.
+fn link(hub: &Hub) {
+    hub.the_box.trust_host_key();
+    let added = hub.hc(&["machine", "add", BOX, "--install", "--json"]);
+    assert!(added.status.success(), "hc machine add --install: {} {}", String::from_utf8_lossy(&added.stdout), String::from_utf8_lossy(&added.stderr));
+    let linked = hub.the_box.exec(&["sh", "-c", "core=$(readlink -f ~/.local/bin/herdr-core) && ln -sf \"$core\" ~/.local/share/ktrlr/bin/hc && ln -sf \"$core\" ~/.local/share/ktrlr/bin/herdr-core"]);
+    assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+    wait_for("the hub to link the box", || hub.machine()["link"] == "connected");
+}
+
+/// A session on the box with a plain shell in it. The box's daemon keeps its sessions from run to run, so each has a new name.
+fn shell_on_the_box(hub: &Hub, name: &str) -> String {
+    let name = format!("{name}-{}", std::process::id());
+    let created = hub.json(&["session", "create", &name, "--machine", BOX, "--path", "/tmp", "--agent", "sh", "--wait"]);
+    created["id"].as_str().filter(|id| id.starts_with("box/")).unwrap_or_else(|| panic!("a session on the box: {created}")).to_owned()
+}
+
+/// The connection for ends over real ssh, also to a ktrl from before it existed: the box needs nothing new for it.
+#[test]
+#[ignore = "needs scripts/box up; run with mise run box-test"]
+fn a_stop_on_the_box_does_not_wait_for_another_call_there() {
+    let the_box = TheBox::from_env();
+    let the_box = the_box_running(&the_box.ktrl).unwrap();
+    let hub = Hub::new(&the_box);
+    link(&hub);
+    let (held, stopped) = (shell_on_the_box(&hub, "held"), shell_on_the_box(&hub, "stopped"));
+    wait_for("the connection for ends", || hub.log().contains("the connection for ends is open"));
+
+    const NEVER_PRINTED: &str = "no-program-prints-this";
+    std::thread::scope(|scope| {
+        let wait = scope.spawn(|| hub.run(&["terminal", "hc", "--session", &held, "--timeout", "40", "--", "wait", "--output", NEVER_PRINTED, "--timeout", "40"]));
+        wait_for("hc wait on the box", || the_box.exec(&["pgrep", "-f", NEVER_PRINTED]).status.success());
+        let state = hub.json(&["session", "stop", &stopped])["state"].clone();
+        let held_on = !wait.is_finished() && the_box.exec(&["pgrep", "-f", NEVER_PRINTED]).status.success();
+        the_box.exec(&["pkill", "-f", NEVER_PRINTED]);
+        assert_eq!(state, "stopped");
+        assert!(held_on, "the stop waited for the other call");
+        wait.join().unwrap();
+    });
+    hub.json(&["session", "delete", &held, "--force"]);
+    hub.json(&["session", "delete", &stopped, "--force"]);
+}
+
+/// An sshd that lets the hub's first two connections run their command and does `third` with any other.
+struct LoginLimit<'a>(&'a TheBox);
+
+impl LoginLimit<'_> {
+    fn on<'a>(the_box: &'a TheBox, third: &str) -> LoginLimit<'a> {
+        // The daemon that a connection starts must not keep the connection's place.
+        let command = format!(
+            r#"#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in *"daemon stdio"*) ;; *) exec sh -c "$SSH_ORIGINAL_COMMAND" ;; esac
+for place in 1 2; do
+  exec 9> "/tmp/login-$place"
+  if flock -n 9; then sh -c "$SSH_ORIGINAL_COMMAND" 9>&-; exit; fi
+done
+echo asked >> /tmp/third-logins
+{third}
+"#
+        );
+        let limit = LoginLimit(the_box);
+        limit.as_root(&format!("rm -f /tmp/login-* /tmp/third-logins; cat > /usr/local/bin/login-limit <<'EOF'\n{command}EOF\nchmod 755 /usr/local/bin/login-limit; echo 'ForceCommand /usr/local/bin/login-limit' > /etc/ssh/sshd_config.d/limit.conf; kill -HUP 1"));
+        limit
+    }
+
+    fn as_root(&self, script: &str) {
+        let out = spawn::output(Command::new("docker").args(["exec", "-u", "root", &self.0.container, "sh", "-c", script]).stdin(Stdio::null())).unwrap();
+        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+impl Drop for LoginLimit<'_> {
+    fn drop(&mut self) {
+        let _ = spawn::output(
+            Command::new("docker")
+                .args(["exec", "-u", "root", &self.0.container, "sh", "-c", "rm -f /etc/ssh/sshd_config.d/limit.conf /tmp/login-* /tmp/third-logins; kill -HUP 1"])
+                .stdin(Stdio::null()),
+        );
+    }
+}
+
+/// An ssh server can limit the logins of a user, and a login can wait for a person who is not there.
+#[test]
+#[ignore = "needs scripts/box up; run with mise run box-test"]
+fn a_box_that_does_not_let_a_third_connection_in_stays_online_and_a_stop_reaches_it() {
+    for third in ["echo 'too many logins' >&2; exit 254", "exec sleep 600"] {
+        let the_box = TheBox::from_env();
+        let the_box = the_box_running(&the_box.ktrl).unwrap();
+        let _limit = LoginLimit::on(&the_box, third);
+        let hub = Hub::new(&the_box);
+        link(&hub);
+        wait_for("the hub to give the third connection up", || hub.log().contains("cannot open a connection for ends"));
+        let session = shell_on_the_box(&hub, "limited");
+        assert_eq!(hub.json(&["session", "stop", &session])["state"], "stopped", "{third}");
+        hub.json(&["session", "delete", &session, "--force"]);
+        assert_eq!(hub.machine()["link"], "connected", "{third}");
+        assert!(!hub.log().contains("machine link lost"), "{third}: {}", hub.log());
+        let asked = the_box.exec(&["cat", "/tmp/third-logins"]);
+        assert_eq!(String::from_utf8_lossy(&asked.stdout).lines().count(), 1, "{third}: it is tried once");
+    }
 }
