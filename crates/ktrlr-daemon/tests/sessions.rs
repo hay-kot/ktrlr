@@ -15691,7 +15691,7 @@ fn retrust_and_update(conn: &mut Conn, copy: &Path, chat: &str) {
     assert!(source["trusted_by"]["by"].as_str().is_some_and(|by| !by.is_empty()), "the trust records who called: {sources}");
 }
 
-/// `git daemon` serving `dir` on a free local port, stopped on drop.
+/// `git-daemon` serving `dir` on a free local port, stopped on drop, also when the test panics.
 struct GitDaemon(std::process::Child, u16);
 
 impl GitDaemon {
@@ -15699,9 +15699,12 @@ impl GitDaemon {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let no_config = dir.join("empty.gitconfig");
         std::fs::write(&no_config, "").unwrap();
+        // git-daemon itself, not `git daemon`: git starts git-daemon as a child, and a kill of git left that child serving (t-6n5h2u9t).
+        let exec_path = spawn::output(Command::new("git").arg("--exec-path").stdin(std::process::Stdio::null())).expect("git --exec-path");
+        let git_daemon = Path::new(String::from_utf8_lossy(&exec_path.stdout).trim()).join("git-daemon");
         let child = spawn::spawn(
-            Command::new("git")
-                .args(["daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
+            Command::new(git_daemon)
+                .args(["--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
                 .arg(dir)
                 .env("GIT_CONFIG_GLOBAL", &no_config)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
