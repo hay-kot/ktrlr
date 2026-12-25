@@ -21213,6 +21213,122 @@ fn asked_rows(view: &Value) -> Vec<String> {
     view["items"].as_array().unwrap().iter().filter_map(row).collect()
 }
 
+/// t-5030i6q3: a `!command` run while the conversation has no agent process is in no log of a process. Its row goes to the next
+/// process's notes, so a restart puts it back before the message that carried the run to the agent, for every agent.
+#[cfg(unix)]
+#[test]
+fn a_command_run_while_no_agent_process_runs_keeps_its_row_over_a_restart() {
+    for (program, stub) in [("claude", LINES_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI), ("gemini", STUB_ACP)] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let bin = h.dir.path().join("bin");
+        let real = executable(&bin.join(format!("{program}-stub")), stub);
+        let agent = executable(&bin.join(program), &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nexec '{}' \"$@\"\n", real.display()));
+        let id = create_id(&mut conn, json!({"name": program, "path": h.folder(program), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v) == ["one"]);
+        let pid = beside(&agent, "pids").lines().last().unwrap().to_owned();
+        std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+
+        conn.call("conversation.shell", json!({"session": id, "command": "echo between"})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        shell_row(&mut conn, &id, "done");
+        let late = format!("while [ ! -e '{}.late' ]; do sleep 0.05; done; echo late", agent.display());
+        conn.call("conversation.shell", json!({"session": id, "command": late})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        shell_row(&mut conn, &id, "running");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        wait_until("a second process", || beside(&agent, "pids").lines().count() == 2);
+        conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v).last().is_some_and(|t| t == "two"));
+        flag(&agent, "late");
+        let live = conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["name"] == "!" && i["tool"]["status"] == "done").count() == 2);
+        let rows = |view: &Value| asked_rows(view).into_iter().filter(|row| row != "one").collect::<Vec<_>>();
+        let late = format!("!{late}");
+        assert_eq!(rows(&live), ["!echo between", &late, "two"], "{program}: {live}");
+
+        h.restart();
+        let mut conn = h.conn();
+        // The replay puts the late row back only once it has read the log to its end.
+        conversation_until(&mut conn, &id, |v| rows(v) == rows(&live));
+    }
+}
+
+/// t-5030i6q3: the notes of a process go with it. A run whose row an ended process noted goes into the next process's notes
+/// before the message that carries it.
+#[cfg(unix)]
+#[test]
+fn a_command_noted_by_a_process_that_ended_keeps_its_row_over_a_restart() {
+    for (program, stub) in [("claude", LINES_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI), ("gemini", STUB_ACP)] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let bin = h.dir.path().join("bin");
+        let real = executable(&bin.join(format!("{program}-stub")), stub);
+        let agent = executable(&bin.join(program), &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nexec '{}' \"$@\"\n", real.display()));
+        let id = create_id(&mut conn, json!({"name": program, "path": h.folder(program), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v) == ["one"]);
+        conn.call("conversation.shell", json!({"session": id, "command": "echo before"})).unwrap();
+        shell_row(&mut conn, &id, "done");
+        let pid = beside(&agent, "pids").lines().last().unwrap().to_owned();
+        std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap_or_else(|e| panic!("{program}: {e}"));
+        wait_until("a second process", || beside(&agent, "pids").lines().count() == 2);
+        let live = conversation_until(&mut conn, &id, |v| v["status"] != "starting" && v["status"] != "working" && user_rows(v).last().is_some_and(|t| t == "two"));
+        let rows = |view: &Value| asked_rows(view).into_iter().filter(|row| row != "one").collect::<Vec<_>>();
+        assert_eq!(rows(&live), ["!echo before", "two"], "{program}: {live}");
+
+        h.restart();
+        let mut conn = h.conn();
+        conversation_until(&mut conn, &id, |v| rows(v) == rows(&live));
+    }
+}
+
+/// t-5030i6q3: a send while a `!command` runs moves no replay start past the place the command's row goes back to.
+#[cfg(unix)]
+#[test]
+fn a_send_while_a_command_runs_keeps_its_row_over_a_restart() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let mut conn = h.conn();
+    let folder = h.folder("running");
+    let claude = executable(&h.dir.path().join("bin/claude"), LINES_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "running", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    let conv = held_conversation(&mut conn, &id);
+    let turn = [
+        json!({"type":"user","uuid":"u1","timestamp":"2030-01-01T00:00:00.000Z","message":{"role":"user","content":"one"}}),
+        json!({"type":"assistant","uuid":"a1","timestamp":"2030-01-01T00:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
+    ];
+    std::fs::write(claude_project(&h, &folder).join(format!("{conv}.jsonl")), turn.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done; echo ran", claude.display());
+    conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
+    shell_row(&mut conn, &id, "running");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, replied(2));
+    let turns = [
+        json!({"type":"user","uuid":"u2","timestamp":"2030-01-01T00:00:02.000Z","message":{"role":"user","content":"two"}}),
+        json!({"type":"assistant","uuid":"a2","timestamp":"2030-01-01T00:00:03.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"reply 2"}]}}),
+    ];
+    let transcript = turn.iter().chain(&turns).map(|r| format!("{r}\n")).collect::<String>();
+    std::fs::write(claude_project(&h, &folder).join(format!("{conv}.jsonl")), transcript).unwrap();
+    // The turn of "two" came after the command started, so this send moves the replay start past it.
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    conversation_until(&mut conn, &id, replied(3));
+    flag(&claude, "ran");
+    shell_row(&mut conn, &id, "done");
+    let rows = |view: &Value| asked_rows(view).into_iter().filter(|row| row.starts_with('!')).collect::<Vec<_>>();
+    let live = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!(rows(&live).len(), 1, "{live}");
+
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| replied(3)(v) && rows(v) == rows(&live));
+}
+
 /// A `!command` is the daemon's own run: codex's record of the thread never has its row.
 #[cfg(unix)]
 #[test]
@@ -21242,8 +21358,7 @@ fn a_command_run_before_codex_has_loaded_its_thread_keeps_its_row() {
     h.restart();
     let mut conn = h.conn();
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && !user_rows(v).is_empty());
-    // No process ran at the first command, so no log has it.
-    assert_eq!(asked_rows(&view), ["one", "two", "!echo starting", &running], "{view}");
+    assert_eq!(asked_rows(&view), ["one", "!echo stopped", "two", "!echo starting", &running], "{view}");
 }
 
 /// The sandbox of the codex that took the last prompt.

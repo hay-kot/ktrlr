@@ -2965,11 +2965,20 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
         conversation.refresh_activity();
-        let runs = if plain { std::mem::take(&mut conversation.pending_shell) } else { Vec::new() };
+        let mut runs = if plain { std::mem::take(&mut conversation.pending_shell) } else { Vec::new() };
         let text = if runs.is_empty() { input.text.clone() } else { format!("{}{}", shell::for_agent(agent, &runs), input.text) };
         let records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
         let draft = Draft { text: input.text.clone(), attachments: input.attachments.clone() };
         if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
+            // A run that ended while no agent process ran, or in one that has ended since, is in no live log: its row goes
+            // back just before the message that carries it.
+            let here = link.run();
+            for run in runs.iter_mut().filter(|run| run.noted_in.as_deref() != Some(here.as_str())) {
+                if let Some(row) = conversation.transcript.get(&run.row) {
+                    link.note_at(row, link.applied());
+                    run.noted_in = Some(here.clone());
+                }
+            }
             link.note_message(&item, &draft);
         }
         let last = records.len().saturating_sub(1);
@@ -4027,7 +4036,10 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
 fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Conversation) {
     let at_rest =
         conversation.status == ConversationStatus::Idle && !conversation.unsettled() && conversation.driver.as_ref().is_some_and(|d| d.at_rest()) && !pi::background::at_work(&conversation.transcript);
-    let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| at_rest) else { return };
+    // The note of a `!command` row sits where the command started, and the agent's transcript has the run only once a message carried it
+    // there: a replay start moved past a running or unsent run would drop its row.
+    let runs_wait = conversation.shell.is_some() || !conversation.pending_shell.is_empty();
+    let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| at_rest && !runs_wait) else { return };
     let kept = host::Kept {
         models: conversation.models.clone(),
         commands: conversation.commands.clone(),
@@ -5307,7 +5319,7 @@ mod tests {
 
     #[test]
     fn the_view_counts_the_shell_runs_that_go_in_front_of_the_next_message() {
-        let run = |command: &str| shell::Run { row: String::new(), command: command.into(), stdout: String::new(), stderr: String::new(), code: Some(0), stopped: false };
+        let run = |command: &str| shell::Run { row: String::new(), command: command.into(), stdout: String::new(), stderr: String::new(), code: Some(0), stopped: false, noted_in: None };
         let mut conversation = Conversation::default();
         assert_eq!(conversation.shell_waiting(), 0);
         conversation.pending_shell.push(run("ls"));

@@ -45,6 +45,9 @@ pub(crate) struct Run {
     /// The exit code; none when a signal or a stop ended it.
     pub(crate) code: Option<i32>,
     pub(crate) stopped: bool,
+    /// The agent process whose notes hold its row (`host::Link::run`). Those notes go with that process, so a later process
+    /// notes the row again.
+    pub(crate) noted_in: Option<String>,
 }
 
 pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<ConversationView, RpcError> {
@@ -110,6 +113,7 @@ pub(super) fn shell(inner: &Arc<Inner>, input: ConversationShellIn) -> Result<Co
                 stderr: String::from_utf8_lossy(&stderr).into_owned(),
                 code,
                 stopped: stopped.load(Ordering::Relaxed),
+                noted_in: None,
             };
             finish(&inner, &key, &id, &String::from_utf8_lossy(&shown), run, started_at);
         })
@@ -152,14 +156,16 @@ fn grow(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str) {
 
 /// `noted_at` is the agent's log offset when the run started, for a hosted agent: the finished row is kept there for a
 /// later daemon's replay.
-fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, run: Run, noted_at: Option<u64>) {
+fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, mut run: Run, noted_at: Option<u64>) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     conversation.shell = None;
     let ended = ending(&run);
     let failed = run.stopped || run.code != Some(0);
-    conversation.pending_shell.push(run);
-    let Some(item) = conversation.transcript.get_mut(id) else { return };
+    let Some(item) = conversation.transcript.get_mut(id) else {
+        conversation.pending_shell.push(run);
+        return;
+    };
     item.streaming = false;
     item.ended_at = Some(now_ms());
     if let Some(tool) = item.tool.as_mut() {
@@ -167,9 +173,13 @@ fn finish(inner: &Arc<Inner>, key: &ConvKey, id: &str, output: &str, run: Run, n
         tool.status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
     }
     let item = item.clone();
-    if let (Some(at), Some(link)) = (noted_at, conversation.process.as_ref().and_then(|p| p.host.as_ref())) {
+    let link = conversation.process.as_ref().and_then(|p| p.host.as_ref());
+    // A run that began while no agent process ran goes in at its end, the first place in this process's log it can.
+    if let (Some(at), Some(link)) = (noted_at.or_else(|| link.map(super::host::Link::applied)), link) {
         link.note_at(&item, at);
+        run.noted_in = Some(link.run());
     }
+    conversation.pending_shell.push(run);
     publish_item(&mut state, key, &item);
     publish_changed(&mut state, key);
 }
@@ -266,7 +276,7 @@ mod tests {
     }
 
     fn run(command: &str, stdout: &str, stderr: &str, code: Option<i32>) -> Run {
-        Run { row: String::new(), command: command.into(), stdout: stdout.into(), stderr: stderr.into(), code, stopped: false }
+        Run { row: String::new(), command: command.into(), stdout: stdout.into(), stderr: stderr.into(), code, stopped: false, noted_in: None }
     }
 
     #[test]
