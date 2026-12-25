@@ -67,8 +67,10 @@ struct KtrlrApp: App {
                 .task { store.start() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                store.wake()
+            switch phase {
+            case .active: store.wake()
+            case .background: store.saveCache()
+            default: break
             }
         }
     }
@@ -87,7 +89,7 @@ struct RootView: View {
     private var pushScene: PushScene {
         PushScene(
             active: scenePhase == .active, device: devices.pushDevice?.id, hasHubs: devices.store.mayHoldDevices, demo: devices.isDemo,
-            live: store.isLive, snapshots: store.pushedSnapshots, locked: lock.enabled && lock.isLocked && devices.store.mayHoldDevices,
+            live: store.isLive, snapshots: store.pushedSnapshots, unread: store.unreadChanges, locked: lock.enabled && lock.isLocked && devices.store.mayHoldDevices,
             unreachable: store.connectIssue != nil || store.link == .reconnecting)
     }
 

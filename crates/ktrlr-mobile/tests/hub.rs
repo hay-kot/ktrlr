@@ -524,12 +524,141 @@ async fn the_snapshot_persists_and_a_new_hub_starts_from_it() {
     daemon.handshake(&replies(vec![session("local/s-1", "kept", "blocked")])).await;
     let live = rig.heard.snapshot(|_| true).await;
 
+    rig.hub.stop().await;
     let cached = read_cache(&path).expect("the snapshot was saved");
-    assert_eq!(cached, live);
+    assert_eq!(cached.sessions, live.sessions);
     let reborn = Rig::new(Some(path.clone()));
-    assert_eq!(reborn.hub.snapshot(), live, "a new hub shows the last snapshot, as of its time, before it connects");
+    assert_eq!(reborn.hub.snapshot(), cached, "a new hub shows the last snapshot, as of its time, before it connects");
     assert!(matches!(reborn.hub.link(), LinkState::Offline { .. }));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A connected hub with a cache and one session, `local/s-1`, whose first snapshot was heard and saved.
+async fn cached_rig(name: &str) -> (Rig, Pipes, PathBuf) {
+    let path = scratch(name).join("snapshot.json");
+    let mut rig = Rig::new(Some(path.clone()));
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("local/s-1", "first", "working")])).await;
+    rig.heard.connected().await;
+    rig.hub.save_cache();
+    (rig, daemon, path)
+}
+
+fn cached_name(path: &std::path::Path) -> Option<String> {
+    read_cache(path).map(|cached| cached.sessions[0].name.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_equal_result_is_neither_told_nor_saved() {
+    let (mut rig, mut daemon, path) = cached_rig("equal").await;
+    // timing: paused time, longer than a changed snapshot may wait for the cache.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    std::fs::remove_file(&path).unwrap();
+    rig.heard.drain();
+
+    daemon.events.event("conversation.changed", json!({"session": "local/s-1", "status": "working"})).await;
+    daemon.events.event("session.updated", session("local/s-1", "first", "working")).await;
+    // timing: as above.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!path.exists(), "nothing changed, so nothing was written");
+    daemon.events.event("session.updated", session("local/s-1", "second", "working")).await;
+    let heard = rig.heard.snapshots(|s| s.sessions[0].name == "second").await;
+    assert_eq!(heard.len(), 1, "only the change was told");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_is_told_at_once_and_saved_within_seconds() {
+    let (mut rig, mut daemon, path) = cached_rig("soon").await;
+    for name in ["second", "third", "fourth"] {
+        daemon.events.event("session.updated", session("local/s-1", name, "working")).await;
+        rig.heard.snapshot(|s| s.sessions[0].name == name).await;
+    }
+    assert_ne!(cached_name(&path).as_deref(), Some("fourth"), "a burst is not written one by one");
+    // timing: paused time, the wait of the cache is under test.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(cached_name(&path).as_deref(), Some("fourth"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cache_is_written_at_once_for_the_background_a_dropped_link_and_a_stop() {
+    for way in ["background", "drop", "stop"] {
+        let (mut rig, mut daemon, path) = cached_rig(&format!("now-{way}")).await;
+        for name in ["second", "third"] {
+            daemon.events.event("session.updated", session("local/s-1", name, "working")).await;
+            rig.heard.snapshot(|s| s.sessions[0].name == name).await;
+        }
+        assert_ne!(cached_name(&path).as_deref(), Some("third"), "{way}: it still waits");
+        match way {
+            "background" => rig.hub.save_cache(),
+            "stop" => rig.hub.stop().await,
+            _ => {
+                drop(daemon);
+                rig.heard.link(|l| matches!(l, LinkState::Offline { .. })).await;
+            }
+        }
+        assert_eq!(cached_name(&path).as_deref(), Some("third"), "{way}");
+    }
+}
+
+/// The file can belong to a hub with other routes by then, or be deleted with its device while the old hub still says goodbye.
+#[tokio::test(start_paused = true)]
+async fn a_closed_cache_holds_the_last_state_and_is_never_written_again() {
+    let (mut rig, mut daemon, path) = cached_rig("closed").await;
+    for name in ["second", "third"] {
+        daemon.events.event("session.updated", session("local/s-1", name, "working")).await;
+        rig.heard.snapshot(|s| s.sessions[0].name == name).await;
+    }
+    rig.hub.close_cache();
+    assert_eq!(cached_name(&path).as_deref(), Some("third"));
+    std::fs::remove_file(&path).unwrap();
+
+    daemon.events.event("session.updated", session("local/s-1", "fourth", "working")).await;
+    rig.heard.snapshot(|s| s.sessions[0].name == "fourth").await;
+    // timing: paused time, longer than a changed snapshot may wait for the cache.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    rig.hub.save_cache();
+    rig.hub.stop().await;
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn the_time_of_the_state_moves_while_the_link_lives_and_nothing_changes() {
+    let (mut rig, mut daemon, path) = cached_rig("age").await;
+    rig.heard.drain();
+    let first = rig.hub.as_of_ms();
+    let moved = async {
+        let mut seq = 0;
+        while rig.hub.as_of_ms() <= first {
+            seq += 1;
+            daemon.events.send(notification("heartbeat", json!({"seq": seq}))).await;
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), moved).await.expect("a heartbeat says that the state still holds");
+    assert_eq!(rig.heard.drain(), 0, "the time alone is not told");
+    drop(daemon);
+    rig.heard.link(|l| matches!(l, LinkState::Offline { .. })).await;
+    assert_eq!(read_cache(&path).unwrap().as_of_ms, rig.hub.as_of_ms(), "the next cold start shows the same time");
+    assert!(rig.hub.as_of_ms() > first);
+}
+
+#[tokio::test]
+async fn a_notification_and_a_full_read_say_that_the_unread_may_have_changed_without_a_snapshot() {
+    let (mut rig, mut daemon, _path) = cached_rig("unread").await;
+    let same = replies(vec![session("local/s-1", "first", "working")]);
+    rig.heard.drain();
+    daemon.events.event("notification", json!({"machine": "local", "op": "read", "ids": [4]})).await;
+    daemon.calls.answer("notification.list", json!({"notifications": []})).await;
+    assert_eq!(rig.heard.unread().await, 0, "read on another device: no snapshot has it");
+
+    let (refreshed, _) = tokio::join!(rig.hub.refresh(), daemon.calls.handshake_reads(&same));
+    refreshed.unwrap();
+    assert_eq!(rig.heard.unread().await, 0);
+
+    rig.hub.wake();
+    daemon.calls.handshake_reads(&same).await;
+    assert_eq!(rig.heard.unread().await, 0);
 }
 
 #[tokio::test]
@@ -965,8 +1094,10 @@ async fn a_read_of_the_asks_alone_keeps_the_approvals_that_a_refresh_brought_mea
     rig.heard.snapshot(|s| s.needs_you.len() == 1).await;
 
     daemon.calls.send(reply(asks["id"].clone(), Ok(json!({"asks": []})))).await;
-    let snapshot = rig.heard.snapshot(|_| true).await;
-    assert_eq!(snapshot.needs_you.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["approval:local:12"]);
+    daemon.events.event("session.created", session("local/s-2", "docs", "idle")).await;
+    for snapshot in rig.heard.snapshots(|s| s.sessions.len() == 1).await {
+        assert_eq!(waiting(&snapshot), ["approval:local:12"]);
+    }
 }
 
 fn conversation(id: &str, status: &str, updated_at: &str) -> Value {

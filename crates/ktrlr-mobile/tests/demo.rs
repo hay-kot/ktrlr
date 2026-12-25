@@ -246,12 +246,14 @@ async fn a_message_that_was_never_taken_can_be_dismissed() {
 
 #[tokio::test(start_paused = true)]
 async fn an_idle_demo_stays_connected() {
-    let (hub, _heard) = demo().await;
-    let before = hub.snapshot();
+    let (hub, mut heard) = demo().await;
+    // timing: the names of its parts arrive a moment after the first snapshot.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    heard.drain();
     // timing: a clock under test, several times the 45 s of silence the hub allows.
     tokio::time::sleep(Duration::from_secs(200)).await;
     assert!(matches!(hub.link(), LinkState::Connected { .. }));
-    assert_eq!(hub.snapshot().as_of_ms, before.as_of_ms, "and it never had to read again");
+    assert_eq!(heard.drain(), 0, "and it never had to read again");
 }
 
 struct Watch {

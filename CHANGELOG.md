@@ -77,6 +77,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- The iPhone app does less work while an agent writes: it draws its lists again and saves them only when something in them changed. When the connection drops, "as of" shows when your computer last answered, not when something last changed.
+
 #### Fixes
 
 - A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone, or its file was marked viewed elsewhere. Before, the box went away with your text in it.

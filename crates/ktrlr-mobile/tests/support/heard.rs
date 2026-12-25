@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 enum Heard {
     Link(LinkState),
     Snapshot(Snapshot),
+    Unread,
 }
 
 struct Listener(Mutex<mpsc::UnboundedSender<Heard>>);
@@ -20,6 +21,10 @@ impl HubListener for Listener {
 
     fn on_snapshot(&self, snapshot: Snapshot) {
         let _ = self.0.lock().unwrap().send(Heard::Snapshot(snapshot));
+    }
+
+    fn on_unread(&self) {
+        let _ = self.0.lock().unwrap().send(Heard::Unread);
     }
 }
 
@@ -47,12 +52,36 @@ impl Listened {
     }
 
     pub async fn snapshot(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        self.snapshots(wanted).await.pop().unwrap()
+    }
+
+    /// Every snapshot up to the wanted one, which is the last.
+    pub async fn snapshots(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Vec<Snapshot> {
+        let mut heard = Vec::new();
         loop {
             if let Heard::Snapshot(snapshot) = self.0.recv().await.expect("the hub is gone") {
-                if wanted(&snapshot) {
-                    return snapshot;
+                heard.push(snapshot);
+                if wanted(heard.last().unwrap()) {
+                    return heard;
                 }
             }
         }
+    }
+
+    /// Waits for the word that what is unread may have changed, and answers how many snapshots came before it.
+    pub async fn unread(&mut self) -> usize {
+        let mut snapshots = 0;
+        loop {
+            match self.0.recv().await.expect("the hub is gone") {
+                Heard::Unread => return snapshots,
+                Heard::Snapshot(_) => snapshots += 1,
+                Heard::Link(_) => {}
+            }
+        }
+    }
+
+    /// What was heard so far and not read yet, forgotten. Answers how many there were.
+    pub fn drain(&mut self) -> usize {
+        std::iter::from_fn(|| self.0.try_recv().ok()).count()
     }
 }

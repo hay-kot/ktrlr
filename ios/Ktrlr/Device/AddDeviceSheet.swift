@@ -53,4 +53,5 @@ struct AddDeviceSheet: View {
 final class SilentListener: HubListener, @unchecked Sendable {
     func onLink(link: LinkState) {}
     func onSnapshot(snapshot: Snapshot) {}
+    func onUnread() {}
 }

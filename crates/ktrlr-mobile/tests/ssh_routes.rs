@@ -178,6 +178,8 @@ impl HubListener for Links {
     }
 
     fn on_snapshot(&self, _snapshot: Snapshot) {}
+
+    fn on_unread(&self) {}
 }
 
 #[tokio::test]

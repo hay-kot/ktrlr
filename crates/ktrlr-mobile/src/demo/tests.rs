@@ -160,6 +160,8 @@ impl HubListener for Silent {
     fn on_link(&self, _: LinkState) {}
 
     fn on_snapshot(&self, _: Snapshot) {}
+
+    fn on_unread(&self) {}
 }
 
 #[tokio::test(flavor = "multi_thread")]

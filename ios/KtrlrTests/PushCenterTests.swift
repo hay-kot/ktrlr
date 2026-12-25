@@ -100,6 +100,7 @@ final class PushCenterTests: XCTestCase {
         change(&scene)
         scene.live = store.isLive
         scene.snapshots = store.pushedSnapshots
+        scene.unread = store.unreadChanges
         center.update(scene)
         await center.settle()
     }
@@ -363,6 +364,19 @@ final class PushCenterTests: XCTestCase {
         XCTAssertEqual(system.badges.last, 1, "a hub that does not answer leaves what the snapshot shows")
     }
 
+    func testTheBadgeFollowsWhatIsReadElsewhereWithNoSnapshot() async {
+        hub.unread = UnreadNeeds(ids: [7], withoutItem: 1)
+        await connect()
+        XCTAssertEqual(system.badges.last, 1)
+        let snapshots = store.pushedSnapshots
+        hub.unread = UnreadNeeds(ids: [], withoutItem: 0)
+        hub.listener?.onUnread()
+        await flush()
+        await update()
+        XCTAssertEqual(system.badges.last, 0)
+        XCTAssertEqual(store.pushedSnapshots, snapshots)
+    }
+
     func testEnteringTheDemoSetsNoBadge() async {
         scene = PushScene(active: true, hasHubs: false)
         await update()
@@ -576,6 +590,16 @@ final class PushCenterTests: XCTestCase {
         XCTAssertTrue(system.removed.isEmpty)
         await update { $0.active = true }
         XCTAssertEqual(Set(system.removed), ["answered", "test"], "nothing waits for a test note")
+    }
+
+    func testANoteReadElsewhereAsItArrivesGoesAwayWithNoOtherChange() async throws {
+        center.reviewAgainAfter = .zero
+        system.notes = [DeliveredNote(id: "quick", sealed: try note(["machine": "local", "session": "s-2", "agent": "claude", "notification": 2]), date: Date())]
+        await connect()
+        XCTAssertTrue(system.removed.isEmpty, "too close to the time of the state")
+        hub.confirmed = Int64(Date().addingTimeInterval(10).timeIntervalSince1970 * 1000)
+        while system.removed.isEmpty { await Task.yield() }
+        XCTAssertEqual(system.removed, ["quick"])
     }
 }
 

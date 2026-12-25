@@ -18,6 +18,14 @@ final class FakeHub: HubClient, @unchecked Sendable {
     }
 
     func snapshot() -> Snapshot { current }
+    /// The time the hub confirmed last, when it is later than its snapshot's.
+    var confirmed: Int64?
+    /// What happened to the cache, in order.
+    private(set) var cacheCalls: [String] = []
+
+    func asOfMs() -> Int64 { confirmed ?? current.asOfMs }
+    func saveCache() { cacheCalls.append("save") }
+    func closeCache() { cacheCalls.append("close") }
     func link() -> LinkState { state }
     func start() async {}
     func stop() async {}
@@ -463,6 +471,30 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(store.isLive, "cached data is shown faded, not as live")
         XCTAssertEqual(store.asOf, Date(timeIntervalSince1970: 1_700_000_000))
         XCTAssertEqual(store.snapshot.sessions.map(\.name), ["kept"])
+    }
+
+    func testTheTimeOfTheDataMovesWithoutASnapshot() async {
+        let hub = FakeHub(snapshot: Snapshot(asOfMs: 1_700_000_000_000, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: []))
+        let store = store(hub)
+        hub.listener?.onLink(link: .connected(kex: "test", postQuantum: false))
+        hub.confirmed = 1_700_000_600_000
+        hub.listener?.onLink(link: .reconnecting)
+        await flush()
+        XCTAssertEqual(store.asOf, Date(timeIntervalSince1970: 1_700_000_600), "as of when the link dropped, not of the last change")
+        XCTAssertEqual(store.pushedSnapshots, 0)
+    }
+
+    func testTheCacheIsSavedForTheBackgroundAndClosedBeforeAnotherHubTakesOver() {
+        let old = FakeHub()
+        let store = store(old)
+        store.saveCache()
+        XCTAssertEqual(old.cacheCalls, ["save"])
+        var atTakeover: [String] = []
+        store.attach(ssh: false) { _ in
+            atTakeover = old.cacheCalls
+            return FakeHub()
+        }
+        XCTAssertEqual(atTakeover, ["save", "close"], "the new hub can read the same file")
     }
 
     func testWritesAreOffUntilConnectedAndOffAgainWhenTheLinkDrops() async {

@@ -3,7 +3,9 @@
 //! The link comes from a [`LinkFactory`] (the ssh transport, or the poke build's TCP link). The hub reads sessions, machines and
 //! loose terminals, follows the daemon's events to keep that snapshot current, and pushes each change to a [`HubListener`]. When
 //! the link drops it reconnects with backoff and reads everything again. The last snapshot persists in a cache file so a cold
-//! start shows something, marked by the time it is as of. Nothing is queued: a call made while the hub is not connected fails
+//! start shows something, marked by the time it is as of. It is written every few seconds at most, and at once when the link drops, the
+//! hub stops or the app asks for it ([`Hub::save_cache`]). A result that changes nothing is neither pushed nor written; only its time
+//! moves ([`Hub::as_of_ms`]). Nothing is queued: a call made while the hub is not connected fails
 //! with `unavailable`.
 //!
 //! The Needs you items are part of every snapshot. They come from the sessions, `ask.list`, the unread plugin notifications, the
@@ -27,6 +29,8 @@ use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 const CACHE_VERSION: u32 = 1;
+/// How long a changed snapshot may wait for the cache file, which is what an app that is killed loses.
+const CACHE_EVERY: Duration = Duration::from_secs(5);
 const ASK_RETRY: Duration = Duration::from_secs(10);
 const ASK_RETRY_MAX: Duration = Duration::from_secs(120);
 
@@ -68,7 +72,11 @@ pub enum LinkState {
 #[uniffi::export(with_foreign)]
 pub trait HubListener: Send + Sync {
     fn on_link(&self, link: LinkState);
+    /// The state changed. One that differs only in `as_of_ms` is not told: `Hub::as_of_ms` has the time.
     fn on_snapshot(&self, snapshot: Snapshot);
+    /// What is unread at the hub may have changed, which no snapshot holds: a notification came or was read, or the hub read everything
+    /// again. Follows the `on_snapshot` of the same change.
+    fn on_unread(&self);
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +141,11 @@ struct RowTurns {
     sessions: HashMap<String, u64>,
 }
 
+struct Saved {
+    snapshot: Snapshot,
+    closed: bool,
+}
+
 struct State {
     snapshot: Snapshot,
     rows: RowTurns,
@@ -145,6 +158,13 @@ pub(crate) struct Inner {
     cores: Option<Arc<dyn CoreStreams>>,
     listener: Arc<dyn HubListener>,
     cache: Option<PathBuf>,
+    /// What the cache file holds. Held while it is written, and taken before `state`.
+    saved: Mutex<Saved>,
+    /// Asks the connection's task to write the cache.
+    unsaved: Notify,
+    /// What the listener was told last. Held while it is told, so that it never hears an older snapshot after a newer one: an equal
+    /// one that follows would not put that right. Taken before `state`.
+    told: Mutex<Option<Snapshot>>,
     options: HubOptions,
     state: Mutex<State>,
     wake: Notify,
@@ -172,12 +192,16 @@ impl Hub {
     /// A hub over any link. `cores` opens the terminal channel when a terminal is opened; without it terminals are unsupported.
     pub fn new_with(links: Arc<dyn LinkFactory>, cores: Option<Arc<dyn CoreStreams>>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
         let snapshot = cache.as_deref().and_then(read_cache).unwrap_or_default();
+        let saved = Mutex::new(Saved { snapshot: snapshot.clone(), closed: false });
         let state = State { snapshot, rows: RowTurns::default(), link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
         let inner = Inner {
             links,
             cores,
             listener,
             cache,
+            saved,
+            unsaved: Notify::new(),
+            told: Mutex::default(),
             options,
             state: Mutex::new(state),
             wake: Notify::new(),
@@ -216,7 +240,7 @@ impl Hub {
         let turn = self.inner.next_turn();
         let mut snapshot = read_all(&client).await?;
         self.inner.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
-        self.inner.publish(snapshot);
+        self.inner.publish(snapshot, Dirty::ALL, Some(turn));
         self.inner.unnamed.notify_one();
         Ok(())
     }
@@ -268,13 +292,30 @@ impl Hub {
 
 #[uniffi::export]
 impl Hub {
-    /// The state as last read, or as the cache file held it before the first read. `as_of_ms` is 0 with neither.
+    /// The state as last confirmed, or as the cache file held it before the first read. `as_of_ms` is 0 with neither.
     pub fn snapshot(&self) -> Snapshot {
         self.inner.state.lock().unwrap().snapshot.clone()
     }
 
+    /// When the hub last confirmed the state, in Unix milliseconds. It moves with the messages of a live link, also when nothing
+    /// changed. 0 before any read and with no cache.
+    pub fn as_of_ms(&self) -> i64 {
+        self.inner.state.lock().unwrap().snapshot.as_of_ms
+    }
+
     pub fn link(&self) -> LinkState {
         self.inner.state.lock().unwrap().link.clone()
+    }
+
+    /// Writes the cache now. For an app that goes to the background, where the system can end it at any time.
+    pub fn save_cache(&self) {
+        self.inner.save();
+    }
+
+    /// Writes the cache for the last time: another hub may own the file from here on, or it gets deleted.
+    pub fn close_cache(&self) {
+        self.inner.save();
+        self.inner.saved.lock().unwrap().closed = true;
     }
 
     /// The app came to the foreground or the network changed. A hub that is waiting to retry tries now. A connected one asks
@@ -301,7 +342,13 @@ impl Inner {
     pub(crate) fn begin(self: &Arc<Inner>, failed: Option<String>) {
         let mut task = self.task.lock().unwrap();
         if task.is_none() {
-            *task = Some(tokio::spawn(run(self.clone(), failed)));
+            let inner = self.clone();
+            *task = Some(tokio::spawn(async move {
+                tokio::select! {
+                    () = run(inner.clone(), failed) => {}
+                    () = keep_cache(&inner) => {}
+                }
+            }));
         }
     }
 
@@ -313,6 +360,7 @@ impl Inner {
             lease.close();
         }
         self.state.lock().unwrap().client = None;
+        self.save();
         if notify {
             self.set_link(LinkState::Offline { reason: "stopped".into() });
         }
@@ -329,28 +377,62 @@ impl Inner {
         self.listener.on_link(link);
     }
 
-    /// Replaces the snapshot, stamps it with the time, saves it and tells the listener.
-    fn publish(&self, mut snapshot: Snapshot) {
-        snapshot.as_of_ms = now_ms();
+    /// Replaces the snapshot and tells the listener when it changed. `dirty` and `rows` as `complete` had them: a snapshot from lists that
+    /// were just read is as of now, any other keeps the time.
+    fn publish(&self, mut snapshot: Snapshot, dirty: Dirty, rows: Option<u64>) {
         {
             // An answer can have changed the evidence since `complete` let go of it.
             let evidence = self.evidence.lock().unwrap();
             let mut state = self.state.lock().unwrap();
+            snapshot.as_of_ms = if rows.is_some() { now_ms() } else { state.snapshot.as_of_ms };
             snapshot.needs_you = needs_you::derive(&snapshot, &evidence);
             crate::parts::apply_names(&mut snapshot, &state.snapshot, &self.names.lock().unwrap());
             if crate::parts::has_new_parts(&snapshot, &state.snapshot) {
                 self.unnamed.notify_one();
             }
-            state.snapshot = snapshot.clone();
+            state.snapshot = snapshot;
         }
-        self.announce(snapshot);
+        self.tell();
+        if dirty.approvals {
+            self.listener.on_unread();
+        }
     }
 
-    fn announce(&self, snapshot: Snapshot) {
-        if let Some(path) = &self.cache {
-            write_cache(path, &snapshot);
+    /// Tells the listener the state as it is now, unless it heard the same already. The first one is always told: it says that the
+    /// state is live and no longer the cache's.
+    fn tell(&self) {
+        {
+            let mut told = self.told.lock().unwrap();
+            let now = self.snapshot();
+            if told.as_ref().is_some_and(|told| told.same_state(&now)) {
+                return;
+            }
+            *told = Some(now.clone());
+            self.listener.on_snapshot(now);
         }
-        self.listener.on_snapshot(snapshot);
+        self.unsaved.notify_one();
+    }
+
+    /// The hub spoke on a live link, so the state still holds. Not after a gap that a live link does not have: the phone slept, and the
+    /// message can be as old as the gap. The hub's answer to a read then says what holds.
+    fn confirm(&self) {
+        let now = now_ms();
+        let mut state = self.state.lock().unwrap();
+        if now - state.snapshot.as_of_ms > self.options.silence_limit.as_millis() as i64 {
+            self.wake.notify_one();
+        } else {
+            state.snapshot.as_of_ms = now;
+        }
+    }
+
+    /// Writes the cache unless it holds the state already, its time included.
+    fn save(&self) {
+        let Some(path) = &self.cache else { return };
+        let mut saved = self.saved.lock().unwrap();
+        let now = self.snapshot();
+        if !saved.closed && saved.snapshot != now && write_cache(path, &now) {
+            saved.snapshot = now;
+        }
     }
 
     pub(crate) fn has_cores(&self) -> bool {
@@ -364,17 +446,16 @@ impl Inner {
     /// Keeps what the machines' documents say and pushes a snapshot when that changes a row.
     pub(crate) fn learn_names(&self, read: crate::parts::Names) {
         self.names.lock().unwrap().extend(read);
-        let named = {
+        {
             let mut state = self.state.lock().unwrap();
             let mut named = state.snapshot.clone();
             crate::parts::apply_names(&mut named, &state.snapshot, &self.names.lock().unwrap());
             if named == state.snapshot {
                 return;
             }
-            state.snapshot = named.clone();
-            named
-        };
-        self.announce(named);
+            state.snapshot = named;
+        }
+        self.tell();
     }
 
     /// Keeps what a terminal's screen says now and pushes a snapshot when that changes an item.
@@ -385,7 +466,7 @@ impl Inner {
     /// `taken`: this look is the first one after the terminal took an answer. The new round and the screen without the answered question
     /// go in together, or a snapshot between them would show that question as a new one.
     fn show_look(&self, address: &str, look: Look, taken: bool) {
-        let asked = {
+        {
             let mut evidence = self.evidence.lock().unwrap();
             let mut state = self.state.lock().unwrap();
             if taken {
@@ -398,9 +479,8 @@ impl Inner {
                 return;
             }
             state.snapshot.needs_you = needs_you;
-            state.snapshot.clone()
-        };
-        self.announce(asked);
+        }
+        self.tell();
     }
 
     async fn look(&self, client: &RpcClient, address: &str) -> Result<Look, HubError> {
@@ -496,16 +576,16 @@ impl Inner {
             let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
             self.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
             drop(call_notices);
-            Ok::<_, String>((client, events, notices, snapshot))
+            Ok::<_, String>((client, events, notices, snapshot, turn))
         };
-        let (client, _events, mut notices, snapshot) = match timeout(self.options.connect_timeout, setup).await {
+        let (client, _events, mut notices, snapshot, turn) = match timeout(self.options.connect_timeout, setup).await {
             Ok(opened) => opened?,
             Err(_) => return Err(self.unanswered("the hub did not answer in time".into()).await),
         };
         let client = Arc::new(client);
         self.state.lock().unwrap().client = Some(client.clone());
         connected.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.publish(snapshot);
+        self.publish(snapshot, Dirty::ALL, Some(turn));
         let (kex, post_quantum) = self.links.negotiated().unwrap_or_else(|| (self.options.kex.clone(), self.options.post_quantum));
         self.set_link(LinkState::Connected { kex, post_quantum });
         self.conversations.reload();
@@ -518,14 +598,16 @@ impl Inner {
                     let Some(notice) = notice else { return Err("the hub closed the events connection".into()) };
                     deadline = Instant::now() + self.options.silence_limit;
                     self.follow(&client, &mut notices, notice).await?;
+                    self.confirm();
                 }
                 _ = client.closed() => return Err("the hub closed the connection".into()),
                 _ = sleep_until(deadline) => return Err(self.unanswered(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())).await),
                 _ = self.asks_due() => {
                     self.ask_retry.send_modify(|retry| retry.due = None);
                     let mut snapshot = self.snapshot();
-                    self.complete(&client, &mut snapshot, Dirty { asks: true, ..Dirty::default() }, None).await;
-                    self.publish(snapshot);
+                    let dirty = Dirty { asks: true, ..Dirty::default() };
+                    self.complete(&client, &mut snapshot, dirty, None).await;
+                    self.publish(snapshot, dirty, None);
                 }
                 _ = self.wake.notified() => {
                     let turn = self.next_turn();
@@ -533,7 +615,7 @@ impl Inner {
                     let mut snapshot = read.map_err(|e| e.to_string())?;
                     self.complete(&client, &mut snapshot, Dirty::ALL, Some(turn)).await;
                     deadline = Instant::now() + self.options.silence_limit;
-                    self.publish(snapshot);
+                    self.publish(snapshot, Dirty::ALL, Some(turn));
                     self.unnamed.notify_one();
                 }
             }
@@ -603,7 +685,7 @@ impl Inner {
         }
         if changed {
             self.complete(client, &mut snapshot, dirty, listed).await;
-            self.publish(snapshot);
+            self.publish(snapshot, dirty, listed);
         }
         Ok(())
     }
@@ -992,6 +1074,7 @@ async fn run(inner: Arc<Inner>, mut failed: Option<String>) {
                 let started = Instant::now();
                 let (was_connected, reason) = inner.session().await;
                 inner.state.lock().unwrap().client = None;
+                inner.save();
                 (was_connected && started.elapsed() >= STABLE, reason)
             }
         };
@@ -1002,6 +1085,15 @@ async fn run(inner: Arc<Inner>, mut failed: Option<String>) {
             _ = sleep(inner.backoff(failures)) => {}
             _ = inner.wake.notified() => {}
         }
+    }
+}
+
+/// Writes the first change at once and those that follow it together. Never ends.
+async fn keep_cache(inner: &Inner) {
+    loop {
+        inner.unsaved.notified().await;
+        inner.save();
+        sleep(CACHE_EVERY).await;
     }
 }
 
@@ -1126,11 +1218,56 @@ pub fn read_cache(path: &Path) -> Option<Snapshot> {
     (file.version == CACHE_VERSION).then_some(file.snapshot)
 }
 
-/// Writes through a temporary file, so a crash never leaves half a cache. A failure is ignored: the next snapshot writes again.
-pub fn write_cache(path: &Path, snapshot: &Snapshot) {
-    let Ok(bytes) = serde_json::to_vec(&CacheFile { version: CACHE_VERSION, snapshot: snapshot.clone() }) else { return };
+/// Writes through a temporary file, so a crash never leaves half a cache. Answers whether it is written; after a failure the next
+/// change writes again.
+pub fn write_cache(path: &Path, snapshot: &Snapshot) -> bool {
+    let Ok(bytes) = serde_json::to_vec(&CacheFile { version: CACHE_VERSION, snapshot: snapshot.clone() }) else { return false };
     let temporary = path.with_extension("tmp");
-    if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(&temporary, path);
+    std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    struct Links(mpsc::UnboundedSender<LinkState>);
+
+    impl HubListener for Links {
+        fn on_link(&self, link: LinkState) {
+            let _ = self.0.send(link);
+        }
+
+        fn on_snapshot(&self, _: Snapshot) {}
+
+        fn on_unread(&self) {}
+    }
+
+    /// The messages that waited in the socket while the phone slept say what was true before it.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_after_a_long_gap_confirms_nothing_until_the_hub_answers_a_read() {
+        let (links, mut heard) = mpsc::unbounded_channel();
+        let hub = Hub::demo(Arc::new(Links(links)));
+        hub.start().await;
+        while !matches!(heard.recv().await.unwrap(), LinkState::Connected { .. }) {}
+        let before = now_ms() - 600_000;
+        hub.inner.state.lock().unwrap().snapshot.as_of_ms = before;
+
+        hub.inner.confirm();
+        hub.inner.confirm();
+        assert_eq!(hub.as_of_ms(), before);
+        let mut snapshot = hub.snapshot();
+        snapshot.sessions.pop();
+        hub.inner.publish(snapshot, Dirty::default(), None);
+        assert_eq!(hub.as_of_ms(), before, "nor does a change that waited with it");
+
+        let read = async {
+            while hub.as_of_ms() == before {
+                // timing: paused time, which lets the hub's own read run.
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), read).await.expect("the hub reads again by itself");
+        hub.stop().await;
     }
 }

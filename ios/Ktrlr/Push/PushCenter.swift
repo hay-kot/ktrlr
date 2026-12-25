@@ -16,6 +16,8 @@ struct PushScene: Equatable {
     var live = false
     /// How many snapshots the hub pushed. Zero means the data is the cached copy.
     var snapshots = 0
+    /// How often the hub said that what is unread there may have changed.
+    var unread = 0
     var locked = false
     /// The hub did not answer a connect or the link dropped, so what is cached may be all there is for a while.
     var unreachable = false
@@ -87,6 +89,8 @@ final class PushCenter {
     @ObservationIgnored private var syncAgain = false
     @ObservationIgnored private var reviewing = false
     @ObservationIgnored private var reviewAgain = false
+    @ObservationIgnored private var laterReview: Task<Void, Never>?
+    @ObservationIgnored var reviewAgainAfter: Duration = .seconds(clearingMargin)
     @ObservationIgnored private var work: [UUID: Task<Void, Never>] = [:]
 
     init(store: HubStore, navigation: AppNavigation, system: any PushSystem, relay: any PushRelaying, keys: PushKeyStore = PushKeyStore(), defaults: UserDefaults = .standard, environment: PushEnvironment?) {
@@ -127,7 +131,7 @@ final class PushCenter {
         } else if connected {
             requestSync()
         }
-        if next.active, becameActive || next.snapshots != old.snapshots || next.live != old.live, next.device != nil, next.live, next.snapshots > 0 {
+        if next.active, becameActive || next.snapshots != old.snapshots || next.unread != old.unread || next.live != old.live, next.device != nil, next.live, next.snapshots > 0 {
             requestReview()
         }
         if !next.hasHubs, first || old.hasHubs {
@@ -339,11 +343,23 @@ final class PushCenter {
         let delivered = await system.delivered()
         guard scene.active, scene.live, scene.device == device else { return }
         system.setBadge(store.needsYouCount + Int(unread?.withoutItem ?? 0))
-        let settled = delivered.filter { note in
-            guard note.date < asOf.addingTimeInterval(-Self.clearingMargin), let found = note.sealed.flatMap(opened), found.isOfThisHub else { return false }
+        let done = delivered.filter { note in
+            guard let found = note.sealed.flatMap(opened), found.isOfThisHub else { return false }
             return isSettled(found.target, unread: unread)
         }
+        let settled = done.filter { $0.date < asOf.addingTimeInterval(-Self.clearingMargin) }
         if !settled.isEmpty { system.removeDelivered(settled.map(\.id)) }
+        if settled.count < done.count { requestLaterReview() }
+    }
+
+    /// A note that arrived too close to the time of the state to be sure of. Nothing else may change that would start another review.
+    private func requestLaterReview() {
+        laterReview?.cancel()
+        laterReview = Task { [weak self, reviewAgainAfter] in
+            try? await Task.sleep(for: reviewAgainAfter)
+            guard !Task.isCancelled, let self, scene.active, scene.live else { return }
+            requestReview()
+        }
     }
 
     /// Whether a note is done: its own row was read, or the hub says that its agent no longer waits. What Needs you lists says

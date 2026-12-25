@@ -70,6 +70,8 @@ impl HubListener for Links {
     }
 
     fn on_snapshot(&self, _snapshot: Snapshot) {}
+
+    fn on_unread(&self) {}
 }
 
 /// A hub over ssh to `port`, connected and following the daemon.

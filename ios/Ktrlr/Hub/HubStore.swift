@@ -16,6 +16,8 @@ final class HubStore {
     private var lastAnswers: [String: UUID] = [:]
     /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
     private(set) var pushedSnapshots = 0
+    /// How often the hub said that what is unread there may have changed, which the snapshot does not hold.
+    private(set) var unreadChanges = 0
     /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
     private(set) var connectIssue: ConnectOutcome?
     /// The index of the device's route the live link uses, and the titles of all routes, so the app can say which one it is on.
@@ -80,6 +82,8 @@ final class HubStore {
                 await old.disconnect()
             }
         }
+        // Before the new hub reads the same file, or the caller deletes it: the old one lives on until it has said goodbye.
+        client?.closeCache()
         relay.store = nil
         generation += 1
         relay = HubRelay()
@@ -113,10 +117,15 @@ final class HubStore {
     /// Writes are off while the hub is not connected, and nothing is queued for later.
     var canWrite: Bool { isLive }
 
-    /// When the snapshot was read, for the "as of" text.
+    /// When the hub last confirmed what is on screen, for the "as of" text. Asked of the hub each time, because the time alone is not
+    /// pushed: it does not redraw a view, and stands still once the link is down.
     var asOf: Date? {
-        hasData ? Date(timeIntervalSince1970: Double(snapshot.asOfMs) / 1000) : nil
+        guard let ms = client?.asOfMs(), ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
     }
+
+    /// The app goes to the background, where iOS can end it at any time.
+    func saveCache() { client?.saveCache() }
 
     func start() {
         guard client != nil else { return }
@@ -434,6 +443,8 @@ final class HubStore {
 
     private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: [])
 
+    fileprivate func unreadMayHaveChanged() { unreadChanges += 1 }
+
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot
         pushedSnapshots += 1
@@ -498,6 +509,12 @@ final class HubRelay: HubListener, @unchecked Sendable {
     func onSnapshot(snapshot: Snapshot) {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.store?.apply(snapshot: snapshot) }
+        }
+    }
+
+    func onUnread() {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.store?.unreadMayHaveChanged() }
         }
     }
 }

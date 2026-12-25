@@ -20,6 +20,7 @@ struct Quiet;
 impl HubListener for Quiet {
     fn on_link(&self, _: LinkState) {}
     fn on_snapshot(&self, _: Snapshot) {}
+    fn on_unread(&self) {}
 }
 
 struct Links(tokio::sync::Mutex<mpsc::UnboundedReceiver<DuplexTransport>>);

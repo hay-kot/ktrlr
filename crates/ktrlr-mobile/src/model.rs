@@ -152,7 +152,8 @@ pub struct WorkspaceName {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct Snapshot {
-    /// When the hub's state was last read, in Unix milliseconds. 0 before any read and no cache.
+    /// When the hub last confirmed the state, in Unix milliseconds. 0 before any read and no cache. The time alone is never pushed, so in
+    /// a copy it is the time of the copy: `Hub::as_of_ms` has the current one.
     pub as_of_ms: i64,
     pub sessions: Vec<Session>,
     pub machines: Vec<Machine>,
@@ -164,6 +165,14 @@ pub struct Snapshot {
     /// version leaves out the items that this one cannot read.
     #[serde(default, deserialize_with = "readable_items")]
     pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
+}
+
+impl Snapshot {
+    /// Equal but for the time. Names every field, so that a new one has to be placed here too.
+    pub(crate) fn same_state(&self, other: &Snapshot) -> bool {
+        let Snapshot { as_of_ms: _, sessions, machines, loose_terminals, workspaces, needs_you } = self;
+        (sessions, machines, loose_terminals, workspaces, needs_you) == (&other.sessions, &other.machines, &other.loose_terminals, &other.workspaces, &other.needs_you)
+    }
 }
 
 fn readable_items<'de, D: serde::Deserializer<'de>>(items: D) -> Result<Vec<crate::needs_you::NeedsYouItem>, D::Error> {
