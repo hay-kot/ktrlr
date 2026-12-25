@@ -1,0 +1,622 @@
+// Real claude or real codex through a start, a switch between the views and a daemon restart, behind this checkout's daemon and a real
+// herdr-core: for what the stub agents in the tests cannot show.
+//
+//   mise run cargo build --locked -p ktrl
+//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks by default
+//   bun scripts/agent-lab.ts claude --folder <git repo> [check]...
+//   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
+//
+// By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about twelve short ones for all
+// checks). The checks of one agent run one after the other. claude and codex can run at the same time, each in a lab of its own.
+//
+// A lab has its own ktrlr home, daemon, state folder and core session under /var/tmp/ktrlr-<id>/al, and an environment made from nothing, so
+// your app, daemon and core are not touched. It ends with the checks, also on Ctrl-C. Its folder stays, for the logs.
+// - codex gets a CODEX_HOME of its own with a link to your auth.json. Never a copy: codex trades a refresh token for a new one, so of two
+//   copies one is logged out at the next refresh. codex 0.174 writes a refresh through the link, but one that replaces the link by a file
+//   would have the same effect, so the lab does not start when a refresh is near.
+// - claude keeps its login in the keychain and finds it only from your real home. It runs without your settings, hooks, plugins and MCP
+//   servers, but it writes its own state and transcripts there, as each claude does. ktrlr marks the folder it works in as trusted in
+//   ~/.claude.json, so --folder must name one that is trusted already: then ktrlr writes nothing. Take a repo made for this, since claude
+//   reads the repo's own settings and an agent you run there yourself would count as one of the lab's.
+
+import { type Subprocess } from "bun";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+
+type Item = { id: string; kind: string; text?: string; not_sent?: unknown };
+type View = { status: string; error?: string; items: Item[]; agent_session_id?: string };
+type Agent = { name: string; state: string; view: string };
+type Shown = { agents: Agent[]; terminals: { address: string }[] };
+type Answer = { ok: boolean; out: any; text: string };
+type Process = { pid: number; parent: number; program: string };
+
+const checkout = realpathSync(resolve(import.meta.dir, ".."));
+const id = new Bun.CryptoHasher("sha1").update(checkout).digest("hex").slice(0, 8);
+const args = process.argv.slice(2);
+const agent = args.shift() as "claude" | "codex";
+if (!["claude", "codex"].includes(agent)) stop("usage: bun scripts/agent-lab.ts claude|codex [--folder <git repo>] [check]... | clean");
+const named = args[0] === "--folder" ? (args.splice(0, 2)[1] ?? stop("--folder needs a git repository")) : undefined;
+const cleans = args[0] === "clean";
+
+const labs = `/var/tmp/ktrlr-${id}/al`;
+if (cleans && !args[1]) cleanLeftovers();
+let run = cleans ? Number(args[1]) : 1;
+while (!cleans && existsSync(join(labs, `${agent}${run}`))) run += 1;
+const lab = join(labs, `${agent}${run}`);
+/** Which process runs the lab, and in which folder its agents work. Gone once nothing of the lab runs. */
+const record = join(lab, "run.json");
+const session = `${agent.slice(0, 2)}-${id}`;
+const home = process.env.HOME!;
+const hc = join(home, ".local/share/ktrlr/bin/hc");
+const ktrlPath = join(checkout, "target/debug/ktrl");
+const codexHome = join(lab, "codex");
+const command = agent === "claude" ? "DISABLE_AUTOUPDATER=1 claude --model sonnet --effort low --setting-sources project,local --strict-mcp-config" : `CODEX_HOME=${codexHome} codex --ask-for-approval never --sandbox read-only`;
+
+const env: Record<string, string> = {
+  HOME: home,
+  // The core's socket is in the state folder, and a socket's path must be short.
+  XDG_STATE_HOME: join(lab, "s"),
+  USER: process.env.USER ?? "",
+  LANG: "en_US.UTF-8",
+  TERM: "dumb",
+  TMPDIR: join(lab, "tmp"),
+  SHELL: "/bin/bash",
+  PATH: [join(checkout, "target/debug"), join(home, ".local/bin"), "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+  KTRLR_APP_HOME: join(lab, "ktrlr"),
+  KTRLR_HC: hc,
+  KTRLR_HC_SESSION: session,
+  HC_SESSION: session,
+  ...(agent === "codex" ? { CODEX_HOME: codexHome } : {}),
+};
+
+function stop(why: string): never {
+  console.error(`agent-lab: ${why}`);
+  process.exit(2);
+}
+class NotRun extends Error {}
+function assert(ok: unknown, what: string): asserts ok {
+  if (!ok) throw new Error(what);
+}
+
+function tryKtrl(...call: string[]): Answer {
+  const done = Bun.spawnSync([ktrlPath, ...call], { env, cwd: lab, stderr: "pipe" });
+  const text = done.stdout.toString() + done.stderr.toString();
+  let out: unknown;
+  try { out = JSON.parse(done.stdout.toString()); } catch {}
+  return { ok: done.exitCode === 0, out, text: text.trim().slice(0, 600) };
+}
+function ktrl(...call: string[]): any {
+  const { ok, out, text } = tryKtrl(...call);
+  if (!ok) throw new Error(`ktrl ${call.slice(0, 3).join(" ")}: ${text}`);
+  return out;
+}
+type Call = Bun.Subprocess<"ignore", "pipe", "pipe">;
+const calls: Call[] = [];
+/** A call that runs beside the script, in a process group of its own. */
+function background(...call: string[]): Call {
+  const started = Bun.spawn([ktrlPath, ...call], { env, cwd: lab, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+  calls.push(started);
+  return started;
+}
+async function answerOf(call: Call): Promise<{ ok: boolean; text: string }> {
+  const [out, error] = await Promise.all([new Response(call.stdout).text(), new Response(call.stderr).text()]);
+  return { ok: (await call.exited) === 0, text: (error || out).trim().replace(/\s+/g, " ").slice(0, 300) };
+}
+
+async function until<T>(what: string, find: () => T | undefined | false, seconds = 60): Promise<T> {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await Bun.sleep(200)) {
+    const found = find();
+    if (found) return found;
+  }
+  throw new Error(`no ${what} within ${seconds} s`);
+}
+
+const output = join(lab, "daemon.out");
+const logged = (words: string) => readFileSync(output, "utf8").split("\n").filter((line) => line.includes(words)).length;
+const socket = join(lab, "ktrlr/data/run/daemon.sock");
+let daemon: Subprocess | undefined;
+async function startDaemon() {
+  const log = openSync(output, "a");
+  // In a group of its own: Ctrl-C must not end it before `cleanUp` ended the agents, which outlive a daemon.
+  daemon = Bun.spawn([ktrlPath, "daemon", "run"], { env, cwd: lab, stdin: "ignore", stdout: log, stderr: log, detached: true });
+  closeSync(log);
+  await until("daemon", () => existsSync(socket), 20);
+}
+async function stopDaemon(how: "stop" | "crash") {
+  if (how === "crash") daemon!.kill("SIGKILL");
+  else ktrl("daemon", "stop");
+  await daemon!.exited;
+  rmSync(socket, { force: true });
+}
+
+const ps = (columns: string) => Bun.spawnSync(["ps", "-axww", "-o", columns]).stdout.toString().split("\n");
+/** The pid of the lab's own core, never of another one: the parent of the process that holds a socket in the lab's folder. */
+function coreOfLab(): number | undefined {
+  const holder = ps("ppid=,command=").find((line) => /^\s*\d+ \/.*\/herdr-core hold --socket /.test(line) && line.includes(` hold --socket ${join(lab, "s")}/`));
+  const pid = Number(holder?.trim().split(" ")[0]);
+  return pid > 1 ? pid : undefined;
+}
+/** Stops the core, until the answer is called. A core goes on after a minute by itself, also when this script is killed hard meanwhile. */
+function freeze(core: number): () => void {
+  const watchdog = Bun.spawn(["/bin/sh", "-c", `sleep 60; kill -CONT ${core}`], { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  watchdog.unref();
+  process.kill(core, "SIGSTOP");
+  return () => {
+    process.kill(core, "SIGCONT");
+    // Or it would end a later stop too early.
+    try { process.kill(-watchdog.pid, "SIGKILL"); } catch {}
+  };
+}
+/** Every process that works in the lab's repository: the agents, in either view, with what they started, and the shells of terminals. */
+function processes(where = folder): Process[] {
+  const inFolder = new Set<number>();
+  let pid = 0;
+  for (const line of Bun.spawnSync(["lsof", "-a", "-d", "cwd", "-Fpn"]).stdout.toString().split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line === `n${where}`) inFolder.add(pid);
+  }
+  return ps("pid=,ppid=,comm=").flatMap((line) => {
+    const [, at, parent, program] = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/) ?? [];
+    return inFolder.has(Number(at)) ? [{ pid: Number(at), parent: Number(parent), program: basename(program!) }] : [];
+  });
+}
+/** The agents among them. One that an agent started itself is a part of it. */
+function agents(): number[] {
+  const all = processes().filter((p) => p.program === agent);
+  return all.filter((p) => !all.some((other) => other.pid === p.parent)).map((p) => p.pid);
+}
+const nothingRuns = (seconds = 10) => until("end of every process", () => processes().length === 0, seconds).then(() => true, () => false);
+
+const show = (s: string): Shown => { const { agents = [], terminals = [] } = ktrl("session", "show", s); return { agents, terminals }; };
+const view = (s: string): View => ktrl("conversation", "show", s);
+const said = (v: View, kind: string) => v.items.filter((i) => i.kind === kind && i.text && !i.not_sent).map((i) => i.text!.trim());
+const state = (s: string) => {
+  const { agents: rows, terminals } = show(s);
+  return `${rows.map((a) => `${a.name} ${a.state} in ${a.view}`).join(", ")}; ${terminals.length} terminals; ${agents().length} agent processes`;
+};
+let opensIn = "";
+async function openIn(where: "conversation" | "terminal") {
+  if (opensIn === where) return;
+  opensIn = where;
+  writeFileSync(join(lab, "ktrlr/daemon.json"), JSON.stringify({ agents: { open_in: { [agent]: where } }, rules: [{ pattern: "", terminals: [] }] }));
+  // A running daemon reads the file again by itself, and nothing tells when it has.
+  if (daemon) await Bun.sleep(2000);
+}
+let made = 0;
+/** A session in the lab's repository. With `resume` its agent goes on with that conversation. */
+function create(name: string, resume?: string): string {
+  made += 1;
+  const answer = ktrl("session", "create", "--path", folder, "--agent", command, "--wait", ...(resume ? ["--resume", resume] : []), `${name}-${made}`);
+  return (answer.session ?? answer).id;
+}
+const inView = (s: string) => until("agent in the view", () => view(s).status === "idle" && agents().length > 0);
+const inTerminal = (s: string) => until("agent in its terminal", () => show(s).terminals.length === 1 && agents().length > 0);
+async function turn(s: string, text: string): Promise<View> {
+  const before = said(view(s), "assistant").length;
+  ktrl("conversation", "send", s, text);
+  const after = await until("end of the turn", () => { const now = view(s); return now.status === "idle" && (now.error || said(now, "assistant").length > before) && now; }, 120);
+  assert(!after.error, `the turn failed: ${after.error}`);
+  return after;
+}
+/** One turn in the terminal. Its answer is read from the view after the switch back, so not here. */
+function terminalTurn(s: string, text: string) {
+  const answer = ktrl("session", "send", s, text, "--wait", "--timeout", "120");
+  assert(!answer.timed_out, "the turn in the terminal did not end");
+}
+async function toView(s: string) {
+  // An open beside an agent that runs would add a second one.
+  if (!agents().length) ktrl("session", "open", s, "agent");
+  ktrl("conversation", "switch", s, "conversation", "--force");
+  await inView(s);
+}
+/** The words that started a terminal in the daemon's log, for each launch. */
+const STARTED = 'how="';
+const LATE = "core started a terminal";
+
+/** The pid of the lab's core. It has a process to find it by only once it runs a terminal, so the agent goes to one. */
+function coreWithTerminal(s: string): Promise<number> {
+  ktrl("conversation", "switch", s, "terminal", "--force");
+  return until("core of the lab", coreOfLab, 20);
+}
+/** A way an agent gets a terminal: what has to be there before, the call, and where the agent's program opens for it. */
+type Start = { where: "conversation" | "terminal"; prepare: () => Promise<void>; call: () => string[] };
+function starts(s: () => string): Record<"switch" | "start" | "open", Start> {
+  return {
+    switch: { where: "conversation", prepare: () => toView(s()), call: () => ["conversation", "switch", s(), "terminal", "--force"] },
+    start: {
+      where: "terminal",
+      prepare: async () => {
+        if (!agents().length) ktrl("session", "open", s(), "agent");
+        tryKtrl("conversation", "switch", s(), "terminal", "--force");
+        await inTerminal(s());
+        ktrl("session", "stop", s());
+        await nothingRuns();
+      },
+      call: () => ["session", "start", s()],
+    },
+    open: {
+      where: "terminal",
+      prepare: async () => {
+        if (agents().length) tryKtrl("conversation", "close", s(), "--agent", agent);
+        await nothingRuns();
+      },
+      call: () => ["session", "open", s(), "agent"],
+    },
+  };
+}
+/** Stops the core while the start of a terminal is under way: the daemon has the agent as running there, and the core has not started it. `whileHeld` runs, then the core goes on. The moment to stop the core at is searched for, a round at a time, and `window` keeps it for the next search. */
+async function holdStart(core: number, s: () => string, start: Start, whileHeld: (call: Call) => Promise<void>, { window = { from: 0, to: 3000 }, late = true } = {}) {
+  const before = logged(LATE);
+  for (let tries = 0; tries < 40; tries += 1) {
+    await start.prepare();
+    const wait = Math.round((window.from + window.to) / 2);
+    const launched = logged(STARTED);
+    const call = background(...start.call());
+    let [moved, held] = [false, false];
+    await Bun.sleep(wait);
+    const thaw = freeze(core);
+    try {
+      await Bun.sleep(400);
+      const row = show(s()).agents[0]!;
+      moved = row.view === "terminal" && row.state === "running";
+      held = moved && logged(STARTED) === launched;
+      if (held) await whileHeld(call);
+    } finally {
+      thaw();
+    }
+    if (held && (!late || (await until("late terminal", () => logged(LATE) > before, 10).then(() => true, () => false)))) {
+      // Long enough for the daemon to end what it does not want.
+      await Bun.sleep(4000);
+      return;
+    }
+    if (!held) await call.exited;
+    if (!moved) window.from = wait;
+    else if (!held) window.to = wait;
+    // The moment moves from round to round.
+    if (window.to - window.from < 4) [window.from, window.to] = [Math.max(0, window.from - 60), window.to + 60];
+  }
+  throw new NotRun("no round stopped the core at the right moment");
+}
+const endCall = (end: string, s: string) => (end === "close" ? ["conversation", "close", s, "--agent", agent] : ["session", end, s, ...(end === "delete" ? ["--force"] : [])]);
+
+const checks: Record<string, () => Promise<string>> = {
+  /** No turn: what a terminal of the lab's core gets of the lab's environment. CODEX_HOME does not get there, so it is in codex's command, and codex must not work in your own ~/.codex. */
+  async env() {
+    const bare = ktrl("session", "create", "--path", folder, "--no-agent", "--terminal", "shell", "--wait", "probe");
+    const probe = (bare.session ?? bare).id;
+    ktrl("session", "open", probe, "probe", "--argv", "/bin/sh", "--argv=-c", "--argv", `echo "home=$HOME codex=$CODEX_HOME state=$XDG_STATE_HOME"; command -v ${agent}; ${agent} --version; sleep 30`);
+    const text: string = await until("output of the probe", () => { const { text } = ktrl("session", "read", probe, "--terminal", "probe"); return /\d+\.\d+\.\d+/.test(text) && text; }, 20);
+    ktrl("session", "delete", probe, "--force");
+    const told = text.trim().split("\n").filter(Boolean).join(" | ");
+    if (agent !== "codex") return told;
+    await openIn("terminal");
+    await Bun.sleep(2000);
+    const s = create("env");
+    await inTerminal(s);
+    const files = await until("files of codex", () => {
+      const open = Bun.spawnSync(["lsof", "-p", agents().join(","), "-Fn"]).stdout.toString().split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
+      return open.some((file) => file.startsWith(`${realpathSync(codexHome)}/`)) && open;
+    }, 20);
+    const own = files.filter((file) => file.startsWith(join(home, ".codex/")));
+    ktrl("session", "delete", s, "--force");
+    assert(!own.length, `codex in the terminal opened ${own.join(", ")}`);
+    return `${told} | codex in a terminal works in the lab's CODEX_HOME`;
+  },
+
+  /** The agent goes to its terminal and back, with a turn in each place: one process at a time, on the same conversation. */
+  async switch() {
+    await openIn("conversation");
+    const s = create("switch");
+    await turn(s, "Remember the number 4127. Reply with only the word ready. Use no tools.");
+    const held = view(s).agent_session_id;
+    const [first] = agents();
+    ktrl("conversation", "switch", s, "terminal");
+    await inTerminal(s);
+    assert(agents().length === 1 && agents()[0] !== first, `in the terminal: ${state(s)}`);
+    terminalTurn(s, "Remember the word birch too. Reply with only the word noted. Use no tools.");
+    ktrl("conversation", "switch", s, "conversation");
+    await until("end of the terminal", () => show(s).terminals.length === 0, 20);
+    const end = await turn(s, "Reply with only the number and the word I asked you to remember. Use no tools.");
+    const answers = said(end, "assistant");
+    assert(said(end, "user").length === 3 && answers.length === 3 && /noted/i.test(answers[1]!) && answers[2]!.includes("4127") && /birch/i.test(answers[2]!), `the conversation holds ${JSON.stringify(end.items.map((i) => [i.kind, i.text]))}`);
+    assert(held && end.agent_session_id === held, `the conversation was ${held} and is ${end.agent_session_id}`);
+    assert(agents().length === 1 && show(s).agents.length === 1, `back in the view: ${state(s)}`);
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return "three turns in one conversation, one process at a time";
+  },
+
+  /** An agent that is closed, stopped or deleted while it switches or starts stays closed and leaves no process. Each round ends it a bit later. */
+  async ends() {
+    await openIn("conversation");
+    let s = create("ends");
+    const conversation = (await turn(s, "Reply with only the word ready. Use no tools.")).agent_session_id!;
+    const failed: string[] = [];
+    const seen: string[] = [];
+    for (const [phase, { where, prepare, call }] of Object.entries(starts(() => s))) {
+      await openIn(where);
+      for (const end of ["close", "stop", "delete"]) {
+        let [ended, cut] = [0, 0];
+        for (const wait of [0, 40, 80, 120, 160, 200, 260, 320, 400, 500, 700, 1000]) {
+          await prepare();
+          const starting = background(...call());
+          await Bun.sleep(wait);
+          const answer = tryKtrl(...endCall(end, s));
+          const started = (await starting.exited) === 0;
+          const round = `${end} ${wait} ms into ${phase}`;
+          if (answer.ok) {
+            ended += 1;
+            if (!started) cut += 1;
+            const gone = await nothingRuns();
+            // What core starts late comes after the calls are over.
+            await Bun.sleep(1000);
+            if (!gone || processes().length) failed.push(`${round}: ${JSON.stringify(processes())}`);
+            else if (end === "close" && show(s).agents.some((a) => a.state === "running")) failed.push(`${round}: ${state(s)}`);
+          } else if (!/not active|conflict|closed|no agent/i.test(answer.text)) failed.push(`${round}: ${answer.text}`);
+          if (end === "delete" && answer.ok) s = create("ends", conversation);
+          else if (end === "stop" && answer.ok) ktrl("session", "start", s);
+        }
+        seen.push(`${phase}/${end}: ${ended} ended, ${cut} of them cut the start off`);
+        if (!ended) failed.push(`${phase}/${end}: no end was accepted`);
+      }
+    }
+    tryKtrl("session", "delete", s, "--force");
+    assert(!failed.length, failed.join("\n         "));
+    return seen.join("; ");
+  },
+
+  /** The same ends while the core holds the start, which the rounds of `ends` seldom hit. Each has to be accepted: the daemon has the agent as running. */
+  async heldends() {
+    await openIn("conversation");
+    let s = create("held");
+    const conversation = (await turn(s, "Reply with only the word ready. Use no tools.")).agent_session_id!;
+    const core = await coreWithTerminal(s);
+    const failed: string[] = [];
+    const seen: string[] = [];
+    for (const [phase, start] of Object.entries(starts(() => s))) {
+      await openIn(start.where);
+      const window = { from: 0, to: 3000 };
+      for (const end of ["close", "stop", "delete"]) {
+        const before = logged(LATE);
+        let [starting, ending]: Call[] = [];
+        const hold = async (call: Call) => {
+          starting = call;
+          ending = background(...endCall(end, s));
+          await Bun.sleep(1500);
+        };
+        await holdStart(core, () => s, start, hold, { window, late: false });
+        const [started, ended] = [await answerOf(starting!), await answerOf(ending!)];
+        const left = processes().length;
+        const now = end === "delete" && ended.ok ? "" : `${state(s)}; `;
+        const line = `${end} during ${phase}: ${ended.ok ? "ended" : `refused (${ended.text})`}, the start ${started.ok ? "succeeded" : `failed (${started.text})`}, ${logged(LATE) - before} late terminals ended; then ${now}${left} processes`;
+        seen.push(line);
+        const back = !(end === "delete" && ended.ok) && show(s).agents.some((a) => a.state === "running");
+        if (!ended.ok || left || back) failed.push(line);
+        if (end === "delete" || !ended.ok) {
+          tryKtrl("session", "delete", s, "--force");
+          await nothingRuns();
+          s = create("held", conversation);
+        }
+      }
+    }
+    tryKtrl("session", "delete", s, "--force");
+    assert(!failed.length, failed.join("\n         "));
+    return seen.join("\n         ");
+  },
+
+  /** The daemon crashes while the core holds the start of a terminal, and the core starts it after that. A closed agent does not run there, and one that nothing closed is in one place. */
+  async laterestart() {
+    await openIn("conversation");
+    const s = create("late");
+    await turn(s, "Reply with only the word ready. Use no tools.");
+    const core = await coreWithTerminal(s);
+    const seen: string[] = [];
+    for (const close of [true, false]) {
+      await holdStart(core, () => s, starts(() => s).switch, async (moving) => {
+        const calls = close ? [moving, background("conversation", "close", s, "--agent", agent)] : [moving];
+        await Bun.sleep(700);
+        // First: a ktrl that loses its daemon starts another one.
+        for (const call of calls) if (call.exitCode === null) process.kill(-call.pid, "SIGKILL");
+        await stopDaemon("crash");
+        await startDaemon();
+      });
+      const { agents: rows, terminals } = show(s);
+      const now = state(s);
+      seen.push(now);
+      if (close) assert(rows.every((a) => a.state === "closed") && !terminals.length && (await nothingRuns()), `the closed agent: ${now}`);
+      else assert(rows.length === 1 && rows[0]!.state === "running" && rows[0]!.view === "terminal" && terminals.length === 1 && agents().length === 1, `the agent that nothing closed: ${now}`);
+    }
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return `closed: ${seen[0]}; not closed: ${seen[1]}`;
+  },
+
+  /** The core holds the start of a terminal until the daemon gives up, and starts it after that. The late terminal ends, and the agent goes on in its conversation, which says why. */
+  async failedstart() {
+    await openIn("conversation");
+    const s = create("failed");
+    await turn(s, "Remember the number 512. Reply with only the word ready. Use no tools.");
+    const core = await coreWithTerminal(s);
+    let error: string | undefined;
+    await holdStart(core, () => s, starts(() => s).switch, async (moving) => {
+      const code = await until("end of the switch", () => moving.exitCode !== null && [moving.exitCode], 60);
+      assert(code[0] !== 0, "the switch succeeded with a core that did not answer");
+      error = view(s).error;
+    });
+    const { agents: rows, terminals } = show(s);
+    assert(rows.length === 1 && rows[0]!.view === "conversation" && rows[0]!.state === "running" && !terminals.length, `after the failure: ${state(s)}`);
+    assert(error, "the conversation does not say why");
+    const end = await turn(s, "Reply with only the number I asked you to remember. Use no tools.");
+    assert(said(end, "assistant").at(-1)!.includes("512"), `the agent said ${JSON.stringify(said(end, "assistant").at(-1))}`);
+    assert(agents().length === 1, `after the next turn: ${state(s)}`);
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return `the late terminal ended, the view said ${JSON.stringify(error)}, and the conversation went on`;
+  },
+
+  /** The daemon stops and starts with one agent in a terminal and one in the conversation. Both keep their process and answer. */
+  async restart() {
+    await openIn("conversation");
+    const inTerm = create("term");
+    await turn(inTerm, "Remember the number 7300. Reply with only the word ready. Use no tools.");
+    ktrl("conversation", "switch", inTerm, "terminal");
+    await inTerminal(inTerm);
+    const inConv = create("conv");
+    await turn(inConv, "Remember the number 9100. Reply with only the word ready. Use no tools.");
+    const before = agents().sort();
+    assert(before.length === 2, `before the restart: ${before.length} agent processes`);
+    await stopDaemon("stop");
+    await startDaemon();
+    await until("both agents after the restart", () => show(inTerm).terminals.length === 1 && view(inConv).status === "idle", 30);
+    const after = agents().sort();
+    terminalTurn(inTerm, "Reply with only the number I asked you to remember. Use no tools.");
+    const end = await turn(inConv, "Reply with only the number I asked you to remember. Use no tools.");
+    assert(said(end, "assistant").at(-1)!.includes("9100"), `in the conversation: ${JSON.stringify(said(end, "assistant"))}`);
+    ktrl("conversation", "switch", inTerm, "conversation");
+    const moved = await until("the terminal's turn in the view", () => { const now = view(inTerm); return said(now, "assistant").length >= 2 && now; }, 30);
+    assert(said(moved, "assistant").at(-1)!.includes("7300"), `in the terminal: ${JSON.stringify(said(moved, "assistant"))}`);
+    assert(JSON.stringify(after) === JSON.stringify(before), `the agent processes were ${before} and are ${after}`);
+    for (const s of [inTerm, inConv]) ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return "both kept their process and their conversation";
+  },
+};
+
+const picked = cleans ? [] : args.length ? args : Object.keys(checks);
+const unknown = picked.filter((name) => !(name in checks));
+if (unknown.length) stop(`no check ${unknown.join(", ")}; there are: ${Object.keys(checks).join(", ")}`);
+if (!existsSync(ktrlPath)) stop("no target/debug/ktrl: mise run cargo build --locked -p ktrl");
+if (!existsSync(hc)) stop(`no installed herdr-core at ${hc}: start Ktrlr once`);
+
+const realLogin = join(home, ".codex/auth.json");
+const login = join(codexHome, "auth.json");
+// Resolved, as claude keys its trust and as lsof shows it.
+const folder: string = cleans ? JSON.parse(readFileSync(record, "utf8")).folder : prepare();
+
+/** Makes the lab's folders. Refuses before that. Answers the folder the agents work in. */
+function prepare(): string {
+  if (named && !existsSync(join(named, ".git"))) stop(`${named} is not a git repository`);
+  if (agent === "claude") refuseUntrusted();
+  else refuseOldLogin();
+  const place = named ?? join(labs, `${agent}-repo`);
+  if (!existsSync(place)) {
+    mkdirSync(place, { recursive: true });
+    const git = (...call: string[]) => Bun.spawnSync(["git", "-C", place, ...call]);
+    git("init", "-q");
+    git("-c", "user.name=demo", "-c", "user.email=demo@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start");
+  }
+  const folder = realpathSync(place);
+  if (processes(folder).length) stop(`something works in ${folder} already. If a lab that was killed left it: bun scripts/agent-lab.ts ${agent} clean`);
+  mkdirSync(labs, { recursive: true });
+  // Fails when another run took the folder just now.
+  mkdirSync(lab, { mode: 0o700 });
+  // In one move: `clean` may read it now.
+  writeFileSync(`${record}.new`, JSON.stringify({ pid: process.pid, folder }));
+  renameSync(`${record}.new`, record);
+  for (const dir of ["ktrlr", "tmp", "s"]) mkdirSync(join(lab, dir), { mode: 0o700 });
+  return folder;
+}
+type Run = { lab: string; folder: string; lives: boolean };
+/** The labs of the agent that did not end, and whether the script of each still runs. */
+function runs(): Run[] {
+  const found = (existsSync(labs) ? [...new Bun.Glob(`${agent}*/run.json`).scanSync(labs)] : []).map((path) => ({ lab: path.slice(0, path.indexOf("/")), ...JSON.parse(readFileSync(join(labs, path), "utf8")) }));
+  // After the records, or a run that starts now would look like one whose script is gone.
+  const scripts = Bun.spawnSync(["/bin/ps", "-axww", "-o", "pid=,command="]).stdout.toString().split("\n").filter((line) => line.includes("agent-lab.ts")).map((line) => parseInt(line));
+  return found.map(({ lab, folder, pid }) => ({ lab, folder, lives: scripts.includes(pid) }));
+}
+/** Cleans each lab of the agent whose script is gone, in a process of its own. */
+function cleanLeftovers(): never {
+  const left = runs().filter((run) => !run.lives);
+  if (!left.length) console.log(`${agent}  no lab was left behind`);
+  const codes = left.map((run) => Bun.spawnSync([process.execPath, import.meta.path, agent, "clean", run.lab.slice(agent.length)], { stdio: ["ignore", "inherit", "inherit"] }).exitCode);
+  process.exit(codes.some((code) => code !== 0) ? 1 : 0);
+}
+/** ktrlr would mark any other folder as trusted in the person's own ~/.claude.json. */
+function refuseUntrusted() {
+  if (!named) stop("claude needs --folder with a git repo it trusts already: start claude there once and accept");
+  const config = join(home, ".claude.json");
+  const trusted = existsSync(config) && JSON.parse(readFileSync(config, "utf8")).projects?.[realpathSync(named)]?.hasTrustDialogAccepted === true;
+  if (!trusted) stop(`claude does not trust ${realpathSync(named)} yet: start claude there once and accept`);
+}
+/** codex refreshes a login in the last five minutes before it expires. When it cannot read when that is, it does so eight days after the last time. */
+function refuseOldLogin() {
+  if (!existsSync(realLogin)) stop(`no codex login at ${realLogin}`);
+  let hoursLeft = Infinity;
+  try {
+    const { tokens, last_refresh } = JSON.parse(readFileSync(realLogin, "utf8"));
+    if (tokens) hoursLeft = (renewedAt(tokens.access_token, last_refresh) - Date.now()) / 3_600_000;
+  } catch {
+    // Without the error, which can quote the file.
+    stop(`cannot read the codex login at ${realLogin}`);
+  }
+  if (!(hoursLeft > 1)) stop("codex would renew its login within the hour, in the lab: use codex yourself once that is due, then run this again");
+}
+function renewedAt(token: string, lastRefresh: string): number {
+  try {
+    const { exp } = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString());
+    if (typeof exp === "number") return exp * 1000;
+  } catch {}
+  return Date.parse(lastRefresh) + 8 * 24 * 3_600_000;
+}
+
+let core: number | undefined;
+/** Ends all of the lab. Answers what it could not end. */
+function cleanUp(): string[] {
+  core ??= coreOfLab();
+  // A stopped core would take no other call.
+  if (core) try { process.kill(core, "SIGCONT"); } catch {}
+  for (const call of calls) if (call.exitCode === null) try { process.kill(-call.pid, "SIGKILL"); } catch {}
+  for (const s of tryKtrl("session", "list").out?.sessions ?? []) tryKtrl("session", "delete", s.id, "--force");
+  // The one that runs, which a ktrl call may have started. The core goes after it, as a daemon would start it again.
+  tryKtrl("daemon", "stop");
+  if (daemon?.exitCode === null) daemon.kill("SIGKILL");
+  Bun.spawnSync([hc, "server", "stop"], { env, cwd: lab, timeout: 20_000 });
+  const left: string[] = [];
+  if (agent === "codex" && lstatSync(login, { throwIfNoEntry: false })) {
+    if (lstatSync(login).isSymbolicLink()) rmSync(login);
+    else left.push(`codex refreshed its login into ${login}: your own ${realLogin} may no longer work, so log in again if codex asks`);
+  }
+  // Another run in the same folder has its own agents there.
+  const shared = cleans && runs().some((run) => run.lives && run.folder === folder);
+  const inLab = () => [...(shared ? [] : processes()).map((p) => `${p.pid} ${p.program}`), ...ps("pid=,command=").filter((line) => line.includes(`${lab}/`)), ...(core && ps("pid=").some((pid) => Number(pid) === core) ? [`${core} core`] : [])];
+  for (const end = Date.now() + 6000; Date.now() < end && inLab().length; ) Bun.sleepSync(200);
+  return [...left, ...inLab()];
+}
+function finish(code: number): never {
+  const left = cleanUp();
+  if (!left.length) rmSync(record);
+  console.log(left.length ? `${agent}  LEFT: ${left.join("; ")}` : `${agent}  nothing of the lab runs. Logs: ${lab}`);
+  process.exit(left.length ? 1 : code);
+}
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => finish(130));
+if (cleans) finish(0);
+
+let failures = 0;
+try {
+  if (agent === "codex") {
+    mkdirSync(codexHome, { mode: 0o700 });
+    symlinkSync(realLogin, login);
+    writeFileSync(join(codexHome, "config.toml"), `check_for_update_on_startup = false\nmodel_reasoning_effort = "low"\n\n[projects.${JSON.stringify(folder)}]\ntrust_level = "trusted"\n`);
+  }
+  await openIn("conversation");
+  await startDaemon();
+  for (const name of picked) {
+    const began = Date.now();
+    let line: string;
+    try {
+      line = `pass     ${name}: ${await checks[name]!()}`;
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof NotRun)) failures += 1;
+      line = `${error instanceof NotRun ? "not run " : "fail    "} ${name}: ${why}`;
+      // The next check counts processes, so it starts from none.
+      for (const s of tryKtrl("session", "list").out?.sessions ?? []) tryKtrl("session", "delete", s.id, "--force");
+    }
+    console.log(`${agent}  ${line}  (${Math.round((Date.now() - began) / 1000)} s)`);
+    core ??= coreOfLab();
+  }
+} catch (error) {
+  failures += 1;
+  console.error(`agent-lab: ${error instanceof Error ? error.message : error}`);
+}
+finish(failures ? 1 : 0);
