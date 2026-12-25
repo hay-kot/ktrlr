@@ -286,7 +286,7 @@ pub(crate) struct ModelNews {
     pub(crate) taken: Vec<String>,
     /// The turn that ended was one Ktrlr stopped, or the one that begins is one the agent still owes a stop.
     pub(crate) stopped: bool,
-    /// The items the record changed are the conversation's history, which the agent's process answered (codex).
+    /// The items the record changed are the conversation's history, which the agent's process answered (codex, ACP).
     pub(crate) history: bool,
 }
 
@@ -934,7 +934,7 @@ impl Conversation {
     }
 
     /// The transcript with the messages that were not sent where the person wrote them. What was read back from the agent's own
-    /// history is older than any of them, and its messages carry no time, also the history codex's process answers (`apply`).
+    /// history is older than any of them, and its messages carry no time, also the history that codex's or an ACP agent's process answers (`apply`).
     fn items(&self) -> Vec<Item> {
         let mut items = self.transcript.items.clone();
         let history = items.iter().rposition(|item| item.started_at.is_none()).map_or(0, |last| last + 1);

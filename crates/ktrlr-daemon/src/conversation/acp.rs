@@ -790,6 +790,7 @@ impl FoldApi for Fold {
     }
 
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        self.news.history |= self.loading;
         match (record.get("method").and_then(Value::as_str), record.get("id")) {
             (Some(method), Some(id)) => self.server_request(items, method, id, &record["params"]),
             (Some("session/update"), None) => (self.update(items, &record["params"]["update"]), Signal::None, Vec::new()),

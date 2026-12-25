@@ -13298,6 +13298,44 @@ fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
     assert_eq!(image["data"], data.as_str(), "its image still reads: {view}");
 }
 
+/// t-revqzx4u: the same for an ACP agent, which repeats its conversation when the next process loads it.
+#[cfg(unix)]
+#[test]
+fn a_message_not_sent_to_an_acp_agent_stays_after_the_history_its_next_process_repeats() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let stub = STUB_ACP.replacen("#!/bin/sh\n", "#!/bin/sh\n[ -e \"$0.deaf\" ] && exec sleep 600\n", 1);
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &stub);
+    flag(&gemini, "load");
+    let id = create_id(&mut conn, json!({"name": "unsent-acp", "path": h.folder("unsent-acp"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+    flag(&gemini, "deaf");
+    h.restart_after(|paths| patience(paths, NEVER, 400, NEVER, NEVER));
+    let mut conn = h.conn();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+
+    std::fs::remove_file(format!("{}.deaf", gemini.display())).unwrap();
+    h.restart_after(|paths| std::fs::remove_file(paths.data_home.join("agent-patience")).unwrap());
+    let mut conn = h.conn();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let is_loaded = |v: &Value| v["status"] == "idle" && texts(v).contains(&"assistant: made it earlier".to_owned()) && !unsent(v).is_empty();
+    let view = conversation_until(&mut conn, &id, is_loaded);
+    assert_eq!(view["items"].as_array().unwrap().last().unwrap()["not_sent"]["text"], "look", "it stands after the history: {view}");
+    h.restart();
+    let view = conversation_until(&mut h.conn(), &id, is_loaded);
+    assert_eq!(view["items"].as_array().unwrap().last().unwrap()["not_sent"]["text"], "look", "after a restart: {view}");
+}
+
 /// codex's app server for one thread `th-1` whose history is a "hello" turn. A turn echoes the person's message as
 /// codex does, with an id of its own, and answers "seen <message>".
 const STUB_CODEX_ECHO: &str = r#"#!/bin/sh
