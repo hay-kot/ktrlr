@@ -819,7 +819,10 @@ pub(crate) fn refresh_if_cold(inner: &Arc<Inner>) {
         return;
     }
     match inner.terminals.list(&Labels::new(), false) {
-        Ok(terminals) => drop(set_live(&mut inner.state(), terminals)),
+        Ok(terminals) => {
+            let known = crate::agent_launches::without_lost(inner, terminals);
+            drop(set_live(&mut inner.state(), known));
+        }
         Err(e) => tracing::debug!("cannot list core terminals: {}", e.message),
     }
 }
@@ -1139,6 +1142,7 @@ fn run_shell(inner: &Arc<Inner>, session: &str, since: Since, spec: &RunSpec) ->
         crate::agent_launches::end_own(inner, terminal);
         return Err(crate::agent_launches::ended_meanwhile());
     }
+    crate::agent_launches::over(inner, &terminal.address);
     Ok(terminal.address)
 }
 
@@ -1962,7 +1966,9 @@ pub(crate) fn end_late_terminals(inner: &Arc<Inner>, session: &Session) {
 /// As `end_late_terminals`, once the session's ended state is saved: until then it took new shells. A session that runs again keeps them all,
 /// for the reason `end_late_agents` gives.
 pub(crate) fn end_terminals_of_ended(inner: &Arc<Inner>, session: &Session) {
-    let ended = session_terminals(inner, &session.id, true).and_then(|there| if may_run(&inner.state(), &session.id) { Ok(()) } else { kill_all(inner, &there) });
+    // The end is saved, so a stop of the daemon need not wait for core here.
+    let there = crate::server::waiting(|| session_terminals(inner, &session.id, true));
+    let ended = there.and_then(|there| if may_run(&inner.state(), &session.id) { Ok(()) } else { kill_all(inner, &there) });
     if let Err(e) = ended {
         tracing::warn!(session = %session.id, "cannot end a terminal that started before the session's end was saved: {}", e.message);
     }

@@ -2,7 +2,8 @@
 //! resumed. An agent terminal that ends closes its agent's row (`agent_rows::exited`). The multi-agent chat failures of
 //! t-tzowuj8q left no trace here; herdr-core's finished terminals were the only record.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,11 +11,12 @@ use std::time::{Duration, Instant};
 use core_client::startup::LOGIN_LABEL;
 use core_client::types::{RunSpec, Terminal};
 use ktrlr_proto::{ErrorKind, RpcError};
-use sessions::Identity;
-use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, LAUNCH_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, LAUNCH_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+use sessions::{AgentRecord, AgentState, Identity, SessionError, State as SessionState};
+use sha2::{Digest, Sha256};
 
-use crate::Inner;
 use crate::conversation::Starting;
+use crate::{Inner, State};
 
 /// An agent that ends this soon after a resume most likely could not open the conversation.
 const QUICK_EXIT: Duration = Duration::from_secs(10);
@@ -42,9 +44,44 @@ fn how(inner: &Inner, spec: &RunSpec) -> &'static str {
     if spec.argv.iter().any(|arg| arg.contains(&joined)) { "resume" } else { "new" }
 }
 
-/// The starts that failed, by `LAUNCH_LABEL`, and whether their terminal was ended since. Core can still carry out one that it did not
-/// answer in time, and nobody waits for that terminal any more.
-static LOST: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+/// What this daemon knows of the starts it asked core for. A start's id is `<home>/<daemon>/<start>`: `LAUNCH_LABEL` holds it until the
+/// start is over, so a daemon that finds one of an earlier daemon of its home knows that nobody waits for that start any more.
+#[derive(Default)]
+pub(crate) struct Starts {
+    home: String,
+    daemon: String,
+    /// The session store is one that an earlier daemon wrote, so a session it does not have is gone.
+    knows_sessions: bool,
+    /// The starts of earlier daemons whose terminal goes on, by `LAUNCH_LABEL`. Core can keep the label, or tell later that it is off.
+    kept: BTreeSet<String>,
+    /// The starts that failed, by `LAUNCH_LABEL`, and whether their terminal was ended since. Core can still carry out one that it did not
+    /// answer in time, and nobody waits for that terminal any more.
+    lost: BTreeMap<String, bool>,
+}
+
+impl Starts {
+    /// The path is part of the home's name: a copied home has the machine id of its original, and both can have a daemon on one core.
+    pub(crate) fn of_home(machine: &str, data_home: &Path, knows_sessions: bool) -> Self {
+        let path = data_home.canonicalize().unwrap_or_else(|_| data_home.to_owned());
+        let path: String = Sha256::digest(path.as_os_str().as_encoded_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+        Starts { home: format!("{machine}-{path}"), daemon: sessions::new_uuid(), knows_sessions, ..Starts::default() }
+    }
+
+    fn new_id(&self) -> String {
+        format!("{}/{}/{}", self.home, self.daemon, sessions::new_uuid())
+    }
+
+    /// Whether an earlier daemon asked for `terminal` and was gone before the start was over, and this one did not take it over.
+    pub(crate) fn left_behind(&self, terminal: &Terminal) -> bool {
+        let Some(id) = terminal.labels.get(LAUNCH_LABEL) else { return false };
+        let daemon = id.strip_prefix(&self.home).and_then(|rest| rest.strip_prefix('/')?.split_once('/')).map(|(daemon, _)| daemon);
+        daemon.is_some_and(|daemon| daemon != self.daemon) && !self.kept.contains(id)
+    }
+
+    fn is_lost(&self, terminal: &Terminal) -> bool {
+        terminal.labels.get(LAUNCH_LABEL).is_some_and(|id| self.lost.contains_key(id))
+    }
+}
 
 /// A terminal that core started, and the id of that start (`LAUNCH_LABEL`).
 pub(crate) struct Launched {
@@ -55,7 +92,7 @@ pub(crate) struct Launched {
 /// Has core start the terminal `spec` describes. An agent terminal gets its `agent launched` line and a place in the launch table.
 pub(crate) fn run(inner: &Arc<Inner>, spec: &RunSpec) -> Result<Launched, RpcError> {
     let how = spec.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()).then(|| how(inner, spec));
-    let launch = sessions::new_uuid();
+    let launch = inner.state().starts.new_id();
     let mut spec = spec.clone();
     spec.labels.insert(LAUNCH_LABEL.to_owned(), launch.clone());
     match inner.terminals.run(&spec) {
@@ -75,7 +112,7 @@ pub(crate) fn run(inner: &Arc<Inner>, spec: &RunSpec) -> Result<Launched, RpcErr
 /// Keeps that nobody wants the terminal of start `launch`, and ends it when core has it by now: the watcher may have seen it before, and
 /// looks again only at the next news. Aside, since a core that was late once can be late again.
 fn lose(inner: &Arc<Inner>, launch: String) {
-    crate::lock(&LOST).insert(launch.clone(), false);
+    inner.state().starts.lost.insert(launch.clone(), false);
     let inner = Arc::clone(inner);
     std::thread::spawn(move || match inner.terminals.list(&[(LAUNCH_LABEL.to_owned(), launch)].into(), false) {
         Ok(there) => drop(without_lost(&inner, there)),
@@ -84,24 +121,129 @@ fn lose(inner: &Arc<Inner>, launch: String) {
 }
 
 /// `terminals` without those of starts that failed, which this ends. Call it outside the state lock.
-pub(crate) fn without_lost(inner: &Inner, terminals: Vec<Terminal>) -> Vec<Terminal> {
-    let is_lost = |t: &Terminal| t.labels.get(LAUNCH_LABEL).and_then(|id| crate::lock(&LOST).get(id).copied());
+pub(crate) fn without_lost(inner: &Arc<Inner>, terminals: Vec<Terminal>) -> Vec<Terminal> {
+    sort_left_behind(inner, &terminals);
+    let is_lost = |t: &Terminal| t.labels.get(LAUNCH_LABEL).and_then(|id| inner.state().starts.lost.get(id).copied());
     let (lost, known): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|t| is_lost(t).is_some());
     for t in lost.iter().filter(|t| t.is_live() && is_lost(t) == Some(false)) {
         tracing::warn!(terminal = %t.address, "core started a terminal after its start had failed: it ends now");
         match inner.terminals.kill(&t.address) {
             Err(e) if e.kind() != ErrorKind::NotFound => tracing::warn!(terminal = %t.address, "cannot end it: {}", e.message),
             _ => {
-                crate::lock(&LOST).insert(t.labels[LAUNCH_LABEL].clone(), true);
+                inner.state().starts.lost.insert(t.labels[LAUNCH_LABEL].clone(), true);
             }
         }
     }
     known
 }
 
+/// Decides about the terminals of starts that an earlier daemon left behind: one that its session has a place for is taken over, and one that
+/// it has none for counts as lost.
+fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
+    let mut taken = Vec::new();
+    {
+        let mut state = inner.state();
+        for t in terminals.iter().filter(|t| t.is_live()) {
+            if !state.starts.left_behind(t) || state.starts.is_lost(t) {
+                continue;
+            }
+            let id = t.labels[LAUNCH_LABEL].clone();
+            match place_of(inner, &state, t, terminals) {
+                Place::Its => {
+                    state.starts.kept.insert(id);
+                    taken.push(&t.address);
+                }
+                Place::None => drop(state.starts.lost.insert(id, false)),
+                Place::Taken(by) => {
+                    state.starts.lost.insert(id, false);
+                    keep_conversation(&mut state, t, by);
+                }
+                Place::Unsettled => {}
+            }
+        }
+    }
+    for address in taken {
+        tracing::info!(terminal = %address, "core started a terminal that an earlier daemon asked for: it goes on");
+        over(inner, address);
+    }
+}
+
+/// What a session has for a terminal that an earlier daemon asked for.
+enum Place<'a> {
+    Its,
+    None,
+    /// The agent has this terminal already.
+    Taken(&'a Terminal),
+    /// A start of the agent is under way, and which terminal the agent keeps depends on how it ends.
+    Unsettled,
+}
+
+/// Goes by what is stored: what an earlier daemon knew of an end or a failure went with it. When that does not say, the terminal has its place.
+/// A shell has no row that says that somebody closed it, so an active session keeps it.
+fn place_of<'a>(inner: &Inner, state: &State, terminal: &Terminal, all: &'a [Terminal]) -> Place<'a> {
+    let label = |key: &str| terminal.labels.get(key).map_or("", String::as_str);
+    let (id, name) = (label(SESSION_LABEL), label(TERMINAL_LABEL));
+    match state.sessions.get(id) {
+        Ok(session) if session.state != SessionState::Active => return Place::None,
+        Err(SessionError::NotFound(_)) if state.starts.knows_sessions => return Place::None,
+        Err(_) => return Place::Its,
+        Ok(_) => {}
+    }
+    if label(ROLE_LABEL) != Role::Agent.as_str() {
+        return Place::Its;
+    }
+    match state.sessions.agent(id, name) {
+        Ok(row) if row.state != AgentState::Running || crate::agent_rows::in_conversation(&row) => return Place::None,
+        Err(SessionError::NotFound(_)) => return Place::None,
+        _ => {}
+    }
+    if crate::conversation::launches(inner, id, name) {
+        return Place::Unsettled;
+    }
+    let goes_on = |t: &&Terminal| t.address != terminal.address && !t.labels.contains_key(ENDING_VIEW_LABEL) && !state.starts.is_lost(t);
+    all.iter()
+        .filter(goes_on)
+        .filter(|t| t.labels.get(SESSION_LABEL).is_some_and(|session| session == id))
+        .find(|t| crate::agent_sessions::agent_terminal(std::slice::from_ref(t), name).is_some())
+        .map_or(Place::Its, Place::Taken)
+}
+
+/// A new conversation is in its agent's row before core starts the terminal for it. When that terminal ends and the one before goes on, so
+/// does the conversation of the one before.
+fn keep_conversation(state: &mut State, lost: &Terminal, goes_on: &Terminal) {
+    let label = |t: &Terminal, key: &str| t.labels.get(key).filter(|value| !value.is_empty()).cloned();
+    let (Some(session), Some(name), Some(held)) = (label(lost, SESSION_LABEL), label(lost, TERMINAL_LABEL), label(goes_on, AGENT_SESSION_LABEL)) else { return };
+    let Ok(row) = state.sessions.agent(&session, &name) else { return };
+    if row.conversation.as_ref() == Some(&held) || row.conversation != label(lost, AGENT_SESSION_LABEL) {
+        return;
+    }
+    let before = row.conversation.clone();
+    if let Err(e) = state.sessions.upsert_agent(&AgentRecord { conversation: Some(held.clone()), ..row }) {
+        tracing::warn!(%session, agent = %name, error = %e, "cannot keep the agent's old conversation");
+        return;
+    }
+    crate::share::conversation_moved(state, &session, &name, before.as_deref(), Some(&held));
+}
+
+/// Takes `LAUNCH_LABEL` off a terminal whose start is over. Aside, since nothing waits for it, a daemon that stops least of all: while the
+/// label stays, a later daemon asks again whether the terminal has its place.
+pub(crate) fn over(inner: &Arc<Inner>, address: &str) {
+    let (inner, address) = (Arc::clone(inner), address.to_owned());
+    std::thread::spawn(move || {
+        if let Err(e) = inner.terminals.label(&address, &[(LAUNCH_LABEL.to_owned(), String::new())].into())
+            && e.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(terminal = %address, "cannot mark a terminal's start as over: {}", e.message);
+        }
+    });
+}
+
 /// Answers the address of the terminal that core started for a launch, when nothing ended its agent meanwhile. Otherwise it ends that terminal.
-pub(crate) fn finish(inner: &Inner, starting: Starting, terminal: Launched) -> Result<String, RpcError> {
-    let Err(ended) = starting.finish() else { return Ok(terminal.address) };
+pub(crate) fn finish(inner: &Arc<Inner>, starting: Starting, terminal: Launched) -> Result<String, RpcError> {
+    let Err(ended) = starting.finish() else {
+        over(inner, &terminal.address);
+        return Ok(terminal.address);
+    };
     end_own(inner, terminal);
     drop(ended);
     Err(ended_meanwhile())
@@ -114,7 +256,7 @@ pub(crate) fn end_own(inner: &Inner, terminal: Launched) {
         && e.kind() != ErrorKind::NotFound
     {
         tracing::warn!(terminal = %terminal.address, "cannot end a terminal that was ended while it started: {}", e.message);
-        crate::lock(&LOST).insert(terminal.launch, false);
+        inner.state().starts.lost.insert(terminal.launch, false);
     }
 }
 

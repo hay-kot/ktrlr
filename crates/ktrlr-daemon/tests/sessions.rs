@@ -92,10 +92,14 @@ struct Fake {
     wanted_hold: Mutex<Option<(usize, (Sender<()>, Receiver<()>))>>,
     /// Core gets the next start of the terminal with this name and does not answer yet, as `start_hold` does.
     run_hold: Mutex<Option<(String, (Sender<()>, Receiver<()>))>>,
+    /// What the start in `run_hold` asked for, so that core can carry it out after the daemon that asked is gone (`carry_out_held`).
+    held_spec: Mutex<Option<RunSpec>>,
     /// Core answers no start in time while this is set, and carries it out all the same.
     late_run: AtomicBool,
     /// With `late_run`, the next start waits here once core has the terminal, before it fails, as `start_hold` does.
     late_hold: Mutex<Hold>,
+    /// The next write of `ktrlr.launch` waits here, as `start_hold` does.
+    launch_label_hold: Mutex<Hold>,
     /// Core ends no terminal while this is set.
     refuse_kill: AtomicBool,
     /// How many callers found a conversation's agent with no process, or had a new setting for it (`AgentStartStep::Wanted`).
@@ -178,6 +182,17 @@ impl Fake {
         (is_held, release)
     }
 
+    /// Core starts the terminal that a held start asked for. No daemon hears of it but through the watch.
+    fn carry_out_held(&self) -> String {
+        let spec = self.held_spec.lock().unwrap().take().expect("a start was held");
+        let mut core = self.core.lock().unwrap();
+        core.next += 1;
+        let address = format!("t{}", core.next);
+        let terminal = Terminal { address: address.clone(), state: "live".into(), cwd: spec.cwd.unwrap_or_default(), argv: spec.argv, labels: spec.labels, ..Terminal::default() };
+        core.terminals.insert(address.clone(), terminal);
+        address
+    }
+
     /// How many terminals core started so far.
     fn terminals_started(&self) -> u32 {
         self.core.lock().unwrap().next
@@ -234,8 +249,10 @@ impl Fake {
                 list_hold: Mutex::default(),
                 wanted_hold: Mutex::default(),
                 run_hold: Mutex::default(),
+                held_spec: Mutex::default(),
                 late_run: AtomicBool::new(false),
                 late_hold: Mutex::default(),
+                launch_label_hold: Mutex::default(),
                 refuse_kill: AtomicBool::new(false),
                 starts_wanted: AtomicUsize::new(0),
                 starts_launched: AtomicUsize::new(0),
@@ -275,6 +292,9 @@ impl Terminals for Fake {
             let due = slot.as_ref().is_some_and(|(name, _)| spec.labels.get("ktrlr.terminal") == Some(name));
             if due { slot.take().map(|(_, hold)| hold) } else { None }
         };
+        if hold.is_some() {
+            *self.held_spec.lock().unwrap() = Some(spec.clone());
+        }
         wait_in(hold);
         let mut core = self.core.lock().unwrap();
         if core.refuse_run.is_some() && core.refuse_run.as_ref() == spec.labels.get("ktrlr.terminal") {
@@ -353,6 +373,10 @@ impl Terminals for Fake {
     }
 
     fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError> {
+        if labels.contains_key("ktrlr.launch") {
+            let hold = self.launch_label_hold.lock().unwrap().take();
+            wait_in(hold);
+        }
         let mut core = self.core.lock().unwrap();
         core.label_writes.push((terminal.to_owned(), labels.clone()));
         let t = core.terminals.get_mut(terminal).ok_or_else(|| missing(terminal))?;
@@ -391,6 +415,8 @@ struct Harness {
     dir: tempfile::TempDir,
     paths: Paths,
     daemon: Daemon,
+    /// Ends once the daemon stopped, and with it a real one's process.
+    serving: std::thread::JoinHandle<anyhow::Result<()>>,
     fake: Arc<Fake>,
     changes: Sender<Vec<Change>>,
     /// The time the daemon's scheduler reads. It rests at `at("2026-12-05T08:59:30")`; tests that tick pass their own times.
@@ -457,11 +483,17 @@ impl Harness {
         let (fake, changes) = Fake::new();
         fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
         let clock = Arc::new(Mutex::new(at("2026-12-05T08:59:30")));
-        let daemon = Self::serve(&paths, &fake, &clock, built_in_plugin, &catalog);
-        Harness { dir, paths, daemon, fake, changes, clock, built_in_plugin, catalog }
+        let (daemon, serving) = Self::serve(&paths, &fake, &clock, built_in_plugin, &catalog);
+        Harness { dir, paths, daemon, serving, fake, changes, clock, built_in_plugin, catalog }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, built_in_plugin: bool, catalog: &Option<Arc<dyn MachineCatalog>>) -> Daemon {
+    fn serve(
+        paths: &Paths,
+        fake: &Arc<Fake>,
+        clock: &Arc<Mutex<ZonedDateTime>>,
+        built_in_plugin: bool,
+        catalog: &Option<Arc<dyn MachineCatalog>>,
+    ) -> (Daemon, std::thread::JoinHandle<anyhow::Result<()>>) {
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = built_in_plugin;
         let clock = Arc::clone(clock);
@@ -512,8 +544,8 @@ impl Harness {
             std::fs::rename(path, trash.join(path.file_name().expect("a folder name")))
         });
         let daemon = Daemon::open(options).unwrap();
-        common::serve(&daemon, paths);
-        daemon
+        let serving = common::serve(&daemon, paths);
+        (daemon, serving)
     }
 
     /// Stops the daemon and starts another on the same home and the same core.
@@ -524,9 +556,11 @@ impl Harness {
     /// Stops the daemon, lets `change` edit its files while none runs, and starts it again on the same core.
     fn restart_after(&mut self, change: impl FnOnce(&Paths)) {
         self.daemon.stop();
+        // A daemon that is gone watches nothing more.
+        self.fake.feed.lock().unwrap().watchers.clear();
         std::fs::remove_file(&self.paths.socket).ok();
         change(&self.paths);
-        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.built_in_plugin, &self.catalog);
+        (self.daemon, self.serving) = Self::serve(&self.paths, &self.fake, &self.clock, self.built_in_plugin, &self.catalog);
     }
 
     /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
@@ -21273,6 +21307,23 @@ fn a_call_that_waited_goes_by_the_session_as_it_is_now() {
     assert_eq!((state_of(&h, &id), agent_terminals(&h, &id)), (json!("stopped"), Vec::new()), "the open started an agent in a stopped session");
 }
 
+/// A session whose claude is where `start` can start a terminal for it, or for another agent in its place.
+#[cfg(unix)]
+fn claude_that_can(h: &Harness, start: &str) -> String {
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(h, &mut conn, "ends");
+    match start {
+        "session.start" => drop(conn.call("session.stop", json!({"session": id})).unwrap()),
+        "session.open" => {
+            conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+            conn.call("conversation.close", json!({"session": id})).unwrap();
+        }
+        "conversation.switch" => drop(conn.call(start, json!({"session": id, "view": "conversation", "force": true})).unwrap()),
+        _ => {}
+    }
+    id
+}
+
 /// t-f2qmp2vl: every op that starts an agent's terminal, ended in every way while core has not answered the start. Nothing of the agent may
 /// run on, and the person who ends it does not wait for core.
 #[cfg(unix)]
@@ -21292,16 +21343,7 @@ fn nothing_that_ends_an_agent_while_its_terminal_starts_waits_for_core_or_leaves
         for (end, end_params) in &ends {
             let h = Harness::start();
             let mut conn = h.conn();
-            let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "ends");
-            match *start {
-                "session.start" => drop(conn.call("session.stop", json!({"session": id})).unwrap()),
-                "session.open" => {
-                    conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
-                    conn.call("conversation.close", json!({"session": id})).unwrap();
-                }
-                "conversation.switch" => drop(conn.call(start, json!({"session": id, "view": "conversation", "force": true})).unwrap()),
-                _ => {}
-            }
+            let id = claude_that_can(&h, start);
             let (mut start_params, mut end_params) = (start_params.clone(), end_params.clone());
             start_params["session"] = json!(id);
             end_params["session"] = json!(id);
@@ -22188,4 +22230,384 @@ fn a_transcript_a_widget_named_is_still_known_after_a_moved_replay_start() {
     let view = conversation_until(&mut h.conn(), &id, is("done"));
     let call = view["items"].as_array().unwrap().iter().find(|i| i["id"] == "call_1").unwrap();
     assert_eq!(call["tool"]["subagents"][0]["has_transcript"], true, "{call}");
+}
+
+/// Core carries out the start that a daemon asked for before it was gone, and the daemon that runs now hears of it.
+#[cfg(unix)]
+fn carry_out_after_a_restart(h: &mut Harness) -> String {
+    h.restart();
+    let address = h.fake.carry_out_held();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    address
+}
+
+#[cfg(unix)]
+fn runs_in_core(h: &Harness, address: &str) -> bool {
+    h.fake.terminals().iter().any(|t| t.address == address)
+}
+
+/// t-tuavx2y6: which starts were ended is known to the daemon that asked for them, and that one is gone when core answers.
+#[cfg(unix)]
+#[test]
+fn an_agent_ended_while_it_starts_stays_ended_when_the_daemon_restarts_before_core_answers() {
+    let starts = [
+        ("session.start", json!({}), "claude"),
+        ("session.open", json!({"terminal": "agent", "agent": "claude"}), "claude"),
+        ("session.switch", json!({"to": "pi", "force": true}), "pi"),
+        ("conversation.switch", json!({"view": "terminal", "force": true}), "claude"),
+        ("conversation.new", json!({"force": true}), "claude"),
+    ];
+    for (start, start_params, name) in &starts {
+        for (end, end_params) in [("conversation.close", json!({"terminal": name})), ("session.stop", json!({})), ("session.delete", json!({"force": true}))] {
+            let mut h = Harness::start();
+            let id = claude_that_can(&h, start);
+            let (mut start_params, mut end_params) = (start_params.clone(), end_params);
+            start_params["session"] = json!(id);
+            end_params["session"] = json!(id);
+            let (held, _release) = h.fake.hold_run(name);
+            let _starting = aside(&h, start, start_params);
+            held.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("{start} got to core"));
+            h.conn().call(end, end_params).unwrap();
+            let rows = agent_rows_or_none(&h, &id);
+            let late = carry_out_after_a_restart(&mut h);
+            wait_until(&format!("the terminal of {start} to end after {end}"), || !runs_in_core(&h, &late));
+            assert_eq!(agent_rows_or_none(&h, &id), rows, "{end} during {start}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn agent_rows_or_none(h: &Harness, id: &str) -> Option<Vec<(String, String, String)>> {
+    let mut conn = h.conn();
+    conn.call("session.show", json!({"session": id})).ok()?;
+    Some(agent_rows(&mut conn, id))
+}
+
+/// As above, for a shell of a session that was stopped.
+#[cfg(unix)]
+#[test]
+fn a_shell_of_a_stopped_session_ends_when_the_daemon_restarts_before_core_answers() {
+    let mut h = Harness::start();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut h.conn(), "shell-over");
+    let (held, _release) = h.fake.hold_run("shell-2");
+    let _open = aside(&h, "session.open", json!({"session": id, "terminal": "shell"}));
+    held.recv_timeout(TIMEOUT).expect("the open got to core");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    let late = carry_out_after_a_restart(&mut h);
+    wait_until("the shell to end", || !runs_in_core(&h, &late));
+    assert_eq!(state_of(&h, &id), "stopped");
+}
+
+/// The daemon that got the error is gone, and with it what it knew of the start that failed.
+#[cfg(unix)]
+#[test]
+fn a_start_that_failed_leaves_no_terminal_when_the_daemon_restarts_before_core_carries_it_out() {
+    let starts = [
+        ("session.open", json!({"terminal": "agent", "agent": "claude"}), "claude"),
+        ("session.open", json!({"terminal": "agent", "agent": "pi"}), "pi"),
+        ("session.switch", json!({"to": "pi", "force": true}), "pi"),
+        ("conversation.switch", json!({"view": "terminal", "force": true}), "claude"),
+        ("conversation.new", json!({"force": true}), "claude"),
+    ];
+    for (start, mut params, name) in starts {
+        let mut h = Harness::start();
+        let id = claude_that_can(&h, start);
+        params["session"] = json!(id);
+        let before = (h.fake.terminals().len(), agent_rows_or_none(&h, &id));
+        let (held, release) = h.fake.hold_run(name);
+        let starting = aside(&h, start, params);
+        held.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("{start} got to core"));
+        h.fake.core.lock().unwrap().refuse_run = Some(name.into());
+        release.send(()).unwrap();
+        starting.join().unwrap().expect_err("core did not answer the start");
+        h.fake.core.lock().unwrap().refuse_run = None;
+        let late = carry_out_after_a_restart(&mut h);
+        wait_until(&format!("the terminal of a {start} of {name} that failed to end"), || !runs_in_core(&h, &late));
+        assert_eq!((h.fake.terminals().len(), agent_rows_or_none(&h, &id)), before, "{start} of {name}");
+    }
+}
+
+/// Nothing ended this start: the agent runs by its row, and now it has its terminal. A terminal that another daemon asked the same core for
+/// is none of this one's business.
+#[cfg(unix)]
+#[test]
+fn an_agent_whose_start_nothing_ended_runs_after_a_daemon_restart() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.open");
+    let (held, _release) = h.fake.hold_run("claude");
+    let _open = aside(&h, "session.open", json!({"session": id, "terminal": "agent", "agent": "claude"}));
+    held.recv_timeout(TIMEOUT).expect("the open got to core");
+    let labels = [("ktrlr.session", "s-elsewhere"), ("ktrlr.terminal", "claude"), ("ktrlr.role", "agent"), ("ktrlr.launch", "another-home/a-daemon/a-start")];
+    let foreign = Terminal { address: "t900".into(), state: "live".into(), labels: labels.map(|(key, value)| (key.to_owned(), value.to_owned())).into(), ..Terminal::default() };
+    h.fake.core.lock().unwrap().terminals.insert(foreign.address.clone(), foreign);
+    let late = carry_out_after_a_restart(&mut h);
+    let is_settled = |h: &Harness| h.fake.terminals().iter().any(|t| t.address == late && !t.labels.contains_key("ktrlr.launch"));
+    wait_until("the daemon to take the terminal over", || is_settled(&h));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let its_own = h.fake.terminals().len() - 1;
+    wait_until("the daemon to see its terminals", || h.conn().call("session.show", json!({"session": id})).unwrap()["terminals"].as_array().map(Vec::len) == Some(its_own));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+    assert!(runs_in_core(&h, "t900"), "it is of another daemon");
+}
+
+/// The person did not wait for core and opened the agent again.
+#[cfg(unix)]
+#[test]
+fn an_agent_opened_again_after_a_daemon_restart_does_not_get_the_late_terminal_too() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.open");
+    let open = json!({"session": id, "terminal": "agent", "agent": "claude"});
+    let (held, _release) = h.fake.hold_run("claude");
+    let _open = aside(&h, "session.open", open.clone());
+    held.recv_timeout(TIMEOUT).expect("the open got to core");
+    let first = h.fake.held_spec.lock().unwrap().take();
+    let launch = first.as_ref().unwrap().labels["ktrlr.launch"].clone();
+    h.restart();
+    let (held, release) = h.fake.hold_run("claude");
+    let again = aside(&h, "session.open", open);
+    held.recv_timeout(TIMEOUT).expect("the second open got to core");
+    *h.fake.held_spec.lock().unwrap() = first;
+    let late = h.fake.carry_out_held();
+    wait_for_a_decision(&h, &launch);
+    release.send(()).unwrap();
+    again.join().unwrap().unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the late terminal to end", || !runs_in_core(&h, &late));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// A start of claude that core still holds: its session and what the daemon asked for.
+#[cfg(unix)]
+fn a_held_open_of_claude(h: &Harness) -> (String, RunSpec, Sender<()>) {
+    let id = claude_that_can(h, "session.open");
+    let (held, release) = h.fake.hold_run("claude");
+    let _open = aside(h, "session.open", json!({"session": id, "terminal": "agent", "agent": "claude"}));
+    held.recv_timeout(TIMEOUT).expect("the open got to core");
+    let spec = h.fake.held_spec.lock().unwrap().clone().unwrap();
+    (id, spec, release)
+}
+
+/// Returns once the daemon decided about every terminal core has now. It ends a terminal of a session it never had, which an earlier daemon of
+/// the home of `launch` asked for: the end of the second one comes after all that the look at the first one led to.
+#[cfg(unix)]
+fn wait_for_a_decision(h: &Harness, launch: &str) {
+    static MARKERS: AtomicUsize = AtomicUsize::new(0);
+    let home = launch.split('/').next().unwrap();
+    for _ in 0..2 {
+        let address = &format!("t9{:04}", MARKERS.fetch_add(1, Ordering::SeqCst));
+        let labels = [("ktrlr.session", "s-gone".to_owned()), ("ktrlr.terminal", "x".to_owned()), ("ktrlr.role", "shell".to_owned()), ("ktrlr.launch", format!("{home}/an-old-daemon/{address}"))];
+        let marker = Terminal { address: address.clone(), state: "live".into(), labels: labels.map(|(key, value)| (key.to_owned(), value)).into(), ..Terminal::default() };
+        h.fake.core.lock().unwrap().terminals.insert(address.clone(), marker);
+        h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+        wait_until("the marker to end", || !runs_in_core(h, address));
+    }
+}
+
+#[cfg(unix)]
+fn has_launch_label(h: &Harness, address: &str) -> bool {
+    h.fake.terminals().iter().any(|t| t.address == address && t.labels.contains_key("ktrlr.launch"))
+}
+
+/// A new conversation that does not start leaves the old one running, so the daemon must not end the old one while the new one starts: neither
+/// when it took that terminal over before and core kept the label, nor when it looks at it for the first time.
+#[cfg(unix)]
+#[test]
+fn an_agent_is_not_ended_for_its_launch_label_while_a_new_conversation_starts() {
+    for taken_over_before in [true, false] {
+        let mut h = Harness::start();
+        let (id, spec, _release) = a_held_open_of_claude(&h);
+        let launch = spec.labels["ktrlr.launch"].clone();
+        let late = carry_out_after_a_restart(&mut h);
+        wait_until("the daemon to take the terminal over", || !has_launch_label(&h, &late));
+        // The fake core tells a new daemon what it told the one before, so a daemon that is to see the start for the first time gets another one.
+        let start = if taken_over_before { launch.clone() } else { format!("{launch}-unseen") };
+        let core_keeps_the_label = |h: &Harness| h.fake.core.lock().unwrap().terminals.get_mut(&late).unwrap().labels.insert("ktrlr.launch".into(), start.clone());
+        if taken_over_before {
+            core_keeps_the_label(&h);
+            wait_for_a_decision(&h, &launch);
+            assert!(has_launch_label(&h, &late), "a terminal is taken over once");
+        } else {
+            h.restart();
+            h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+        }
+        let (held, release) = h.fake.hold_run("claude");
+        let new = aside(&h, "conversation.new", json!({"session": id, "force": true}));
+        held.recv_timeout(TIMEOUT).expect("the new conversation got to core");
+        core_keeps_the_label(&h);
+        wait_for_a_decision(&h, &launch);
+        assert!(runs_in_core(&h, &late), "the start under way may fail (taken over before: {taken_over_before})");
+        assert!(has_launch_label(&h, &late), "nothing is decided while it is under way (taken over before: {taken_over_before})");
+        h.fake.core.lock().unwrap().refuse_run = Some("claude".into());
+        release.send(()).unwrap();
+        new.join().unwrap().expect_err("core refused the new conversation");
+        wait_for_a_decision(&h, &launch);
+        assert!(runs_in_core(&h, &late), "the old conversation goes on (taken over before: {taken_over_before})");
+        assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+    }
+}
+
+/// Core was late with a start and with the one the person asked for after it.
+#[cfg(unix)]
+#[test]
+fn of_two_late_terminals_of_one_agent_one_stays() {
+    let mut h = Harness::start();
+    let (id, first, _release) = a_held_open_of_claude(&h);
+    let launch = first.labels["ktrlr.launch"].clone();
+    let mut second = first;
+    second.labels.insert("ktrlr.launch".into(), format!("{launch}-again"));
+    h.restart();
+    let one = h.fake.carry_out_held();
+    *h.fake.held_spec.lock().unwrap() = Some(second);
+    let two = h.fake.carry_out_held();
+    wait_for_a_decision(&h, &launch);
+    assert_eq!([&one, &two].iter().filter(|address| runs_in_core(&h, address)).count(), 1);
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// A terminal that core is to end because its agent moved to the conversation view is not the agent's terminal any more.
+#[cfg(unix)]
+#[test]
+fn a_late_terminal_stays_beside_one_that_is_on_its_way_out() {
+    let mut h = Harness::start();
+    let (_, spec, _release) = a_held_open_of_claude(&h);
+    let mut ending = Terminal { address: "t800".into(), state: "live".into(), labels: spec.labels.clone(), ..Terminal::default() };
+    ending.labels.remove("ktrlr.launch");
+    ending.labels.insert("ktrlr.ending_view".into(), "conversation".into());
+    h.restart();
+    h.fake.core.lock().unwrap().terminals.insert("t800".into(), ending);
+    let late = h.fake.carry_out_held();
+    wait_for_a_decision(&h, &spec.labels["ktrlr.launch"]);
+    assert!(runs_in_core(&h, &late));
+}
+
+/// The row had the new conversation already when the daemon was gone. The old terminal is the one that goes on.
+#[cfg(unix)]
+#[test]
+fn a_new_conversation_cut_off_by_a_daemon_restart_leaves_the_agent_on_the_one_that_runs() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.new");
+    let old = agent_terminals(&h, &id)[0].labels["ktrlr.agent_session"].clone();
+    let (held, _release) = h.fake.hold_run("claude");
+    let _new = aside(&h, "conversation.new", json!({"session": id, "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new conversation got to core");
+    let late = carry_out_after_a_restart(&mut h);
+    wait_until("the terminal of the new conversation to end", || !runs_in_core(&h, &late));
+    let shown = h.conn().call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(agent_entry(&shown, "claude")["conversation"], old, "{shown}");
+}
+
+/// Two homes on one core, one of them a copy: each has sessions the other does not know.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_a_home_leaves_the_starts_of_the_original_alone() {
+    let original = Harness::start();
+    let (_, theirs, _release) = a_held_open_of_claude(&original);
+    let mut copy = Harness::start();
+    let machine_id = original.paths.data_home.join("machine_id");
+    copy.restart_after(|paths| assert!(std::fs::copy(machine_id, paths.data_home.join("machine_id")).unwrap() > 0));
+    let (_, own, _release) = a_held_open_of_claude(&copy);
+    *copy.fake.held_spec.lock().unwrap() = Some(theirs);
+    let address = copy.fake.carry_out_held();
+    wait_for_a_decision(&copy, &own.labels["ktrlr.launch"]);
+    assert!(runs_in_core(&copy, &address), "it is of the original");
+}
+
+/// A daemon whose session store is gone does not know which sessions there were.
+#[cfg(unix)]
+#[test]
+fn a_daemon_with_a_new_session_store_ends_no_terminal_of_an_earlier_one() {
+    let mut h = Harness::start();
+    let (_, _, _release) = a_held_open_of_claude(&h);
+    h.restart_after(|paths| {
+        for file in ["sessions.db", "sessions.db-wal", "sessions.db-shm"] {
+            std::fs::remove_file(paths.data_home.join(file)).ok();
+        }
+    });
+    let late = h.fake.carry_out_held();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the daemon to decide", || !has_launch_label(&h, &late));
+    assert!(runs_in_core(&h, &late));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_late_shell_of_an_active_session_stays() {
+    let mut h = Harness::start();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut h.conn(), "shell-stays");
+    let (held, _release) = h.fake.hold_run("shell-2");
+    let _open = aside(&h, "session.open", json!({"session": id, "terminal": "shell"}));
+    held.recv_timeout(TIMEOUT).expect("the open got to core");
+    let late = carry_out_after_a_restart(&mut h);
+    wait_until("the daemon to decide", || !has_launch_label(&h, &late));
+    assert!(runs_in_core(&h, &late));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_start_that_is_over_leaves_no_launch_label() {
+    let h = Harness::start();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut h.conn(), "over");
+    h.conn().call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+    wait_until("the labels to go", || !h.fake.terminals().iter().any(|t| t.labels.contains_key("ktrlr.launch")));
+}
+
+/// The hook of an agent can call before the daemon heard of its terminal.
+#[cfg(unix)]
+#[test]
+fn a_hook_of_a_late_terminal_does_not_open_a_closed_agent_again() {
+    let mut h = Harness::start();
+    let (id, _, _release) = a_held_open_of_claude(&h);
+    h.conn().call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    h.restart();
+    let late = h.fake.carry_out_held();
+    conn_as(&h, Some(&id), None).call("conversation.adopt", json!({"id": "c-late", "terminal": late})).ok();
+    let shown = h.conn().call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(agent_entry(&shown, "claude")["state"], "closed", "{shown}");
+}
+
+/// The label only says that a start is over: neither a daemon that stops nor the rest of the start waits for a core that does not take it off.
+#[cfg(unix)]
+#[test]
+fn a_daemon_stops_with_a_start_done_while_core_holds_the_end_of_its_first_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "stops");
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let (held, _release) = hold_in(&h.fake.launch_label_hold);
+    let _start = aside(&h, "session.start", json!({"session": id}));
+    held.recv_timeout(TIMEOUT).expect("the first agent started");
+    h.daemon.stop();
+    wait_until("the daemon to stop serving", || h.serving.is_finished());
+    assert_eq!(agent_terminals(&h, &id).len(), 2, "both agents started");
+}
+
+/// A daemon that stops leaves a recycle's last look at core behind, so what the recycle drops goes before it.
+#[cfg(unix)]
+#[test]
+fn a_recycle_drops_unsent_messages_before_its_last_look_at_core() {
+    let h = Harness::start();
+    let id = create_id(&mut h.conn(), json!({"name": "s", "path": h.folder("w"), "no_agent": true}));
+    let unsent = h.paths.data_home.join("unsent-messages").join(bare(&id));
+    std::fs::create_dir_all(&unsent).unwrap();
+    std::fs::write(unsent.join("claude.json"), "[]").unwrap();
+    let (mut held, mut release) = hold_in(&h.fake.list_hold);
+    let _recycle = aside(&h, "session.recycle", json!({"session": id, "force": true}));
+    let mut looks_once_recycled = 0;
+    loop {
+        held.recv_timeout(TIMEOUT).expect("a look at the terminals");
+        looks_once_recycled += usize::from(state_of(&h, &id) == "recycled");
+        // The first one is of the change to recycled itself.
+        if looks_once_recycled == 2 {
+            break;
+        }
+        let next = hold_in(&h.fake.list_hold);
+        release.send(()).unwrap();
+        (held, release) = next;
+    }
+    h.daemon.stop();
+    wait_until("the daemon to stop serving", || h.serving.is_finished());
+    assert!(!unsent.exists());
 }

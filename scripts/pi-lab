@@ -6,8 +6,8 @@
 #                                        <file.ts> or <folder>     copied into the lab
 #                                        <page.md>                 the first ts block of a docs page
 #                                        own                       copies of your own pi's extensions and packages
-#   scripts/pi-lab up --no-login ...   without your login: enough for the checks that ask no model (screen, form, expiry, endswitch)
-#   scripts/pi-lab up --core ...       with a herdr-core of its own, for the checks that open terminals (terminal, endswitch)
+#   scripts/pi-lab up --no-login ...   without your login: enough for the checks that ask no model (screen, form, expiry, endswitch, laterestart)
+#   scripts/pi-lab up --core ...       with a herdr-core of its own, for the checks that open terminals (terminal, endswitch, laterestart)
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
 #   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
 #   scripts/pi-lab check [name]...     the checks of scripts/pi-lab-checks.ts, all by default

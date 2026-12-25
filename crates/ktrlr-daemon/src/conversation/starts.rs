@@ -163,6 +163,12 @@ impl Starts {
         crate::lock(&self.held).keys.contains_key(key)
     }
 
+    /// Whether a launch has `key`'s agent, or is to have it (`plan`). It does not wait, so a caller may hold the state lock.
+    pub(super) fn launches(&self, key: &ConvKey) -> bool {
+        let holds = crate::lock(&self.held);
+        holds.planned.contains_key(key) || matches!(holds.keys.get(key), Some(Held::Launch(_)))
+    }
+
     /// Whether an agent of `session` starts or changes now. It does not wait, so a caller may hold the state lock.
     pub(crate) fn any_held(&self, session: &str) -> bool {
         crate::lock(&self.held).any_of(session)

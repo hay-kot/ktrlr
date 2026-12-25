@@ -3775,6 +3775,11 @@ pub(crate) fn hold_unless_launch<'a>(inner: &'a Inner, session: &str, agent: &st
     inner.conversation_starts.begin_unless_launch(&ConvKey::new(session, agent))
 }
 
+/// Whether agent `agent` is on its way to a terminal, or out of one (`Starts::launches`).
+pub(crate) fn launches(inner: &Inner, session: &str, agent: &str) -> bool {
+    inner.conversation_starts.launches(&ConvKey::new(session, agent))
+}
+
 /// Tells the launches of `session` that their agents ended, and waits for the other starts, which are short.
 pub(crate) fn end_starts(inner: &Inner, session: &str) {
     if let Some(hook) = &inner.options.agent_start_hook {

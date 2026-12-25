@@ -1039,8 +1039,8 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
         })?;
     }
     let view = agent_sessions::mark(inner, session, SessionState::Recycled);
-    agent_sessions::end_terminals_of_ended(inner, session);
     crate::conversation::forget_unsent(inner, &session.id);
+    agent_sessions::end_terminals_of_ended(inner, session);
     if session.owned && added_worktree(inner, session).is_none() && !copied_clone(inner, session) {
         // Too many idle clones only cost disk, so a failure here shows on its step and the recycle still succeeds.
         let _ = in_step(run, "Cap idle clones", |step| cap_idle_clones(inner, step, &session.remote));

@@ -384,6 +384,8 @@ pub struct State {
     pub(crate) live: agent_sessions::LiveSessions,
     /// When this daemon started: an agent closed before it is one an earlier daemon closed (`agent_rows::adopt_live`).
     pub(crate) started: ktrlr_kernel::Timestamp,
+    /// The terminals this daemon asked core for.
+    pub(crate) starts: agent_launches::Starts,
     /// The conversation view's agent processes and items, by session.
     pub(crate) conversations: conversation::Conversations,
     /// The asks of this machine's sessions.
@@ -423,6 +425,7 @@ impl State {
             user: config::login_name(),
             live: Default::default(),
             started: ktrlr_kernel::Timestamp::now(),
+            starts: Default::default(),
             conversations: Default::default(),
             asks: Default::default(),
             links: Default::default(),
@@ -576,7 +579,9 @@ impl Daemon {
     pub fn open(options: DaemonOptions) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&options.paths.data_home)?;
         let tasks = TaskStore::open(&options.paths.database())?;
-        let mut sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
+        let sessions_db = options.paths.data_home.join("sessions.db");
+        let knows_sessions = std::fs::metadata(&sessions_db).is_ok_and(|file| file.len() > 0);
+        let mut sessions = SessionStore::open(&sessions_db)?;
         let mut runs = RunStore::open(&options.paths.data_home.join("runs.db"))?;
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
@@ -604,6 +609,7 @@ impl Daemon {
         state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
         state.user = initial.user();
+        state.starts = agent_launches::Starts::of_home(&hub.machine_id, &options.paths.data_home, knows_sessions);
         state.shares = share::Shares::new(options.share_clock.clone());
         let inner = Inner {
             push_signal: Arc::clone(&state.push.signal),

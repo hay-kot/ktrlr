@@ -172,6 +172,16 @@ function restartDaemon() {
   run("daemon", "stop");
   run("daemon", "start");
 }
+/** Ends the lab's daemon as a crash does. */
+async function killDaemon() {
+  // The file has the shell that waits for the daemon.
+  const shell = readFileSync(join(lab!, "daemon.pid"), "utf8").trim();
+  const pid = Number(Bun.spawnSync(["pgrep", "-P", shell]).stdout.toString().trim());
+  assert(pid > 1, "no daemon of the lab found");
+  process.kill(pid, "SIGKILL");
+  await until("end of the daemon", () => Bun.spawnSync(["ps", "-p", String(pid)]).exitCode !== 0, 10);
+  rmSync(join(lab!, "ktrlr/data/run/daemon.sock"), { force: true });
+}
 const asks = (session: Session): Ask[] => ktrl("ask", "list", "--session", session.id).asks;
 
 /** Sends `text`, which starts `count` subagents in the background, and answers the view once its turn is over and they are at work. */
@@ -353,6 +363,13 @@ function needsCore() {
 function processesOf(s: Session): string[] {
   const lines = Bun.spawnSync(["lsof", "-a", "-d", "cwd", "-Fpn"]).stdout.toString().split("\n");
   return lines.flatMap((line, at) => (line.startsWith("n") && line.endsWith(join(lab!, "repos", s.repo)) ? [lines.slice(0, at).findLast((before) => before.startsWith("p"))!.slice(1)] : []));
+}
+/** The pid of the lab's own core, never of another one: the parent of the process that holds a socket in the lab's folder. */
+function coreOfLab(): number | undefined {
+  const lines = Bun.spawnSync(["ps", "-axww", "-o", "ppid=,command="]).stdout.toString().split("\n");
+  const holder = lines.find((line) => line.includes(` hold --socket ${join(lab!, "state")}/`));
+  const pid = Number(holder?.trim().split(" ")[0]);
+  return pid > 1 ? pid : undefined;
 }
 type Shell = { address: string; name?: string; role?: string; state?: string };
 const terminalsOf = (s: Session): Shell[] => ktrl("session", "show", s.id).terminals ?? [];
@@ -1241,6 +1258,72 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     assert(!left.length, `still running: ${left.join(", ")}`);
     assert(moved > 0, "no switch got to its terminal, so this proved nothing");
     return `16 closes and 16 stops at different moments of the switch, and nothing ran on; ${moved} switches got to their terminal`;
+  },
+
+  /** The daemon restarts while the core holds the start of a terminal, and the core starts it after that. An agent that was closed meanwhile does not run there, and one that was not is in one place. The core is stopped a bit later in each round, until that falls between the end of pi's process and the start of its terminal. */
+  async laterestart(s) {
+    needsCore();
+    // The core has a process to find it by only once it runs a terminal.
+    ktrl("conversation", "switch", s.id, "terminal", "--force");
+    const core = await until("core of the lab", () => coreOfLab(), 20);
+    const logged = (words: string) => readFileSync(join(lab!, "daemon.out"), "utf8").split("\n").filter((line) => line.includes(words)).length;
+    const LATE_START = "core started a terminal";
+    const background = (...args: string[]) => Bun.spawn([script, "ktrl", ...args], { stdout: "ignore", stderr: "ignore", detached: true });
+    const toView = async () => {
+      // An open beside an agent that runs would add a second one.
+      if (!processesOf(s).length) ktrl("session", "open", s.id, "agent");
+      ktrl("conversation", "switch", s.id, "conversation", "--force");
+      await until("pi in the view", () => s.view().status === "idle" && processesOf(s).length > 0, 30);
+    };
+    /** Stops the core `wait` ms into a switch. "early": pi was still in the view. "late": the terminal was there already. "held": the core had the start and nobody got its answer, and the daemon restarted then. */
+    const round = async (wait: number, close: boolean): Promise<"early" | "late" | "held"> => {
+      const launched = logged('how="');
+      const moving = background("conversation", "switch", s.id, "terminal", "--force");
+      await Bun.sleep(wait);
+      process.kill(core, "SIGSTOP");
+      let held = false;
+      try {
+        await Bun.sleep(400);
+        const inTerminal = ktrl("session", "show", s.id).agents[0].view === "terminal";
+        held = inTerminal && logged('how="') === launched;
+        if (!held) return inTerminal ? "late" : "early";
+        const calls = close ? [moving, background("conversation", "close", s.id, "--agent", "pi")] : [moving];
+        await Bun.sleep(700);
+        // With their process groups, and first: a ktrl that loses its daemon starts another one.
+        for (const call of calls) if (call.exitCode === null) process.kill(-call.pid, "SIGKILL");
+        // A stop would wait for the core.
+        await killDaemon();
+        run("daemon", "start");
+      } finally {
+        process.kill(core, "SIGCONT");
+        if (!held) await moving.exited;
+      }
+      return "held";
+    };
+    const seen: string[] = [];
+    for (const close of [true, false]) {
+      const before = logged(LATE_START);
+      let [from, to, hit] = [0, 600, false];
+      for (let tries = 0; tries < 40 && !hit; tries += 1) {
+        await toView();
+        const wait = Math.round((from + to) / 2);
+        const when = await round(wait, close);
+        hit = when === "held" && (await until("late terminal", () => logged(LATE_START) > before || processesOf(s).length > 0, 8).catch(() => false));
+        if (when === "early") from = wait;
+        if (when === "late") to = wait;
+        // The moment moves from round to round.
+        if (to - from < 4) [from, to] = [Math.max(0, from - 30), to + 30];
+      }
+      if (!hit) throw new NotRun(`no round stopped the core at the right moment (${close ? "closed" : "not closed"})`);
+      await Bun.sleep(3000);
+      const { agents, terminals } = ktrl("session", "show", s.id);
+      const now = JSON.stringify({ agents: agents.map((a: { state: string; view: string }) => `${a.state} in ${a.view}`), terminals: terminals.length, processes: processesOf(s).length });
+      seen.push(now);
+      if (close) assert(agents.every((a: { state: string }) => a.state === "closed") && !terminals.length && !processesOf(s).length, `the closed agent: ${now}`);
+      else assert(agents.length === 1 && agents[0].state === "running" && terminals.length === (agents[0].view === "terminal" ? 1 : 0), `the agent that nothing closed: ${now}`);
+    }
+    await toView();
+    return `the core started both terminals after the restart; closed: ${seen[0]}; not closed: ${seen[1]}`;
   },
 
   /** Every extension the lab was started with loads, and none reports an error in a turn. */

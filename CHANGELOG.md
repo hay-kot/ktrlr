@@ -40,7 +40,7 @@
 - A message or a second change right after you change Claude's effort or Codex's mode no longer runs the agent with the old setting.
 - Switching an agent to its terminal, or closing it, while it starts no longer leaves a second agent running that no view shows.
 - Closing an agent, or stopping, deleting or recycling its session, while it switches to its terminal no longer leaves the agent running there. A session you stop at that moment also brings the agent back when it starts again. Before, the agent stayed closed.
-- Stopping, closing, deleting or recycling while an agent starts in a terminal no longer leaves that agent running. This covers a session or chat that starts, an agent you open, and a switch to another agent. A shell that starts in a session you stop goes too.
+- Stopping, closing, deleting or recycling while an agent starts in a terminal no longer leaves that agent running. This covers a session or chat that starts, an agent you open, and a switch to another agent. A shell that starts in a session you stop goes too. All of this also holds when Ktrlr restarts before the terminal is there.
 - **Stop**, **Close agent** and delete no longer wait for a terminal that is slow to start. The terminal ends as soon as it is there. For a session on another machine they still wait while a switch or start you asked for from here is under way.
 - An agent whose terminal does not start stays in its conversation, which shows the error, and you can switch again. Before, it was left in the terminal view with no terminal. A new conversation that does not start leaves the old one running.
 - Deleting a session that has unsaved work, or that the terminal core cannot end, no longer stops its agents when the delete is refused.

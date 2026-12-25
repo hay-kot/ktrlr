@@ -252,6 +252,10 @@ pub(crate) fn adopt_live(state: &mut State, session: &Session, live: &[Terminal]
         if terminal.labels.contains_key(ENDING_VIEW_LABEL) {
             continue;
         }
+        // The agent's own terminal in core can call before the watcher decided about it, and only a running row speaks for it.
+        if state.starts.left_behind(terminal) && !known.iter().any(|row| &row.name == name && row.state == AgentState::Running) {
+            continue;
+        }
         let held = terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !id.is_empty());
         let next = match known.iter().find(|row| &row.name == name) {
             None => adopted(session, terminal, name),
