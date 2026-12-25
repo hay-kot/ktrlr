@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-type Child = { id: string; title: string; status: string; last?: string; error?: string; started_at?: number; ended_at?: number };
+type Child = { id: string; title: string; status: string; last?: string; error?: string; started_at?: number; ended_at?: number; can_stop?: boolean; stop_note?: string };
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown; event?: { kind: string }; tool?: { name: string; status: string; request?: string; kind?: string; nested_in?: string; input?: any; output?: unknown; subagents?: Child[] } };
 type View = { status: string; error?: string; activity?: string; items: Item[]; queue?: { id: string; text: string }[]; agent_session_id?: string; extension_statuses?: Shown[]; extension_widgets?: Shown[] };
 type Shown = { key: string; text: string };
@@ -59,6 +59,15 @@ class Session {
   }
   stop() {
     ktrl("conversation", "interrupt", this.id);
+  }
+  /** Stops `child`, or without it every subagent of the call that lists subagents last. */
+  stopSubagent(child?: Child) {
+    const call = this.view().items.filter((i) => i.tool?.subagents?.length).at(-1)!;
+    ktrl("conversation", "subagent_stop", this.id, call.id, ...(child ? [child.id] : []));
+  }
+  /** The stops of subagents that pi was sent. */
+  stopsSent(): string[] {
+    return this.log("noted").split("\n").filter((line) => line.includes("/subagents-stop")).map((line) => JSON.parse(line).sent.message);
   }
   idle(seconds?: number) {
     return until("end of the turn", () => { const view = this.view(); return view.status === "idle" && view; }, seconds);
@@ -192,8 +201,34 @@ function oneRow(view: View) {
 const widgets = (s: Session) => s.log("out").split("\n").filter((line) => line.includes('"widgetKey":"subagent-async"') && line.includes('"widgetLines"'));
 const LATE = (seconds: number) =>
   `Call your subagent tool once with async true: agent delegate, task 'Run the bash command sleep ${seconds}, then reply with only the word late.' Do not wait for it. Reply with only the word started.`;
-const SCRIPT = 'Call your subagent tool once, with exactly these arguments: workflow "./wf.js", async true. Do not read the file, and do not wait for it. Then reply with only the word started.';
+const SCRIPT = 'Call your subagent tool once, with exactly these arguments: workflow "./wf.js", async true. You can read the file first. Do not wait for the workflow. Then reply with only the word started.';
 const agent = (key: string, seconds: number, more = "") => `runs.run("${key}", { agent: "delegate", label: "The ${key} one", task: "Run the bash command sleep ${seconds}, then reply with only the word ${key}."${more} })`;
+const TWO_LATE = (first: number, second: number) =>
+  PARALLEL(`Run the bash command sleep ${first}, then reply with only the word one.`, `Run the bash command sleep ${second}, then reply with only the word two.`).replace("async false", "async true").replace("Then reply", "Do not wait for it. Then reply");
+/** The view once `count` subagents run a tool and say that they can be stopped. */
+const stoppable = (s: Session, count: number) =>
+  until("subagents that can be stopped", () => { const now = s.view(); return children(now).filter((c) => c.status === "running" && c.can_stop && c.last).length === count && now; }, 60);
+const refusals = (s: Session) => s.log("out").split("\n").filter((line) => line.includes('"notifyType":"error"'));
+/** The end of a background run, as the package tells its parent. */
+const told = (s: Session) => until("notice of the run's end", () => /"customType":"subagent-notify"/.test(s.log("out")), 90);
+/** Waits for the end of the run, and checks that the view shows the same after a restart and read back by a new pi, on one row. Answers the subagents and what pi was sent. */
+async function sameAfterwards(s: Session, note: object): Promise<{ ended: string; sent: string[] }> {
+  await told(s);
+  await s.idle(60);
+  const ended = await settled(s);
+  restartDaemon();
+  const after = await s.idle(30);
+  // The logs go with the pi that a new one replaces.
+  const [sent, refused] = [s.stopsSent(), refusals(s)];
+  const loaded = await reopened(s);
+  s.keep({ ...note, ended: children(ended), after: children(after), loaded: children(loaded), sent, refused });
+  for (const [when, view] of [["at the end", ended], ["after a restart", after], ["from the file", loaded]] as const) {
+    assert(states(children(view)) === states(children(ended)), `${when}: ${states(children(view))}, at the end: ${states(children(ended))}`);
+    oneRow(view);
+  }
+  assert(!refused.length, `pi refused: ${refused.join(" ")}`);
+  return { ended: states(children(ended)), sent };
+}
 const ps = (...args: string[]) => Bun.spawnSync(["ps", "-ww", ...args]).stdout.toString().trim();
 /** The pi of this check. Your own pi runs on this machine too, so a process counts only when its host's command names the host's folder in the lab, and it writes to the file there itself. pi shows no environment to check: it sets its own process title. */
 function piOf(s: Session): number {
@@ -343,6 +378,113 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const ended = await allDone(s);
     s.keep({ between: children(between), ended: children(ended) });
     return "one done while the other worked, then both, on one row";
+  },
+
+  /** One subagent of a background workflow stops while the other goes on to its end. */
+  async stopchild(s) {
+    needs("pi-subagents");
+    await launched(s, TWO_LATE(60, 35), 2);
+    const live = await stoppable(s, 2);
+    s.stopSubagent(children(live)[0]);
+    s.stopSubagent(children(live)[0]);
+    const between = await until("one stopped and one at work", () => { const now = s.view(); return states(children(now)) === "First one: stopped, Second one: running" && now; }, 30);
+    const { ended, sent } = await sameAfterwards(s, { live: children(live), between: children(between) });
+    assert(ended === "First one: stopped, Second one: done", ended);
+    assert(sent.length === 1, `pi was sent ${sent.join(", ")}`);
+    return `one stopped, the other ran on and is done; pi was sent ${sent[0]}`;
+  },
+
+  /** A stop of the call ends both subagents of its workflow, and neither gets a row of its own. */
+  async stopworkflow(s) {
+    needs("pi-subagents");
+    await launched(s, TWO_LATE(60, 60), 2);
+    const live = await stoppable(s, 2);
+    s.stopSubagent();
+    const { ended, sent } = await sameAfterwards(s, { live: children(live) });
+    assert(ended === "First one: stopped, Second one: stopped", ended);
+    assert(sent.length === 1, `pi was sent ${sent.join(", ")}`);
+    return `both stopped on one row; pi was sent ${sent[0]}`;
+  },
+
+  /** A stop of a single background run ends it as stopped, not as failed. */
+  async stoprun(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(60));
+    const live = await stoppable(s, 1);
+    s.stopSubagent(children(live)[0]);
+    const { ended, sent } = await sameAfterwards(s, { live: children(live) });
+    assert(ended.endsWith(": stopped") && !ended.includes(": failed"), ended);
+    assert(sent.length === 1, `pi was sent ${sent.join(", ")}`);
+    return `stopped; pi was sent ${sent[0]}`;
+  },
+
+  /** A stop in the middle of a turn ends neither the turn nor the wait of the queue. */
+  async stopbusy(s) {
+    needs("pi-subagents");
+    await launched(s, TWO_LATE(90, 90), 2);
+    await stoppable(s, 2);
+    s.send(BASH("sleep 25"));
+    await s.tool("sleep 25");
+    s.queue("Reply with only the word mango.");
+    s.stopSubagent(children(s.view())[0]);
+    const during = await until("one stopped", () => { const now = s.view(); return states(children(now)) === "First one: stopped, Second one: running" && now; }, 20);
+    s.keep({ during });
+    const works = (view: View) => view.items.some((i) => i.tool?.status === "running" && JSON.stringify(i.tool.input).includes("sleep 25"));
+    const ran = during.items.find((i) => JSON.stringify(i.tool?.input ?? "").includes("sleep 25"))?.tool?.status;
+    if (!works(during) && ran === "done") throw new NotRun("the command ended before the subagent did");
+    assert(during.status === "working" && works(during) && waiting(during) === "Reply with only the word mango.", `with the subagent stopped: ${during.status}, queue ${JSON.stringify(during.queue)}`);
+    await until("queued message after the turn", () => s.model().includes("mango") && !waiting(s.view()) && s.view().status === "idle", 90);
+    const bash = s.view().items.find((i) => JSON.stringify(i.tool?.input ?? "").includes("sleep 25"));
+    assert(bash?.tool?.status === "done", `the command ended as ${bash?.tool?.status}`);
+    s.stopSubagent();
+    await until("end of the other", () => !children(s.view()).some(open), 30);
+    s.keep({ during, ended: children(s.view()), sent: s.stopsSent(), refusals: refusals(s) });
+    assert(states(children(s.view())) === "First one: stopped, Second one: stopped" && !refusals(s).length, `${states(children(s.view()))}; ${refusals(s).join(" ")}`);
+    return "the command ran to its end, then the queued message went; the other subagent stopped later";
+  },
+
+  /** A stop of a subagent that has ended is no error, and pi is sent nothing. */
+  async stopended(s) {
+    needs("pi-subagents");
+    await launched(s, LATE(5));
+    const ended = await allDone(s);
+    await s.idle(60);
+    s.stopSubagent(children(ended)[0]);
+    s.stopSubagent();
+    // A stop would reach pi at once. The turn after it gives pi the time to answer.
+    await s.turn("Reply with only the word ready.");
+    assert(!s.stopsSent().length && !refusals(s).length, `pi was sent ${s.stopsSent().join(", ")}`);
+    return "no error, and nothing sent";
+  },
+
+  /** pi waits for these: one of several has a run of its own and can stop, a lone one cannot and says why. */
+  async stopforeground(s) {
+    needs("pi-subagents");
+    s.send(PARALLEL("Run the bash command sleep 60, then reply with only the word one.", "Run the bash command sleep 25, then reply with only the word two."));
+    await twoOpen(s, pairs);
+    const live = await until("stop of the first", () => { const now = s.view(); return children(now)[0]?.can_stop && children(now)[0].status === "running" && now; }, 30);
+    // The view does not say what a foreground child of several does, so give it the time to start.
+    await Bun.sleep(5000);
+    s.stopSubagent(children(live)[0]);
+    const between = await until("one stopped and one at work", () => { const now = s.view(); return states(children(now)) === "First one: stopped, Second one: running" && now; }, 30).catch((error) => { s.keep({ live: children(live), now: children(s.view()), sent: s.stopsSent(), refusals: refusals(s) }); throw error; });
+    const ended = await s.idle(120);
+    s.keep({ live: children(live), between: children(between), ended: children(ended), sent: s.stopsSent(), refusals: refusals(s) });
+    assert(states(children(ended)) === "First one: stopped, Second one: done" && !refusals(s).length, `${states(children(ended))}; ${refusals(s).join(" ")}`);
+
+    const sent = s.stopsSent().length;
+    s.send("Call your subagent tool once, with async false: agent delegate, task 'Run the bash command sleep 15, then reply with only the word pong.' Then reply with only its answer.");
+    const lone = await until("lone subagent at work", () => {
+      const now = s.view();
+      if (now.status === "idle" && foreground(now).length < 2) throw new NotRun("the model started no lone foreground subagent");
+      const child = children(now)[2];
+      return child && open(child) && child;
+    }, 60);
+    let refused = "";
+    try { s.stopSubagent(lone); } catch (error) { refused = String(error); }
+    await s.idle(60);
+    assert(!lone.can_stop && lone.stop_note && refused.includes(lone.stop_note), `the lone one: ${JSON.stringify(lone)}, refused with ${refused}`);
+    assert(s.stopsSent().length === sent, "pi was sent a stop of the lone one");
+    return `one of two stopped and the other is done; a lone one cannot: ${lone.stop_note}`;
   },
 
   /** A background chain: the second agent starts after the first has ended. */
@@ -806,7 +948,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

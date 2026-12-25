@@ -117,6 +117,38 @@ export function report(ctx: ExtensionContext, atWork: Map<string, Subagent[]>) {
 - When a call is not in the widget any more, ktrlr shows its open subagents as stopped. It does the same when pi ends.
 - pi does not save the widget. When you start pi again on an old conversation, a subagent has the status from the result of your tool. One that was still at work there shows as stopped.
 
+## Let ktrlr stop a subagent
+
+ktrlr shows **Stop** for a subagent when your extension has a slash command that stops one. Name it in `stop_command`, beside `subagents`:
+
+```json
+{
+  "ktrlr": {
+    "version": 1,
+    "stop_command": "helpers-stop",
+    "subagents": [{ "id": "a1", "title": "Find the limiter", "status": "running" }]
+  }
+}
+```
+
+Register the command in the same extension. `stop` is your own function that ends the subagent:
+
+```ts
+pi.registerCommand("helpers-stop", {
+  description: "Stop a helper",
+  handler: async (args, ctx) => {
+    if (!stop(args.trim())) ctx.ui.notify("No such helper runs", "error");
+  },
+});
+```
+
+- ktrlr runs `/helpers-stop <id>` with the `id` of the subagent. For all subagents of a call, it runs the command once for each open one.
+- The command does not say which call. Use ids that are different in every call.
+- Write the name without `/`. The name and the ids must have no spaces.
+- You can also send `stop_command` in a line of the widget.
+- After the stop, report the subagent as `stopped`. ktrlr does not change the row before that.
+- When the command cannot stop the subagent, throw an error or send an `error` notice before the handler returns. The person can then click **Stop** again at once. Otherwise they can after 15 seconds.
+
 ## Related
 
 - [Conversation View](conversation-view.md#pi-subagents)

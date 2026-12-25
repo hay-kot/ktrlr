@@ -12,6 +12,7 @@ mod ui;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ::workspaces::driver::{self, Conversation, Driver};
 use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
@@ -515,9 +516,102 @@ pub(crate) struct Fold {
     cancelled: BTreeSet<String>,
     /// What pi said about its models since the runtime last took it.
     pub(crate) news: ModelNews,
+    /// The slash commands of pi's extensions, once pi has listed them. A command that no extension has goes to the model as a paid turn.
+    extension_commands: Option<BTreeSet<String>>,
+    /// The stops of subagents that are not over: pi has not answered, or the subagent still shows as open.
+    subagent_stops: Vec<SubagentStop>,
+}
+
+struct SubagentStop {
+    id: String,
+    message: String,
+    call: String,
+    children: Vec<String>,
+    answered: bool,
+    /// Something failed while pi ran it. pi says so right before it answers the stop, and names no stop: all that wait count as refused,
+    /// so at worst one is sent twice.
+    refused: bool,
+    asked_at: Instant,
+}
+
+/// How long a stop keeps a second one of the same subagent back. pi-subagents ends one within a few seconds, and a stop that pi took can
+/// still come to nothing.
+const STOP_WAIT: Duration = Duration::from_secs(15);
+
+/// The ids of the prompts that stop a subagent start with this. They are the daemon's own: no answer to one ends a turn, counts as the
+/// person's message or lets the queue go on.
+const STOP_REQUEST: &str = "stop-";
+
+fn stops_subagent(record: &Value) -> bool {
+    record["id"].as_str().is_some_and(|id| id.starts_with(STOP_REQUEST))
+}
+
+/// Says in the conversation why the stop `stop` failed. Answers the item's id.
+fn not_stopped(items: &mut Transcript, stop: &str, record: &Value) -> String {
+    let id = format!("notice-{stop}");
+    let text = format!("pi did not stop the subagent: {}", record["error"].as_str().unwrap_or("it gave no reason"));
+    items.entry(&id, || Item { text, ..new_item(&id, ItemKind::Notice) });
+    id
+}
+
+fn extension_commands(data: &Value) -> BTreeSet<String> {
+    data["commands"].as_array().into_iter().flatten().filter(|c| c["source"] == "extension").filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+}
+
+fn list_commands() -> Value {
+    json!({ "id": "commands-1", "type": "get_commands" })
 }
 
 impl Fold {
+    /// Whether pi has the command that `stop` needs.
+    fn takes(&self, stop: &background::Stop) -> Result<(), String> {
+        match &self.extension_commands {
+            None => Err("pi has not listed its commands yet. Try again in a moment.".to_owned()),
+            Some(commands) if commands.contains(&stop.command) => Ok(()),
+            Some(_) if stop.command == background::STOP_COMMAND => Err(format!("pi has no /{} command, so this subagent cannot be stopped. A newer pi-subagents has it.", stop.command)),
+            Some(_) => Err(background::NO_STOP.to_owned()),
+        }
+    }
+
+    /// pi answered a stop. One that was refused can be sent again. Answers the ids of the items that changed.
+    fn stop_answered(&mut self, items: &mut Transcript, record: &Value) -> Vec<String> {
+        let failed = record["success"] == false;
+        if let Some(at) = self.subagent_stops.iter().position(|stop| record["id"] == stop.id.as_str()) {
+            if failed || self.subagent_stops[at].refused {
+                self.subagent_stops.remove(at);
+            } else {
+                self.subagent_stops[at].answered = true;
+            }
+        }
+        if !failed {
+            return Vec::new();
+        }
+        vec![not_stopped(items, record["id"].as_str().unwrap_or_default(), record)]
+    }
+
+    fn refuse_waiting_stops(&mut self) {
+        self.subagent_stops.iter_mut().filter(|stop| !stop.answered).for_each(|stop| stop.refused = true);
+    }
+
+    /// An extension's command threw. pi answers it as handled all the same. Answers the ids of the items that changed.
+    fn command_threw(&mut self, items: &mut Transcript, record: &Value) -> Vec<String> {
+        let Some(command) = record["extensionPath"].as_str().and_then(|path| path.strip_prefix("command:")) else { return Vec::new() };
+        let ran = |stop: &&SubagentStop| !stop.answered && stop.message.strip_prefix('/').and_then(|line| line.split(' ').next()) == Some(command);
+        let unsaid = |stop: &&SubagentStop| items.get(&format!("notice-{}", stop.id)).is_none();
+        let Some(id) = self.subagent_stops.iter().filter(ran).find(unsaid).map(|stop| stop.id.clone()) else { return Vec::new() };
+        self.refuse_waiting_stops();
+        vec![not_stopped(items, &id, record)]
+    }
+
+    /// Forgets the stops whose subagents have all ended, so one that goes on again can be stopped again, and those that have had their time.
+    fn drop_done_stops(&mut self, items: &Transcript) {
+        self.subagent_stops.retain(|stop| {
+            let tool = items.get(&stop.call).and_then(|item| item.tool.as_ref());
+            let open = || tool.is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open() && stop.children.contains(&child.id)));
+            stop.asked_at.elapsed() < STOP_WAIT && (!stop.answered || open())
+        });
+    }
+
     fn note_prompt(&mut self, record: &Value) {
         if let (Some(id), Some(text)) = (record["id"].as_str(), self.message_text(record)) {
             self.unanswered.insert(id.to_owned(), (text, record["streamingBehavior"] == "steer"));
@@ -606,7 +700,7 @@ impl Fold {
 impl FoldApi for Fold {
     /// The records that ask pi for its model, its models, its commands and how full its context is.
     fn start(&mut self) -> Vec<Value> {
-        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" }), session_stats()]
+        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), list_commands(), session_stats()]
     }
 
     /// The records that switch pi's model and thinking level, which it does at once. `model` is `provider/id`.
@@ -632,8 +726,18 @@ impl FoldApi for Fold {
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();
+        if !self.subagent_stops.is_empty() {
+            self.drop_done_stops(items);
+        }
         if record["type"] == "response" && record["command"] == "prompt" {
+            if stops_subagent(record) {
+                return (self.stop_answered(items, record), Signal::None, replies);
+            }
             replies.extend(self.prompt_answered(record));
+            // An extension's command can add or remove commands.
+            if record["data"]["disposition"] == "handled" {
+                replies.push(list_commands());
+            }
         }
         if record["type"] == "response" && record["command"] == "abort" {
             self.aborts = self.aborts.saturating_sub(1);
@@ -745,8 +849,10 @@ impl FoldApi for Fold {
             }
             "response" if record["success"] == true && record["command"] == "get_commands" => {
                 self.news.commands = Some(commands_of(&record["data"]));
+                self.extension_commands = Some(extension_commands(&record["data"]));
                 (Vec::new(), Signal::None)
             }
+            "extension_error" => (self.command_threw(items, record), Signal::None),
             "extension_ui_request" => match (record["method"].as_str(), record["id"].as_str()) {
                 (Some(method @ ("select" | "confirm" | "input" | "editor")), Some(id)) => {
                     let tool = dialog_item(id);
@@ -758,6 +864,9 @@ impl FoldApi for Fold {
                 }
                 (Some("notify"), Some(id)) => match ui::notice(record) {
                     Some(text) => {
+                        if record["notifyType"] == "error" {
+                            self.refuse_waiting_stops();
+                        }
                         let id = format!("notice-{id}");
                         items.entry(&id, || Item { text, ..new_item(&id, ItemKind::Notice) });
                         (vec![id], Signal::None)
@@ -803,7 +912,38 @@ impl FoldApi for Fold {
     }
 
     fn message_text(&self, record: &Value) -> Option<String> {
-        record["message"].as_str().filter(|_| record["type"] == "prompt").map(str::to_owned)
+        record["message"].as_str().filter(|_| record["type"] == "prompt" && !stops_subagent(record)).map(str::to_owned)
+    }
+
+    fn can_stop_subagent(&self, items: &Transcript, call: &str, child: &str) -> Result<(), String> {
+        self.takes(&background::stop_of(items, call, child)?)
+    }
+
+    fn stop_subagents(&mut self, items: &Transcript, call: &str, child: Option<&str>) -> Result<Vec<Value>, String> {
+        let stops = child.map_or_else(|| background::stops_of(items, call), |child| background::stop_of(items, call, child).map(|stop| vec![stop]))?;
+        stops.iter().try_for_each(|stop| self.takes(stop))?;
+        self.drop_done_stops(items);
+        let mut out = Vec::new();
+        for background::Stop { command, arguments, children } in stops {
+            let message = format!("/{command} {arguments}");
+            let covers = |sent: &SubagentStop| sent.message == message || child.is_some_and(|child| sent.call == call && sent.children.iter().any(|id| id == child));
+            if self.subagent_stops.iter().any(covers) {
+                continue;
+            }
+            self.requests += 1;
+            // A pi that starts again counts from the start, and the notice of an earlier stop would stand in for this one's.
+            while items.get(&format!("notice-{STOP_REQUEST}{}", self.requests)).is_some() {
+                self.requests += 1;
+            }
+            let id = format!("{STOP_REQUEST}{}", self.requests);
+            out.push(json!({ "id": id, "type": "prompt", "message": message }));
+            self.subagent_stops.push(SubagentStop { id, message, call: call.to_owned(), children, answered: false, refused: false, asked_at: Instant::now() });
+        }
+        Ok(out)
+    }
+
+    fn caught_up(&mut self) -> Vec<Value> {
+        vec![list_commands()]
     }
 
     /// The queue first, or pi still gives the model a message that waits in it: some in the run that stops, the rest with
@@ -887,7 +1027,7 @@ impl FoldApi for Fold {
         if record["type"] == "abort" {
             self.aborts += 1;
         }
-        if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-")?.parse().ok()) {
+        if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-").or_else(|| id.strip_prefix(STOP_REQUEST))?.parse().ok()) {
             self.requests = self.requests.max(n);
         }
         let answered = record["id"].as_str().filter(|_| record["type"] == "extension_ui_response")?;
@@ -1752,6 +1892,180 @@ mod tests {
         let news = fold.take_news();
         assert!(news.context_cleared, "pi has no count right after a compaction");
         assert!(news.conversation_left.is_none(), "a compaction stays in the conversation, so a share of it goes on");
+    }
+
+    fn commands(names: &[(&str, &str)]) -> Value {
+        let list: Vec<Value> = names.iter().map(|(name, source)| json!({"name": name, "source": source})).collect();
+        json!({"id": "commands-1", "type": "response", "command": "get_commands", "success": true, "data": {"commands": list}})
+    }
+
+    /// A pi in a turn with the background run "r" of call "c".
+    fn with_a_background_run() -> (Fold, Transcript) {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let details = json!({"mode": "single", "runId": "r", "asyncId": "r", "asyncDir": "/nowhere/async-subagent-runs/r", "results": []});
+        for record in [
+            commands(&[("subagents-stop", "extension")]),
+            json!({"type": "agent_start"}),
+            json!({"type": "tool_execution_start", "toolCallId": "c", "toolName": "subagent", "args": {"agent": "worker", "task": "Find it"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "c", "toolName": "subagent", "result": {"content": [], "details": details}, "isError": false}),
+        ] {
+            fold.apply(&mut items, &record);
+        }
+        (fold, items)
+    }
+
+    #[test]
+    fn a_stop_of_a_subagent_ends_no_turn_and_is_nobodys_message() {
+        for answer in [json!({"success": true, "data": {"disposition": "handled"}}), json!({"success": false, "error": "no such command"})] {
+            for running in [true, false] {
+                let (mut fold, mut items) = with_a_background_run();
+                if !running {
+                    fold.apply(&mut items, &json!({"type": "agent_settled", "aborted": false}));
+                }
+                let sent = fold.stop_subagents(&items, "c", Some("0")).unwrap();
+                assert_eq!((sent.len(), &sent[0]["type"], &sent[0]["message"]), (1, &json!("prompt"), &json!("/subagents-stop r")));
+                assert_eq!((fold.message_text(&sent[0]), sent[0].get("streamingBehavior")), (None, None));
+                let mut record = json!({"id": sent[0]["id"], "type": "response", "command": "prompt"});
+                record.as_object_mut().unwrap().extend(answer.as_object().unwrap().clone());
+                let (changed, signal, replies) = fold.apply(&mut items, &record);
+                assert_eq!((signal, replies.len(), fold.running), (Signal::None, 0, running));
+                assert!(fold.take_news().taken.is_empty());
+                assert_eq!(changed.len(), usize::from(answer["success"] == false), "a failure is a notice");
+
+                let mut later = Fold::default();
+                assert_eq!(later.replay_sent(&sent[0]), None);
+                assert_eq!(later.apply(&mut items, &record).1, Signal::None, "a daemon that takes pi over knows its stops");
+                later.apply(&mut items, &commands(&[("subagents-stop", "extension")]));
+                assert_ne!(later.stop_subagents(&items, "c", Some("0")).unwrap()[0]["id"], sent[0]["id"]);
+                let again = fold.stop_subagents(&items, "c", Some("0")).unwrap().len();
+                assert_eq!(again, usize::from(answer["success"] == false), "only a stop that failed can be sent again at once");
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_stop_waits_until_the_first_was_refused_or_the_subagent_ended() {
+        let (mut fold, mut items) = with_a_background_run();
+        let answer = |id: &Value| json!({"id": id, "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}});
+        let refusal = json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": "No running run was found", "notifyType": "error"});
+        let first = fold.stop_subagents(&items, "c", Some("0")).unwrap();
+        assert!(fold.stop_subagents(&items, "c", Some("0")).unwrap().is_empty());
+        fold.apply(&mut items, &refusal);
+        fold.apply(&mut items, &answer(&first[0]["id"]));
+        let second = fold.stop_subagents(&items, "c", None).unwrap();
+        assert_eq!(second.len(), 1, "the first was refused");
+        fold.apply(&mut items, &answer(&second[0]["id"]));
+        fold.apply(&mut items, &refusal);
+        assert!(fold.stop_subagents(&items, "c", Some("0")).unwrap().is_empty(), "pi took it, and the row closes later");
+        assert!(fold.stop_subagents(&items, "c", None).unwrap().is_empty());
+        let notice = |status: &str| json!({"type": "message_end", "message": {"role": "custom", "customType": "subagent-notify", "timestamp": 9, "details": {"runs": [{"agent": "worker", "status": status, "runId": "r"}]}}});
+        fold.apply(&mut items, &notice("paused"));
+        let snapshot = json!({"kind": "pi-subagents.async-status-snapshot", "version": 1, "runs": [{"id": "r", "kind": "subagent", "state": "running", "children": []}]});
+        fold.apply(&mut items, &json!({"type": "extension_ui_request", "method": "setWidget", "widgetKey": "subagent-async", "widgetLines": [format!("PI_SUBAGENT_ASYNC_JSON:{snapshot}")]}));
+        assert_eq!(fold.stop_subagents(&items, "c", Some("0")).unwrap().len(), 1, "it goes on again");
+    }
+
+    #[test]
+    fn a_stop_that_ended_nothing_can_be_sent_again_after_a_wait() {
+        for answered in [true, false] {
+            let (mut fold, mut items) = with_a_background_run();
+            let first = fold.stop_subagents(&items, "c", Some("0")).unwrap();
+            let answer = json!({"id": first[0]["id"], "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}});
+            if answered {
+                fold.apply(&mut items, &answer);
+            }
+            assert!(fold.stop_subagents(&items, "c", None).unwrap().is_empty(), "it can still be on its way");
+            fold.subagent_stops[0].asked_at = Instant::now().checked_sub(STOP_WAIT).unwrap();
+            let second = fold.stop_subagents(&items, "c", Some("0")).unwrap();
+            assert_eq!(second.len(), 1, "answered: {answered}");
+            assert_ne!(first[0]["id"], second[0]["id"]);
+            fold.apply(&mut items, &answer);
+            assert!(fold.stop_subagents(&items, "c", Some("0")).unwrap().is_empty(), "a late answer to the first says nothing of the second");
+        }
+    }
+
+    /// pi answers a command that threw as handled, after a record of its own that says what went wrong.
+    #[test]
+    fn a_stop_command_that_throws_was_refused_and_says_why() {
+        let (mut fold, mut items) = with_a_background_run();
+        let first = fold.stop_subagents(&items, "c", Some("0")).unwrap();
+        let threw = |command: &str| json!({"type": "extension_error", "extensionPath": format!("command:{command}"), "event": "command", "error": "boom"});
+        assert!(fold.apply(&mut items, &threw("deploy")).0.is_empty(), "not the stop");
+        let (changed, signal, _) = fold.apply(&mut items, &threw("subagents-stop"));
+        assert_eq!((changed.len(), signal), (1, Signal::None));
+        assert_eq!(items.get(&changed[0]).unwrap().text, "pi did not stop the subagent: boom");
+        fold.apply(&mut items, &json!({"id": first[0]["id"], "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}}));
+        assert_eq!(fold.stop_subagents(&items, "c", Some("0")).unwrap().len(), 1);
+    }
+
+    /// pi runs the commands of several stops at once, so all can be refused before it answers the first.
+    #[test]
+    fn stops_that_were_refused_together_can_all_be_sent_again() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let children = json!([{"childId": "a", "runId": "r1", "state": "running"}, {"childId": "b", "runId": "r2", "state": "running"}]);
+        let details = json!({"mode": "workflow", "runId": "w", "results": [], "workflow": {"trace": []}, "workflowChildren": {"children": children}});
+        for record in [
+            commands(&[("subagents-stop", "extension")]),
+            json!({"type": "agent_start"}),
+            json!({"type": "tool_execution_start", "toolCallId": "c", "toolName": "subagent", "args": {}}),
+            json!({"type": "tool_execution_update", "toolCallId": "c", "toolName": "subagent", "partialResult": {"content": [], "details": details}}),
+        ] {
+            fold.apply(&mut items, &record);
+        }
+        let sent = fold.stop_subagents(&items, "c", None).unwrap();
+        assert_eq!(sent.len(), 2);
+        for id in ["n1", "n2"] {
+            fold.apply(&mut items, &json!({"type": "extension_ui_request", "id": id, "method": "notify", "message": "No running run was found", "notifyType": "error"}));
+        }
+        for stop in &sent {
+            fold.apply(&mut items, &json!({"id": stop["id"], "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}}));
+        }
+        let again = fold.stop_subagents(&items, "c", None).unwrap();
+        assert_eq!(again.len(), 2);
+
+        let threw = json!({"type": "extension_error", "extensionPath": "command:subagents-stop", "event": "command", "error": "boom"});
+        let said = [(); 2].map(|()| fold.apply(&mut items, &threw).0);
+        assert!(said[0].len() == 1 && said[1].len() == 1 && said[0] != said[1], "each says why: {said:?}");
+        // A pi that starts again counts its stops from the start, over the same conversation.
+        let mut restarted = Fold { requests: fold.requests - 2, ..Fold::default() };
+        restarted.apply(&mut items, &commands(&[("subagents-stop", "extension")]));
+        let fresh = restarted.stop_subagents(&items, "c", None).unwrap();
+        assert!(fresh.iter().all(|stop| items.get(&format!("notice-{}", stop["id"].as_str().unwrap())).is_none()), "{fresh:?}");
+        let later = restarted.apply(&mut items, &threw).0;
+        assert!(later.len() == 1 && !said.contains(&later), "a notice of its own: {later:?}");
+    }
+
+    #[test]
+    fn only_a_command_of_an_extension_stops_a_subagent() {
+        let (mut fold, mut items) = with_a_background_run();
+        assert_eq!(fold.can_stop_subagent(&items, "c", "0"), Ok(()));
+        for list in [commands(&[]), commands(&[("subagents-stop", "prompt"), ("subagents-stop", "skill")])] {
+            fold.apply(&mut items, &list);
+            assert!(fold.can_stop_subagent(&items, "c", "0").is_err() && fold.stop_subagents(&items, "c", None).is_err(), "pi would send it to the model");
+        }
+        fold.extension_commands = None;
+        assert!(fold.can_stop_subagent(&items, "c", "0").is_err(), "pi has not listed any yet");
+        assert_eq!(fold.caught_up()[0]["type"], "get_commands");
+        fold.apply(&mut items, &commands(&[("subagents-stop", "extension")]));
+        let typed = fold.send("/reload-extensions", &Attachments::default());
+        let (_, _, replies) = fold.apply(&mut items, &json!({"id": typed[0]["id"], "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}}));
+        assert!(replies.iter().any(|reply| reply["type"] == "get_commands"), "a command can add another");
+    }
+
+    /// The two messages that the package's stop command leaves in the conversation.
+    #[test]
+    fn what_a_stop_leaves_in_the_conversation_is_no_row() {
+        let (mut fold, mut items) = with_a_background_run();
+        let details =
+            |mode: &str, results: Value| json!({"requestId": "q", "result": {"content": [{"type": "text", "text": "Stop requested for async run r."}], "details": {"mode": mode, "results": results}}});
+        let said = [details("single", json!([{"agent": "subagent", "task": "", "index": 0, "exitCode": 0}])), details("management", json!([]))];
+        for (at, details) in said.iter().enumerate() {
+            let message = json!({"role": "custom", "customType": "subagent-slash-result", "content": "Running subagent...", "display": true, "details": details, "timestamp": at});
+            assert!(fold.apply(&mut items, &json!({"type": "message_end", "message": message})).0.is_empty());
+        }
+        let entries = said.iter().enumerate().map(|(at, details)| json!({"type": "custom_message", "id": format!("e{at}"), "parentId": at.checked_sub(1).map(|at| format!("e{at}")), "customType": "subagent-slash-result", "content": "x", "display": true, "details": details}));
+        let file: String = entries.map(|entry| format!("{entry}\n")).collect();
+        assert!(load(&file).items.is_empty(), "nor when it is read back");
     }
 
     #[test]

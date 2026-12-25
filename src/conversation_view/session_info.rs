@@ -2,6 +2,8 @@
 //! reference, t-8v2ss51p, which took over the side card's place, t-vxhjrryp): the conversation's subagents and
 //! shells, its context meter and its permission mode (t-du0xurze).
 
+use std::collections::HashMap;
+
 use gpui::*;
 use serde_json::Value;
 
@@ -54,6 +56,95 @@ pub(super) struct Subagent {
     pub ended_at: Option<u64>,
     /// It ended inside the current turn window (`Window`), so the list still shows it.
     pub recent: bool,
+    pub stop: Option<Stop>,
+    /// How its row stood at a click on a Stop (`Rows`), and stays. None: as its run says.
+    pub kept: Option<Row>,
+}
+
+impl Subagent {
+    fn listed_as_running(&self) -> bool {
+        self.kept.map_or(self.run == Run::Running, |row| row.running)
+    }
+
+    /// The line under its title. A kept row has one or has none, as it did, so that it stays as high.
+    fn detail(&self, parent: Option<&str>) -> Option<String> {
+        let model = self.model.as_deref().filter(|model| parent.is_some_and(|p| p != *model)).map(|model| model.rsplit('/').next().unwrap_or(model).to_owned());
+        let words = [self.newest.clone(), model, self.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        match self.kept {
+            Some(row) => row.detailed.then(|| if words.is_empty() { "\u{a0}".to_owned() } else { words }),
+            None => Some(words).filter(|words| !words.is_empty()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Row {
+    /// It was among the running ones.
+    running: bool,
+    /// It had a second line.
+    detailed: bool,
+}
+
+/// The rows of the list at a click on a Stop. The list keeps these as they stand and takes no new ones until it opens again: else
+/// another subagent's Stop can move to where the pointer is.
+#[derive(Default)]
+pub(super) struct Rows(HashMap<String, Row>);
+
+impl Rows {
+    /// A later click changes nothing: the rows still stand as they did at the first.
+    pub fn keep(&mut self, listed: &[Subagent], parent: Option<&str>) {
+        if self.0.is_empty() {
+            self.0 = listed.iter().map(|s| (s.id.clone(), Row { running: s.listed_as_running(), detailed: s.detail(parent).is_some() })).collect();
+        }
+    }
+
+    pub fn of(&self, subagents: Vec<Subagent>) -> Vec<Subagent> {
+        if self.0.is_empty() {
+            return subagents;
+        }
+        subagents.into_iter().filter_map(|s| self.0.get(&s.id).map(|row| Subagent { kept: Some(*row), ..s })).collect()
+    }
+}
+
+/// Whether a subagent at work can be stopped alone. None where the daemon says nothing of it: a claude subagent, or an older daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    Can,
+    Cannot(String),
+}
+
+impl Stop {
+    pub fn of(child: &Value) -> Option<Stop> {
+        match (child["can_stop"].as_bool(), child["stop_note"].as_str()) {
+            (Some(true), _) => Some(Stop::Can),
+            (_, note) => note.map(|note| Stop::Cannot(note.to_owned())),
+        }
+    }
+
+    /// The one Stop for every subagent of a call: it can when one of them can.
+    pub fn of_call(tool: &Value) -> Option<Stop> {
+        let stops: Vec<Stop> = super::subagents_of(tool).iter().filter_map(Stop::of).collect();
+        if stops.contains(&Stop::Can) { Some(Stop::Can) } else { stops.into_iter().next() }
+    }
+}
+
+/// What the Stop for every subagent of a call says.
+pub(super) fn stop_all_tip(tool: &Value) -> String {
+    let left: Vec<String> = super::subagents_of(tool).iter().filter_map(Stop::of).filter_map(|stop| if let Stop::Cannot(why) = stop { Some(why) } else { None }).collect();
+    match left.first() {
+        None => "Stop the subagents of this call. The turn goes on.".to_owned(),
+        Some(why) => format!("Stop the subagents of this call that can be stopped. {} {} on: {why}", left.len(), if left.len() == 1 { "goes" } else { "go" }),
+    }
+}
+
+/// The id of the Stop button of a subagent's row. No row starts with the NUL that sets it apart, since each starts with a call's id.
+fn stop_id(row: &str) -> String {
+    format!("\u{0}{row}")
+}
+
+/// The call and the subagent that a Stop button's id names. None for a row's own id.
+pub(super) fn stop_target(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix('\u{0}')?.split_once('\u{0}')
 }
 
 /// Where the conversation's current turn window starts: the person's last message or `/clear`. A subagent or shell
@@ -137,7 +228,20 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
             let newest = newest_tools.get(id).map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
             let ended_at = i["ended_at"].as_u64();
             let recent = window.holds(position, ended_at);
-            vec![Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, model: None, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at, recent }]
+            vec![Subagent {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                kind,
+                newest,
+                model: None,
+                run,
+                tokens: i["tool"]["tokens"].as_u64(),
+                started_at: i["started_at"].as_u64(),
+                ended_at,
+                recent,
+                stop: None,
+                kept: None,
+            }]
         })
         .collect()
 }
@@ -165,13 +269,15 @@ fn listed(call: &str, child: &Value, cut_off: bool, window: Window, position: us
         started_at: child["started_at"].as_u64(),
         ended_at,
         recent: window.holds(position, ended_at),
+        stop: Stop::of(child).filter(|_| run == Run::Running),
+        kept: None,
     }
 }
 
 /// The subagents the chip and its list show: every running one, then the ones that ended in the current window.
 pub(super) fn shown(subagents: Vec<Subagent>) -> Vec<Subagent> {
-    let (running, ended): (Vec<_>, Vec<_>) = subagents.into_iter().partition(|s| s.run == Run::Running);
-    running.into_iter().chain(ended.into_iter().filter(|s| s.recent)).collect()
+    let (running, ended): (Vec<_>, Vec<_>) = subagents.into_iter().partition(Subagent::listed_as_running);
+    running.into_iter().chain(ended.into_iter().filter(|s| s.recent || s.kept.is_some())).collect()
 }
 
 /// What the subagents chip says and how it looks, for the list `shown` gives (`tally_face`); None hides it.
@@ -183,9 +289,9 @@ pub(super) fn chip_face(subagents: &[Subagent]) -> Option<(String, Option<RunSta
 
 /// The subagents popover: per subagent its mark, title, kind and time (a running one's clock counts on its own), with its
 /// newest tool and its tokens under it, and its model where it is not the conversation's own (`parent`); picking one shows
-/// its call in the feed.
+/// its call in the feed. One at work that the daemon can speak for has a Stop, faded with the reason when it cannot be stopped.
 pub(super) fn subagent_entries(subagents: Vec<Subagent>, parent: Option<&str>) -> Vec<ui::MenuEntry> {
-    let split = subagents.iter().position(|s| s.run != Run::Running).filter(|at| *at > 0);
+    let split = subagents.iter().position(|s| !s.listed_as_running()).filter(|at| *at > 0);
     let mut rows: Vec<ui::MenuEntry> = subagents
         .into_iter()
         .map(|s| {
@@ -200,9 +306,20 @@ pub(super) fn subagent_entries(subagents: Vec<Subagent>, parent: Option<&str>) -
                     None => entry,
                 },
             };
-            let model = s.model.as_deref().filter(|model| parent.is_some_and(|p| p != *model)).map(|model| model.rsplit('/').next().unwrap_or(model).to_owned());
-            let detail = [s.newest.clone(), model, s.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
-            if detail.is_empty() { entry } else { entry.detail(detail) }
+            entry = match &s.stop {
+                None => entry,
+                Some(stop) => {
+                    let (tip, disabled) = match stop {
+                        Stop::Can => ("Stop this subagent. The others and the turn go on.".to_owned(), false),
+                        Stop::Cannot(why) => (why.clone(), true),
+                    };
+                    entry.action(ui::RowAction { id: stop_id(&s.id).into(), label: "Stop".into(), tip: tip.into(), disabled })
+                }
+            };
+            match s.detail(parent) {
+                Some(detail) => entry.detail(detail),
+                None => entry,
+            }
         })
         .collect();
     if let Some(at) = split {
@@ -304,7 +421,7 @@ pub(super) fn context_row(left: Vec<AnyElement>, meter: Option<AnyElement>, mode
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Run, call_of, chip_face, lineage, shown, subagent_entries};
+    use super::{Rows, Run, Stop, call_of, chip_face, lineage, shown, stop_all_tip, stop_id, stop_target, subagent_entries};
     use crate::status::RunStatus;
     use crate::ui::MenuEntry;
     use serde_json::{Value, json};
@@ -435,6 +552,67 @@ mod tests {
             child("e", "stopped", json!({"started_at": 1_000, "ended_at": 2_000})),
             child("f", "lost", json!({"started_at": 1_000, "ended_at": 2_000})),
         ]}})
+    }
+
+    #[test]
+    fn a_subagent_at_work_has_a_stop_or_the_reason_it_has_none() {
+        let child = |id: &str, more: Value| {
+            let mut child = json!({"id": id, "title": id, "status": "running"});
+            child.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            child
+        };
+        let call = |children: Value| json!({"id": "call", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "status": "done", "input": {}, "subagents": children}});
+        let children =
+            json!([child("a", json!({"can_stop": true})), child("b", json!({"stop_note": "pi waits for it."})), child("older", json!({})), child("d", json!({"status": "stopped", "can_stop": true}))]);
+        let actions = |stopped: bool| -> Vec<Option<(String, bool)>> {
+            let entries = subagent_entries(lineage(&[call(children.clone())], stopped), None);
+            entries.into_iter().filter_map(|e| if let MenuEntry::Item { action, .. } = e { Some(action.map(|a| (a.tip.to_string(), a.disabled))) } else { None }).collect()
+        };
+        let shown = actions(false);
+        assert!(shown[0].as_ref().is_some_and(|(_, disabled)| !disabled), "{shown:?}");
+        assert_eq!(shown[1..], [Some(("pi waits for it.".to_owned(), true)), None, None]);
+        assert!(subagent_entries(lineage(&[agent("c", "Claude's", "running", None)], false), None).iter().all(|e| !matches!(e, MenuEntry::Item { action: Some(_), .. })));
+        assert_eq!((stop_target(&stop_id("call\u{0}a")), stop_target("call\u{0}a"), stop_target("call")), (Some(("call", "a")), None, None));
+
+        let whole = |children: Value| Stop::of_call(&call(children)["tool"]);
+        assert_eq!(whole(json!([child("b", json!({"stop_note": "no"})), child("a", json!({"can_stop": true}))])), Some(Stop::Can));
+        assert_eq!(whole(json!([child("b", json!({"stop_note": "no"})), child("c", json!({"stop_note": "nor this"}))])), Some(Stop::Cannot("no".into())));
+        assert_eq!(whole(json!([child("d", json!({"status": "done"}))])), None);
+        let tip = |children: Value| stop_all_tip(&call(children)["tool"]);
+        assert_eq!(tip(json!([child("a", json!({"can_stop": true})), child("d", json!({"status": "done"}))])), "Stop the subagents of this call. The turn goes on.");
+        let mixed = json!([child("a", json!({"can_stop": true})), child("b", json!({"stop_note": "It runs inside pi."}))]);
+        assert_eq!(tip(mixed), "Stop the subagents of this call that can be stopped. 1 goes on: It runs inside pi.");
+    }
+
+    fn rows_ended(subagents: Vec<super::Subagent>) -> usize {
+        shown(subagents).iter().filter(|s| s.run != Run::Running).count()
+    }
+
+    /// The first click on a Stop decides the rows, also for a second one and for a row that ended before the person's last message.
+    #[test]
+    fn the_rows_of_the_first_stop_stay_until_the_list_opens_again() {
+        let list = |a: &str, b: &str| {
+            let child = |id: &str, status: &str| json!({"id": id, "title": id, "status": status, "ended_at": 1});
+            let call = json!({"id": "c", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "status": "done", "input": {}, "subagents": [child("a", a), child("b", b)]}});
+            lineage(&[call, json!({"id": "u", "kind": "user", "text": "Next", "started_at": 5})], false)
+        };
+        let mut rows = Rows::default();
+        rows.keep(&shown(list("running", "running")), None);
+        for (a, b) in [("stopped", "running"), ("stopped", "stopped")] {
+            let now = shown(rows.of(list(a, b)));
+            assert_eq!(now.iter().map(|s| (s.title.as_str(), s.listed_as_running())).collect::<Vec<_>>(), [("a", true), ("b", true)]);
+            rows.keep(&shown(list(a, b)), None);
+        }
+        assert!(shown(list("stopped", "stopped")).is_empty(), "they would leave the list");
+
+        // One that had ended before the click, and then the person sends a message.
+        let call = parallel("running");
+        let ended = |items: &[Value]| rows_ended(lineage(items, false));
+        let mut rows = Rows::default();
+        rows.keep(&shown(lineage(std::slice::from_ref(&call), false)), None);
+        let later = [call.clone(), json!({"id": "u", "kind": "user", "text": "Next", "started_at": 1_000_000})];
+        assert!(ended(&[call]) > 0 && ended(&later) == 0);
+        assert!(rows_ended(rows.of(lineage(&later, false))) > 0);
     }
 
     #[test]

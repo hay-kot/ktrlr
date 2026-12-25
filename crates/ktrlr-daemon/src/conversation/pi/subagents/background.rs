@@ -28,6 +28,14 @@ const REPORT_LINE: &str = "KTRLR_SUBAGENTS_JSON:";
 const NOTICE: &str = "subagent-notify";
 /// Why a workflow stopped, when the pi it ran in is gone.
 const OWNER_EXITED: &str = "owner-exited";
+/// The package's command that stops a run, or one agent of it.
+pub(in crate::conversation) const STOP_COMMAND: &str = "subagents-stop";
+pub(in crate::conversation) const NO_STOP: &str = "This extension has no way to stop one subagent.";
+const PI_WAITS: &str = "pi waits for this subagent. Stop ends the turn and the subagent.";
+const INSIDE_PI: &str = "This subagent runs inside pi and cannot be stopped on its own.";
+const NESTED: &str = "Another subagent started this one. Stop that one instead.";
+const BAD_ID: &str = "This subagent has an id that a stop command cannot name.";
+const UNCLEAR: &str = "The run of this subagent has ended. Ktrlr is looking up how the subagent did.";
 /// What the package saves of a slash command that started a run.
 const SLASH_RESULT: &str = "subagent-slash-result";
 /// The package keeps each run in a folder of its own under one with this name.
@@ -47,6 +55,13 @@ pub(in crate::conversation) struct Runs {
     unclaimed: Vec<Value>,
     /// The calls ktrlr's own widget reports on, with their last report while the widget holds one.
     reported: BTreeMap<String, Option<Value>>,
+    /// The runs that are agents of a run in `by_id`. The package can list one by itself for a moment when its workflow stops, and
+    /// again as ended some seconds later.
+    agents: BTreeSet<String>,
+    /// The calls of extensions that write ktrlr's own contract and named a command that stops one subagent.
+    stop_commands: BTreeMap<String, String>,
+    /// Something changed that decides which subagents can be stopped.
+    moved: bool,
 }
 
 #[derive(Clone)]
@@ -69,6 +84,30 @@ struct Run {
     resumes: u32,
     /// The subagents that a resumed run has spoken for.
     names: BTreeSet<String>,
+    /// It has one agent, which is the run itself.
+    single: bool,
+    /// It is the call that waits for it, not an agent of that call.
+    is_the_call: bool,
+    /// It goes on inside pi, where nothing stops it alone.
+    inside_pi: bool,
+    /// How the package's own stop names each subagent of it.
+    handles: BTreeMap<String, Handle>,
+}
+
+#[derive(Clone)]
+enum Handle {
+    Word(String),
+    /// Another agent of the run started it.
+    Nested,
+    InsidePi,
+}
+
+/// The slash command that stops subagents.
+#[derive(Debug)]
+pub(in crate::conversation) struct Stop {
+    pub(in crate::conversation) command: String,
+    pub(in crate::conversation) arguments: String,
+    pub(in crate::conversation) children: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +137,9 @@ pub(in crate::conversation) struct Seen {
 #[derive(Default)]
 struct Step {
     id: String,
+    /// Its id as the package wrote it, which is what the package's own stop takes.
+    word: String,
+    nested: bool,
     /// Its run, for an agent of a workflow. It is a process of its own, which can outlive the workflow.
     run: Option<String>,
     report: Report,
@@ -132,13 +174,24 @@ pub(in crate::conversation) enum Found {
 
 /// Takes in what the call `id` says while it runs. The runs it waits for are its own: the package lists them among its background runs too.
 pub(in crate::conversation) fn call_reports(items: &mut Transcript, id: &str, details: &Value) {
+    if details["ktrlr"]["version"] == CONTRACT_VERSION {
+        items.runs.note_stop_command(id, &details["ktrlr"]);
+    }
     if !starts_foreground_children(details) {
         return;
     }
-    let own = details["runId"].as_str().map(|run| (run, "0"));
-    let children = rows(&details["workflowChildren"]["children"]).filter_map(|row| Some((row["runId"].as_str()?, row["childId"].as_str()?)));
-    for (run, child) in own.into_iter().chain(children) {
-        items.runs.add(run, Run { waited_for_as: Some(child.to_owned()), standing: Standing::Ended, ..Run::of(id) });
+    let waited = |child: &str| Run { waited_for_as: Some(child.to_owned()), standing: Standing::Ended, ..Run::of(id) };
+    if let Some(run) = details["runId"].as_str() {
+        items.runs.add(run, Run { is_the_call: true, ..waited("0") });
+    }
+    for row in rows(&details["workflowChildren"]["children"]) {
+        let (Some(run), Some(child)) = (row["runId"].as_str(), row["childId"].as_str()) else { continue };
+        items.runs.add(run, waited(child));
+        if row["state"] == "detached"
+            && let Some(run) = items.runs.by_id.get_mut(run)
+        {
+            run.inside_pi = true;
+        }
     }
 }
 
@@ -180,7 +233,7 @@ fn launched(details: &Value) -> Option<&str> {
 
 fn start(items: &mut Transcript, id: &str, run: &str, details: &Value) {
     let folder = text(&details["asyncDir"]).map(PathBuf::from);
-    if !items.runs.add(run, Run { folder, ..Run::of(id) }) {
+    if !items.runs.add(run, Run { folder, single: details["mode"] == "single", ..Run::of(id) }) {
         return;
     }
     // Its one subagent is known at once, by the words the call gave it. Those of several come with the first report.
@@ -236,7 +289,7 @@ fn snapshot(items: &mut Transcript, request: &Value) -> Vec<String> {
 /// agent of a workflow that has just ended: the package lists that one by itself, with nothing that names the workflow.
 pub(in crate::conversation) fn adopt(items: &mut Transcript) -> Vec<String> {
     let call_runs = || items.items.iter().any(|item| item.tool.as_ref().is_some_and(|tool| matches!(tool.status, ToolStatus::Running | ToolStatus::Asking)));
-    if items.runs.unclaimed.is_empty() || call_runs() || an_end_leaves_agents_open(items) {
+    if items.runs.unclaimed.is_empty() || call_runs() || an_end_is_unclear(items) {
         return Vec::new();
     }
     let mut changed = Vec::new();
@@ -249,7 +302,7 @@ pub(in crate::conversation) fn adopt(items: &mut Transcript) -> Vec<String> {
             }
             continue;
         }
-        if !seen.steps.is_empty() && own_row(items, id) {
+        if !seen.steps.is_empty() && !items.runs.agents.contains(id) && own_row(items, id) {
             items.runs.by_id.get_mut(id).expect("just added").heard_at = Some(Instant::now());
             see(items, id, &seen);
             changed.push(row_id(id));
@@ -258,12 +311,14 @@ pub(in crate::conversation) fn adopt(items: &mut Transcript) -> Vec<String> {
     changed
 }
 
-/// Whether a run has ended and an agent of it still shows as open. Its status file or its message will say which run that agent is.
-fn an_end_leaves_agents_open(items: &Transcript) -> bool {
+/// Whether a run of several agents has ended and its status file, which names the runs they are, is still to be read. Without a file,
+/// its message can still say which run an agent is that shows as open.
+fn an_end_is_unclear(items: &Transcript) -> bool {
     let ended = items.runs.by_id.iter().filter(|(_, run)| run.standing == Standing::Ended && run.waited_for_as.is_none() && !run.end_read);
     ended.into_iter().any(|(id, run)| {
         let share = items.runs.share_of(id);
-        items.get(&run.item).and_then(|item| item.tool.as_ref()).is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open() && share.holds(&child.id)))
+        !run.single && run.folder.is_some()
+            || items.get(&run.item).and_then(|item| item.tool.as_ref()).is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open() && share.holds(&child.id)))
     })
 }
 
@@ -363,11 +418,15 @@ pub(in crate::conversation) fn slash_result(items: &mut Transcript, entry: &Valu
 /// Puts what `seen` says about `run` on its item. Answers the item when that changed it.
 fn see(items: &mut Transcript, run: &str, seen: &Seen) -> Option<String> {
     let known = items.runs.by_id.get_mut(run)?;
+    let room = MAX_RUNS.saturating_sub(items.runs.agents.len());
+    items.runs.agents.extend(seen.steps.iter().filter_map(|step| step.run.clone()).filter(|agent| agent.len() <= MAX_ID).take(room));
     let open = seen.status.is_none_or(SubagentStatus::open);
     // The widget is up to a second behind the message that says how a run ended.
     if open && known.standing == Standing::Ended {
         return None;
     }
+    items.runs.moved = true;
+    known.single = seen.single;
     known.standing = match open {
         true => Standing::Live,
         false if seen.paused => Standing::Paused,
@@ -379,6 +438,9 @@ fn see(items: &mut Transcript, run: &str, seen: &Seen) -> Option<String> {
         items.runs.go_on_without(run, &seen.steps);
     }
     let share = items.runs.share_of(run);
+    if open {
+        items.runs.by_id.get_mut(run)?.handles.extend(seen.steps.iter().map(|step| (share.name(&step.id, seen.single), step.handle())));
+    }
     let tool = items.get_mut(&id)?.tool.as_mut()?;
     let before = tool.subagents.clone();
     seen.put(&mut tool.subagents, &share, seen.leaves_out && will_be_read);
@@ -481,6 +543,14 @@ impl Seen {
 }
 
 impl Step {
+    fn handle(&self) -> Handle {
+        match self {
+            Step { detached: true, .. } => Handle::InsidePi,
+            Step { nested: true, .. } => Handle::Nested,
+            Step { word, .. } => Handle::Word(word.clone()),
+        }
+    }
+
     /// The agents of a workflow, with those of the workflows inside it. A gate (`host-step`) runs a command, not an agent.
     fn of_workflow(node: &Value, inside: &str, steps: &mut Vec<Step>) {
         for child in rows(&node["children"]) {
@@ -503,9 +573,11 @@ impl Step {
             model: model_of(node),
             ..Report::default()
         };
+        let word = id.to_owned();
         // Named as the status file names it: by its place, when it has no key.
         let id = format!("{inside}{}", id.strip_prefix("step:").unwrap_or(id));
-        Some(Step { id, run: None, report, started_at: node["startedAt"].as_u64(), ended_at: node["endedAt"].as_u64(), detached: node["state"] == "detached" })
+        let (started_at, ended_at) = (node["startedAt"].as_u64(), node["endedAt"].as_u64());
+        Some(Step { id, word, nested: !inside.is_empty(), run: None, report, started_at, ended_at, detached: node["state"] == "detached" })
     }
 
     fn filed(row: &Value, at: usize) -> Step {
@@ -525,8 +597,8 @@ impl Step {
             model: model_of(row),
         };
         let run = text(&row["runId"]);
-        let id = key.or(run).map_or_else(|| at.to_string(), str::to_owned);
-        Step { id, run: run.map(str::to_owned), report, started_at: row["startedAt"].as_u64(), ended_at: row["endedAt"].as_u64(), detached: row["status"] == "detached" }
+        let (id, word) = key.or(run).map_or_else(|| (at.to_string(), format!("step:{at}")), |id| (id.to_owned(), id.to_owned()));
+        Step { id, word, nested: false, run: run.map(str::to_owned), report, started_at: row["startedAt"].as_u64(), ended_at: row["endedAt"].as_u64(), detached: row["status"] == "detached" }
     }
 
     fn noticed(row: &Value) -> Option<Step> {
@@ -569,6 +641,7 @@ fn later_reports(items: &mut Transcript, request: &Value) -> Vec<String> {
         if later_report(items, &call, &report) {
             changed.push(call.clone());
         }
+        items.runs.note_stop_command(&call, &report);
         items.runs.reported.insert(call, Some(report));
     }
     changed
@@ -662,6 +735,10 @@ impl Run {
             ended_at: None,
             resumes: 0,
             names: BTreeSet::new(),
+            single: false,
+            is_the_call: false,
+            inside_pi: false,
+            handles: BTreeMap::new(),
         }
     }
 
@@ -682,6 +759,7 @@ impl Runs {
         let room = self.by_id.len() < MAX_RUNS && id.len() <= MAX_ID && !self.by_id.contains_key(id);
         if room {
             self.by_id.insert(id.to_owned(), run);
+            self.moved = true;
         }
         room
     }
@@ -691,7 +769,8 @@ impl Runs {
     fn let_go(&mut self, id: &str, child: &str) -> bool {
         let Some(run) = self.by_id.get_mut(id) else { return false };
         if run.waited_for_as.as_deref() == Some(child) {
-            (run.waited_for_as, run.part, run.standing) = (None, Some(child.to_owned()), Standing::Live);
+            (run.waited_for_as, run.part, run.standing, run.inside_pi) = (None, Some(child.to_owned()), Standing::Live, true);
+            self.moved = true;
         }
         run.waited_for_as.is_none() && run.part.as_deref() == Some(child)
     }
@@ -707,7 +786,7 @@ impl Runs {
                 continue;
             }
             let folder = if step.detached { None } else { self.folder_of(run) };
-            self.add(run, Run { folder, part: Some(part), ..Run::of(&over.item) });
+            self.add(run, Run { folder, part: Some(part), inside_pi: step.detached, ..Run::of(&over.item) });
         }
     }
 
@@ -742,6 +821,29 @@ impl Runs {
         Some(beside.or_else(usual)?.join(run))
     }
 
+    /// The calls whose subagents can have become stoppable, or the other way round, since the last time this was asked.
+    pub(in crate::conversation) fn take_moved(&mut self) -> BTreeSet<String> {
+        if !std::mem::take(&mut self.moved) {
+            return BTreeSet::new();
+        }
+        self.by_id.values().map(|run| run.item.clone()).chain(self.stop_commands.keys().cloned()).collect()
+    }
+
+    /// Keeps the command that a report in ktrlr's own contract names. A later report that leaves it out changes nothing.
+    fn note_stop_command(&mut self, call: &str, contract: &Value) {
+        let Some(command) = text(&contract["stop_command"]).filter(|command| is_word(command)) else { return };
+        if self.stop_commands.get(call).is_none_or(|known| known != command) {
+            self.stop_commands.insert(call.to_owned(), command.to_owned());
+            self.moved = true;
+        }
+    }
+
+    /// The run in the background that speaks for the subagent `child` of `call` now.
+    fn speaker(&self, call: &str, child: &str) -> Option<(&String, &Run)> {
+        let speaks = |(id, run): &(&String, &Run)| run.item == call && matches!(run.standing, Standing::Live | Standing::Paused) && self.share_of(id).holds(child);
+        self.by_id.iter().filter(speaks).max_by_key(|(_, run)| run.resumes)
+    }
+
     /// Whether a status file has more to say.
     pub(in crate::conversation) fn to_watch(&self) -> bool {
         self.by_id.values().any(|run| run.folder.is_some() && (run.standing == Standing::Live || run.is_due(Duration::ZERO)))
@@ -754,6 +856,68 @@ impl Runs {
         due.sort_by_key(|(_, run)| std::cmp::Reverse(run.resumes));
         due.into_iter().filter_map(|(id, run)| Some(Look { run: id.clone(), folder: run.folder.clone()?, ended: run.standing == Standing::Ended })).collect()
     }
+}
+
+/// Whether `word` is one argument of a slash command. An extension writes these, and a line break or a space would make it another command.
+fn is_word(word: &str) -> bool {
+    !word.is_empty() && word.len() <= MAX_ID && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+}
+
+fn package_stop(arguments: String, children: Vec<String>) -> Stop {
+    Stop { command: STOP_COMMAND.to_owned(), arguments, children }
+}
+
+/// What stops the subagent `child` of `call` and nothing else, or why nothing does.
+pub(in crate::conversation) fn stop_of(items: &Transcript, call: &str, child: &str) -> Result<Stop, &'static str> {
+    let runs = &items.runs;
+    let children = vec![child.to_owned()];
+    if let Some(command) = runs.stop_commands.get(call) {
+        return if is_word(child) { Ok(Stop { command: command.clone(), arguments: child.to_owned(), children }) } else { Err(BAD_ID) };
+    }
+    if let Some((id, run)) = runs.speaker(call, child) {
+        let itself = run.single || run.handles.is_empty() && run.part.as_deref() == Some(child);
+        let arguments = match run.handles.get(child) {
+            _ if run.inside_pi => return Err(INSIDE_PI),
+            // Named as a step too, it would end as failed instead of stopped.
+            _ if itself => id.clone(),
+            Some(Handle::Word(word)) if is_word(word) => format!("{id} {word}"),
+            Some(Handle::Word(_)) => return Err(BAD_ID),
+            Some(Handle::Nested) => return Err(NESTED),
+            Some(Handle::InsidePi) => return Err(INSIDE_PI),
+            None => return Err(UNCLEAR),
+        };
+        return if is_word(id) { Ok(package_stop(arguments, children)) } else { Err(BAD_ID) };
+    }
+    let mine = || runs.by_id.iter().filter(|(_, run)| run.item == call);
+    let waited = mine().find(|(_, run)| !run.is_the_call && run.waited_for_as.as_deref() == Some(child));
+    match waited {
+        Some((_, run)) if run.inside_pi => Err(INSIDE_PI),
+        Some((id, _)) if is_word(id) => Ok(package_stop(id.clone(), children)),
+        Some(_) => Err(BAD_ID),
+        None if mine().any(|(_, run)| run.is_the_call && run.waited_for_as.is_some()) => Err(PI_WAITS),
+        None if mine().next().is_some() => Err(UNCLEAR),
+        None => Err(NO_STOP),
+    }
+}
+
+/// What stops every open subagent of `call`: each background run as a whole, and any other subagent by itself. Fails with the reason
+/// of the first one when none of them can be stopped.
+pub(in crate::conversation) fn stops_of(items: &Transcript, call: &str) -> Result<Vec<Stop>, &'static str> {
+    let subagents = items.get(call).and_then(|item| item.tool.as_ref()).map_or(&[][..], |tool| &tool.subagents);
+    let mut stops: Vec<Stop> = Vec::new();
+    let mut refused = None;
+    for child in subagents.iter().filter(|child| child.status.open()) {
+        let whole = items.runs.speaker(call, &child.id).filter(|(id, run)| !items.runs.stop_commands.contains_key(call) && !run.inside_pi && is_word(id));
+        let stop = whole.map_or_else(|| stop_of(items, call, &child.id), |(id, _)| Ok(package_stop(id.clone(), vec![child.id.clone()])));
+        match stop {
+            Ok(stop) => match stops.iter_mut().find(|other| other.arguments == stop.arguments) {
+                Some(other) => other.children.extend(stop.children),
+                None => stops.push(stop),
+            },
+            Err(why) => refused = refused.or(Some(why)),
+        }
+    }
+    if stops.is_empty() { Err(refused.unwrap_or(NO_STOP)) } else { Ok(stops) }
 }
 
 impl Look {
@@ -919,6 +1083,114 @@ mod tests {
         items.items.iter().flat_map(|item| &item.tool.as_ref().unwrap().subagents).map(|child| (child.id.as_str(), child.title.as_str(), child.status)).collect()
     }
 
+    /// How each kind of subagent is stopped, as real stops of 0.90.0 showed.
+    #[test]
+    fn a_stop_names_the_run_that_speaks_for_the_subagent() {
+        let stop = |items: &Transcript, child: &str| stop_of(items, "c", child).map(|stop| format!("{} {}", stop.command, stop.arguments));
+        let to = |arguments: &str| Ok(format!("subagents-stop {arguments}"));
+
+        let mut items = launched_run();
+        assert_eq!(stop(&items, "0"), to("r"), "before anything else is known of it");
+        list(&mut items, json!([single("running", "running")]));
+        assert_eq!(stop(&items, "0"), to("r"), "named as step:0 it ends as failed");
+
+        let started = |run: &str| {
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            end(&mut items, "c", json!({"mode": "workflow", "runId": run, "asyncId": run, "asyncDir": format!("/nowhere/async-subagent-runs/{run}"), "results": []}));
+            items
+        };
+        let step = |id: &str, state: &str| json!({"id": id, "kind": "step", "label": id, "state": state, "agent": "worker"});
+        let workflow = |id: &str, state: &str, children: Value| json!({"id": id, "kind": "workflow", "state": state, "children": children});
+        let mut one = started("w");
+        list(&mut one, json!([workflow("w", "running", json!([step("only", "running")]))]));
+        assert_eq!(stop(&one, "only"), to("w only"), "the workflow can start more");
+
+        let mut many = started("w");
+        let inner = json!({"id": "in", "kind": "workflow", "state": "running", "children": [step("deep", "running")]});
+        list(&mut many, json!([workflow("w", "running", json!([step("map", "running"), step("7", "running"), step("step:2", "queued"), step("a b", "running"), step("away", "detached"), inner]))]));
+        assert_eq!([stop(&many, "map"), stop(&many, "7"), stop(&many, "2")], [to("w map"), to("w 7"), to("w step:2")], "a bare place is refused");
+        assert_eq!([stop(&many, "a b"), stop(&many, "away"), stop(&many, "in/deep")], [Err(BAD_ID), Err(INSIDE_PI), Err(NESTED)]);
+        assert_eq!(stop(&many, "nobody"), Err(UNCLEAR), "never a stop of the whole run");
+
+        let mut resumed = started("w");
+        list(&mut resumed, json!([workflow("w", "running", json!([step("map", "running")]))]));
+        notify(&mut resumed, json!({"agent": "workflow", "status": "failed", "runId": "w", "workflowRunId": "w", "resumeNotice": "Auto-resumed as n."}));
+        list(&mut resumed, json!([workflow("n", "running", json!([step("map", "running")]))]));
+        assert_eq!(stop(&resumed, "map"), to("n map"));
+
+        let mut outlived = started("w");
+        list(&mut outlived, json!([workflow("w", "running", json!([step("slow", "running"), step("quick", "running")]))]));
+        let left = json!([{"runId": "s", "workflowKey": "slow", "agent": "workflow", "status": "running"}, {"runId": "q", "workflowKey": "quick", "agent": "worker", "status": "completed"}]);
+        notify(&mut outlived, json!({"agent": "workflow", "status": "completed", "runId": "w", "workflowRunId": "w", "childRuns": left}));
+        assert_eq!(stop(&outlived, "slow"), to("s"), "the package refuses the id of a workflow that has ended");
+    }
+
+    #[test]
+    fn a_subagent_a_call_waits_for_is_stopped_only_when_it_has_a_run_of_its_own() {
+        let stop = |items: &Transcript, child: &str| stop_of(items, "c", child).map(|stop| stop.arguments);
+        let running = |details: Value| {
+            let mut items = Transcript::default();
+            call(&mut items, "c", json!({}));
+            crate::conversation::pi::subagents::report(items.get_mut("c").unwrap().tool.as_mut().unwrap(), &details);
+            call_reports(&mut items, "c", &details);
+            items
+        };
+        let alone = running(json!({"mode": "single", "runId": "r", "progress": [{"index": 0, "agent": "worker", "status": "running"}], "results": []}));
+        assert_eq!(stop(&alone, "0"), Err(PI_WAITS));
+        let children = json!([{"childId": "a", "runId": "r1", "state": "running"}, {"childId": "b", "state": "pending"}, {"childId": "0", "runId": "r2", "state": "running"}, {"childId": "d", "runId": "r3", "state": "detached"}]);
+        let several = running(json!({"mode": "workflow", "runId": "w", "results": [], "workflow": {"trace": []}, "workflowChildren": {"children": children}}));
+        assert_eq!([stop(&several, "a"), stop(&several, "0")], [Ok("r1".to_owned()), Ok("r2".to_owned())]);
+        assert_eq!([stop(&several, "b"), stop(&several, "d")], [Err(PI_WAITS), Err(INSIDE_PI)]);
+        let whole: Vec<String> = stops_of(&several, "c").unwrap_or_default().into_iter().map(|stop| stop.arguments).collect();
+        assert_eq!(whole, ["r1", "r2"], "pi's command does not take the id of a workflow it waits for");
+        assert_eq!(stops_of(&alone, "c").err(), Some(PI_WAITS));
+        let example = json!({"mode": "single", "isError": false, "results": [{"agent": "scout", "agentSource": "user", "task": "Look", "status": "running"}]});
+        assert_eq!(stop(&running(example), "0"), Err(NO_STOP));
+    }
+
+    #[test]
+    fn a_stop_of_a_call_names_each_run_once() {
+        let mut items = Transcript::default();
+        call(&mut items, "c", json!({}));
+        end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+        let step = |id: &str, state: &str| json!({"id": id, "kind": "step", "label": id, "state": state, "agent": "worker"});
+        list(&mut items, json!([{"id": "w", "kind": "workflow", "state": "running", "children": [step("a", "running"), step("b", "queued"), step("done", "complete")]}]));
+        let stops = stops_of(&items, "c").unwrap_or_default();
+        assert_eq!(stops.iter().map(|stop| (stop.arguments.as_str(), stop.children.clone())).collect::<Vec<_>>(), [("w", vec!["a".to_owned(), "b".to_owned()])]);
+    }
+
+    #[test]
+    fn an_extension_names_its_own_stop_in_the_call_or_in_the_widget() {
+        let stop = |items: &Transcript, call: &str, child: &str| stop_of(items, call, child).map(|stop| format!("{} {}", stop.command, stop.arguments));
+        let mut items = Transcript::default();
+        for id in ["c1", "c2"] {
+            call(&mut items, id, json!({}));
+        }
+        let children = json!([{"id": "a", "status": "running"}, {"id": "b c", "status": "running"}]);
+        call_reports(&mut items, "c1", &json!({"ktrlr": {"version": 1, "stop_command": "my-stop", "subagents": children}}));
+        assert_eq!([stop(&items, "c1", "a"), stop(&items, "c1", "b c")], [Ok("my-stop a".to_owned()), Err(BAD_ID)]);
+        end(&mut items, "c2", json!({"ktrlr": {"version": 1, "subagents": children}}));
+        for command in [json!("/my-stop"), json!("my stop"), json!("a\nb"), json!(7), Value::Null] {
+            later(&mut items, &[json!({"version": 1, "call": "c2", "stop_command": command, "subagents": children})]);
+            assert_eq!(stop(&items, "c2", "a"), Err(NO_STOP), "{command}");
+        }
+        later(&mut items, &[json!({"version": 1, "call": "c2", "stop_command": "my-stop", "subagents": children})]);
+        later(&mut items, &[json!({"version": 1, "call": "c2", "subagents": children})]);
+        assert_eq!(stop(&items, "c2", "a"), Ok("my-stop a".to_owned()), "a line that leaves it out changes nothing");
+    }
+
+    #[test]
+    fn a_workflow_that_failed_since_one_agent_was_stopped_leaves_that_one_stopped() {
+        let mut items = Transcript::default();
+        let step = |id: &str, state: &str| json!({"id": id, "kind": "step", "label": id, "state": state, "agent": "worker"});
+        let run = |state: &str, one: &str, two: &str| json!([{"id": "w", "kind": "workflow", "state": state, "endedAt": 90, "children": [step("one", one), step("two", two)]}]);
+        for said in [run("running", "running", "running"), run("running", "stopped", "running"), run("failed", "stopped", "complete")] {
+            list(&mut items, said);
+        }
+        assert_eq!(children(&items), [("one", "one", SubagentStatus::Stopped), ("two", "two", SubagentStatus::Done)]);
+    }
+
     #[test]
     fn a_background_launch_has_its_subagent_at_work_after_the_call() {
         let items = launched_run();
@@ -1057,6 +1329,70 @@ mod tests {
         is(&unread, LIVE);
         list(&mut unread, json!([alone("complete")]));
         is(&unread, SubagentStatus::Done);
+    }
+
+    /// The records of two real stops of 0.90.0, trimmed. For a moment the widget lists the agents of the stopped workflow as runs of their
+    /// own that still run, beside a workflow without agents, and ten seconds later once more as stopped.
+    #[test]
+    fn the_agents_of_a_stopped_workflow_get_no_row_of_their_own() {
+        let agents = [("task-1", "First one", "a", 301), ("task-2", "Second one", "b", 314)];
+        let lone = |at: usize, state: &str, step: &str| {
+            let (_, title, run, started) = agents[at];
+            json!({"id": run, "kind": "subagent", "label": "delegate", "state": state, "startedAt": started, "children": [{"id": "step:0", "kind": "step", "label": title, "state": step, "agent": "delegate"}]})
+        };
+        let workflow = |state: &str, listed: usize| {
+            let steps: Vec<Value> =
+                agents[..listed].iter().map(|(key, title, _, started)| json!({"id": key, "kind": "step", "label": title, "state": state, "startedAt": started, "agent": "delegate"})).collect();
+            json!({"id": "w", "kind": "workflow", "label": "delegate, delegate", "state": state, "startedAt": 251, "endedAt": (state == "stopped").then_some(2691), "children": steps})
+        };
+        let filed = |state: &str| {
+            let steps: Vec<Value> =
+                agents.iter().map(|(key, title, run, started)| json!({"workflowKey": key, "label": title, "runId": run, "status": state, "agent": "delegate", "startedAt": started})).collect();
+            Found::Status(Seen::filed(&json!({"runId": "w", "mode": "workflow", "state": state, "endedAt": (state == "stopped").then_some(2691), "steps": steps})), Some(true))
+        };
+        let look = |ended: bool| Look { run: "w".into(), folder: PathBuf::new(), ended };
+        let notice = json!({"agent": "workflow", "status": "stopped", "runId": "w", "workflowRunId": "w", "childRuns": agents.map(|(key, ..)| json!({"runId": "unavailable", "workflowKey": key, "agent": "workflow", "status": "stopped"}))});
+        let idle = [
+            json!([lone(1, "running", "queued"), lone(0, "running", "queued"), workflow("stopped", 0)]),
+            notice.clone(),
+            json!([lone(1, "running", "queued"), workflow("stopped", 1)]),
+            json!([workflow("stopped", 2)]),
+            json!([lone(0, "stopped", "stopped"), lone(1, "stopped", "stopped")]),
+            json!([lone(1, "stopped", "stopped")]),
+        ];
+        let busy = [
+            json!([lone(1, "running", "queued"), lone(0, "running", "queued"), workflow("stopped", 0)]),
+            json!([workflow("stopped", 2)]),
+            json!([lone(0, "stopped", "stopped"), lone(1, "stopped", "stopped")]),
+            json!([lone(1, "stopped", "stopped")]),
+            notice,
+        ];
+        for (name, said) in [("idle", &idle[..]), ("during a turn", &busy[..])] {
+            for (looked_before, end_read_after) in [(true, 0), (true, 1), (true, 2), (false, 0), (false, 1), (false, 2)] {
+                let mut items = Transcript::default();
+                call(&mut items, "c", json!({"workflow": "parallel"}));
+                end(&mut items, "c", json!({"mode": "workflow", "runId": "w", "asyncId": "w", "asyncDir": "/nowhere/async-subagent-runs/w", "results": []}));
+                list(&mut items, json!([workflow("running", 2)]));
+                if looked_before {
+                    found(&mut items, &look(false), &filed("running"), false);
+                }
+                for (at, record) in said.iter().enumerate() {
+                    if record.is_array() {
+                        list(&mut items, record.clone());
+                    } else {
+                        notify(&mut items, record.clone());
+                    }
+                    let rows: Vec<&str> = items.items.iter().map(|item| item.id.as_str()).collect();
+                    assert_eq!(rows, ["c"], "{name}, record {at}, looked before: {looked_before}, end read after {end_read_after}");
+                    if at == end_read_after {
+                        found(&mut items, &look(true), &filed("stopped"), false);
+                    }
+                }
+                assert_eq!(children(&items), [("task-1", "First one", SubagentStatus::Stopped), ("task-2", "Second one", SubagentStatus::Stopped)]);
+                assert_eq!(items.items.len(), 1);
+                assert!(!at_work(&items));
+            }
+        }
     }
 
     /// With no status file to read, only its agent, words and start tell whose a lone run is. One that differs in any of them is not a
@@ -1435,6 +1771,7 @@ mod tests {
         };
         let mut items = detach();
         assert_eq!((children(&items), at_work(&items), items.runs.to_watch()), (vec![("0", "Say late", LIVE)], true, false));
+        assert_eq!(stop_of(&items, "c", "0").err(), Some(INSIDE_PI));
         notify(&mut items, json!({"agent": "delegate", "status": "completed", "runId": "r"}));
         assert_eq!((children(&items), at_work(&items)), (vec![("0", "Say late", SubagentStatus::Done)], false));
         agent_gone(&mut items);
@@ -1563,6 +1900,7 @@ mod tests {
         found(&mut items, &Look { run: "w".into(), folder: PathBuf::new(), ended: true }, &Found::Status(Seen::filed(&file), Some(false)), false);
         let child = &items.items[0].tool.as_ref().unwrap().subagents[0];
         assert_eq!((child.status, child.started_at), (SubagentStatus::Running, Some(10)));
+        assert_eq!(stop_of(&items, "c", "ask").err(), Some(INSIDE_PI));
     }
 
     #[test]

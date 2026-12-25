@@ -377,6 +377,12 @@ pub struct Subagent {
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<u64>,
+    /// Whether `conversation.subagent_stop` can stop it now. False once it has ended, and from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_stop: bool,
+    /// Why it cannot be stopped, in one sentence for the person. Only while it is queued or running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_note: Option<String>,
 }
 
 /// Where a background shell stands.
@@ -1720,6 +1726,60 @@ impl Op for ConversationTaskStop {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationSubagentStopIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent, by its name in the session (`claude`, `pi-2`): one of the session's agents that is not closed.
+    /// Absent: the calling agent itself, else the session's only agent. A session with several agents fails and lists them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// The same as agent, as older clients name it. Both given and different fails with kind invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The id of the tool call that started the subagent: an item whose `tool.subagents` lists it.
+    #[arg(index = 2)]
+    pub call: String,
+    /// The subagent's id in that call. Absent: every subagent of the call that is still queued or running and can be stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(index = 3)]
+    pub subagent: Option<String>,
+}
+
+impl Validate for ConversationSubagentStopIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.call.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "call is empty"));
+        }
+        if self.subagent.as_ref().is_some_and(|id| id.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "subagent is empty: leave it out to stop every subagent of the call"));
+        }
+        self.agent_name().map(drop)
+    }
+}
+
+pub struct ConversationSubagentStop;
+
+impl Op for ConversationSubagentStop {
+    const SPEC: Spec = Spec {
+        name: "conversation.subagent_stop",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop one subagent of a call, or all of them (experimental)",
+        guidance: "Stop the subagent `subagent` that a call started, or without it every subagent of the call that is still queued or running and can be stopped. The other subagents, the agent's turn and the queue go on. \
+                   The call's tool.subagents row turns stopped when the agent reports it, up to a few seconds later. Does nothing when the subagent already ended or a stop of it was sent less than 15 seconds ago: after that, a call asks again. \
+                   Fails with kind not_found for a call or a subagent the conversation does not have, and kind invalid with the reason when it cannot be stopped: tool.subagents says so before, in can_stop and stop_note. \
+                   Only pi's subagent extensions can so far. pi tells its model when a background run was stopped, which starts a turn when none runs. \
+                   Answers the conversation view without items.",
+    };
+    type In = ConversationSubagentStopIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ConversationCloseIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
@@ -1793,7 +1853,18 @@ impl Validate for ConversationNewIn {
     }
 }
 
-names_agent!(ConversationViewIn, ConversationSendIn, ConversationShellIn, ConversationAnswerIn, ConversationModeIn, ConversationModelIn, ConversationImageIn, ConversationTaskIn, ConversationNewIn);
+names_agent!(
+    ConversationViewIn,
+    ConversationSendIn,
+    ConversationShellIn,
+    ConversationAnswerIn,
+    ConversationModeIn,
+    ConversationModelIn,
+    ConversationImageIn,
+    ConversationTaskIn,
+    ConversationSubagentStopIn,
+    ConversationNewIn
+);
 
 pub struct ConversationNew;
 

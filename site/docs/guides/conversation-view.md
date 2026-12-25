@@ -285,7 +285,7 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 - So do subagents of any extension that reports them to ktrlr. See [Show a pi extension's subagents](pi-extensions.md).
 - When pi waits for several subagents of one call, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
 - Subagents of any other extension show as ordinary tool calls.
-- **Stop** ends the turn and every subagent pi waits for. It does not end one in the background. You cannot stop only one.
+- **Stop** ends the turn and every subagent pi waits for. It does not end one in the background. To stop only one, see [Stop a pi subagent](#stop-a-pi-subagent).
 - A subagent runs its tools without asking, as pi does.
 - After you start pi again, a call that another tool made shows no output and no subagents. pi does not save them.
 
@@ -299,6 +299,30 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 - A subagent that you detach from its call with `/subagents-detach` goes on in the background too. It runs inside pi, so it ends when pi ends.
 - A subagent that you start with a slash command, such as `/run`, has a row of its own.
 - A workflow is not a subagent. Only the subagents that it starts count.
+
+### Stop a pi subagent
+
+You can stop a subagent while the others, the turn and the queue go on:
+
+1. Click the subagents chip.
+2. Click **Stop** in the row of the subagent.
+
+To stop all subagents that one call started, click **Stop all** on the card of the call. Subagents that cannot be stopped go on, and the tooltip says so. A call with one subagent has no **Stop all**.
+
+- The row changes to stopped when the extension reports it. This can take a few seconds. If nothing changes, click **Stop** again after 15 seconds.
+- pi tells its model that a background subagent stopped. This starts a turn when none runs.
+- When you stop one subagent of a workflow, `pi-subagents` reports the workflow as failed. The other subagents still finish.
+- **Stop** is faded when a subagent cannot be stopped alone. Hover it to read why. One reason is that pi waits for a single subagent. Use the **Stop** of the turn then.
+- pi must run. A background subagent can go on after pi ends, but you cannot stop it until you start pi again.
+- This is tested with version 0.90.0 of `pi-subagents`. An old version, such as 0.58.0, can refuse to stop one subagent of a workflow. Another extension must [name a stop command](pi-extensions.md#let-ktrlr-stop-a-subagent).
+
+An agent or a script can do the same. Without `<subagent>`, this stops every open subagent of the call that can be stopped:
+
+```sh
+ktrl conversation subagent_stop <session> <call> <subagent>
+```
+
+`ktrl conversation show <session>` lists the ids: `<call>` is the `id` of an item, and `<subagent>` is an `id` in its `tool.subagents`.
 
 ## What pi extensions show
 

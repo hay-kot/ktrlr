@@ -18469,6 +18469,7 @@ fn a_subagent_that_ended_without_a_daemon_ran_until_pi_last_wrote() {
 }
 
 /// A pi that answers each prompt and prints the files `$0.1`, `$0.2` and so on as they appear (`PiScript`). It ends when `$0.exit` exists.
+/// It keeps what it reads in `$0.in`, and leaves the answer to a stop of a subagent to the test.
 #[cfg(unix)]
 const SCRIPTED_PI: &str = r#"#!/bin/bash
 (
@@ -18484,7 +18485,9 @@ const SCRIPTED_PI: &str = r#"#!/bin/bash
 ) &
 trap "kill $! 2>/dev/null" EXIT
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
   case "$line" in
+    *'"id":"stop-'*) ;;
     *'"type":"prompt"'*) printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}' ;;
   esac
 done
@@ -18515,6 +18518,22 @@ impl PiScript {
 
     fn exit(&self) {
         std::fs::write(format!("{}.exit", self.pi.display()), "").unwrap();
+    }
+
+    /// The stops of subagents that pi read: the id and the command line of each.
+    fn stops(&self) -> Vec<(String, String)> {
+        let read = std::fs::read_to_string(format!("{}.in", self.pi.display())).unwrap_or_default();
+        let whole = read.rsplit_once('\n').map_or("", |(whole, _)| whole);
+        let records = whole.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        records.filter_map(|record| Some((record["id"].as_str().filter(|id| id.starts_with("stop-"))?.to_owned(), record["message"].as_str()?.to_owned()))).collect()
+    }
+
+    /// Waits until pi has read `count` stops and answers the last one's id.
+    fn stop_read(&self, count: usize, line: &str) -> String {
+        wait_until("pi to read the stop", || self.stops().len() >= count);
+        let stops = self.stops();
+        assert_eq!((stops.len(), stops[count - 1].1.as_str()), (count, line), "{stops:?}");
+        stops[count - 1].0.clone()
     }
 
     /// The records of call `call`, which starts `run` in the background and answers at once.
@@ -18808,6 +18827,215 @@ fn a_subagent_that_outlives_its_workflow_stays_on_the_launch_call() {
     script.status("s1", "complete", runner.0.id(), json!({}));
     let ended = conversation_until(&mut h.conn(), &id, is("done", "done"));
     assert_eq!(ended["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count(), 1, "{ended}");
+}
+
+/// pi's answer to `get_commands`, with the package's stop.
+#[cfg(unix)]
+fn stop_command_listed(name: &str) -> Value {
+    json!({"id": "commands-1", "type": "response", "command": "get_commands", "success": true, "data": {"commands": [{"name": name, "source": "extension", "description": "Stop a run"}]}})
+}
+
+#[cfg(unix)]
+fn handled(id: &str) -> Value {
+    json!({"id": id, "type": "response", "command": "prompt", "success": true, "data": {"disposition": "handled"}})
+}
+
+#[cfg(unix)]
+fn stop_refusal(n: u32) -> Value {
+    json!({"type": "extension_ui_request", "id": format!("refused-{n}"), "method": "notify", "message": "No running or queued async run was found", "notifyType": "error"})
+}
+
+/// What the view says of each subagent's stop: whether it can be stopped, and why not.
+#[cfg(unix)]
+fn stoppable(view: &Value) -> Vec<(bool, String)> {
+    let tools = view["items"].as_array().unwrap().iter().flat_map(|i| i["tool"]["subagents"].as_array().cloned().unwrap_or_default());
+    tools.map(|child| (child["can_stop"] == true, child["stop_note"].as_str().unwrap_or_default().to_owned())).collect()
+}
+
+/// The records of a call that started the background workflow "w1" of "one" and "two".
+#[cfg(unix)]
+fn workflow_of_two(script: &PiScript) -> Vec<Value> {
+    let details = json!({"mode": "workflow", "runId": "w1", "results": [], "asyncId": "w1", "asyncDir": script.runs.join("w1")});
+    vec![
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "subagent", "args": {"workflow": "parallel"}}),
+        json!({"type": "tool_execution_end", "toolCallId": "call_1", "toolName": "subagent", "result": {"content": [], "details": details}, "isError": false}),
+        two_listed("running", "running", "running"),
+    ]
+}
+
+#[cfg(unix)]
+fn two_listed(workflow: &str, one: &str, two: &str) -> Value {
+    let step = |key: &str, state: &str| json!({"id": key, "kind": "step", "label": format!("The {key}"), "state": state, "agent": "worker"});
+    async_widget(json!([{"id": "w1", "kind": "workflow", "label": "worker", "state": workflow, "children": [step("one", one), step("two", two)]}]))
+}
+
+#[cfg(unix)]
+fn both(one: &'static str, two: &'static str) -> impl Fn(&Value) -> bool {
+    move |view| children(view) == [child_row("The one", one), child_row("The two", two)]
+}
+
+/// A stop goes to pi as the extension's own command. Neither its answer nor its refusal ends the turn or lets the queue go on, and the row
+/// waits for what the package says about the subagent.
+#[cfg(unix)]
+#[test]
+fn a_stop_of_one_pi_subagent_leaves_its_sibling_the_turn_and_the_queue_alone() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-one");
+    let mut conn = h.conn();
+    script.say(&[vec![stop_command_listed("subagents-stop")], workflow_of_two(&script)].concat());
+    let can = |v: &Value| both("running", "running")(v) && stoppable(v) == [(true, String::new()), (true, String::new())];
+    conversation_until(&mut conn, &id, can);
+    conn.call("conversation.queue", json!({"session": id, "id": "q-a", "text": "after this"})).unwrap();
+    let stop = |conn: &mut Conn, child: &str| conn.call("conversation.subagent_stop", json!({"session": id, "call": "call_1", "subagent": child}));
+
+    let view = stop(&mut conn, "one").unwrap();
+    assert_eq!((view["status"].as_str(), view["machine"].as_str()), (Some("working"), Some("local")), "{view}");
+    let first = script.stop_read(1, "/subagents-stop w1 one");
+    stop(&mut conn, "one").unwrap();
+    script.say(&[stop_refusal(1), handled(&first)]);
+    let refused = conversation_until(&mut conn, &id, |v| texts(v).iter().any(|text| text.contains("No running or queued")));
+    assert!(can(&refused), "{refused}");
+    // The refusal and the answer are two records. pi reads the next stop only once the answer is in.
+    let mut second = String::new();
+    wait_until("a refused stop can be sent again", || {
+        stop(&mut conn, "one").unwrap();
+        second = script.stops().last().unwrap().0.clone();
+        second != first
+    });
+    script.say(&[handled(&second), json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "still here"}], "timestamp": 50}})]);
+    let working = conversation_until(&mut conn, &id, |v| texts(v).iter().any(|text| text.contains("still here")));
+    assert!(can(&working) && working["status"] == "working" && working["queue"].as_array().is_some_and(|queue| queue.len() == 1), "{working}");
+    stop(&mut conn, "one").unwrap();
+
+    script.say(&[two_listed("running", "stopped", "running")]);
+    let one = conversation_until(&mut conn, &id, both("stopped", "running"));
+    assert_eq!((stoppable(&one), one["status"].as_str()), (vec![(false, String::new()), (true, String::new())], Some("working")), "{one}");
+    stop(&mut conn, "one").unwrap();
+    stop(&mut conn, "two").unwrap();
+    script.stop_read(3, "/subagents-stop w1 two");
+    script.say(&[two_listed("failed", "stopped", "complete")]);
+    conversation_until(&mut conn, &id, both("stopped", "done"));
+}
+
+/// The prompt of a stop is the daemon's own, also to a daemon that finds only pi's answer to it.
+#[cfg(unix)]
+#[test]
+fn a_restart_between_a_stop_and_its_answer_changes_nothing() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-restart");
+    script.say(&[vec![stop_command_listed("subagents-stop")], workflow_of_two(&script)].concat());
+    let running = |v: &Value| both("running", "running")(v) && v["status"] == "working";
+    conversation_until(&mut h.conn(), &id, |v| running(v) && stoppable(v)[0].0);
+    h.conn().call("conversation.queue", json!({"session": id, "id": "q-a", "text": "after this"})).unwrap();
+    h.conn().call("conversation.subagent_stop", json!({"session": id, "call": "call_1"})).unwrap();
+    let stop = script.stop_read(1, "/subagents-stop w1");
+    h.restart();
+    let taken_over = conversation_until(&mut h.conn(), &id, |v| running(v) && stoppable(v)[0].0);
+    assert_eq!(texts(&taken_over).len(), 2, "the message and the call: {taken_over}");
+    let asked = || std::fs::read_to_string(format!("{}.in", script.pi.display())).unwrap().matches("get_commands").count();
+    wait_until("the new daemon to ask for the commands again", || asked() == 2);
+    script.say(&[handled(&stop), json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "still here"}], "timestamp": 50}})]);
+    let after = conversation_until(&mut h.conn(), &id, |v| texts(v).iter().any(|text| text.contains("still here")));
+    assert!(running(&after) && after["queue"].as_array().is_some_and(|queue| queue.len() == 1), "{after}");
+    script.say(&[two_listed("stopped", "stopped", "stopped")]);
+    conversation_until(&mut h.conn(), &id, both("stopped", "stopped"));
+}
+
+/// Between turns a stop starts none, and the answer to it ends none.
+#[cfg(unix)]
+#[test]
+fn a_stop_between_turns_leaves_the_conversation_idle_and_one_of_an_ended_subagent_sends_nothing() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-idle");
+    let mut conn = h.conn();
+    script.say(&[vec![stop_command_listed("subagents-stop")], script.launch("call_1", "r1", "Find it").to_vec(), vec![settled()]].concat());
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && stoppable(v) == [(true, String::new())]);
+    let whole = json!({"session": id, "call": "call_1"});
+    assert_eq!(conn.call("conversation.subagent_stop", whole.clone()).unwrap()["status"], "idle");
+    let stop = script.stop_read(1, "/subagents-stop r1");
+    script.say(&[handled(&stop), json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": "said later"})]);
+    let view = conversation_until(&mut conn, &id, |v| texts(v).iter().any(|text| text.contains("said later")));
+    assert_eq!((view["status"].as_str(), children(&view)), (Some("idle"), vec![child_row("Find it", "running")]), "{view}");
+    script.say(&[run_notice("r1", "stopped")]);
+    conversation_until(&mut conn, &id, |v| children(v) == [child_row("Find it", "stopped")]);
+    conn.call("conversation.subagent_stop", whole).unwrap();
+    conn.call("conversation.subagent_stop", json!({"session": id, "call": "call_1", "subagent": "0"})).unwrap();
+    // pi reads in order, so after this message it has read all that was sent before it.
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    prompted(&h, &id, 2);
+    assert_eq!(script.stops().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pi_subagent_that_cannot_be_stopped_says_why_and_pi_reads_nothing() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-none");
+    let mut conn = h.conn();
+    let refused = |conn: &mut Conn, params: Value| {
+        let mut all = json!({"session": id});
+        all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        let error = conn.call("conversation.subagent_stop", all).unwrap_err();
+        (kind(&error).to_owned(), error["message"].as_str().unwrap().to_owned())
+    };
+    let says = |view: &Value, words: &str| stoppable(view).iter().all(|(can_stop, note)| !can_stop && note.contains(words)) && !stoppable(view).is_empty();
+    script.say(&script.launch("call_1", "r1", "Find it"));
+    conversation_until(&mut conn, &id, |v| says(v, "has not listed its commands"));
+    script.say(&[stop_command_listed("deploy")]);
+    conversation_until(&mut conn, &id, |v| says(v, "no /subagents-stop command"));
+    let (kind, message) = refused(&mut conn, json!({"call": "call_1"}));
+    assert!(kind == "invalid" && message.contains("no /subagents-stop command"), "{message}");
+    assert_eq!(refused(&mut conn, json!({"call": "call_1", "subagent": "nobody"})).0, "not_found");
+    assert_eq!(refused(&mut conn, json!({"call": "nothing"})).0, "not_found");
+
+    script.say(&[run_notice("r1", "completed"), stop_command_listed("subagents-stop")]);
+    let waited = json!({"mode": "single", "runId": "f1", "progress": [{"index": 0, "agent": "worker", "sessionName": "worker: Wait for me", "status": "running"}], "results": []});
+    script.say(&[
+        json!({"type": "tool_execution_start", "toolCallId": "call_2", "toolName": "subagent", "args": {"agent": "worker", "task": "Wait for me"}}),
+        json!({"type": "tool_execution_update", "toolCallId": "call_2", "toolName": "subagent", "partialResult": {"content": [], "details": waited}}),
+    ]);
+    let view = conversation_until(&mut conn, &id, |v| children(v).len() == 2);
+    assert!(!stoppable(&view)[1].0 && stoppable(&view)[1].1.contains("pi waits for this subagent"), "{view}");
+    assert_eq!(refused(&mut conn, json!({"call": "call_2", "subagent": "0"})).0, "invalid");
+    assert!(script.stops().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_background_subagent_whose_pi_is_gone_cannot_be_stopped_until_pi_runs_again() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-gone");
+    let runner = Runner::start();
+    script.status("r1", "running", runner.0.id(), json!({}));
+    let mut conn = h.conn();
+    script.say(&[vec![stop_command_listed("subagents-stop")], script.launch("call_1", "r1", "Find it").to_vec(), vec![settled()]].concat());
+    conversation_until(&mut conn, &id, |v| stoppable(v) == [(true, String::new())]);
+    script.exit();
+    let gone = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !stoppable(v)[0].0);
+    assert!(children(&gone) == [child_row("Find it", "running")] && stoppable(&gone)[0].1.starts_with("pi is not running."), "{gone}");
+    let error = conn.call("conversation.subagent_stop", json!({"session": id, "call": "call_1"})).unwrap_err();
+    assert_eq!((kind(&error), script.stops().len()), ("invalid", 0));
+}
+
+/// Any extension can name a command of its own in ktrlr's contract. It gets the subagent's id.
+#[cfg(unix)]
+#[test]
+fn an_extension_with_a_stop_command_is_sent_the_id_of_the_subagent() {
+    let h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-stop-contract");
+    let mut conn = h.conn();
+    let details =
+        json!({"ktrlr": {"version": 1, "stop_command": "helpers-stop", "subagents": [{"id": "a", "title": "Find it", "status": "running"}, {"id": "b", "title": "Fix it", "status": "queued"}]}});
+    script.say(&[
+        stop_command_listed("helpers-stop"),
+        json!({"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "ask_helpers", "args": {}}),
+        json!({"type": "tool_execution_update", "toolCallId": "call_1", "toolName": "ask_helpers", "partialResult": {"content": [], "details": details}}),
+    ]);
+    conversation_until(&mut conn, &id, |v| stoppable(v) == [(true, String::new()), (true, String::new())]);
+    conn.call("conversation.subagent_stop", json!({"session": id, "call": "call_1", "subagent": "b"})).unwrap();
+    script.stop_read(1, "/helpers-stop b");
+    conn.call("conversation.subagent_stop", json!({"session": id, "call": "call_1"})).unwrap();
+    script.stop_read(2, "/helpers-stop a");
 }
 
 /// Any extension can go on reporting its subagents after their call has ended. A replay must not start past a call whose subagents

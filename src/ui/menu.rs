@@ -6,7 +6,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::list_nav::{self, Edge, Nav, NavItem, NavKey};
-use super::{Icon, Tip, icon, popover, popover::MenuAt, tokens};
+use super::{Button, ButtonKind, Icon, Tip, icon, popover, popover::MenuAt, tokens};
 use crate::settings::{color as c, z};
 
 /// One line of a popover menu.
@@ -27,6 +27,8 @@ pub enum MenuEntry {
         run: Option<crate::status::RunStatus>,
         /// A clock that counts up from this Unix ms instant, after the hint: how long something has run.
         since: Option<u64>,
+        /// A button at the row's end that acts on it in place.
+        action: Option<RowAction>,
     },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
     Disabled {
@@ -37,9 +39,26 @@ pub enum MenuEntry {
     Separator,
 }
 
+/// A button on a menu row. Its click goes to the menu's `on_select` with this id, and the menu stays open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowAction {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub tip: SharedString,
+    /// Faded: `tip` says why it cannot run.
+    pub disabled: bool,
+}
+
 impl MenuEntry {
     pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None, detail: None, tag: None, run: None, since: None }
+        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None, detail: None, tag: None, run: None, since: None, action: None }
+    }
+
+    pub fn action(mut self, button: RowAction) -> Self {
+        if let MenuEntry::Item { action, .. } = &mut self {
+            *action = Some(button);
+        }
+        self
     }
 
     pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
@@ -170,7 +189,8 @@ const MARK: f32 = 13.0;
 const DETAILED_WIDTH: f32 = 320.0;
 
 /// A popover menu at a window position. A pick, by click or by Enter in `MenuList::handle_key`, calls
-/// `on_select` with the item's id and then `on_dismiss`; a click outside calls `on_dismiss` alone.
+/// `on_select` with the item's id and then `on_dismiss`; a click outside calls `on_dismiss` alone, and one on a row's button
+/// (`RowAction`) `on_select` alone.
 pub fn menu<Id, Select, Dismiss>(id: Id, at: MenuAt, list: &MenuList, entries: Vec<MenuEntry>, on_select: Select, on_dismiss: Dismiss) -> impl IntoElement + use<Id, Select, Dismiss>
 where
     Id: Into<ElementId>,
@@ -217,8 +237,10 @@ where
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
                     .into_any_element(),
-                MenuEntry::Item { id, label, icon: kind, checked, hint, detail, tag, run, since } => {
+                MenuEntry::Item { id, label, icon: kind, checked, hint, detail, tag, run, since, action } => {
                     let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
+                    let act = on_select.clone();
+                    let has_action = action.is_some();
                     let line = div()
                         .flex()
                         .items_center()
@@ -230,7 +252,18 @@ where
                         .when_some(tag, |d, tag| d.child(super::chip(tag, None, super::Tone::Neutral).flex_none()))
                         .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
                         .when_some(since, |d, since| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(super::time::live_clock(("menu-clock", n), since))))
-                        .child(div().flex_none().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, MARK, c("accent")))));
+                        .when_some(action, |d, RowAction { id, label, tip, disabled }| {
+                            // The slot takes the click of a faded button too, so that it never picks the row under it.
+                            d.child(div().id(("menu-action-slot", n)).flex_none().child(Button::new(("menu-action", n), label, ButtonKind::Secondary).in_row().tip(tip).disabled(disabled)).on_click(
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    if !disabled {
+                                        act(&id, window, cx);
+                                    }
+                                },
+                            ))
+                        })
+                        .when(!has_action, |d| d.child(div().flex_none().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, MARK, c("accent"))))));
                     let lead = run.is_some() || kind.is_some();
                     div()
                         .id(("menu-item", n))

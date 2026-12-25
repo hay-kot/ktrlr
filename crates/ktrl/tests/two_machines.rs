@@ -6315,6 +6315,42 @@ fn two_machines_conversation_task_stop() {
     c.until(|v| background_status(v) == Some("stopped".to_owned()));
 }
 
+/// A pi that starts a subagent in the background on the first message, as pi-subagents reports it, and ends it at the package's stop.
+#[cfg(unix)]
+const STUB_PI_SUBAGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  case "$line" in
+    *'"get_commands"'*)
+      printf '%s\n' '{"id":"commands-1","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"subagents-stop","source":"extension"}]}}' ;;
+    *'/subagents-stop r1'*)
+      printf '%s\n' '{"type":"message_end","message":{"role":"custom","customType":"subagent-notify","timestamp":9,"details":{"runs":[{"agent":"worker","status":"stopped","runId":"r1"}]}}}' ;;
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"sub","toolName":"subagent","args":{"agent":"worker","task":"Look around"}}'
+      printf '%s\n' '{"type":"tool_execution_end","toolCallId":"sub","toolName":"subagent","result":{"content":[],"details":{"mode":"single","runId":"r1","asyncId":"r1","asyncDir":"/nowhere/async-subagent-runs/r1","results":[]}},"isError":false}'
+      printf '%s\n' '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
+
+/// The stop goes to the remote pi only, and what that pi says ends the subagent.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_subagent_stop() {
+    let c = Conversations::with_agent("pi", STUB_PI_SUBAGENT);
+    c.switch("conversation");
+    c.ktrl("send", &[&Fixture::qualified(), "look around"]);
+    let subagent = |view: &Value| view["items"].as_array().and_then(|items| items.iter().find(|item| item["id"] == "sub")).map(|item| item["tool"]["subagents"][0].clone()).unwrap_or_default();
+    c.until(|v| subagent(v)["can_stop"] == true);
+    let stopped = c.ktrl("subagent_stop", &[&Fixture::qualified(), "sub", "0"]);
+    assert_eq!(stopped["session"], "box/s-same0001", "{stopped}");
+    c.until(|v| subagent(v)["status"] == "stopped");
+    let read = std::fs::read_to_string(c.f.machines.remote.path("agent/pi.stdin")).unwrap();
+    assert!(read.contains("/subagents-stop r1"), "{read}");
+    assert!(!c.f.machines.local.path("agent/pi.stdin").exists(), "the local pi got input");
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_close() {

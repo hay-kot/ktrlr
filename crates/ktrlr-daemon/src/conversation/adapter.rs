@@ -244,6 +244,22 @@ pub(crate) trait Fold: Send {
         Vec::new()
     }
 
+    /// Whether `stop_subagents` can stop the subagent `child` of the call `call`, else why not, in words for the person.
+    fn can_stop_subagent(&self, _items: &Transcript, _call: &str, _child: &str) -> Result<(), String> {
+        Err(NO_SUBAGENT_STOP.to_owned())
+    }
+
+    /// The records that stop the subagent `child` of the call `call`, or without one every open subagent of it. None when that was asked
+    /// already and the subagent has not ended yet. Fails with the reason when it cannot be stopped.
+    fn stop_subagents(&mut self, _items: &Transcript, _call: &str, _child: Option<&str>) -> Result<Vec<Value>, String> {
+        Err(NO_SUBAGENT_STOP.to_owned())
+    }
+
+    /// The records to send once a replay of what the process said has ended, for what a replay cannot bring back.
+    fn caught_up(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// What the agent does between its steps, for the live line: it waits to try a failed model call again, or compacts. It
     /// stands in for the step that runs. None the rest of the time.
     fn doing(&self) -> Option<&str> {
@@ -314,6 +330,8 @@ pub(super) fn reattach_ids() -> u64 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
     ms.saturating_mul(1000).max(1)
 }
+
+const NO_SUBAGENT_STOP: &str = "This agent has no way to stop one subagent.";
 
 /// How much of a tool's output an item keeps.
 pub(super) const MAX_OUTPUT: usize = 16 * 1024;

@@ -45,7 +45,7 @@ pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
 pub use load::{Load, Place, failed_note, load_note};
-pub use menu::{MenuEntry, MenuKey, MenuList, menu};
+pub use menu::{MenuEntry, MenuKey, MenuList, RowAction, menu};
 pub use popover::{Anchors, MenuAt};
 pub use query_field::{QueryEvent, QueryField};
 pub use running_light::running_light;

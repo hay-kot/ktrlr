@@ -2444,6 +2444,15 @@ doesn't show.
   on reporting with a widget `ktrlr-subagents`: one line
   `KTRLR_SUBAGENTS_JSON:{"version": 1, "call": "<tool call id>",
   "subagents": [...]}` for each call that still has subagents at work.
+- `conversation.subagent_stop {session, agent?, call, subagent?}` stops one pi
+  subagent, or every open one of the call that can be stopped; the others, the turn and the queue
+  go on. The person has Stop in the subagents list, and Stop all on the card
+  of a call with several. An open row says `can_stop`, or in `stop_note` why not: a lone
+  subagent pi waits for has no stop of its own. The row turns `stopped` when
+  the extension reports it. When it does not, ask again after 15 seconds.
+  `pi-subagents` works as it is; another extension
+  names its slash command in `"stop_command"` beside `"subagents"`, and it gets
+  the subagent's id.
 - A call that a pi tool made (`codemode`, or any tool that runs other tools)
   names that tool's call in `tool.nested_in`. It shows under that call's card
   when the card is open and counts in the run line; one that started subagents
@@ -4114,7 +4123,8 @@ unavailable (exit 5) with the reason and both paths.
   file. `ktrl conversation task_output <session> <call> [--agent <name>]` reads
   that task's last lines and the web addresses it printed, also after the task or
   the agent ended; `ktrl conversation task_stop <session> <call>` stops it while
-  the agent runs. A `box/` session id runs the
+  the agent runs. `ktrl conversation subagent_stop <session> <call> [<subagent>]`
+  stops one pi subagent of a call, or all of them. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - Asks: a question an agent puts to the person, with options, from any agent

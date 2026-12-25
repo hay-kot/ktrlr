@@ -708,6 +708,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "conversation.adopt",
     "conversation.task_output",
     "conversation.task_stop",
+    "conversation.subagent_stop",
     "action.list",
     "action.run",
     "memory.add",

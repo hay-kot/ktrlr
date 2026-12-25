@@ -358,6 +358,8 @@ pub struct ConversationView {
     attach_focus: FocusHandle,
     /// The menu that is open, hung from its chip in the composer.
     chip_menu: Option<ChipMenu>,
+    /// The rows that the subagents list keeps after a click on a Stop in it.
+    subagent_rows: session_info::Rows,
     menu_list: ui::MenuList,
     /// The background shells popover's output reads and the shells the person dismissed.
     shells: shells::Shells,
@@ -1175,6 +1177,7 @@ impl ConversationView {
             file_thumbs: std::collections::HashMap::new(),
             attach_focus: cx.focus_handle(),
             chip_menu: None,
+            subagent_rows: Default::default(),
             shells: shells::Shells::default(),
             share_open: false,
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
@@ -1548,6 +1551,10 @@ impl ConversationView {
 
     /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
     fn call(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if method == "conversation.subagent_stop" {
+            tests::STOPS_SENT.with_borrow_mut(|sent| sent.push(params.clone()));
+        }
         self.call_for(method, params, None, cx);
     }
 
@@ -2792,6 +2799,7 @@ impl ConversationView {
                     .child(ui::status_mark::run_mark(status, 12.0))
                     .child(words)
             }))
+            .children(self.stop_all_button(id, tool, cx))
             .child(div().flex_none().min_w(z(sidebar_icons::ROW_ICON)).child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
         let plan = plan_of(tool);
@@ -3361,10 +3369,57 @@ impl ConversationView {
         self.call("conversation.model", params, cx);
     }
 
+    fn keep_subagent_rows(&mut self) {
+        let rows = &mut self.subagent_rows;
+        daemon::with_conversation(&self.session, &self.agent, |c| {
+            if let Some(c) = c {
+                rows.keep(&session_info::shown(session_info::lineage(&c.items, session_info::stopped(&c.view))), c.view["model"].as_str());
+            }
+        });
+    }
+
+    /// Stops one subagent of `call`, or without `subagent` all that are at work. The rows change when the agent reports it.
+    fn stop_subagents(&mut self, call: &str, subagent: Option<&str>, cx: &mut Context<Self>) {
+        let mut params = json!({ "call": call });
+        if let Some(subagent) = subagent {
+            params["subagent"] = json!(subagent);
+        }
+        self.call("conversation.subagent_stop", params, cx);
+    }
+
+    /// The Stop on the card of a call with several subagents, for all of them.
+    fn stop_all_button(&self, id: &str, tool: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let several = self.guest.is_none() && subagents_of(tool).len() > 1;
+        let stop = session_info::Stop::of_call(tool).filter(|_| several)?;
+        let (tip, disabled) = match stop {
+            session_info::Stop::Can => (session_info::stop_all_tip(tool), false),
+            session_info::Stop::Cannot(why) => (why, true),
+        };
+        let call = id.to_owned();
+        let button = Button::new(SharedString::from(format!("conversation-stop-all-{id}")), "Stop all", ButtonKind::Secondary).in_row().tip(tip).disabled(disabled);
+        // The slot takes the click of a faded button too, so that it never folds the card.
+        let slot = div().id(SharedString::from(format!("conversation-stop-all-slot-{id}"))).flex_none().child(button);
+        Some(
+            slot.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if !disabled {
+                    this.stop_subagents(&call, None, cx);
+                }
+            }))
+            .into_any_element(),
+        )
+    }
+
     /// What a pick in `menu` does. A model menu's ids name what they set (`model:opus`, `effort:high`).
     fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
         match (menu, id.split_once(':')) {
-            (ChipMenu::Subagents, _) => self.reveal(session_info::call_of(id), cx),
+            (ChipMenu::Subagents, _) => match session_info::stop_target(id) {
+                Some((call, subagent)) => {
+                    self.keep_subagent_rows();
+                    self.stop_subagents(call, Some(subagent), cx);
+                }
+                None => self.reveal(session_info::call_of(id), cx),
+            },
             (ChipMenu::Shells | ChipMenu::Widgets, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
@@ -3376,7 +3431,7 @@ impl ConversationView {
     /// A key press while a chip's menu is open. Answers whether the menu took it.
     fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(menu) = self.chip_menu else { return false };
-        let Some(entries) = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| menu_entries(menu, &c.view, &c.items))) else { return false };
+        let Some(entries) = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| menu_entries(menu, &c.view, &c.items, &self.subagent_rows))) else { return false };
         match self.menu_list.handle_key(keystroke, &entries) {
             ui::MenuKey::Pick(id) => {
                 self.chip_menu = None;
@@ -3388,6 +3443,16 @@ impl ConversationView {
         }
         cx.notify();
         true
+    }
+
+    fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
+        self.chip_menu = if self.chip_menu == Some(menu) { None } else { Some(menu) };
+        self.menu_list = ui::MenuList::default();
+        self.subagent_rows = Default::default();
+        if self.chip_menu == Some(ChipMenu::Shells) {
+            self.watch_shells(cx);
+        }
+        cx.notify();
     }
 
     /// A composer chip: its label and a chevron, which open `menu`. A chip that is not `interactive` is a faded label.
@@ -3425,12 +3490,7 @@ impl ConversationView {
             chip.cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.chip_menu = if this.chip_menu == Some(menu) { None } else { Some(menu) };
-                    this.menu_list = ui::MenuList::default();
-                    if this.chip_menu == Some(ChipMenu::Shells) {
-                        this.watch_shells(cx);
-                    }
-                    cx.notify();
+                    this.toggle_menu(menu, cx);
                 }))
                 .into_any_element()
         } else {
@@ -3509,7 +3569,7 @@ impl ConversationView {
         if menu == ChipMenu::Widgets {
             return self.widgets_popover(view, cx);
         }
-        let entries = daemon::with_conversation(&self.session, &self.agent, |c| menu_entries(menu, view, c.map_or(&[], |c| &c.items)));
+        let entries = daemon::with_conversation(&self.session, &self.agent, |c| menu_entries(menu, view, c.map_or(&[], |c| &c.items), &self.subagent_rows));
         let this = cx.entity().downgrade();
         Some(
             ui::menu(
@@ -4102,11 +4162,14 @@ impl ChipMenu {
     }
 }
 
-fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEntry> {
+fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value], rows: &session_info::Rows) -> Vec<ui::MenuEntry> {
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
-        ChipMenu::Subagents => session_info::subagent_entries(session_info::shown(session_info::lineage(items, session_info::stopped(view))), view["model"].as_str()),
+        ChipMenu::Subagents => {
+            let subagents = rows.of(session_info::lineage(items, session_info::stopped(view)));
+            session_info::subagent_entries(session_info::shown(subagents), view["model"].as_str())
+        }
         ChipMenu::Shells | ChipMenu::Widgets => Vec::new(),
     }
 }
@@ -4525,7 +4588,7 @@ mod tests {
         assert_eq!(rows, ["model:opus*", "model:haiku", "-", "Effort", "effort:low", "effort:high*", "effort:xhigh"]);
         let no_efforts = json!({"model": "haiku", "models": claude_models()["models"].clone()});
         assert!(model_entries(&no_efforts).iter().all(|e| !matches!(e, crate::ui::MenuEntry::Label(_))), "a model with no effort levels offers none");
-        assert!(menu_entries(ChipMenu::Model, &json!({"view": "conversation"}), &[]).is_empty());
+        assert!(menu_entries(ChipMenu::Model, &json!({"view": "conversation"}), &[], &Default::default()).is_empty());
     }
 
     #[test]
@@ -5114,6 +5177,7 @@ mod tests {
 
     thread_local! {
         pub(super) static FACTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static STOPS_SENT: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     #[gpui::test]
@@ -5344,10 +5408,145 @@ mod tests {
     #[test]
     fn the_subagents_list_names_a_model_only_where_it_is_not_the_conversations() {
         let details = |view: serde_json::Value| -> Vec<Option<String>> {
-            let entries = menu_entries(ChipMenu::Subagents, &view, &[call_with_children()]);
+            let entries = menu_entries(ChipMenu::Subagents, &view, &[call_with_children()], &Default::default());
             entries.into_iter().filter_map(|e| if let crate::ui::MenuEntry::Item { detail, .. } = e { Some(detail.map(|d| d.to_string())) } else { None }).collect()
         };
         assert_eq!(details(json!({"status": "working", "model": "openai/gpt-x"})), [None, Some("opus".to_owned())]);
+    }
+
+    /// The Stop of a row and of the card ask the daemon and leave the list open and the card as it was. A faded one does nothing.
+    #[gpui::test]
+    fn a_stop_in_the_list_and_on_the_card_asks_the_daemon(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-stop-child-test";
+        let mut call = call_with_children();
+        let set = |call: &serde_json::Value| {
+            daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Look into it"}, call]}))
+        };
+        call["tool"]["subagents"][0]["can_stop"] = json!(true);
+        call["tool"]["subagents"][1]["stop_note"] = json!("It runs inside pi.");
+        set(&call);
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let sent = || super::tests::STOPS_SENT.with_borrow_mut(std::mem::take);
+        sent();
+        view.update(cx, |view, cx| {
+            view.open.insert(super::run_key("call"));
+            view.chip_menu = Some(ChipMenu::Subagents);
+            cx.notify();
+        });
+        redraw(cx);
+        let can = cx.debug_bounds("menu-action-0").expect("the first subagent's Stop");
+        let cannot = cx.debug_bounds("menu-action-1").expect("the second one's");
+        cx.simulate_click(cannot.center(), gpui::Modifiers::default());
+        assert!(sent().is_empty() && view.read_with(cx, |v, _| v.chip_menu.is_some()), "a faded Stop picks nothing");
+        cx.simulate_click(can.center(), gpui::Modifiers::default());
+        assert_eq!(sent(), [json!({"call": "call", "subagent": "a"})]);
+        assert!(view.read_with(cx, |v, _| v.chip_menu.is_some()), "the list stays, so the row's change shows");
+
+        view.update(cx, |view, cx| {
+            view.chip_menu = None;
+            cx.notify();
+        });
+        redraw(cx);
+        let all = cx.debug_bounds("conversation-stop-all-call").expect("Stop all on the card");
+        cx.simulate_click(all.center(), gpui::Modifiers::default());
+        assert_eq!(sent(), [json!({"call": "call"})]);
+        assert!(!view.read_with(cx, |v, _| v.open.contains("call")), "the click does not open the card");
+        call["tool"]["subagents"][0]["can_stop"] = json!(false);
+        set(&call);
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        let all = cx.debug_bounds("conversation-stop-all-call").expect("it stays, faded");
+        cx.simulate_click(all.center(), gpui::Modifiers::default());
+        assert!(sent().is_empty());
+    }
+
+    /// A stopped row keeps its place while the list is open: a second click there must not stop another subagent.
+    #[gpui::test]
+    fn a_second_click_where_stop_was_stops_no_other_subagent(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-stop-twice-test";
+        let mut call = call_with_children();
+        let third = call["tool"]["subagents"][0].clone();
+        call["tool"]["subagents"].as_array_mut().unwrap().push(third);
+        for (at, id) in ["a", "b", "c"].into_iter().enumerate() {
+            call["tool"]["subagents"][at] = json!({"id": id, "title": id, "status": "running", "can_stop": true});
+        }
+        let set = |call: &serde_json::Value| {
+            daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Look into it"}, call]}))
+        };
+        set(&call);
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let sent = || super::tests::STOPS_SENT.with_borrow_mut(std::mem::take);
+        for at in 0..3 {
+            set(&call);
+            view.update(cx, |view, cx| {
+                view.chip_menu = None;
+                view.toggle_menu(ChipMenu::Subagents, cx);
+            });
+            redraw(cx);
+            sent();
+            let place = cx.debug_bounds(["menu-action-0", "menu-action-1", "menu-action-2"][at]).expect("its Stop").center();
+            cx.simulate_click(place, gpui::Modifiers::default());
+            assert_eq!(sent().len(), 1);
+            let mut ended = call.clone();
+            ended["tool"]["subagents"][at]["status"] = json!("stopped");
+            ended["tool"]["subagents"][at]["can_stop"] = json!(false);
+            set(&ended);
+            view.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+            cx.simulate_click(place, gpui::Modifiers::default());
+            assert!(sent().is_empty(), "row {at}");
+
+            // The stop can wake the model, which starts another one: the newest call is the first in the list.
+            let newer = json!({"id": "newer", "kind": "tool", "tool": {"name": "subagent", "kind": "agent", "status": "running", "input": {}, "subagents": [{"id": "n", "title": "n", "status": "running", "can_stop": true}]}});
+            daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Look into it"}, ended, newer]}));
+            view.update(cx, |view, cx| {
+                view.chip_menu = Some(ChipMenu::Subagents);
+                cx.notify();
+            });
+            redraw(cx);
+            cx.simulate_click(place, gpui::Modifiers::default());
+            assert!(sent().is_empty(), "row {at}, with a new subagent");
+            view.update(cx, |view, cx| {
+                view.chip_menu = None;
+                view.toggle_menu(ChipMenu::Subagents, cx);
+            });
+            redraw(cx);
+            assert!(cx.debug_bounds("menu-action-1").is_some(), "the list opens again with the new subagent and the two at work");
+        }
+
+        // Another row gets its second line, or loses it, while the list is open.
+        for (before, after) in [(json!(null), json!("bash: ls")), (json!("bash: ls"), json!(null))] {
+            call["tool"]["subagents"][1]["last"] = before;
+            call["tool"]["subagents"][2]["last"] = json!("read: a.rs");
+            set(&call);
+            view.update(cx, |view, cx| {
+                view.chip_menu = None;
+                view.toggle_menu(ChipMenu::Subagents, cx);
+            });
+            redraw(cx);
+            let places = || ["menu-action-0", "menu-action-1", "menu-action-2"];
+            let stood = places().map(|name| cx.debug_bounds(name).expect("its Stop"));
+            cx.simulate_click(stood[0].center(), gpui::Modifiers::default());
+            call["tool"]["subagents"][1]["last"] = after;
+            set(&call);
+            view.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+            assert_eq!(places().map(|name| cx.debug_bounds(name).expect("its Stop")), stood);
+        }
     }
 
     /// A child has a row in the list but none in the feed, so its pick shows the call that lists it.
@@ -5366,7 +5565,7 @@ mod tests {
         });
         redraw(cx);
         let view = pane.read_with(cx, |p, _| p.0.clone());
-        let entries = daemon::with_conversation(session, "pi", |c| c.map(|c| menu_entries(ChipMenu::Subagents, &c.view, &c.items))).unwrap();
+        let entries = daemon::with_conversation(session, "pi", |c| c.map(|c| menu_entries(ChipMenu::Subagents, &c.view, &c.items, &Default::default()))).unwrap();
         let row = entries.into_iter().find_map(|e| if let crate::ui::MenuEntry::Item { id, label, .. } = e { (label.as_ref() == "Map it").then_some(id) } else { None });
         let run = super::run_key("call");
         assert!(view.read_with(cx, |v, _| v.list.is_following_tail() && !v.open.contains(&run)));
