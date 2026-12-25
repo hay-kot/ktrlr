@@ -249,7 +249,7 @@ pub(crate) fn adopt_live(state: &mut State, session: &Session, live: &[Terminal]
     for terminal in live.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
         let Some(name) = terminal.labels.get(TERMINAL_LABEL).filter(|n| !n.is_empty()) else { continue };
         // A terminal ktrlr is ending because its agent moved to the conversation view is no agent to adopt.
-        if terminal.labels.contains_key(ENDING_VIEW_LABEL) {
+        if terminal.labels.contains_key(ENDING_VIEW_LABEL) || state.starts.is_replaced(terminal) {
             continue;
         }
         // The agent's own terminal in core can call before the watcher decided about it, and only a running row speaks for it.

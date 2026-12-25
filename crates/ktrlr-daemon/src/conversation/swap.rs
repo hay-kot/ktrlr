@@ -10,9 +10,11 @@
 
 use ktrlr_ops::agent::sessions::{SessionSwitchIn, SessionSwitched, SwitchHow, SwitchSummary};
 
+use super::cut_switch::{self, Replaces};
 use super::handoff;
 
 use super::*;
+use sessions::view::REPLACES_LABEL;
 
 /// Switches agent `agent` of the session to the agent `input.to` names. The op names the agent (`agent_address`); with none, the session must have one that is not closed.
 pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Option<&str>) -> Result<SessionSwitched, RpcError> {
@@ -87,6 +89,8 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     let handoff = (how == SwitchHow::Handoff).then(|| build_handoff(inner, &session, &source, from, id.as_deref(), &history, &mut notes));
 
     let before = slot.agent.clone();
+    // As it is now: the summary can take a while.
+    let replaces = Replaces::of(&agent_rows::row(&inner.state(), &session.id, &before.name)?);
     let rows = agent_rows::rows(&inner.state(), &session.id);
     let name = agent_rows::free_name(&rows, &live, &terminal_name(target_identity.as_ref(), &target));
     // A chat's agent keeps the name it was asked for, which its workspace's command is rendered from.
@@ -99,27 +103,42 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
         model: None,
         effort: None,
         state: AgentState::Running,
-        ..AgentRecord { name: name.clone(), created_at: before.created_at, active_at: ktrlr_kernel::Timestamp::now(), ..before.clone() }
+        ..AgentRecord { name: name.clone(), created_at: before.created_at, active_at: replaces.new_active_at(), ..before.clone() }
     };
     agent_rows::put(inner, &session.id, &next)?;
     let new_since = since(inner, &session.id, &name);
     // The new agent runs before the old one ends: the watcher stops a session that has no live terminal, and an agent that does not
     // start leaves the old one as it was (t-rh1vifuu).
-    let address = match start_new_agent(inner, &session.id, &name, new_since, view, to) {
+    let address = match start_new_agent(inner, &session.id, &name, new_since, view, to, &replaces) {
         Ok(address) => address,
         Err(e) => {
             take_back(inner, &session.id, &name, new_since);
             return Err(e);
         }
     };
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Replacing);
+    }
     // Another call ended the old agent meanwhile, or switched it to another one: the agent it became here is not wanted, and an old one that
     // runs again is not this call's to end. An old agent that exited by itself is no reason to stop.
     if !inner.conversation_starts.end_agent_of(&slot.key, old_since) {
         close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })?;
         return Err(crate::agent_launches::ended_meanwhile());
     }
-    agent_rows::close(inner, &session.id, &before.name)?;
-    end_old_agent(inner, &session, &slot);
+    let new_key = ConvKey::new(&session.id, &name);
+    let kept = handoff.as_ref().map(|handoff| cut_switch::keep_handoff(inner, &new_key, &before.name, &handoff.text));
+    if let Err(e) = agent_rows::close(inner, &session.id, &before.name) {
+        // Both agents run on, so no later daemon may end the new one for this switch.
+        switch_over(inner, &new_key, address.as_deref());
+        kept.iter().for_each(|path| cut_switch::remove_handoff(path));
+        return Err(e);
+    }
+    if let Err(e) = agent_rows::change(inner, &session.id, &name, |_| {}) {
+        tracing::warn!(session = %session.id, agent = %name, "cannot keep when the agent was active: {}", e.message);
+    }
+    if end_old_agent(inner, &session, &slot) {
+        switch_over(inner, &new_key, address.as_deref());
+    }
     agent_sessions::after_close(inner, &session.id);
     let summary = handoff.as_ref().map(|h| h.by);
     if let Some(handoff) = handoff {
@@ -129,11 +148,15 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
                     .map(drop)
             }
             (AgentView::Terminal, Some(address)) => {
-                send_when_ready(inner, address, handoff.text);
+                let kept = kept.clone();
+                send_when_ready(inner, address, handoff.text, move || kept.iter().for_each(|path| cut_switch::remove_handoff(path)));
                 Ok(())
             }
             (AgentView::Terminal, None) => Ok(()),
         };
+        if view == AgentView::Conversation {
+            kept.iter().for_each(|path| cut_switch::remove_handoff(path));
+        }
         if let Err(e) = sent {
             notes.push(format!("{} did not take the handoff message: {}", to.as_str(), e.message));
         }
@@ -252,21 +275,39 @@ fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view
 }
 
 /// Starts the new agent `name` (agent `to`) in the view the old one is in. Its row is there already, with its new conversation, if it
-/// has one. Answers the address of its terminal, when it runs in one.
-fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, since: Since, view: AgentView, to: Agent) -> Result<Option<String>, RpcError> {
+/// has one. What runs of it is marked with `replaces` until `switch_over`. Answers the address of its terminal, when it runs in one.
+fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, since: Since, view: AgentView, to: Agent, replaces: &Replaces) -> Result<Option<String>, RpcError> {
     let record = resolve(&inner.state(), session)?;
     match view {
         AgentView::Conversation => {
             let fresh = slot(inner, &record, Some(name))?;
-            entry(&mut inner.state(), &fresh.key, to);
+            entry(&mut inner.state(), &fresh.key, to).replaces = Some(replaces.clone());
             load(inner, &fresh, to)?;
             publish_changed(&mut inner.state(), &fresh.key);
             Ok(None)
         }
         AgentView::Terminal => {
             let row = agent_rows::row(&inner.state(), session, name)?;
-            agent_sessions::start_agent_terminal(inner, &record, &row, since, None, None, &mut |_| {}, |_| {}).map(Some)
+            agent_sessions::start_agent_terminal(inner, &record, &row, since, None, None, &mut |_| {}, |spec| {
+                spec.labels.insert(REPLACES_LABEL.to_owned(), replaces.label());
+            })
+            .map(Some)
         }
+    }
+}
+
+/// The old agent ended, so the new one no longer takes over from it: a later daemon has nothing to decide.
+fn switch_over(inner: &Arc<Inner>, new: &ConvKey, terminal: Option<&str>) {
+    let link = {
+        let mut state = inner.state();
+        state.conversations.by_key.get_mut(new).and_then(|conversation| {
+            conversation.replaces = None;
+            conversation.process.as_ref().and_then(|process| process.host.clone())
+        })
+    };
+    link.iter().for_each(host::Link::switch_over);
+    if let Some(address) = terminal {
+        crate::agent_launches::switch_over(inner, address);
     }
 }
 
@@ -289,8 +330,8 @@ fn take_back(inner: &Arc<Inner>, session: &str, name: &str, since: Since) {
     }
 }
 
-/// Ends the process and the terminal of the agent a switch replaced. Its row is closed.
-fn end_old_agent(inner: &Arc<Inner>, session: &Session, old: &Slot) {
+/// Ends the process and the terminal of the agent a switch replaced. Its row is closed. Answers whether core ended the terminal.
+fn end_old_agent(inner: &Arc<Inner>, session: &Session, old: &Slot) -> bool {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
     let runtime = {
         let _starting = hold_closed(inner, &old.key);
@@ -300,7 +341,7 @@ fn end_old_agent(inner: &Arc<Inner>, session: &Session, old: &Slot) {
         remove(&mut state, &old.key)
     };
     stop_process(runtime.and_then(|conversation| conversation.process));
-    end_closed_terminals(inner, session, &old.key);
+    end_closed_terminals(inner, session, &old.key)
 }
 
 #[cfg(test)]

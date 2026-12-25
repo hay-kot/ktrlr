@@ -84,6 +84,8 @@ struct Fake {
     change_hold: Mutex<Hold>,
     /// The next switch to the terminal waits here before it launches one (`AgentStartStep::OpeningTerminal`), as `start_hold` does.
     terminal_hold: Mutex<Hold>,
+    /// The next switch to another agent waits here while both agents run (`AgentStartStep::Replacing`), as `start_hold` does.
+    replace_hold: Mutex<Hold>,
     /// The next end of a terminal waits here before core ends it, as `start_hold` does.
     kill_hold: Mutex<Hold>,
     /// The next look at a session's terminals waits here with its answer, as `start_hold` does.
@@ -148,6 +150,7 @@ impl Fake {
         let hold = match step {
             AgentStartStep::Changing => self.change_hold.lock().unwrap().take(),
             AgentStartStep::OpeningTerminal => self.terminal_hold.lock().unwrap().take(),
+            AgentStartStep::Replacing => self.replace_hold.lock().unwrap().take(),
             _ => {
                 self.starts_launched.fetch_add(1, Ordering::SeqCst);
                 self.start_hold.lock().unwrap().take()
@@ -245,6 +248,7 @@ impl Fake {
                 start_hold: Mutex::default(),
                 change_hold: Mutex::new(None),
                 terminal_hold: Mutex::default(),
+                replace_hold: Mutex::default(),
                 kill_hold: Mutex::default(),
                 list_hold: Mutex::default(),
                 wanted_hold: Mutex::default(),
@@ -11301,6 +11305,13 @@ fn conversation_hosts(h: &Harness, session: &str) -> Vec<(PathBuf, u32)> {
             (meta["session"] == session).then(|| (e.path(), meta["pid"].as_u64().unwrap() as u32))
         })
         .collect()
+}
+
+/// The names of the agents that have a hosted process.
+#[cfg(unix)]
+fn hosted_agents(h: &Harness, id: &str) -> Vec<String> {
+    let meta = |dir: PathBuf| serde_json::from_slice::<Value>(&std::fs::read(dir.join("meta.json")).ok()?).ok();
+    conversation_hosts(h, bare(id)).into_iter().filter_map(|(dir, _)| Some(meta(dir)?["terminal"].as_str()?.to_owned())).collect()
 }
 
 #[cfg(unix)]
@@ -23399,6 +23410,183 @@ fn a_copy_of_a_home_leaves_the_starts_of_the_original_alone() {
     let address = copy.fake.carry_out_held();
     wait_for_a_decision(&copy, &own.labels["ktrlr.launch"]);
     assert!(runs_in_core(&copy, &address), "it is of the original");
+}
+
+/// t-76h88ohe: the old agent runs until the new one does, so a switch that is cut off leaves it, and nothing of the new one. Two agents in
+/// one checkout write over each other.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_cut_off_by_a_restart_leaves_the_old_agent_alone() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = h.fake.hold_run("pi");
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    let late = carry_out_after_a_restart(&mut h);
+    wait_until("the daemon to decide", || !runs_in_core(&h, &late) || !has_launch_label(&h, &late));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The new agent runs and has the conversation, so the old one ends, also when the daemon was gone before core ended its terminal.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_cut_off_before_the_old_one_ended_leaves_the_new_one_alone() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = hold_in(&h.fake.kill_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch ends the old agent");
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("one agent to run", || terminals_and_running_rows(&h, &id) == (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+}
+
+/// As the first, once core started the new agent's terminal: the old agent was not closed yet, so it stays.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_cut_off_while_both_run_leaves_the_old_agent_alone() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("one agent to run", || terminals_and_running_rows(&h, &id) == (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// Core can answer the daemon late. A switch that this daemon has under way by then is not one that a restart cut off.
+#[cfg(unix)]
+#[test]
+fn a_switch_under_way_when_core_first_answers_after_a_restart_goes_on() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    h.restart();
+    let (held, release) = h.fake.hold_run("pi");
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch starts the new agent");
+    // Answers from core's terminals, so the daemon has read them.
+    h.conn().call("session.list", json!({})).unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap();
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+}
+
+/// Core can fail to take the labels of a switch off. An old agent that was opened again beside the new one is no switch that was cut off.
+#[cfg(unix)]
+#[test]
+fn an_agent_opened_again_after_a_switch_and_the_one_it_was_switched_to_both_go_on_after_a_restart() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let marked = agent_terminals(&h, &id).into_iter().find(|t| t.labels["ktrlr.terminal"] == "pi").unwrap();
+    assert!(marked.labels.contains_key("ktrlr.launch") && marked.labels.contains_key("ktrlr.replaces"), "{:?}", marked.labels);
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap();
+    let labels = || h.fake.terminals().into_iter().find(|t| t.address == marked.address).unwrap().labels;
+    wait_until("the labels to go", || !labels().contains_key("ktrlr.launch") && !labels().contains_key("ktrlr.replaces"));
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    h.fake.core.lock().unwrap().terminals.get_mut(&marked.address).unwrap().labels = marked.labels.clone();
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the daemon to decide", || !has_launch_label(&h, &marked.address));
+    let both = vec!["claude".to_owned(), "pi".to_owned()];
+    assert_eq!(terminals_and_running_rows(&h, &id), (both.clone(), both));
+}
+
+/// The switch closed the old agent and the daemon went before the new one had the summary.
+#[cfg(unix)]
+#[test]
+fn a_handoff_that_a_restart_cut_off_reaches_the_new_agents_terminal_once() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("cut-handoff-terminal");
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "cut-handoff-terminal", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = held_conversation(&mut conn, &id);
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    let (held, _release) = hold_in(&h.fake.kill_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": gemini.to_string_lossy()}));
+    held.recv_timeout(TIMEOUT).expect("the switch ends the old agent");
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("one agent to run", || terminals_and_running_rows(&h, &id) == (vec!["gemini".to_owned()], vec!["gemini".to_owned()]));
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing is typed before the agent reports ready");
+    let address = agent_terminals(&h, &id)[0].address.clone();
+    h.fake.core.lock().unwrap().terminals.get_mut(&address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    let kept = h.paths.data_home.join("handoffs").join(bare(&id));
+    wait_until("the handoff to go out", || std::fs::read_dir(&kept).unwrap().next().is_none());
+    let sent = h.fake.core.lock().unwrap().sent.clone();
+    assert!(sent.len() == 1 && sent[0].0 == address && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
+}
+
+/// As above, in the conversation view: nothing of the new agent ran yet, and the conversation shows the message as not sent.
+#[cfg(unix)]
+#[test]
+fn a_handoff_that_a_restart_cut_off_shows_as_not_sent_in_the_conversation() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FROM-CLAUDE");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let (id, _, _) = claude_session_with_a_conversation(&h, &mut conn, "cut-handoff", &claude);
+    let (at_replace, go_on) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": gemini.to_string_lossy()}));
+    at_replace.recv_timeout(TIMEOUT).expect("the new agent is there");
+    let (held, _release) = h.fake.hold_wanted(1);
+    go_on.send(()).unwrap();
+    held.recv_timeout(TIMEOUT).expect("the switch ends the old agent");
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["agent"] == "gemini" && !unsent(v).is_empty());
+    let left = unsent(&view);
+    assert!(left.len() == 1 && left[0].1.contains("SUMMARY-FROM-CLAUDE"), "{view}");
+    wait_until("the old agent's process to end", || !hosted_agents(&h, &id).contains(&"claude".to_owned()));
+    let states: Vec<(String, String)> = agent_rows(&mut conn, &id).into_iter().map(|(name, state, _)| (name, state)).collect();
+    assert!(states.contains(&("claude".into(), "closed".into())) && states.contains(&("gemini".into(), "running".into())), "{states:?}");
+}
+
+/// Both agents have a process of their own when the restart comes. Before the old one closed it stays, and after that the new one does.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_in_the_conversation_view_cut_off_while_both_run_leaves_one_process() {
+    for (closed, stays) in [(false, "claude"), (true, "pi")] {
+        let mut h = Harness::start();
+        let id = claude_that_can(&h, "conversation.switch");
+        let (at_replace, go_on) = hold_in(&h.fake.replace_hold);
+        let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+        at_replace.recv_timeout(TIMEOUT).expect("the new agent runs");
+        let before = conversation_hosts(&h, bare(&id));
+        assert_eq!(before.len(), 2, "both have a process");
+        let (held, _release) = h.fake.hold_wanted(1);
+        if closed {
+            go_on.send(()).unwrap();
+            held.recv_timeout(TIMEOUT).expect("the switch ends the old agent");
+        }
+        h.restart();
+        assert_eq!(hosted_agents(&h, &id), [stays], "closed: {closed}");
+        wait_until("the other process to end", || before.iter().filter(|(_, pid)| process_runs(*pid)).count() == 1);
+        let running: Vec<String> = agent_rows(&mut h.conn(), &id).into_iter().filter(|(_, state, _)| state == "running").map(|(name, ..)| name).collect();
+        assert_eq!(running, [stays], "closed: {closed}");
+    }
+}
+
+/// As the first, for an agent in the conversation view.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_in_the_conversation_view_cut_off_by_a_restart_leaves_the_old_agent_alone() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, _release) = h.fake.hold_agent_start();
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch starts the new agent");
+    h.restart();
+    let running: Vec<String> = agent_rows(&mut h.conn(), &id).into_iter().filter(|(_, state, _)| state == "running").map(|(name, ..)| name).collect();
+    assert_eq!(running, ["claude"]);
 }
 
 /// A daemon whose session store is gone does not know which sessions there were.

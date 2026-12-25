@@ -18,6 +18,7 @@ pub(crate) mod braking;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod codex_host;
+pub(crate) mod cut_switch;
 pub(crate) mod files;
 pub(crate) mod group;
 pub(crate) mod handoff;
@@ -595,6 +596,8 @@ struct Conversation {
     error: Option<String>,
     agent: Option<Agent>,
     process: Option<Process>,
+    /// The agent this one takes over from, while its `session.switch` is under way. A process that starts then keeps it (`host::Meta`).
+    replaces: Option<cut_switch::Replaces>,
     /// The running process's protocol state; replaced with each process.
     driver: Option<Box<dyn Fold>>,
     /// Open approvals: request id to what the answer needs (`Fold::held_for`).
@@ -2291,7 +2294,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
             let address = crate::agent_launches::finish(inner, starting, terminal)?;
             show_terminals(inner, &session, &key)?;
             if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
-                send_when_ready(inner, address, text);
+                send_when_ready(inner, address, text, || {});
             }
         }
     }
@@ -2320,27 +2323,38 @@ const READY_POLL: Duration = Duration::from_millis(250);
 
 /// Sends `text` to the agent terminal at `address` once its program reports idle, in the background: the switch answers
 /// at once, and the TUI takes a few seconds to draw its prompt. A terminal that never gets there is left alone.
-fn send_when_ready(inner: &Arc<Inner>, address: String, text: String) {
+fn send_when_ready(inner: &Arc<Inner>, address: String, text: String, then: impl FnOnce() + Send + 'static) {
     let inner = inner.clone();
     std::thread::spawn(move || {
-        let deadline = Instant::now() + READY_LIMIT;
-        while Instant::now() < deadline {
-            match inner.terminals.get(&address) {
-                Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
-                    if let Err(e) = inner.terminals.send(&address, &text, &core_client::types::SendOptions::default()) {
-                        tracing::warn!(terminal = %address, "cannot send {text:?} to the agent terminal: {}", e.message);
-                    }
-                    return;
-                }
-                Ok(t) if !t.is_live() => return,
-                Err(e) if e.kind() == ErrorKind::NotFound => return,
-                _ => {}
-            }
-            // A poll, not a watch: a watch's next change may never come, and this thread must end at the deadline.
-            std::thread::sleep(READY_POLL);
+        if send_once_idle(&inner, &address, &text) {
+            then();
         }
-        tracing::warn!(terminal = %address, "the agent terminal did not get ready to take {text:?}");
     });
+}
+
+/// Answers false when the daemon stops first, which leaves the message to the next one.
+fn send_once_idle(inner: &Inner, address: &str, text: &str) -> bool {
+    let deadline = Instant::now() + READY_LIMIT;
+    while Instant::now() < deadline {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return false;
+        }
+        match inner.terminals.get(address) {
+            Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
+                if let Err(e) = inner.terminals.send(address, text, &core_client::types::SendOptions::default()) {
+                    tracing::warn!(terminal = %address, "cannot send {text:?} to the agent terminal: {}", e.message);
+                }
+                return true;
+            }
+            Ok(t) if !t.is_live() => return true,
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            _ => {}
+        }
+        // A poll, not a watch: a watch's next change may never come, and this thread must end at the deadline.
+        std::thread::sleep(READY_POLL);
+    }
+    tracing::warn!(terminal = %address, "the agent terminal did not get ready to take {text:?}");
+    true
 }
 
 pub(crate) fn created(session: &Session) -> std::time::SystemTime {
@@ -3974,7 +3988,8 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let (stdin, process, reader): (Input, Process, Box<dyn FnOnce() + Send>) = if host::hosts(agent) {
-        let started = host::start(inner, key, agent, &argv, history, prepare).map_err(cannot_start)?;
+        let replaces = inner.state().conversations.by_key.get(key).and_then(|c| c.replaces.clone());
+        let started = host::start(inner, key, agent, &argv, history, replaces, prepare).map_err(cannot_start)?;
         let stdin: Input = Arc::new(started.stdin);
         let (reader, reader_key, pid, link) = (Arc::clone(inner), key.clone(), started.pid, started.link);
         let process = Process { stdin: Arc::clone(&stdin), child: None, pid, generation, run: link.run(), host: Some(link.clone()) };
@@ -4917,6 +4932,7 @@ pub(crate) fn forget(inner: &Inner, session: &str) {
         }
     }
     unsent::forget(inner, session);
+    cut_switch::forget_handoffs(inner, session);
     turn_changes::forget(inner, session);
     host::end_session(inner, session);
 }
@@ -4941,6 +4957,7 @@ pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
         publish_changed(&mut state, &key);
     }
     unsent::forget(inner, session);
+    cut_switch::forget_handoffs(inner, session);
 }
 
 /// Stops a session's conversation processes, when the session stops: each running one shows as stopped, with its items. A session whose
@@ -5020,20 +5037,24 @@ fn is_running(state: &State, key: &ConvKey) -> bool {
 }
 
 /// Ends the terminals of an agent whose row is closed. It can have two while `conversation.new` replaces one. An open saves the row before
-/// it starts a terminal, so what was there before a look that finds the row not running is not from a later open.
-fn end_closed_terminals(inner: &Arc<Inner>, session: &Session, key: &ConvKey) {
+/// it starts a terminal, so what was there before a look that finds the row not running is not from a later open. Answers whether core ended
+/// all of them.
+fn end_closed_terminals(inner: &Arc<Inner>, session: &Session, key: &ConvKey) -> bool {
     let live = agent_sessions::live_terminals(inner, session);
     if is_running(&inner.state(), key) {
-        return;
+        return true;
     }
+    let mut all_ended = true;
     for terminal in live.iter().filter(|t| agent_sessions::agent_terminal(std::slice::from_ref(*t), &key.agent).is_some()) {
         crate::agent_launches::ending(&terminal.address);
         if let Err(e) = inner.terminals.kill(&terminal.address)
             && e.kind() != ErrorKind::NotFound
         {
             tracing::warn!(terminal = %terminal.address, "cannot close the agent's terminal: {}", e.message);
+            all_ended = false;
         }
     }
+    all_ended
 }
 
 /// `conversation.close`: ends agent `terminal`'s conversation process and its terminal when one runs, and marks its row closed, so that

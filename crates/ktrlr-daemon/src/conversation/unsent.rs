@@ -5,10 +5,11 @@
 
 use std::path::PathBuf;
 
-use ktrlr_ops::agent::conversation::Item;
+use ktrlr_ops::agent::conversation::{Item, ItemKind, NotSent};
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, ConvKey, entry, shell};
+use super::adapter::item;
+use super::{Agent, ConvKey, entry, now_ms, shell};
 use crate::{Inner, State};
 
 fn folder(inner: &Inner, session: &str) -> PathBuf {
@@ -104,6 +105,17 @@ pub(super) fn forget_runs(inner: &Inner, key: &ConvKey) {
     if let Err(e) = write_or_remove(inner, &key.session, &runs_file(inner, key), None) {
         tracing::warn!(conversation = %key.address(), "cannot drop the commands that waited for a message: {e}");
     }
+}
+
+/// Puts `text`, which ktrlr was to send the agent, in the conversation as a message that was not sent, for the person to send.
+pub(super) fn give_back(inner: &Inner, key: &ConvKey, agent: Agent, text: &str, reason: &str) {
+    bring_back(inner, key, agent);
+    let now = Some(now_ms());
+    let not_sent = NotSent { reason: reason.to_owned(), hint: None, text: text.to_owned(), attachments: Vec::new() };
+    let item = Item { text: text.to_owned(), started_at: now, ended_at: now, not_sent: Some(not_sent), ..item(format!("local-{}", sessions::new_uuid()), ItemKind::User) };
+    let mut state = inner.state();
+    entry(&mut state, key, agent).not_sent.push(item);
+    keep(inner, &state, key);
 }
 
 /// Removes what is kept for a session that goes.

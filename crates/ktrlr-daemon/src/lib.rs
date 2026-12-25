@@ -225,6 +225,8 @@ pub enum AgentStartStep {
     Changing,
     /// The agent goes to its terminal, or gets a new one: a process it had ended and its row says so, before the terminal starts.
     OpeningTerminal,
+    /// The new agent of a `session.switch` runs, before the old one's row closes.
+    Replacing,
 }
 
 pub struct DaemonOptions {
@@ -712,6 +714,7 @@ impl Daemon {
         actions::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call, and the herdr labels
         // follow a phone's change with no session open.
+        conversation::cut_switch::note_unfinished(&inner);
         agent_sessions::ensure_watching(&inner);
         // Before the listener takes calls: a view that loaded first would start a second process.
         conversation::host::reattach_all(&inner);

@@ -468,6 +468,12 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Sets when a running agent was last active, for a caller that gives the time a meaning. An agent that is not running keeps its own.
+    pub fn set_agent_active_at(&mut self, session: &str, name: &str, at: Timestamp) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE session_agents SET active_at = ? WHERE session = ? AND name = ? AND state = 'running'", params![at.0, session, name])?;
+        Ok(())
+    }
+
     /// Forgets the agent's row. A row that never ran (a switch that failed after it made the row) has nothing to resume.
     pub fn delete_agent(&mut self, session: &str, name: &str) -> Result<(), SessionError> {
         self.conn.execute("DELETE FROM session_agents WHERE session = ? AND name = ?", params![session, name])?;

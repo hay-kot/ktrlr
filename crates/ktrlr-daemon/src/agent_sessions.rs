@@ -28,7 +28,8 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
+    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, REPLACES_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL,
+    shown_status,
 };
 use sessions::{AgentRecord, AgentState, Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
@@ -715,6 +716,9 @@ fn watch(inner: &Arc<Inner>) {
                         board.apply(change);
                     }
                     let known = crate::agent_launches::without_lost(inner, board.all().cloned().collect());
+                    if changes.iter().any(|c| matches!(c, Change::Snapshot(_))) {
+                        crate::conversation::cut_switch::settle_terminals(inner, &known);
+                    }
                     let (ended, agents) = {
                         let mut state = inner.state();
                         let ended = set_live(&mut state, known);
@@ -821,6 +825,7 @@ pub(crate) fn refresh_if_cold(inner: &Arc<Inner>) {
     match inner.terminals.list(&Labels::new(), false) {
         Ok(terminals) => {
             let known = crate::agent_launches::without_lost(inner, terminals);
+            crate::conversation::cut_switch::settle_terminals(inner, &known);
             drop(set_live(&mut inner.state(), known));
         }
         Err(e) => tracing::debug!("cannot list core terminals: {}", e.message),
@@ -1209,6 +1214,11 @@ pub(crate) fn start_agent_terminal(
         hold_conversation(inner, &session.id, &row.name, id);
     }
     configure(&mut spec);
+    if spec.labels.contains_key(REPLACES_LABEL)
+        && let Err(e) = inner.state().sessions.set_agent_active_at(&session.id, &row.name, row.active_at)
+    {
+        tracing::warn!(session = %session.id, agent = %row.name, error = %e, "cannot mark the agent as one whose switch is under way");
+    }
     if starting.ended() {
         return Err(crate::agent_launches::ended_meanwhile());
     }
@@ -1282,7 +1292,10 @@ fn wired_agent(inner: &Arc<Inner>, identity: Option<&Identity>, agent: &str, log
 /// The session's terminals from core, once the watcher runs.
 pub(crate) fn live_terminals(inner: &Arc<Inner>, session: &Session) -> Vec<Terminal> {
     ensure_watching(inner);
-    session_terminals(inner, &session.id, false).unwrap_or_default()
+    let live = session_terminals(inner, &session.id, false).unwrap_or_default();
+    // A caller can come before the watcher, and the agents it sees must not be ones that a restart left to end.
+    crate::agent_launches::sort_left_behind(inner, &live);
+    live
 }
 
 /// Core's terminals of the session: those labeled with its id, plus those in its space that no

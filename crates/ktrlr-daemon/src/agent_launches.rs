@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use core_client::startup::LOGIN_LABEL;
 use core_client::types::{RunSpec, Terminal};
 use ktrlr_proto::{ErrorKind, RpcError};
-use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, LAUNCH_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, LAUNCH_LABEL, REPLACES_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 use sessions::{AgentRecord, AgentState, Identity, SessionError, State as SessionState};
 use sha2::{Digest, Sha256};
 
-use crate::conversation::Starting;
+use crate::conversation::cut_switch::{self, Replaces, Stays};
+use crate::conversation::{ConvKey, Starting};
 use crate::{Inner, State};
 
 /// An agent that ends this soon after a resume most likely could not open the conversation.
@@ -57,6 +58,12 @@ pub(crate) struct Starts {
     /// The starts that failed, by `LAUNCH_LABEL`, and whether their terminal was ended since. Core can still carry out one that it did not
     /// answer in time, and nobody waits for that terminal any more.
     lost: BTreeMap<String, bool>,
+    /// The terminals of old agents that a cut-off switch did not get to end, by address: the terminal of the new agent, and whether the old
+    /// one was ended since.
+    replaced: BTreeMap<String, (String, bool)>,
+    /// The new agents of switches that an earlier daemon did not finish (`cut_switch::note_unfinished`).
+    pub(crate) unfinished: Vec<ConvKey>,
+    settled_switches: bool,
 }
 
 impl Starts {
@@ -78,6 +85,20 @@ impl Starts {
         daemon.is_some_and(|daemon| daemon != self.daemon) && !self.kept.contains(id)
     }
 
+    pub(crate) fn daemon(&self) -> &str {
+        &self.daemon
+    }
+
+    /// Whether `terminal` is the one of an agent whose switch to another one is done, but for its end.
+    pub(crate) fn is_replaced(&self, terminal: &Terminal) -> bool {
+        self.replaced.contains_key(&terminal.address)
+    }
+
+    /// True for the first caller only.
+    pub(crate) fn settles_switches(&mut self) -> bool {
+        !std::mem::replace(&mut self.settled_switches, true)
+    }
+
     fn is_lost(&self, terminal: &Terminal) -> bool {
         terminal.labels.get(LAUNCH_LABEL).is_some_and(|id| self.lost.contains_key(id))
     }
@@ -87,6 +108,8 @@ impl Starts {
 pub(crate) struct Launched {
     pub(crate) address: String,
     launch: String,
+    /// It takes over from an agent that still runs, so its start is over only after that one's end (`switch_over`).
+    replaces: bool,
 }
 
 /// Has core start the terminal `spec` describes. An agent terminal gets its `agent launched` line and a place in the launch table.
@@ -100,7 +123,7 @@ pub(crate) fn run(inner: &Arc<Inner>, spec: &RunSpec) -> Result<Launched, RpcErr
             if let Some(how) = how {
                 launched(&spec, &address, how);
             }
-            Ok(Launched { address, launch })
+            Ok(Launched { address, launch, replaces: spec.labels.contains_key(REPLACES_LABEL) })
         }
         Err(e) => {
             lose(inner, launch);
@@ -120,7 +143,7 @@ fn lose(inner: &Arc<Inner>, launch: String) {
     });
 }
 
-/// `terminals` without those of starts that failed, which this ends. Call it outside the state lock.
+/// `terminals` without those of starts that failed and of agents that a switch replaced, which this ends. Call it outside the state lock.
 pub(crate) fn without_lost(inner: &Arc<Inner>, terminals: Vec<Terminal>) -> Vec<Terminal> {
     sort_left_behind(inner, &terminals);
     let is_lost = |t: &Terminal| t.labels.get(LAUNCH_LABEL).and_then(|id| inner.state().starts.lost.get(id).copied());
@@ -134,13 +157,27 @@ pub(crate) fn without_lost(inner: &Arc<Inner>, terminals: Vec<Terminal>) -> Vec<
             }
         }
     }
+    let (replaced, known): (Vec<_>, Vec<_>) = known.into_iter().partition(|t| inner.state().starts.is_replaced(t));
+    for t in replaced.iter().filter(|t| t.is_live()) {
+        let Some((new, false)) = inner.state().starts.replaced.get(&t.address).cloned() else { continue };
+        tracing::info!(terminal = %t.address, "a restart cut off a switch before its old agent ended: it ends now");
+        ending(&t.address);
+        match inner.terminals.kill(&t.address) {
+            Err(e) if e.kind() != ErrorKind::NotFound => tracing::warn!(terminal = %t.address, "cannot end it: {}", e.message),
+            _ => {
+                inner.state().starts.replaced.insert(t.address.clone(), (new.clone(), true));
+                switch_over(inner, &new);
+            }
+        }
+    }
     known
 }
 
 /// Decides about the terminals of starts that an earlier daemon left behind: one that its session has a place for is taken over, and one that
 /// it has none for counts as lost.
-fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
+pub(crate) fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
     let mut taken = Vec::new();
+    let mut cut_off = Vec::new();
     {
         let mut state = inner.state();
         for t in terminals.iter().filter(|t| t.is_live()) {
@@ -154,6 +191,17 @@ fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
                     taken.push(&t.address);
                 }
                 Place::None => drop(state.starts.lost.insert(id, false)),
+                Place::OldStays => {
+                    state.starts.lost.insert(id, false);
+                    cut_off.push(t);
+                }
+                Place::ItsAfter(old) => {
+                    state.starts.kept.insert(id);
+                    if old.is_empty() {
+                        taken.push(&t.address);
+                    }
+                    state.starts.replaced.extend(old.into_iter().map(|old| (old.address.clone(), (t.address.clone(), false))));
+                }
                 Place::Taken(by) => {
                     state.starts.lost.insert(id, false);
                     keep_conversation(&mut state, t, by);
@@ -162,9 +210,13 @@ fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
             }
         }
     }
+    let label = |t: &Terminal, key: &str| t.labels.get(key).cloned().unwrap_or_default();
+    for t in cut_off {
+        cut_switch::close_new(inner, &label(t, SESSION_LABEL), &label(t, TERMINAL_LABEL));
+    }
     for address in taken {
         tracing::info!(terminal = %address, "core started a terminal that an earlier daemon asked for: it goes on");
-        over(inner, address);
+        switch_over(inner, address);
     }
 }
 
@@ -174,6 +226,10 @@ enum Place<'a> {
     None,
     /// The agent has this terminal already.
     Taken(&'a Terminal),
+    /// A switch to this agent was cut off before the old one closed, so the old one goes on.
+    OldStays,
+    /// As `Its`, and the old agent of the switch has these terminals, which are to end.
+    ItsAfter(Vec<&'a Terminal>),
     /// A start of the agent is under way, and which terminal the agent keeps depends on how it ends.
     Unsettled,
 }
@@ -199,6 +255,14 @@ fn place_of<'a>(inner: &Inner, state: &State, terminal: &Terminal, all: &'a [Ter
     }
     if crate::conversation::launches(inner, id, name) {
         return Place::Unsettled;
+    }
+    if let Some(replaces) = terminal.labels.get(REPLACES_LABEL).and_then(|label| Replaces::from_label(label)) {
+        let is_old = |t: &&Terminal| t.labels.get(SESSION_LABEL).is_some_and(|session| session == id) && crate::agent_sessions::agent_terminal(std::slice::from_ref(t), &replaces.agent).is_some();
+        match replaces.who_stays(&crate::agent_rows::rows(state, id)) {
+            Stays::Old => return Place::OldStays,
+            Stays::New => return Place::ItsAfter(all.iter().filter(is_old).collect()),
+            Stays::Both => {}
+        }
     }
     let goes_on = |t: &&Terminal| t.address != terminal.address && !t.labels.contains_key(ENDING_VIEW_LABEL) && !state.starts.is_lost(t);
     all.iter()
@@ -228,9 +292,19 @@ fn keep_conversation(state: &mut State, lost: &Terminal, goes_on: &Terminal) {
 /// Takes `LAUNCH_LABEL` off a terminal whose start is over. Aside, since nothing waits for it, a daemon that stops least of all: while the
 /// label stays, a later daemon asks again whether the terminal has its place.
 pub(crate) fn over(inner: &Arc<Inner>, address: &str) {
+    unlabel(inner, address, &[LAUNCH_LABEL]);
+}
+
+/// As `over`, for a terminal that may have taken over from another agent, which ended.
+pub(crate) fn switch_over(inner: &Arc<Inner>, address: &str) {
+    unlabel(inner, address, &[LAUNCH_LABEL, REPLACES_LABEL]);
+}
+
+fn unlabel(inner: &Arc<Inner>, address: &str, labels: &[&str]) {
     let (inner, address) = (Arc::clone(inner), address.to_owned());
+    let labels = labels.iter().map(|label| ((*label).to_owned(), String::new())).collect();
     std::thread::spawn(move || {
-        if let Err(e) = inner.terminals.label(&address, &[(LAUNCH_LABEL.to_owned(), String::new())].into())
+        if let Err(e) = inner.terminals.label(&address, &labels)
             && e.kind() != ErrorKind::NotFound
         {
             tracing::warn!(terminal = %address, "cannot mark a terminal's start as over: {}", e.message);
@@ -241,7 +315,9 @@ pub(crate) fn over(inner: &Arc<Inner>, address: &str) {
 /// Answers the address of the terminal that core started for a launch, when nothing ended its agent meanwhile. Otherwise it ends that terminal.
 pub(crate) fn finish(inner: &Arc<Inner>, starting: Starting, terminal: Launched) -> Result<String, RpcError> {
     let Err(ended) = starting.finish() else {
-        over(inner, &terminal.address);
+        if !terminal.replaces {
+            over(inner, &terminal.address);
+        }
         return Ok(terminal.address);
     };
     end_own(inner, terminal);

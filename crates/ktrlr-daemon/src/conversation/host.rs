@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ktrlr_ops::agent::conversation::Item;
 use sessions::AgentState;
 
+use super::cut_switch::{Replaces, Stays};
 use super::input::{AgentInput, Pipe};
 use super::{Agent, ConvKey, Draft};
 use crate::{Inner, agent_rows};
@@ -46,6 +47,12 @@ pub(super) struct Meta {
     /// moved no time. False for a host that a daemon from before those notes started.
     #[serde(default)]
     pub keeps_times: bool,
+    /// The agent this one takes over from, until its `session.switch` is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Replaces>,
+    /// The daemon that started the host. The `owner` file names the one that had it last: another one kept the agent.
+    #[serde(default)]
+    pub started_by: u32,
 }
 
 /// What a conversation learned from records before `Meta::replay_from`, which a replay from there no longer reads: the
@@ -164,6 +171,11 @@ impl Link {
                 false
             }
         }
+    }
+
+    /// Keeps that the switch to this agent is over (`Meta::replaces`).
+    pub(super) fn switch_over(&self) {
+        end_switch(&self.dir);
     }
 
     /// Keeps `item` for a later daemon's replay at log offset `at`. Best effort: a lost note costs that daemon one row, not the turn. A row that took a while to finish (a `!command`)
@@ -317,7 +329,15 @@ fn hosts_of(inner: &Inner, key: &ConvKey) -> Vec<(PathBuf, Meta)> {
 /// Starts `argv` under a host for conversation `key`. `prepare` sets the working folder and the environment, as for a child.
 /// A host left from an earlier process of the same conversation ends first.
 #[cfg(unix)]
-pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String], history: (Option<String>, u64), prepare: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
+pub(super) fn start(
+    inner: &Inner,
+    key: &ConvKey,
+    agent: Agent,
+    argv: &[String],
+    history: (Option<String>, u64),
+    replaces: Option<Replaces>,
+    prepare: impl FnOnce(&mut std::process::Command),
+) -> std::io::Result<Started> {
     use std::os::unix::fs::DirBuilderExt;
     // A conversation runs one process: one a stop did not end yet must not answer beside the new one.
     for (_, old) in hosts_of(inner, key) {
@@ -356,6 +376,8 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
         history_len: history.1,
         replay_from: 0,
         keeps_times: true,
+        replaces,
+        started_by: std::process::id(),
     };
     write_meta(&dir, &meta)?;
     let link = Link::new(dir, 0);
@@ -365,7 +387,7 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
 }
 
 #[cfg(not(unix))]
-pub(super) fn start(_: &Inner, _: &ConvKey, _: Agent, _: &[String], _: (Option<String>, u64), _: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
+pub(super) fn start(_: &Inner, _: &ConvKey, _: Agent, _: &[String], _: (Option<String>, u64), _: Option<Replaces>, _: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "agents run hosted only on Unix"))
 }
 
@@ -391,6 +413,13 @@ fn read_meta(dir: &Path) -> Option<Meta> {
 
 fn write_meta(dir: &Path, meta: &Meta) -> std::io::Result<()> {
     crate::paths::write_atomic(&dir.join("meta.json"), serde_json::to_vec(meta).expect("meta is JSON"))
+}
+
+fn end_switch(dir: &Path) {
+    let Some(meta) = read_meta(dir).filter(|meta| meta.replaces.is_some()) else { return };
+    if let Err(e) = write_meta(dir, &Meta { replaces: None, ..meta }) {
+        tracing::warn!(dir = %dir.display(), "cannot keep that the switch to the agent is over: {e}");
+    }
 }
 
 /// Whether process `pid` still runs.
@@ -604,14 +633,52 @@ fn name_legacy_host(meta: &mut Meta, rows: &[sessions::AgentRecord]) -> bool {
     meta.terminal.is_some()
 }
 
+/// Whether a message for agent `key` is in the notes of a process it has.
+pub(super) fn was_sent_a_message(inner: &Inner, key: &ConvKey) -> bool {
+    hosts_of(inner, key).iter().any(|(dir, _)| read_noted(dir, 0).iter().any(|noted| noted.draft.is_some()))
+}
+
+/// Ends the hosted agents that must not run on because a restart cut off the switch from one to the other, and closes the rows of the new
+/// ones among them.
+fn end_cut_switches(inner: &Arc<Inner>, dirs: &[PathBuf]) {
+    let hosts: Vec<(&PathBuf, Meta)> = dirs.iter().filter_map(|dir| Some((dir, read_meta(dir)?))).collect();
+    let mut ended = std::collections::HashSet::new();
+    for (dir, meta) in &hosts {
+        let Some(replaces) = &meta.replaces else { continue };
+        let owner = std::fs::read_to_string(dir.join("owner")).ok().and_then(|owner| owner.trim().parse().ok());
+        if owner == Some(meta.started_by) {
+            let rows = agent_rows::rows(&inner.state(), &meta.session);
+            match replaces.who_stays(&rows) {
+                Stays::Old => {
+                    if let Some(new) = &meta.terminal {
+                        super::cut_switch::close_new(inner, &meta.session, new);
+                    }
+                    ended.insert((meta.session.clone(), meta.terminal.clone()));
+                }
+                Stays::New => drop(ended.insert((meta.session.clone(), Some(replaces.agent.clone())))),
+                Stays::Both => {}
+            }
+        }
+    }
+    for (dir, meta) in hosts.iter().filter(|(_, meta)| ended.contains(&(meta.session.clone(), meta.terminal.clone()))) {
+        tracing::info!(session = %meta.session, agent = meta.terminal.as_deref().unwrap_or("-"), "a restart cut off a switch: this agent's process ends");
+        if alive(meta.pid) {
+            end(meta.pid);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // Last, so that a daemon that is gone before it ended them leaves the decision to the next one.
+    hosts.iter().for_each(|(dir, _)| end_switch(dir));
+}
+
 /// Takes over every hosted agent an earlier daemon of this home left running, and clears the folders of the ones that
 /// ended while no daemon ran: their transcripts hold what they did.
 pub(crate) fn reattach_all(inner: &Arc<Inner>) {
-    let Ok(entries) = std::fs::read_dir(root(inner)) else { return };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root(inner)).into_iter().flatten().flatten().map(|e| e.path()).collect();
     dirs.sort_by_key(|dir| std::fs::metadata(dir).and_then(|m| m.modified()).ok());
     // Newest first: a conversation whose stopped process had not ended yet takes over its newest one only.
     dirs.reverse();
+    end_cut_switches(inner, &dirs);
     let mut taken = std::collections::HashSet::new();
     for dir in dirs {
         let Some(mut meta) = read_meta(&dir) else {
@@ -654,6 +721,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+    super::cut_switch::settle_conversations(inner);
 }
 
 #[cfg(test)]
@@ -664,7 +732,18 @@ mod tests {
     use super::*;
 
     fn meta(terminal: Option<&str>) -> Meta {
-        Meta { session: "s-1".into(), terminal: terminal.map(str::to_owned), agent: "claude".into(), pid: 1, history_id: None, history_len: 0, replay_from: 0, keeps_times: true }
+        Meta {
+            session: "s-1".into(),
+            terminal: terminal.map(str::to_owned),
+            agent: "claude".into(),
+            pid: 1,
+            history_id: None,
+            history_len: 0,
+            replay_from: 0,
+            keeps_times: true,
+            replaces: None,
+            started_by: 1,
+        }
     }
 
     fn agent(name: &str, state: AgentState, at: i64) -> sessions::AgentRecord {

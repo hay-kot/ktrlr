@@ -37,6 +37,9 @@ pub const ENDING_VIEW_LABEL: &str = "ktrlr.ending_view";
 /// On an agent terminal or shell the daemon starts for a session, not on its setup terminal, until that start is over: an id of the start.
 /// When core answers too late, or after the daemon that asked is gone, the daemon knows the terminal by it and ends it when nobody wants it.
 pub const LAUNCH_LABEL: &str = "ktrlr.launch";
+/// On the terminal of an agent that takes over from another one (`session.switch`), beside `LAUNCH_LABEL` until the old one ended: which one,
+/// as the daemon writes it. A daemon that finds both labels of an earlier daemon ends one of the two agents.
+pub const REPLACES_LABEL: &str = "ktrlr.replaces";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
