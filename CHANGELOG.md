@@ -50,6 +50,7 @@
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.
 - A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.
 - A message that did not reach codex stays below the conversation's history when codex starts again, for example after Ktrlr restarts. Before, it moved above all of the history.
+- A Claude subagent that runs in the background keeps how long it ran when Ktrlr restarts. Before, it could read as too short, or as no time at all.
 
 ### Plugins
 

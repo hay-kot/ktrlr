@@ -1011,25 +1011,23 @@ struct ReplayClock {
     noted: Option<u64>,
     /// When the agent last wrote to its log, once the replay is past the last time an earlier daemon kept.
     last_write: Option<u64>,
-    /// The agent's records carry times of their own (`Adapter::dates_records`).
+    /// The agent's records carry times of their own (`Adapter::dates_records`), so its log's last write is no time for one that
+    /// carries none: the record's own times and that write do not mix.
     dated: bool,
 }
 
 impl ReplayClock {
     /// When `record` happened: its own `timestamp` when it has one, else when a daemon applied it. claude stamps its user and
-    /// assistant records but not the stream events before them, so those take the record before.
+    /// assistant records but not its stream events or system records, so one of those that no daemon saw takes the record before.
     fn at(&mut self, record: &Value) -> u64 {
         let noted = self.noted.take();
         if let Some(at) = record_time(record) {
             self.newest = self.newest.max(at);
-        } else if !self.dated {
-            if let Some(at) = noted {
-                self.newest = self.newest.max(at);
-                return at;
-            }
-            if let Some(at) = self.last_write {
-                return self.newest.max(at);
-            }
+        } else if let Some(at) = noted {
+            self.newest = self.newest.max(at);
+            return at;
+        } else if let Some(at) = self.last_write.filter(|_| !self.dated) {
+            return self.newest.max(at);
         }
         if self.newest == 0 { now_ms() } else { self.newest }
     }
@@ -4358,8 +4356,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
     // A replay keeps a time too when no daemon had: the next replay must not work it out anew.
-    let dated = record_time(record).is_some() || conversation.agent.is_some_and(|agent| agent.adapter().dates_records());
-    let has_time = dated || conversation.replaying && conversation.replay_clock.noted.is_some();
+    let has_time = record_time(record).is_some() || conversation.replaying && conversation.replay_clock.noted.is_some();
     let wall = if conversation.replaying { conversation.replay_clock.at(record) } else { now_ms() };
     let mut time_moved = false;
     if let Some(agent) = conversation.agent {
@@ -5742,8 +5739,9 @@ mod tests {
 
         let mut dated = ReplayClock { newest: 10, last_write: Some(50), dated: true, ..ReplayClock::default() };
         assert_eq!(dated.at(&json!({"timestamp": "1970-01-01T00:00:00.030Z"})), 30);
+        assert_eq!(dated.at(&bare), 30, "among records with a time, one no daemon saw takes the record before");
         dated.noted = Some(99);
-        assert_eq!(dated.at(&bare), 30, "among records with a time, one without takes the record before");
+        assert_eq!(dated.at(&bare), 99, "one a daemon saw takes the time it saw it");
     }
 
     #[test]

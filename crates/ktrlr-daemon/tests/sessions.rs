@@ -19623,6 +19623,51 @@ fn a_claude_answer_no_daemon_saw_does_not_end_before_it_started() {
     assert_eq!((answer["started_at"].as_u64(), answer["ended_at"].as_u64()), (Some(sent), Some(sent)), "{after}");
 }
 
+/// A claude whose subagent runs in the background past its turn, and ends when the file `$0.go` exists. Its stamped records carry
+/// claude's whole-second time; the `task_notification` that ends the subagent carries none, as claude's does.
+#[cfg(unix)]
+const BACKGROUND_CLAUDE: &str = r#"#!/bin/bash
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+      printf '{"type":"assistant","timestamp":"%s","message":{"id":"m-bg","content":[{"type":"tool_use","id":"bg","name":"Agent","input":{"description":"Watch the deploy","run_in_background":true}}]}}\n' "$now"
+      printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"bg","is_backgrounded":true,"task_type":"local_agent"}'
+      printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"bg","content":[{"type":"text","text":"Async agent launched successfully."}]}]}}\n' "$now"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+      while [ ! -e "$0.go" ]; do sleep 0.05; done
+      printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"bg","status":"completed","summary":"Rollout finished"}' ;;
+  esac
+done
+"#;
+
+/// t-oe1lwg2b: a claude record without a time took the time of the stamped record before it in a replay, so a background
+/// subagent that ended minutes after its launch read as having run no time after a restart.
+#[cfg(unix)]
+#[test]
+fn a_claude_background_subagent_keeps_its_run_time_across_a_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), BACKGROUND_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "claude-bg", "path": h.folder("claude-bg"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "watch it"})).unwrap();
+    let call = |v: &Value| run_times(v).into_iter().find(|(id, ..)| id == "bg");
+    let launched = call(&conversation_until(&mut conn, &id, |v| v["status"] == "idle" && call(v).is_some_and(|t| t.1.is_some()))).unwrap();
+    // Past the whole second of claude's last stamped record, so a time taken from that record cannot pass for the end.
+    clock_past(launched.1.unwrap() + 1500);
+    std::fs::write(format!("{}.go", claude.display()), "").unwrap();
+    let ended = |v: &Value| call(v).is_some_and(|t| t.2.is_some());
+    let live = call(&conversation_until(&mut conn, &id, ended)).unwrap();
+    h.restart();
+    let after = call(&conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && ended(v))).unwrap();
+    assert_eq!(after.2, live.2, "it ends when the live daemon saw it end: {after:?} {live:?}");
+    // The replay starts the call at claude's own whole-second time, the live daemon when the record came.
+    let run = |t: &(String, Option<u64>, Option<u64>)| t.2.unwrap() - t.1.unwrap();
+    assert!(run(&after).abs_diff(run(&live)) < 1500, "the same run time: {after:?} {live:?}");
+}
+
 /// A long conversation's replay starts late, and what came before is read from pi's own session file, which has no such times.
 #[cfg(unix)]
 #[test]
