@@ -15706,7 +15706,8 @@ impl GitDaemon {
         let no_config = dir.join("empty.gitconfig");
         std::fs::write(&no_config, "").unwrap();
         // git-daemon itself, not `git daemon`: git starts git-daemon as a child, and a kill of git left that child serving (t-6n5h2u9t).
-        let exec_path = spawn::output(Command::new("git").arg("--exec-path").stdin(std::process::Stdio::null())).expect("git --exec-path");
+        let exec_path =
+            spawn::output(Command::new("git").arg("--exec-path").env("GIT_CONFIG_GLOBAL", &no_config).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null())).expect("git --exec-path");
         let git_daemon = Path::new(String::from_utf8_lossy(&exec_path.stdout).trim()).join("git-daemon");
         let child = spawn::spawn(
             Command::new(git_daemon)
