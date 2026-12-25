@@ -210,10 +210,10 @@ pub(crate) trait Fold: Send {
     /// send back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>);
 
-    /// Whether messages wait in the fold because the agent is not ready for them: `send` answered no records for them,
+    /// How many messages wait in the fold because the agent is not ready for them: `send` answered no records for them,
     /// and a later `apply` does.
-    fn holds_messages(&self) -> bool {
-        false
+    fn held_messages(&self) -> usize {
+        0
     }
 
     /// Whether `record` answers one of ours, which shows that the agent reads its input. What it says unasked while it

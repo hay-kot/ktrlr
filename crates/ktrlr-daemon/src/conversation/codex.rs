@@ -606,8 +606,8 @@ impl FoldApi for Fold {
         }
     }
 
-    fn holds_messages(&self) -> bool {
-        !self.queued.is_empty() || !self.steers.is_empty()
+    fn held_messages(&self) -> usize {
+        self.queued.len() + self.steers.len()
     }
 
     fn loads_history(&self) -> bool {
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(fold.send("again", &Attachments::default()).is_empty(), "the turn has no id yet: a second turn/start would fail");
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "result": {"turn": {"id": "tu-1"}}}));
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["expectedTurnId"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/steer"), Some("tu-1"), Some("again")));
-        assert!(!fold.holds_messages());
+        assert_eq!(fold.held_messages(), 0);
     }
 
     fn running_turn() -> (Fold, Transcript) {
@@ -1236,11 +1236,11 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
         run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
         let (_, signal, out) = run(&mut fold, &mut items, json!({"id": steer[0]["id"], "error": {"code": -32600, "message": "expected turn id does not match"}}));
-        assert_eq!((signal, out.is_empty(), fold.holds_messages()), (Signal::None, true, true), "a turn/start now would fail: the message waits");
+        assert_eq!((signal, out.is_empty(), fold.held_messages()), (Signal::None, true, 1), "a turn/start now would fail: the message waits");
         let (_, signal, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "completed"}}}));
         assert_eq!(signal, Signal::TurnDone { error: None });
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("late")));
-        assert!(!fold.holds_messages());
+        assert_eq!(fold.held_messages(), 0);
     }
 
     #[test]

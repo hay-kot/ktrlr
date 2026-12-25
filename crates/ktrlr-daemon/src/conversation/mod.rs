@@ -4568,10 +4568,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let replaying = conversation.replaying;
     let watch_runs = !replaying && !conversation.background_watched && conversation.transcript.runs.to_watch();
     if let Some(process) = conversation.process.as_ref().filter(|_| !replies.is_empty() && !replaying) {
-        let held: Vec<String> = match conversation.driver.as_ref() {
-            Some(driver) if !driver.holds_messages() => conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect(),
-            _ => Vec::new(),
-        };
+        // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
+        let mut held: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect();
+        held.truncate(held.len().saturating_sub(conversation.driver.as_ref().map_or(held.len(), |driver| driver.held_messages())));
         let last = replies.len() - 1;
         let tickets: Vec<Ticket> = replies.iter().enumerate().map(|(n, reply)| process.stdin.push(reply, held.last().filter(|_| n == last).map(String::as_str))).collect();
         if !held.is_empty() {

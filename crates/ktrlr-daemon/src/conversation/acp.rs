@@ -803,8 +803,8 @@ impl FoldApi for Fold {
         self.loading || (self.resume.is_some() && self.session.is_none())
     }
 
-    fn holds_messages(&self) -> bool {
-        !self.queued.is_empty()
+    fn held_messages(&self) -> usize {
+        self.queued.len()
     }
 
     /// `session/prompt` has no steer: a message sent mid-turn waits in the daemon's queue (`queue::hold_until_turn_ends`).

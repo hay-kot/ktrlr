@@ -21089,8 +21089,10 @@ fn codex_that_loads_its_thread(h: &Harness, conn: &mut Conn, history: History) -
     *'"method":"initialize"'*)"#,
         one.replace("tu-0", "tu-0b").replace("u-0\"", "u-0b\"").replace("one", "one b")
     );
-    let stub = slow_queue_codex().replacen(r#"*'"method":"initialize"'*)"#, &list, 1).replacen(r#""turns":[]"#, r#""turns":['"$(cat "$0.whole" 2>/dev/null)"']"#, 1);
-    assert!(stub.contains("thread/turns/list") && stub.contains("$0.whole"));
+    let logs = r#"printf '%s\n' "$line" >> "$0.prompts""#;
+    let held = format!(r#"{logs}; while [ -e "$0.hold" ] && [ ! -e "$0.go" ]; do sleep 0.05; done"#);
+    let stub = slow_queue_codex().replacen(logs, &held, 1).replacen(r#"*'"method":"initialize"'*)"#, &list, 1).replacen(r#""turns":[]"#, r#""turns":['"$(cat "$0.whole" 2>/dev/null)"']"#, 1);
+    assert!(stub.contains("thread/turns/list") && stub.contains("$0.whole") && stub.contains("$0.hold"));
     let codex = executable(&h.dir.path().join("bin/codex"), &stub);
     flag(&codex, "asked");
     flag(&codex, "open");
@@ -21192,6 +21194,39 @@ fn a_message_that_waits_for_codexs_thread_stays_behind_its_history_also_after_a_
     for history in [History::Whole, History::Paged, History::Read] {
         messages_stay_behind_the_history(history, false);
     }
+}
+
+/// t-p50ggeo1: codex starts the turn with the first message and gets the others once that turn has an id. A daemon that stops in between
+/// leaves codex with the first one only.
+#[cfg(unix)]
+#[test]
+fn a_restart_before_codex_answers_the_turn_gives_back_only_the_messages_codex_does_not_have() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, codex) = codex_that_loads_its_thread(&h, &mut conn, History::Whole);
+    flag(&codex, "hold");
+    for text in ["two", "three"] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    }
+    wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
+    flag(&codex, "open");
+    wait_until("codex to get the first message", || beside(&codex, "prompts").contains("two"));
+    let hosts = h.paths.data_home.join("conversation-hosts");
+    let is_noted = || {
+        std::fs::read_dir(&hosts)
+            .unwrap()
+            .flatten()
+            .any(|dir| std::fs::read_to_string(dir.path().join("noted")).is_ok_and(|notes| notes.contains("turn/start") && notes.lines().last().is_some_and(|last| last.contains("wrote"))))
+    };
+    wait_until("the daemon to note that it went", is_noted);
+    h.restart();
+    let mut conn = h.conn();
+    let not_sent = |v: &Value| unsent(v).into_iter().map(|(_, text, _)| text).collect::<Vec<_>>();
+    let view = conversation_until(&mut conn, &id, |v| !not_sent(v).is_empty());
+    assert_eq!(not_sent(&view), ["three"], "{view}");
+    flag(&codex, "go");
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!((user_rows(&view), not_sent(&view)), (vec!["one".to_owned(), "two".to_owned(), "three".to_owned()], vec!["three".to_owned()]), "{view}");
 }
 
 #[cfg(unix)]
