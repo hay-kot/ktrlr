@@ -135,10 +135,10 @@ impl Hub<'_> {
     }
 
     /// Calls any op with any input through `ktrl mcp`, which hands both to the daemon unchecked, as an older client
-    /// would. The error is `<kind>: <message>`.
+    /// would. The error is `<kind>: <message>`. `--tools all`: the default list leaves most ops out.
     fn call(&self, op: &str, input: Value) -> Result<Value, String> {
         use std::io::Write;
-        let mut command = self.command(&["mcp"]);
+        let mut command = self.command(&["mcp", "--tools", "all"]);
         let mut child = spawn::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
         let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "box", "version": "1"}}});
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": op.replace('.', "_"), "arguments": input}});
@@ -429,9 +429,16 @@ fn a_hub_links_the_last_stable_ktrl_and_refuses_only_what_its_surface_lacks() {
     }
     eprintln!("ktrl {stable} lacks {} ops and fields of this build ({VERSION}), surfaces {} and {}", gaps.len(), theirs["hash"], ours["hash"]);
     assert_eq!(gaps.is_empty(), theirs["hash"] == ours["hash"], "the hash differs exactly when the surfaces do");
+    // A list that merges every machine answers, and says in the box's row that it sent the box nothing.
     for (op, input) in gaps {
         let refused = hub.call(&op, input.clone());
-        assert!(refused.as_ref().is_err_and(|e| e.starts_with("unsupported: ") && e.contains(&op) && e.contains(stable)), "{op} {input}: {refused:?}");
+        let in_its_row = refused.as_ref().ok().and_then(|v| v["machines"].as_array()).and_then(|rows| rows.iter().find(|m| m["name"] == BOX)).and_then(|m| m["error"].as_str());
+        let ok = match (&refused, in_its_row) {
+            (Err(e), _) => e.starts_with("unsupported: ") && e.contains(&op) && e.contains(stable),
+            (Ok(_), Some(e)) => e.contains(&op) && e.contains(stable) && e.ends_with("nothing was sent"),
+            _ => false,
+        };
+        assert!(ok, "{op} {input}: {refused:?}");
     }
 
     let title = format!("From the hub {}", std::process::id());

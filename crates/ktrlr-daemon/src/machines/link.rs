@@ -151,10 +151,23 @@ fn classify(stderr: &str) -> LinkState {
         LinkState::HostKey
     } else if lower.contains("permission denied") {
         LinkState::NeedsLogin
-    } else if lower.contains("no such file or directory") || lower.contains("command not found") {
+    } else if lower.contains("no such file or directory") || lower.contains("command not found") || stderr.lines().any(is_a_shells_not_found) {
         LinkState::NotInstalled
     } else {
         LinkState::Offline
+    }
+}
+
+/// dash and busybox ash say `sh: 1: /path/ktrl-0.1.339: not found` (dash puts the line number in). Only that whole shape counts:
+/// ssh's own lines can end in "not found" too, with words in between.
+fn is_a_shells_not_found(line: &str) -> bool {
+    let Some(rest) = line.trim().strip_suffix(": not found") else { return false };
+    let parts: Vec<&str> = rest.split(": ").collect();
+    let word = |part: &&str| !part.is_empty() && !part.contains(char::is_whitespace);
+    match parts.as_slice() {
+        [shell, command] => word(shell) && word(command),
+        [shell, line, command] => word(shell) && line.bytes().all(|b| b.is_ascii_digit()) && !line.is_empty() && word(command),
+        _ => false,
     }
 }
 
@@ -487,5 +500,35 @@ mod log_tests {
         assert!(is_news(&mut logged, LinkState::NeedsLogin), "a different failure");
         let mut lost = Some(LinkState::Offline);
         assert!(!is_news(&mut lost, LinkState::Offline), "offline right after a logged loss");
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_that_cannot_find_this_ktrl_reads_as_not_installed() {
+        for stderr in [
+            "sh: 1: /home/demo/.local/share/ktrlr/bin/ktrl-0.1.339: not found\n",
+            "sh: /home/demo/.local/share/ktrlr/bin/ktrl-0.1.339: not found\n",
+            "bash: line 1: /home/demo/.local/share/ktrlr/bin/ktrl-0.1.339: No such file or directory\n",
+            "zsh:1: command not found: ktrl\n",
+        ] {
+            assert_eq!(classify(stderr), LinkState::NotInstalled, "{stderr}");
+        }
+    }
+
+    #[test]
+    fn other_lines_with_not_found_keep_their_state() {
+        for (stderr, state) in [
+            ("ssh: Could not resolve hostname nowhere: Name or service not known\n", LinkState::Offline),
+            ("ssh: Could not resolve hostname nowhere: not found\n", LinkState::Offline),
+            ("Warning: Identity file /home/demo/.ssh/missing not accessible: No such file or directory.\ndemo@box: Permission denied (publickey).\n", LinkState::NeedsLogin),
+            ("ssh: connect to host box port 22: Connection refused\n", LinkState::Offline),
+            ("kex_exchange_identification: read: Connection reset by peer: not found here\n", LinkState::Offline),
+        ] {
+            assert_eq!(classify(stderr), state, "{stderr}");
+        }
     }
 }

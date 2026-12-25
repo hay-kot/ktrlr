@@ -125,6 +125,7 @@
 
 #### Fixes
 
+- A Linux machine whose `sh` is dash, as on Debian and Ubuntu, or busybox, and that has an older ktrl but not this version, now links to that older ktrl. Before, it showed as offline.
 - An iPhone app you install with `mise run ios-device` has the app lock. Before, the lock was off in that build. Run it again to get the lock.
 - **Add a device** in the iPhone app says where a pairing code came from. For a link that you pasted or that opened the app, it also says how to check the key on your computer.
 - `ktrl machine add` refuses a target that starts with `-`, which `hc` would read as an option.
