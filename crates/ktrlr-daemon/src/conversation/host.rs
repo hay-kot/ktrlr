@@ -254,10 +254,22 @@ fn cut_mid_record(dir: &Path) -> bool {
     notes.filter(|n| n.sent.is_some() || n.wrote).last().is_some_and(|n| !n.wrote)
 }
 
-/// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history.
+/// Whether the agent never got `request`, the last record a daemon noted, which has no mark that it went in (`cut_mid_record`). A record is noted
+/// before it goes, and the first one goes only once the new process reads, so a daemon can be gone in between. An answer in
+/// the log says that the agent has it. One it has and did not answer yet goes out twice, which an agent can refuse; without it the agent waits forever.
+fn is_lost(dir: &Path, request: &serde_json::Value) -> bool {
+    let is_answer = |line: &[u8]| serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|r| r["method"].is_null() && !r["id"].is_null() && r["id"] == request["id"]);
+    request["method"].is_string() && !std::fs::read(dir.join("out")).unwrap_or_default().split(|b| *b == b'\n').any(is_answer)
+}
+
+/// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history. One of a request that the agent never got is left out.
 fn read_noted(dir: &Path, from: u64) -> std::collections::VecDeque<Noted> {
     let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
     let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str::<Noted>(line).ok()).filter(|n| n.at >= from).collect();
+    let last = noted.iter().rposition(|n| n.sent.is_some() || n.wrote);
+    if let Some(last) = last.filter(|last| !noted[*last].wrote && noted[*last].sent.as_ref().is_some_and(|request| is_lost(dir, request))) {
+        noted.remove(last);
+    }
     noted.sort_by_key(|n| n.at);
     noted.into()
 }
@@ -480,6 +492,35 @@ const NAP_MAX: std::time::Duration = std::time::Duration::from_millis(200);
 /// How much of the agent's stderr an error shows.
 const ERR_TAIL: u64 = 4096;
 
+/// What the earlier daemons sent a hosted agent, from their notes.
+#[derive(Default)]
+pub(super) struct SentBefore {
+    /// The method of each request, with the log offset it was noted at.
+    requests: Vec<(u64, String)>,
+    nothing: bool,
+}
+
+impl SentBefore {
+    fn of(noted: &std::collections::VecDeque<Noted>, from: u64, replay_to: u64) -> SentBefore {
+        let sent = || noted.iter().filter_map(|n| Some((n.at, n.sent.as_ref()?)));
+        SentBefore {
+            requests: sent().filter_map(|(at, record)| Some((at, record["method"].as_str()?.to_owned()))).collect(),
+            // An agent that wrote something, or whose first notes are compacted away, had its first request.
+            nothing: from == 0 && replay_to == 0 && sent().next().is_none(),
+        }
+    }
+
+    /// No daemon sent the agent anything yet.
+    pub(super) fn nothing(&self) -> bool {
+        self.nothing
+    }
+
+    /// Whether a daemon sent a request like `request` once it had read the log up to `at`. A later daemon sends an owed one at a later offset.
+    pub(super) fn has(&self, at: u64, request: &serde_json::Value) -> bool {
+        self.requests.iter().any(|(sent, method)| *sent >= at && request["method"] == method.as_str())
+    }
+}
+
 /// Follows a hosted agent's log from its start and applies each record to generation `generation` of
 /// conversation `key`. For an agent an earlier daemon started, records before `replay_to` came while no daemon read
 /// them, so they apply as a replay, with what that daemon noted put back where it came. The notes replay even when the
@@ -492,6 +533,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let replay_to = replay_to.unwrap_or(0);
     let from = link.from.load(Ordering::SeqCst);
     let mut noted = if replaying { read_noted(dir, from) } else { Default::default() };
+    let sent_before = SentBefore::of(&noted, from, replay_to);
     let opened = std::fs::File::open(dir.join("out")).and_then(|mut log| {
         std::io::Seek::seek(&mut log, std::io::SeekFrom::Start(from))?;
         Ok(log)
@@ -561,7 +603,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
                 if replaying && applied >= replay_to {
                     catch_up(&mut noted, None);
                     replaying = false;
-                    super::caught_up(inner, key, generation);
+                    super::caught_up(inner, key, generation, &sent_before);
                 }
             }
             continue;
@@ -569,7 +611,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
         if replaying {
             catch_up(&mut noted, None);
             replaying = false;
-            super::caught_up(inner, key, generation);
+            super::caught_up(inner, key, generation, &sent_before);
         }
         if exit.is_some() {
             break;

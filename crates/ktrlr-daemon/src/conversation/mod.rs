@@ -669,6 +669,8 @@ struct Conversation {
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
     /// came, but nothing goes out (no events, no replies, which the agent had already been sent) until it catches up.
     replaying: bool,
+    /// The requests the fold made in a replay, each with the log offset of the record it made it for (`caught_up`).
+    replay_requests: Vec<(u64, Value)>,
     /// A replay stamps its items with this, not with the time the daemon read them, so the turns keep their times and durations
     /// (t-dq3zdml1).
     replay_clock: ReplayClock,
@@ -801,6 +803,7 @@ impl Conversation {
     /// Takes the process, which ends or is replaced. A replay of what it said ends with it.
     fn take_process(&mut self) -> Option<Process> {
         self.replaying = false;
+        self.replay_requests.clear();
         self.statuses.clear();
         self.widgets.clear();
         self.process.take()
@@ -4355,7 +4358,10 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
 
 /// A reattached conversation replayed what its agent said while no daemon read it: the view gets all of it at once. When a
 /// switch or a stop took the agent during the replay, only the messages it handed back are left to put in the queue.
-fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+///
+/// The earlier daemon can have gone between two steps of the agent's handshake (codex, ACP), and the agent waits for the next one
+/// forever. So a request the replay made goes out now, unless `sent` has it.
+fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::SentBefore) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     if conversation.process.as_ref().is_none_or(|p| p.generation != generation) {
@@ -4386,7 +4392,9 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
     conversation.mark_subagents(conversation.calls_with_subagents());
     if let (Some(process), Some(driver)) = (&conversation.process, &mut conversation.driver) {
-        driver.caught_up().iter().for_each(|record| drop(process.stdin.push(record, None)));
+        let opening = if sent.nothing() { driver.start() } else { Vec::new() };
+        let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
+        opening.into_iter().chain(owed).chain(driver.caught_up()).for_each(|record| drop(process.stdin.push(&record, None)));
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
@@ -4581,6 +4589,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
     }
     let replaying = conversation.replaying;
+    if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| replaying) {
+        let at = link.noting_offset();
+        conversation.replay_requests.extend(replies.iter().filter(|r| r["method"].is_string()).map(|r| (at, r.clone())));
+    }
     let watch_runs = !replaying && !conversation.background_watched && conversation.transcript.runs.to_watch();
     if let Some(process) = conversation.process.as_ref().filter(|_| !replies.is_empty() && !replaying) {
         // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
@@ -5899,7 +5911,7 @@ mod tests {
             if gone {
                 message_gone(&daemon.inner, &key, 1, "m1")
             } else {
-                caught_up(&daemon.inner, &key, 1)
+                caught_up(&daemon.inner, &key, 1, &host::SentBefore::default())
             }
             let state = daemon.inner.state();
             let conversation = &state.conversations.by_key[&key];

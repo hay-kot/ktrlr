@@ -13366,6 +13366,75 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A daemon can go between two steps of codex's handshake. The answer to the first step comes while no daemon runs, and the next one takes the second step.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_thread() {
+    let mut h = Harness::start();
+    let codex = h.dir.path().join("bin/codex");
+    let held = STUB_CODEX_ECHO.replace(
+        r#"*'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;"#,
+        r#"*'"method":"initialize"'*)
+      : > "$0.asked"
+      while [ ! -e "$0.answer" ]; do sleep 0.02; done
+      printf '{"id":%s,"result":{}}\n' "$id"
+      : > "$0.answered" ;;"#,
+    );
+    assert!(held.contains("$0.answered"), "the stub waits with its answer");
+    executable(&codex, &held);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
+    let folder = h.folder("handshake-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "handshake-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    // The first message starts the agent.
+    h.conn().call("conversation.send", json!({"session": id, "text": "first"})).unwrap();
+    wait_until("codex to have the first request", || beside("asked").exists());
+    h.restart_after(|_| {
+        std::fs::write(beside("answer"), "").unwrap();
+        wait_until("codex to answer", || beside("answered").exists());
+    });
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+}
+
+/// The daemon can also go before it sent the agent anything.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_a_daemon_started_and_sent_nothing_gets_its_first_request_from_the_next() {
+    a_codex_without_its_first_request(|noted| std::fs::remove_file(noted).unwrap());
+}
+
+/// A record is noted before it goes, and it goes only once the new process reads.
+#[cfg(unix)]
+#[test]
+fn a_codex_whose_first_request_was_noted_and_not_written_gets_it_from_the_next_daemon() {
+    a_codex_without_its_first_request(|noted| {
+        let notes = std::fs::read_to_string(noted).unwrap();
+        let first = notes.lines().find(|line| line.contains(r#""method":"initialize""#)).unwrap();
+        std::fs::write(noted, format!("{first}\n")).unwrap();
+    });
+}
+
+#[cfg(unix)]
+fn a_codex_without_its_first_request(leave_notes: impl FnOnce(&Path)) {
+    let mut h = Harness::start();
+    let codex = h.dir.path().join("bin/codex");
+    executable(&codex, &STUB_CODEX_ECHO.replace("while IFS= read -r line; do", "IFS= read -r line\n: > \"$0.dropped\"\nwhile IFS= read -r line; do"));
+    let dropped = PathBuf::from(format!("{}.dropped", codex.display()));
+    let folder = h.folder("silent-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "silent-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    // The first message starts the agent.
+    h.conn().call("conversation.send", json!({"session": id, "text": "first"})).unwrap();
+    wait_until("the first request to go in and be dropped", || dropped.exists());
+    let (dir, _) = conversation_hosts(&h, bare(&id)).remove(0);
+    h.restart_after(|_| leave_notes(&dir.join("noted")));
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+}
+
 /// t-bsioqh3w: a message that starts codex again shows as its row once, after the thread's history, while codex echoes it
 /// and after the next daemon replays the turn.
 #[cfg(unix)]
