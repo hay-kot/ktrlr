@@ -5,7 +5,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::{RecursiveMode, Watcher};
 
@@ -44,7 +44,7 @@ impl Drop for Watch {
 
 /// Starts a thread that watches `folder` and calls `reload` once per burst of edits to `file`. One edit can reach it twice, through
 /// the stat check and through a file event that comes later, so `reload` must treat a read that finds nothing new as no change.
-/// An empty `file` is read only at the look after the one that found it empty (see [`Looks`]).
+/// An empty `file` is a save in progress once: it is read at the next look, about `STAT_EVERY` later or at its next change.
 /// It returns false to end the thread.
 ///
 /// Returns at once, and the file watch is set up on a thread of its own: on macOS notify's `watch` starts a new FSEvents
@@ -93,17 +93,36 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
             if !waiting && !reload() {
                 return;
             }
-            signal = loop {
-                match rx.recv_timeout(STAT_EVERY) {
-                    Ok(next) => break next,
-                    Err(mpsc::RecvTimeoutError::Timeout) if waiting || stamp(&path) != seen => break Signal::Read,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
+            signal = match next_look(&rx, &path, &seen, waiting, &mut _watcher) {
+                Some(signal) => signal,
+                None => return,
             };
         }
     })?;
     Ok(Watch { signals: tx })
+}
+
+/// Waits for the next look at `path`, last seen as `seen`: a signal, or the stat check. None when the watch stops.
+///
+/// While `waiting` on an empty file, only a change or the end of `STAT_EVERY` ends the wait. A signal that finds the file as it
+/// was, such as the truncate's own event that FSEvents brought late or the watch that just went live, would read the save in
+/// progress after all.
+fn next_look(rx: &mpsc::Receiver<Signal>, path: &Path, seen: &Stamp, waiting: bool, watcher: &mut Option<notify::RecommendedWatcher>) -> Option<Signal> {
+    let wait_ends = Instant::now() + STAT_EVERY;
+    loop {
+        let timeout = if waiting { wait_ends.saturating_duration_since(Instant::now()) } else { STAT_EVERY };
+        match rx.recv_timeout(timeout) {
+            Ok(next) if waiting && stamp(path) == *seen => {
+                if !take(next, watcher) {
+                    return None;
+                }
+            }
+            Ok(next) => return Some(next),
+            Err(mpsc::RecvTimeoutError::Timeout) if waiting || stamp(path) != *seen => return Some(Signal::Read),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 /// What one look at the file does.
@@ -218,6 +237,42 @@ mod tests {
         assert_eq!(looks.next(&stamp(&file)), Look::Wait);
         assert_eq!(looks.next(&stamp(&file)), Look::Read, "a file emptied on purpose still gets its error");
         assert_eq!(looks.next(&None), Look::Read, "a missing file is no save in progress");
+    }
+
+    /// A queued signal and a dropped sender: `next_look` either answers the signal, or waits on past it and ends with the channel.
+    fn look_after(signal: Signal, file: &Path, seen: &Stamp, waiting: bool) -> Option<Signal> {
+        let (tx, rx) = mpsc::channel();
+        tx.send(signal).unwrap();
+        drop(tx);
+        next_look(&rx, file, seen, waiting, &mut None)
+    }
+
+    #[test]
+    fn a_late_event_does_not_end_the_wait_on_a_file_that_is_still_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        emptied(&file);
+        let seen = stamp(&file);
+        assert!(look_after(Signal::Read, &file, &seen, true).is_none(), "FSEvents can bring the truncate's event seconds late");
+        std::fs::write(&file, "{}").unwrap();
+        assert!(matches!(look_after(Signal::Read, &file, &seen, true), Some(Signal::Read)), "the rest of the save ends the wait");
+        emptied(&file);
+        assert!(matches!(look_after(Signal::Read, &file, &stamp(&file), false), Some(Signal::Read)), "no wait: every signal is a look");
+    }
+
+    #[test]
+    fn a_wait_keeps_a_watch_that_goes_live_and_ends_at_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        emptied(&file);
+        let seen = stamp(&file);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Signal::Watching(notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap())).unwrap();
+        tx.send(Signal::Stop).unwrap();
+        let mut watcher = None;
+        assert!(next_look(&rx, &file, &seen, true, &mut watcher).is_none(), "a stop during the wait ends the thread");
+        assert!(watcher.is_some(), "the watch that went live during the wait is kept");
+        drop(tx);
     }
 
     #[test]
