@@ -392,7 +392,10 @@ const CATALOG: &str = include_str!("../../../api/ktrl-ops.json");
 /// the box's surface check.
 const LEFT_OUT: &[(&str, &str)] = &[
     ("session.revive", "it acts on the calling session, and the test's ktrl mcp runs in no session"),
-    ("input.active", "the app reports its input to its own daemon, which keeps it: the hub never sends it to a machine"),
+    (
+        "input.active",
+        "the hub answers it itself and passes the report on to each linked machine in the background, where it skips or falls back by that machine's surface: the caller never gets a refusal",
+    ),
     ("drive.send_comments", "the hub runs it and reads the document's draft first: with no draft comments on the box it stops there"),
     ("notification.raise", "the hub keeps the notifications of every machine's targets itself: it never sends one to the box"),
     ("notification.read", "the hub keeps the notifications of every machine's targets itself: it never sends one to the box"),
