@@ -385,6 +385,123 @@ fn machine_add_installs_and_links_a_machine_core_already_knows() {
     assert_eq!(hub.core_row()["session"], "ktrlr", "{}", hub.core_row());
 }
 
+/// The op catalog of this build: each op's input schema gives the hub an input it accepts and routes to the box.
+const CATALOG: &str = include_str!("../../../api/ktrl-ops.json");
+
+/// Gap ops the refusal check leaves out, and why: the hub answers each one itself before it routes, so no input makes it reach
+/// the box's surface check.
+const LEFT_OUT: &[(&str, &str)] = &[
+    ("session.revive", "it acts on the calling session, and the test's ktrl mcp runs in no session"),
+    ("input.active", "the app reports its input to its own daemon, which keeps it: the hub never sends it to a machine"),
+    ("drive.send_comments", "the hub runs it and reads the document's draft first: with no draft comments on the box it stops there"),
+    ("notification.raise", "the hub keeps the notifications of every machine's targets itself: it never sends one to the box"),
+    ("notification.read", "the hub keeps the notifications of every machine's targets itself: it never sends one to the box"),
+];
+
+/// The hub says an agent's name as `terminal` to a machine whose op predates `agent` (`machines/older_agents.rs`), or leaves it
+/// out where the op takes the session's files. Such a call is not refused: it reaches the box.
+fn said_in_older_words(op: &str, field: Option<&str>, theirs: &Value) -> bool {
+    let by_terminal = (op.starts_with("conversation.") && op != "conversation.adopt") || ["session.read", "session.send", "review.send", "terminal.hc"].contains(&op);
+    let takes_terminal = theirs["ops"][op].as_array().is_some_and(|fields| fields.contains(&json!("terminal")));
+    field == Some("agent") && ((by_terminal && takes_terminal) || ["conversation.attach", "conversation.files"].contains(&op))
+}
+
+/// Fields beyond the required ones that an op's own input check wants before the hub routes the call.
+const EXTRA_INPUT: &[(&str, &str)] = &[
+    ("conversation.model", r#"{"model": "from-the-hub"}"#),
+    ("conversation.send", r#"{"text": "from the hub"}"#),
+    ("session.send", r#"{"text": "from the hub"}"#),
+    ("terminal.hc", r#"{"args": ["list"]}"#),
+];
+
+/// A value of `schema`'s type for field `name`. A string is an id on the box in the shape the hub checks, so an op that
+/// routes by a session, task, run, share, project or workspace sends the call there. `session` is a real session on the box:
+/// the hub looks a session up before it routes.
+fn placeholder(schema: &Value, defs: &Value, name: &str, session: &str) -> Value {
+    if let Some(reference) = schema["$ref"].as_str() {
+        return placeholder(&defs[reference.trim_start_matches("#/$defs/")], defs, name, session);
+    }
+    if !schema["const"].is_null() {
+        return schema["const"].clone();
+    }
+    if let Some(value) = schema["enum"].as_array().and_then(|values| values.iter().find(|v| !v.is_null())) {
+        return value.clone();
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branch) = schema[key].as_array().and_then(|branches| branches.iter().find(|b| b["type"] != "null")) {
+            return placeholder(branch, defs, name, session);
+        }
+    }
+    let kind = match &schema["type"] {
+        Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).find(|k| *k != "null").unwrap_or("null"),
+        kind => kind.as_str().unwrap_or("object"),
+    };
+    match kind {
+        "string" => match name {
+            "machine" => json!(BOX),
+            "session" => json!(session),
+            "project" => json!(format!("{BOX}/drive/from-the-hub")),
+            "workspace" => json!(format!("{BOX}/workspace/from-the-hub")),
+            "agent" => json!("claude"),
+            "app" => json!("from-the-hub"),
+            _ => json!(format!("{BOX}/from-the-hub")),
+        },
+        "integer" | "number" => json!(1),
+        "boolean" => json!(false),
+        "array" => {
+            let wanted = schema["minItems"].as_u64().unwrap_or(0);
+            Value::Array((0..wanted).map(|_| placeholder(&schema["items"], defs, name, session)).collect())
+        }
+        "object" => {
+            let mut object = serde_json::Map::new();
+            for field in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                object.insert(field.to_owned(), placeholder(&schema["properties"][field], defs, field, session));
+            }
+            Value::Object(object)
+        }
+        _ => Value::Null,
+    }
+}
+
+/// The schema of `path` (`a.b`) inside an op's input schema.
+fn field_schema<'a>(mut schema: &'a Value, defs: &'a Value, path: &str) -> &'a Value {
+    for part in path.split('.') {
+        while let Some(reference) = schema["$ref"].as_str() {
+            schema = &defs[reference.trim_start_matches("#/$defs/")];
+        }
+        schema = &schema["properties"][part];
+    }
+    schema
+}
+
+/// The input of a call to `op` that the hub routes to the box: every required field, `machine` when the op takes one, the
+/// op's `EXTRA_INPUT`, and `field` (a gap of the box's surface) when given.
+fn input_for(op: &Value, field: Option<&str>, session: &str) -> Value {
+    let schema = &op["input_schema"];
+    let defs = &schema["$defs"];
+    let mut input = placeholder(schema, defs, "", session);
+    if schema["properties"].get("machine").is_some() {
+        input["machine"] = json!(BOX);
+    }
+    // An agent belongs to a session: an op that takes an agent checks for one before it routes.
+    if schema["properties"].get("session").is_some() {
+        input["session"] = json!(session);
+    }
+    if let Some((_, extra)) = EXTRA_INPUT.iter().find(|(name, _)| *name == op["name"]) {
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        input.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    }
+    if let Some(path) = field {
+        let value = placeholder(field_schema(schema, defs, path), defs, path.rsplit('.').next().unwrap(), session);
+        let mut at = &mut input;
+        for part in path.split('.') {
+            at = at.as_object_mut().unwrap().entry(part).or_insert_with(|| json!({}));
+        }
+        *at = value;
+    }
+    input
+}
+
 /// t-lxpvrwhp, the last row of the daemon-compatibility design's test matrix: a hub of this build links the last
 /// stable release's ktrl over real ssh, as it finds it on the machine. The hub lists that ktrl's version and how it
 /// compares, refuses each op and input field the stable surface lacks before it sends anything, and still runs the
@@ -411,35 +528,54 @@ fn a_hub_links_the_last_stable_ktrl_and_refuses_only_what_its_surface_lacks() {
     let ours = hub.json(&["machine", "surface", "local"]);
     let theirs = hub.json(&["machine", "surface", BOX]);
     assert_eq!(linked["surface"], theirs["hash"], "{linked}");
+    let catalog: Value = serde_json::from_str(CATALOG).unwrap();
+    let catalog: std::collections::HashMap<&str, &Value> = catalog["ops"].as_array().unwrap().iter().map(|op| (op["name"].as_str().unwrap(), op)).collect();
     let mut gaps = Vec::new();
     for (op, fields) in ours["ops"].as_object().unwrap() {
-        let Some(have) = theirs["ops"].get(op).and_then(Value::as_array) else {
-            gaps.push((op.clone(), json!({ "machine": BOX })));
-            continue;
+        let have = theirs["ops"].get(op).and_then(Value::as_array);
+        let missing: Vec<Option<String>> = match have {
+            None => vec![None],
+            Some(have) => fields.as_array().unwrap().iter().filter(|f| !have.contains(f)).map(|f| Some(f.as_str().unwrap().to_owned())).collect(),
         };
-        for field in fields.as_array().unwrap().iter().filter(|f| !have.contains(f)) {
-            let mut input = json!({ "machine": BOX });
-            let mut at = &mut input;
-            for part in field.as_str().unwrap().split('.') {
-                at = at.as_object_mut().unwrap().entry(part).or_insert_with(|| json!({}));
-            }
-            *at = json!("from the hub");
-            gaps.push((op.clone(), input));
+        for field in missing {
+            gaps.push((op.clone(), field));
         }
     }
     eprintln!("ktrl {stable} lacks {} ops and fields of this build ({VERSION}), surfaces {} and {}", gaps.len(), theirs["hash"], ours["hash"]);
     assert_eq!(gaps.is_empty(), theirs["hash"] == ours["hash"], "the hash differs exactly when the surfaces do");
-    // A list that merges every machine answers, and says in the box's row that it sent the box nothing.
-    for (op, input) in gaps {
-        let refused = hub.call(&op, input.clone());
-        let in_its_row = refused.as_ref().ok().and_then(|v| v["machines"].as_array()).and_then(|rows| rows.iter().find(|m| m["name"] == BOX)).and_then(|m| m["error"].as_str());
+    // The box's daemon keeps its sessions from run to run, so the name is new each time.
+    let named = format!("gaps-{}", std::process::id());
+    let created = hub.json(&["session", "create", &named, "--machine", BOX, "--path", "/tmp", "--agent", "sh"]);
+    let session = created["id"].as_str().filter(|id| id.starts_with("box/")).unwrap_or_else(|| panic!("a session on the box: {created}")).to_owned();
+    let mut not_refused = Vec::new();
+    for (op, field) in &gaps {
+        if let Some((_, why)) = LEFT_OUT.iter().find(|(name, _)| name == op) {
+            eprintln!("left out: {op}: {why}");
+            continue;
+        }
+        let entry = catalog.get(op.as_str()).unwrap_or_else(|| panic!("{op} is in this build's surface but not in api/ktrl-ops.json"));
+        let input = input_for(entry, field.as_deref(), &session);
+        let refused = hub.call(op, input.clone());
+        // Only a list that merges every machine answers: it says in the box's row that it sent the box nothing.
+        let merges = op.ends_with(".list");
+        let in_its_row = refused.as_ref().ok().filter(|_| merges).and_then(|v| v["machines"].as_array()).and_then(|rows| rows.iter().find(|m| m["name"] == BOX)).and_then(|m| m["error"].as_str());
+        // A field the box lacks altogether is named whole: a gap in `agent.extras` is refused as `agent`.
+        let names_the_gap = |e: &str| {
+            e.contains(op.as_str())
+                && e.contains(stable)
+                && field.as_deref().is_none_or(|f| f.match_indices('.').map(|(at, _)| &f[..at]).chain([f]).any(|named| e.contains(&format!("has no {named};"))))
+        };
         let ok = match (&refused, in_its_row) {
-            (Err(e), _) => e.starts_with("unsupported: ") && e.contains(&op) && e.contains(stable),
-            (Ok(_), Some(e)) => e.contains(&op) && e.contains(stable) && e.ends_with("nothing was sent"),
+            _ if said_in_older_words(op, field.as_deref(), &theirs) => !refused.as_ref().is_err_and(|e| e.starts_with("unsupported: ")),
+            (Err(e), _) => e.starts_with("unsupported: ") && names_the_gap(e),
+            (Ok(_), Some(e)) => names_the_gap(e) && e.ends_with("nothing was sent"),
             _ => false,
         };
-        assert!(ok, "{op} {input}: {refused:?}");
+        if !ok {
+            not_refused.push(format!("{op} {input}: {refused:?}"));
+        }
     }
+    assert!(not_refused.is_empty(), "{} gap calls were not refused for the gap:\n{}", not_refused.len(), not_refused.join("\n"));
 
     let title = format!("From the hub {}", std::process::id());
     let created = hub.json(&["task", "create", &title, "--type", "epic", "--machine", BOX]);
