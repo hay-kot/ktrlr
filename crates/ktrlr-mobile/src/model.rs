@@ -160,9 +160,14 @@ pub struct Snapshot {
     /// The names of the machines' workspaces, for the chats in them. A cache written before the field existed reads it as empty.
     #[serde(default)]
     pub workspaces: Vec<WorkspaceName>,
-    /// Everything that needs the person, newest first. A cache written before the field existed reads it as empty.
-    #[serde(default)]
+    /// Everything that needs the person, newest first. A cache written before the field existed reads it as empty, and one of another app
+    /// version leaves out the items that this one cannot read.
+    #[serde(default, deserialize_with = "readable_items")]
     pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
+}
+
+fn readable_items<'de, D: serde::Deserializer<'de>>(items: D) -> Result<Vec<crate::needs_you::NeedsYouItem>, D::Error> {
+    Ok(Vec::<Value>::deserialize(items)?.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
 }
 
 pub(crate) const UNANSWERED: &str = "unanswered";
@@ -179,6 +184,11 @@ pub enum HubError {
 }
 
 impl HubError {
+    /// A call went out and no answer came: it may have done its work.
+    pub(crate) fn unanswered(message: impl Into<String>) -> HubError {
+        HubError::Failed { kind: UNANSWERED.into(), message: message.into() }
+    }
+
     pub fn unavailable(message: impl Into<String>) -> HubError {
         HubError::Failed { kind: "unavailable".into(), message: message.into() }
     }

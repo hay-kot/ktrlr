@@ -10,8 +10,8 @@ final class HubStore {
 
     private(set) var snapshot: Snapshot
     private(set) var link: LinkState
-    /// What happened to the answer sent for a Needs you item, by item id. Gone once the item is.
-    private(set) var answerStates: [String: AnswerState] = [:]
+    /// The answers the person gave, by item id, each until its question is gone from the hub's snapshot.
+    private var givenAnswers: [String: GivenAnswer] = [:]
     /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
     private(set) var pushedSnapshots = 0
     /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
@@ -84,7 +84,7 @@ final class HubStore {
         routeTitles = []
         connecting = false
         pushedSnapshots = 0
-        answerStates = [:]
+        givenAnswers = [:]
         viaSsh = ssh
         let client = factory(relay)
         self.client = client
@@ -181,44 +181,86 @@ final class HubStore {
         }
     }
 
-    /// Every item that needs the person, newest first: the one source of the list, the bar's count and the marks in the tree.
-    var needsYou: [NeedsYouItem] { snapshot.needsYou }
+    /// Every item that needs the person, newest first: the one source of the list, the bar's count and the marks in the tree. An item
+    /// leaves with the tap that answers it, however slow the hub is to say so, and comes back when the answer fails.
+    var needsYou: [NeedsYouItem] {
+        snapshot.needsYou.filter { item in
+            guard let given = givenAnswers[item.id], given.failure == nil else { return true }
+            return !given.item.asksTheSame(as: item)
+        }
+    }
 
-    var needsYouCount: Int { snapshot.needsYou.count }
+    var needsYouCount: Int { needsYou.count }
 
-    /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent. The item leaves the
-    /// list when the daemon's next snapshot no longer has it, so a sent answer stays on screen as "Sent" until then.
+    /// The snapshot as the person sees it, for the marks in the tree.
+    var shownSnapshot: Snapshot {
+        var shown = snapshot
+        shown.needsYou = needsYou
+        return shown
+    }
+
+    /// What the person gave with an answer that failed, while the item still asks the same.
+    func answerDraft(_ item: NeedsYouItem) -> AnswerDraft? {
+        guard let given = givenAnswers[item.id], given.failure != nil, given.item.asksTheSame(as: item) else { return nil }
+        return given.draft
+    }
+
+    /// The typed words of an answer that failed, for an item that takes none now: the terminal can stay in its row for words.
+    func unsentWords(_ item: NeedsYouItem) -> String? { item.other ? nil : answerDraft(item)?.text }
+
+    /// Why the last answer to the item did not go through.
+    func answerFailure(_ item: NeedsYouItem) -> String? { givenAnswers[item.id]?.failure }
+
+    /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent.
     func answer(_ item: NeedsYouItem, option index: Int) async {
-        guard item.options.indices.contains(index) else { return }
-        let answer = item.options[index].answer ?? (item.source == .ask ? askAnswer(item: item, picks: [UInt32(index)], text: nil) : nil)
-        guard let answer else { return }
-        await send(answer, for: item, option: index)
+        guard item.options.indices.contains(index), let answer = item.options[index].answer ?? itemAnswer(item: item, picks: [UInt32(index)], text: nil) else { return }
+        await send(answer, for: item)
     }
 
-    /// Sends the picks and typed text of an ask. The core builds the call and refuses what the daemon would.
+    /// Sends the picks and typed text of a question. The core builds the answer and refuses what the other side would.
     func answer(_ item: NeedsYouItem, picks: [UInt32], text: String?) async {
-        guard let answer = askAnswer(item: item, picks: picks, text: text) else { return }
-        await send(answer, for: item, option: picks.first.map(Int.init) ?? -1)
+        guard let answer = itemAnswer(item: item, picks: picks, text: text) else { return }
+        await send(answer, for: item, draft: AnswerDraft(picks: picks, text: text))
     }
 
-    private func send(_ answer: Answer, for item: NeedsYouItem, option index: Int) async {
+    private func send(_ answer: Answer, for shown: NeedsYouItem, draft: AnswerDraft? = nil) async {
         guard let client, canWrite else { return }
-        if case .sending = answerStates[item.id] { return }
-        answerStates[item.id] = .sending(option: index)
+        // The banner shows only some of the options, and with those the question would not be known again.
+        let item = snapshot.needsYou.first { $0.id == shown.id && $0.isTheSameQuestion(as: shown) } ?? shown
+        if let given = givenAnswers[item.id], given.failure == nil { return }
+        let given = GivenAnswer(item: item, draft: draft)
+        givenAnswers[item.id] = given
+        let mine = generation
         do {
             try await client.answer(answer: answer)
-            answerStates[item.id] = .sent(option: index)
+            guard mine == generation else { return }
             if let target = answer.target { markSeen(target) }
-        } catch HubError.Failed(let kind, let message) {
-            if kind == "not_found" || kind == "conflict" {
-                answerStates[item.id] = .elsewhere
-                await refresh()
-            } else {
-                answerStates[item.id] = .failed(option: index, message: message)
-            }
+        } catch HubError.Failed(let kind, _) where kind == "not_found" || (kind == "conflict" && item.source != .terminalQuestion) {
+            // Answered elsewhere: the item stays away until the hub's next snapshot drops it.
+            guard mine == generation else { return }
+            await refresh()
         } catch {
-            answerStates[item.id] = .failed(option: index, message: error.plainText)
+            guard mine == generation else { return }
+            failed(given, error.plainText)
         }
+    }
+
+    /// The message goes with what the item asks now: a terminal can ask something else since the tap.
+    private func failed(_ given: GivenAnswer, _ message: String) {
+        let item = given.item
+        // The question after this one can have an answer of its own by now.
+        if let latest = givenAnswers[item.id], latest.id != given.id { return }
+        guard let now = snapshot.needsYou.first(where: { $0.id == item.id }) else { return }
+        var kept = item.isTheSameQuestion(as: now) ? given.draft : nil
+        // Words that are left in the terminal's own row are one more option there. The picks count by position and go only with the same options.
+        if !item.asksTheSame(as: now) { kept = kept?.text.map { AnswerDraft(picks: [], text: $0) } }
+        givenAnswers[item.id] = GivenAnswer(item: now, draft: kept, failure: message)
+    }
+
+    /// Reads what a blocked terminal asks again. Best effort: the next call tries again.
+    func recheckQuestion(terminal: String) async {
+        guard let client, canWrite else { return }
+        try? await client.recheckQuestion(terminal: terminal)
     }
 
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal {
@@ -370,8 +412,8 @@ final class HubStore {
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot
         pushedSnapshots += 1
-        let ids = Set(snapshot.needsYou.map(\.id))
-        answerStates = answerStates.filter { ids.contains($0.key) }
+        let asked = Dictionary(snapshot.needsYou.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        givenAnswers = givenAnswers.filter { id, given in asked[id].map(given.item.asksTheSame) ?? false }
     }
 }
 
@@ -383,7 +425,7 @@ private extension Answer {
         case .permission(let session, let agent, _, _), .question(let session, let agent, _, _):
             let machine = session.split(separator: "/").dropLast().first.map(String.init) ?? "local"
             return PushTarget(machine: machine, session: session, agent: agent, terminal: nil)
-        case .terminalDigit(let terminal, _):
+        case .terminal(let terminal, _, _, _):
             let machine = terminal.split(separator: "/").dropLast().first.map(String.init) ?? "local"
             return PushTarget(machine: machine, session: nil, agent: nil, terminal: terminal)
         case .ask:
@@ -392,13 +434,30 @@ private extension Answer {
     }
 }
 
-/// What became of the answer sent for one item.
-enum AnswerState: Equatable {
-    case sending(option: Int)
-    case sent(option: Int)
-    case failed(option: Int, message: String)
-    /// The daemon said it was already answered or gone.
-    case elsewhere
+/// The options and the words of an answer.
+struct AnswerDraft: Equatable {
+    var picks: [UInt32]
+    var text: String?
+}
+
+/// An answer on its way or taken, or one that failed.
+private struct GivenAnswer {
+    let id = UUID()
+    /// What the item asked. A terminal's item keeps its id while the questions in it change.
+    let item: NeedsYouItem
+    var draft: AnswerDraft?
+    var failure: String?
+}
+
+extension NeedsYouItem {
+    func asksTheSame(as other: NeedsYouItem) -> Bool {
+        isTheSameQuestion(as: other) && options.map(\.label) == other.options.map(\.label)
+    }
+
+    /// Also between an item and a copy of it with fewer options.
+    fileprivate func isTheSameQuestion(as other: NeedsYouItem) -> Bool {
+        question == other.question && seen == other.seen && round == other.round
+    }
 }
 
 /// Receives the Rust hub's callbacks on its own threads and hands them to the store on the main queue, in the order they came.

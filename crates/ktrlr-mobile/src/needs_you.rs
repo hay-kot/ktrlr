@@ -2,15 +2,15 @@
 //! hub reads the evidence (asks, notifications, terminal screens, conversation requests) and this module turns it into items.
 //!
 //! Sources, as the design lists them:
-//! - a terminal agent that is blocked (its report, and the menu on its screen when it draws one: one tap sends the digit),
+//! - a terminal agent that is blocked (its report, and the menu on its screen when it draws one, answered with its keys),
 //! - a conversation session's pending question or permission request (`conversation.show`, answered with `conversation.answer`),
 //! - a `ktrl ask` question (`ask.list`, answered with `ask.answer`),
 //! - a plugin approval, which the daemon only sees as an unread notification: shown, never answered.
 //!
-//! Every blocked session gets at least one item, so the Sessions "Needs you" chip and this list always agree.
+//! Every blocked session gets at least one item, except while its terminal shows that the question is answered, so the Sessions "Needs you" chip and this list always agree.
 
 use crate::model::{LooseTerminal, Session, SessionAgent, SessionTerminal, Snapshot, parse_rfc3339_ms};
-use crate::terminal_question::{self, TerminalQuestion};
+use crate::terminal_question::{self, Screen};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +32,7 @@ pub enum NeedsYouSource {
     Blocked,
 }
 
-/// What one tap on an option does, one variant per op that takes the answer. Swift passes it back to `Hub::answer` untouched.
+/// What answers a question, one variant per way the hub gives it. Swift passes it back to `Hub::answer` untouched.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Enum)]
 pub enum Answer {
     /// `ask.answer`.
@@ -41,8 +41,10 @@ pub enum Answer {
     Permission { session: String, agent: String, request: String, allow: bool },
     /// `conversation.answer` with answers by question id, to the agent whose conversation holds the request.
     Question { session: String, agent: String, request: String, answers: HashMap<String, Vec<String>> },
-    /// `terminal.keys` with one digit.
-    TerminalDigit { terminal: String, digit: u8 },
+    /// The picks or the typed text for the menu in a terminal. `seen` and `picks` are words and no digits (`TerminalQuestion::seen`,
+    /// `TerminalOption::words`): the hub finds them on the screen again before it presses a key, because by then the terminal can ask
+    /// something else.
+    Terminal { terminal: String, seen: String, picks: Vec<String>, text: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -52,6 +54,10 @@ pub struct NeedsYouOption {
     /// None when the phone cannot answer it (several questions, a multi-pick, a menu the screen did not show): the row offers
     /// to open the session instead.
     pub answer: Option<Answer>,
+    /// Its checkbox is on already, in the terminal.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub picked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -74,13 +80,22 @@ pub struct NeedsYouItem {
     pub agent: Option<String>,
     pub question: String,
     pub options: Vec<NeedsYouOption>,
-    /// A `ktrl ask` tag shown before the question.
+    /// A tag shown before the question: the one of a `ktrl ask`, or what keeps the phone from a terminal's whole menu.
     pub header: Option<String>,
-    /// The ask takes several picks, answered together with `ask_answer`.
+    /// The question takes several picks, answered together with `item_answer`.
     pub multi: bool,
-    /// The ask takes a typed answer of the person's own.
+    /// The question takes a typed answer of the person's own.
     pub other: bool,
     pub at_ms: i64,
+    /// What a terminal's question is told apart by (`Answer::Terminal`). None when the item is no menu of a terminal.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub seen: Option<String>,
+    /// How many answers the item's terminal has taken from this phone. A question that an agent asks again word for word differs in
+    /// nothing else from the one just answered.
+    #[serde(default)]
+    #[uniffi(default = 0)]
+    pub round: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -158,8 +173,10 @@ pub struct Evidence {
     pub approvals: Vec<Approval>,
     /// The turn of what `approvals` holds, as `asks_turn` is for the asks.
     pub approvals_turn: u64,
-    /// A blocked terminal's visible text by address, with the key it was read under.
-    pub screens: HashMap<String, Reading<Option<String>>>,
+    /// A blocked terminal's visible text by address.
+    pub screens: HashMap<String, ScreenReading>,
+    /// `NeedsYouItem::round` by terminal address. Kept when the terminal goes on to work: it can wait again before a snapshot says so.
+    pub rounds: HashMap<String, u32>,
     /// A blocked conversation agent's pending requests by session id and agent name.
     pub requests: HashMap<(String, String), Reading<Vec<ConversationRequest>>>,
     /// The turn of the last read of every conversation, counted as in `Reading::turn`. A reading with an earlier turn is older and changes nothing.
@@ -175,6 +192,47 @@ pub struct Reading<T> {
     pub value: T,
 }
 
+/// What a screen was read under. A change of either reads it again.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ScreenKey {
+    /// The terminal's report. Claude's names the first question of an ask until the last one is answered.
+    pub report: String,
+    pub updated_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenReading {
+    pub key: ScreenKey,
+    /// As `Reading::turn`.
+    pub turn: u64,
+    pub text: String,
+    /// A screen under the same report showed a menu. With nothing left that asks, the question is answered and the report is late.
+    pub asked: bool,
+}
+
+impl ScreenReading {
+    pub fn new(key: ScreenKey, turn: u64, text: String) -> ScreenReading {
+        let asked = matches!(terminal_question::read_screen(&text), Screen::Menu(_));
+        ScreenReading { key, turn, text, asked }
+    }
+
+    /// Only under the report the screen was read for: a newer one asks something that this screen does not show.
+    fn answered(&self, now: &ScreenKey) -> bool {
+        self.asked && self.key.report == now.report && terminal_question::read_screen(&self.text) == Screen::Quiet
+    }
+}
+
+/// Adds the screens that are newer than the ones held.
+pub fn keep_newer_screens(held: &mut HashMap<String, ScreenReading>, read: Vec<(String, ScreenReading)>) {
+    for (address, mut reading) in read {
+        let before = held.get(&address);
+        if before.is_none_or(|r| r.turn < reading.turn) {
+            reading.asked |= before.is_some_and(|r| r.asked && r.key.report == reading.key.report);
+            held.insert(address, reading);
+        }
+    }
+}
+
 /// Adds the readings that are newer than the ones held.
 pub fn keep_newer<K: Eq + Hash, T>(held: &mut HashMap<K, Reading<T>>, read: Vec<(K, Reading<T>)>) {
     for (key, reading) in read {
@@ -188,17 +246,28 @@ fn is_needing(status: Option<&str>) -> bool {
     matches!(status, Some("blocked" | "error"))
 }
 
-fn terminal_key(terminal: &SessionTerminal, session: &Session) -> String {
-    format!("{}|{}|{}", terminal.report_msg.as_deref().unwrap_or_default(), terminal.report_kind.as_deref().unwrap_or_default(), session.updated_ms)
+fn terminal_key(terminal: &SessionTerminal, session: &Session) -> ScreenKey {
+    let report = format!("{}|{}", terminal.report_msg.as_deref().unwrap_or_default(), terminal.report_kind.as_deref().unwrap_or_default());
+    ScreenKey { report, updated_ms: session.updated_ms }
 }
 
-/// The blocked terminals whose screens are out of date: address and the key to read them under. Sessions of a machine that
-/// is offline are the hub's last copy and are left alone.
-pub fn screens_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, String)> {
+/// Every blocked terminal and the key to read its screen under. Sessions of a machine that is offline are the hub's last copy and are
+/// left alone.
+fn blocked_terminals(snapshot: &Snapshot) -> impl Iterator<Item = (&str, ScreenKey)> {
     let sessions =
-        snapshot.sessions.iter().filter(|s| !s.stale).flat_map(|s| s.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(move |t| (t.address.clone(), terminal_key(t, s))));
-    let loose = snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(|t| (t.address.clone(), String::new()));
-    sessions.chain(loose).filter(|(address, key)| evidence.screens.get(address).is_none_or(|r| &r.key != key)).collect()
+        snapshot.sessions.iter().filter(|s| !s.stale).flat_map(|s| s.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(move |t| (t.address.as_str(), terminal_key(t, s))));
+    let loose = snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(|t| (t.address.as_str(), ScreenKey::default()));
+    sessions.chain(loose)
+}
+
+/// The key to read a terminal's screen under now, None when the terminal does not wait.
+pub fn screen_key(snapshot: &Snapshot, address: &str) -> Option<ScreenKey> {
+    blocked_terminals(snapshot).find(|(blocked, _)| *blocked == address).map(|(_, key)| key)
+}
+
+/// The blocked terminals whose screens are out of date.
+pub fn screens_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, ScreenKey)> {
+    blocked_terminals(snapshot).filter(|(address, key)| evidence.screens.get(*address).is_none_or(|r| &r.key != key)).map(|(address, key)| (address.to_owned(), key)).collect()
 }
 
 /// The agents of `session` that wait on their conversation: in the conversation view, not closed, and blocked.
@@ -237,12 +306,14 @@ pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
         let before = items.len();
         session_items(session, evidence, &mut items);
         let asked = evidence.asks.iter().any(|a| session_matches(session, a));
-        if items.len() == before && !asked {
+        // An answered menu is no reason why a session reports an error.
+        let answered = session.status.as_deref() == Some("blocked") && session.terminals.iter().any(|t| evidence.screens.get(&t.address).is_some_and(|r| r.answered(&terminal_key(t, session))));
+        if items.len() == before && !asked && !answered {
             items.push(fallback_item(session));
         }
     }
     for terminal in snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")) {
-        items.push(loose_item(terminal, evidence));
+        items.extend(loose_item(terminal, evidence));
     }
     for approval in &evidence.approvals {
         items.push(approval_item(approval));
@@ -251,21 +322,26 @@ pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
     items
 }
 
-/// The `ask.answer` call for the picks (indexes into the item's options) and the typed text of a `ktrl ask` item. None when the item
-/// is no ask, nothing is given, a pick is out of range, typed text is not allowed, or a single-pick ask gets more than one answer:
-/// the daemon would refuse each of those, so the phone does not send them.
+/// The answer with the picks (indexes into the item's options) and the typed text, for a `ktrl ask` and a terminal's menu. None when
+/// the item is neither, nothing is given, a pick is out of range, typed text is not allowed, or a single-pick question gets more than one
+/// answer: the daemon or the terminal would not take those, so the phone does not send them.
 #[uniffi::export]
-pub fn ask_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> Option<Answer> {
-    let id = item.id.strip_prefix("ask:").filter(|_| item.source == NeedsYouSource::Ask)?;
+pub fn item_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) -> Option<Answer> {
     let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
     if (text.is_some() && !item.other) || picks.len() + usize::from(text.is_some()) == 0 || (!item.multi && picks.len() + usize::from(text.is_some()) > 1) {
         return None;
     }
-    // An ask of several questions is answered on the desktop: its one-pick options carry no answer.
+    // An ask of several questions and a menu that the phone does not see whole are answered elsewhere: their options carry no answer.
     if !item.multi && picks.iter().any(|&i| item.options.get(i as usize).is_some_and(|o| o.answer.is_none())) {
         return None;
     }
-    let mut options: Vec<String> = picks.iter().map(|&i| item.options.get(i as usize).map(|o| o.label.clone())).collect::<Option<_>>()?;
+    let picked: Vec<&NeedsYouOption> = picks.iter().map(|&i| item.options.get(i as usize)).collect::<Option<_>>()?;
+    if let Some(seen) = item.seen {
+        let picks = picked.iter().map(|o| terminal_question::option_words(&o.label, o.detail.as_deref())).collect();
+        return Some(Answer::Terminal { terminal: item.terminal?, seen, picks, text });
+    }
+    let id = item.id.strip_prefix("ask:").filter(|_| item.source == NeedsYouSource::Ask)?;
+    let mut options: Vec<String> = picked.iter().map(|o| o.label.clone()).collect();
     options.extend(text);
     Some(Answer::Ask { id: id.to_owned(), options })
 }
@@ -309,7 +385,7 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
     let options = ask
         .options
         .iter()
-        .map(|o| NeedsYouOption { label: o.label.clone(), detail: o.description.clone(), answer: one_pick.then(|| Answer::Ask { id: ask.id.clone(), options: vec![o.label.clone()] }) })
+        .map(|o| NeedsYouOption { label: o.label.clone(), detail: o.description.clone(), answer: one_pick.then(|| Answer::Ask { id: ask.id.clone(), options: vec![o.label.clone()] }), picked: false })
         .collect();
     NeedsYouItem {
         id: format!("ask:{}", ask.id),
@@ -326,6 +402,8 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
         multi: ask.multi && !several,
         other: ask.other && !several,
         at_ms: ask.at_ms,
+        seen: None,
+        round: 0,
     }
 }
 
@@ -333,8 +411,7 @@ fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
 /// does not hide a blocked conversation beside it.
 fn session_items(session: &Session, evidence: &Evidence, items: &mut Vec<NeedsYouItem>) {
     for terminal in session.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")) {
-        let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
-        items.push(terminal_item(session, terminal, screen));
+        items.extend(terminal_item(session, terminal, evidence));
     }
     for agent in blocked_in_conversation(session) {
         if let Some(reading) = evidence.requests.get(&(session.id.clone(), agent.name.clone())) {
@@ -357,10 +434,13 @@ fn titled(session: &Session, agent: Option<&str>) -> String {
     }
 }
 
-fn terminal_item(session: &Session, terminal: &SessionTerminal, screen: Option<&str>) -> NeedsYouItem {
-    let (question, options) = terminal_menu(&terminal.address, terminal.report_msg.as_deref(), screen);
+/// None once the question on the screen is answered, though the terminal still reports blocked.
+fn terminal_item(session: &Session, terminal: &SessionTerminal, evidence: &Evidence) -> Option<NeedsYouItem> {
+    let report = terminal_key(terminal, session).report;
+    let screen = evidence.screens.get(&terminal.address).filter(|r| r.key.report == report);
+    let TerminalAsk { question, options, header, multi, other, seen } = terminal_ask(&terminal.address, terminal.report_msg.as_deref(), screen)?;
     let agent = agent_of_terminal(session, terminal);
-    NeedsYouItem {
+    Some(NeedsYouItem {
         id: format!("terminal:{}", terminal.address),
         source: NeedsYouSource::TerminalQuestion,
         machine: terminal.machine.clone(),
@@ -371,17 +451,18 @@ fn terminal_item(session: &Session, terminal: &SessionTerminal, screen: Option<&
         agent,
         question,
         options,
-        header: None,
-        multi: false,
-        other: false,
+        header,
+        multi,
+        other,
         at_ms: session.updated_ms,
-    }
+        seen,
+        round: evidence.rounds.get(&terminal.address).copied().unwrap_or_default(),
+    })
 }
 
-fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> NeedsYouItem {
-    let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
-    let (question, options) = terminal_menu(&terminal.address, None, screen);
-    NeedsYouItem {
+fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> Option<NeedsYouItem> {
+    let TerminalAsk { question, options, header, multi, other, seen } = terminal_ask(&terminal.address, None, evidence.screens.get(&terminal.address))?;
+    Some(NeedsYouItem {
         id: format!("terminal:{}", terminal.address),
         source: NeedsYouSource::TerminalQuestion,
         machine: terminal.machine.clone(),
@@ -392,23 +473,64 @@ fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> NeedsYouItem {
         agent: None,
         question,
         options,
-        header: None,
-        multi: false,
-        other: false,
+        header,
+        multi,
+        other,
         at_ms: 0,
-    }
+        seen,
+        round: evidence.rounds.get(&terminal.address).copied().unwrap_or_default(),
+    })
 }
 
-/// The question and tappable options of a blocked terminal: the menu on its screen, else the words of its report with no
-/// option the phone could press blindly.
-fn terminal_menu(address: &str, report: Option<&str>, screen: Option<&str>) -> (String, Vec<NeedsYouOption>) {
-    if let Some(TerminalQuestion { question, options }) = screen.and_then(terminal_question::parse_screen) {
-        let options = options.into_iter().map(|o| NeedsYouOption { label: o.label, detail: o.detail, answer: Some(Answer::TerminalDigit { terminal: address.to_owned(), digit: o.digit }) }).collect();
-        return (question, options);
-    }
-    match report.and_then(terminal_question::parse_report) {
-        Some((question, labels)) => (question, labels.into_iter().map(|label| NeedsYouOption { label, detail: None, answer: None }).collect()),
-        None => (report.filter(|r| !r.is_empty()).map_or_else(|| "Waiting for you".to_owned(), str::to_owned), Vec::new()),
+/// The part of an item that a terminal's screen decides.
+#[derive(Default)]
+struct TerminalAsk {
+    question: String,
+    options: Vec<NeedsYouOption>,
+    header: Option<String>,
+    multi: bool,
+    other: bool,
+    seen: Option<String>,
+}
+
+/// What a blocked terminal asks: the menu on its screen, else the words of its report with no option the phone could press blindly. None
+/// when its question is answered.
+fn terminal_ask(address: &str, report: Option<&str>, reading: Option<&ScreenReading>) -> Option<TerminalAsk> {
+    let words = |question: String| TerminalAsk { question, ..TerminalAsk::default() };
+    let asked = reading.is_some_and(|r| r.asked);
+    match reading.map_or(Screen::Quiet, |r| terminal_question::read_screen(&r.text)) {
+        Screen::Menu(menu) => {
+            // A menu with checkboxes is answered whole, so the phone has to see all of it.
+            let whole = !menu.typing && !(menu.multi && menu.hidden > 0);
+            let one_tap = whole && !menu.multi;
+            let options = menu
+                .options
+                .iter()
+                .map(|o| NeedsYouOption {
+                    label: o.label.clone(),
+                    detail: o.detail.clone(),
+                    answer: one_tap.then(|| Answer::Terminal { terminal: address.to_owned(), seen: menu.seen.clone(), picks: vec![o.words()], text: None }),
+                    picked: o.picked == Some(true),
+                })
+                .collect();
+            let header = match menu.hidden {
+                _ if menu.typing => Some("typing in the terminal".to_owned()),
+                0 if menu.multi && menu.other.is_some() => Some("type your own in the terminal".to_owned()),
+                0 => None,
+                hidden => Some(format!("+{hidden} in the terminal")),
+            };
+            Some(TerminalAsk { question: menu.question, options, header, multi: whole && menu.multi, other: one_tap && menu.other.is_some(), seen: Some(menu.seen) })
+        }
+        Screen::Quiet if asked => None,
+        // The report still names the first question of the ask, and that one can be answered by now.
+        Screen::Unreadable | Screen::Typing if asked => Some(words("Open the terminal to answer".into())),
+        Screen::Quiet | Screen::Unreadable | Screen::Typing => Some(match report.and_then(terminal_question::parse_report) {
+            Some((question, labels)) => {
+                let options = labels.into_iter().map(|label| NeedsYouOption { label, detail: None, answer: None, picked: false }).collect();
+                TerminalAsk { options, ..words(question) }
+            }
+            None => words(report.filter(|r| !r.is_empty()).map_or_else(|| "Waiting for you".to_owned(), str::to_owned)),
+        }),
     }
 }
 
@@ -421,6 +543,7 @@ pub fn request_options(session: &str, agent: &str, request: &ConversationRequest
                 label: label.into(),
                 detail: None,
                 answer: Some(Answer::Permission { session: session.to_owned(), agent: agent.to_owned(), request: request.request.clone(), allow }),
+                picked: false,
             };
             (NeedsYouSource::Permission, question, vec![option("Allow", true), option("Deny", false)])
         }
@@ -441,6 +564,7 @@ pub fn request_options(session: &str, agent: &str, request: &ConversationRequest
                                 request: request.request.clone(),
                                 answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]),
                             }),
+                            picked: false,
                         })
                         .collect()
                 })
@@ -469,6 +593,8 @@ fn request_item(session: &Session, agent: &str, request: &ConversationRequest) -
         multi: false,
         other: false,
         at_ms,
+        seen: None,
+        round: 0,
     }
 }
 
@@ -490,6 +616,8 @@ fn fallback_item(session: &Session) -> NeedsYouItem {
         multi: false,
         other: false,
         at_ms: session.updated_ms,
+        seen: None,
+        round: 0,
     }
 }
 
@@ -509,6 +637,8 @@ fn approval_item(approval: &Approval) -> NeedsYouItem {
         multi: false,
         other: false,
         at_ms: approval.at_ms,
+        seen: None,
+        round: 0,
     }
 }
 
@@ -654,8 +784,12 @@ mod tests {
         json!({"id": "i", "kind": "tool", "started_at": 8_500, "tool": {"name": "Bash", "status": "asking", "request": request, "input": {"command": command}}})
     }
 
-    fn screen(text: &str) -> Reading<Option<String>> {
-        Reading { key: String::new(), turn: 0, value: Some(text.to_owned()) }
+    fn screen(text: &str) -> ScreenReading {
+        ScreenReading::new(ScreenKey::default(), 1, text.to_owned())
+    }
+
+    fn screen_now(snapshot: &Snapshot, address: &str, text: &str) -> ScreenReading {
+        ScreenReading::new(screen_key(snapshot, address).unwrap(), 1, text.to_owned())
     }
 
     const MENU: &str = "Which lands first: PR #88 or the catalog?
@@ -668,13 +802,13 @@ mod tests {
         let snap =
             snapshot(vec![session("box/s-1", "review", "blocked", vec![terminal("box/t7", "blocked", Some("answer: Which lands first: PR #88 or the catalog? (#88 first · Catalog first)"))], 5_000)]);
         let mut evidence = Evidence::default();
-        evidence.screens.insert("box/t7".into(), screen(MENU));
+        evidence.screens.insert("box/t7".into(), screen_now(&snap, "box/t7", MENU));
         let items = derive(&snap, &evidence);
         assert_eq!(items.len(), 1);
         let item = &items[0];
         assert_eq!((item.id.as_str(), item.source, item.machine.as_str(), item.title.as_str(), item.repo.as_str()), ("terminal:box/t7", NeedsYouSource::TerminalQuestion, "box", "review", "acme/api"));
         assert_eq!(item.question, "Which lands first: PR #88 or the catalog?");
-        assert_eq!(item.options[1].answer, Some(Answer::TerminalDigit { terminal: "box/t7".into(), digit: 2 }));
+        assert!(matches!(&item.options[1].answer, Some(Answer::Terminal { terminal, picks, text: None, .. }) if terminal == "box/t7" && picks.len() == 1), "{:?}", item.options[1].answer);
         assert_eq!(item.terminal.as_deref(), Some("box/t7"));
     }
 
@@ -682,7 +816,7 @@ mod tests {
     fn without_a_menu_on_screen_the_report_gives_words_and_no_blind_keys() {
         let snap = snapshot(vec![session("local/s-1", "a", "blocked", vec![terminal("t1", "blocked", Some("answer: Tabs or spaces? (Tabs · Spaces)"))], 1)]);
         let mut evidence = Evidence::default();
-        evidence.screens.insert("t1".into(), Reading { key: String::new(), turn: 0, value: None });
+        evidence.screens.insert("t1".into(), screen_now(&snap, "t1", ""));
         let item = &derive(&snap, &evidence)[0];
         assert_eq!(item.question, "Tabs or spaces?");
         assert_eq!(item.options.iter().map(|o| (o.label.as_str(), o.answer.is_some())).collect::<Vec<_>>(), [("Tabs", false), ("Spaces", false)]);
@@ -784,17 +918,17 @@ mod tests {
         let item = ask_item_of(json!({"other": true, "questions": questions}));
         assert_eq!((item.question.as_str(), item.header.as_deref(), item.multi, item.other), ("Pick?", Some("2 questions"), false, false));
         assert!(item.options.iter().all(|o| o.answer.is_none()), "one tap would answer one question of two");
-        assert_eq!(ask_answer(item.clone(), vec![0], None), None);
-        assert_eq!(ask_answer(item, vec![], Some("mine".into())), None);
+        assert_eq!(item_answer(item.clone(), vec![0], None), None);
+        assert_eq!(item_answer(item, vec![], Some("mine".into())), None);
         let one = ask_item_of(json!({"questions": [{"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "other": false}]}));
         assert_eq!(one.header.as_deref(), Some("Test"));
         assert_eq!(one.options[1].answer, Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }), "an ask of one question is unchanged");
     }
 
     #[test]
-    fn ask_answer_builds_picks_and_typed_text_and_refuses_what_the_daemon_would() {
+    fn item_answer_builds_picks_and_typed_text_and_refuses_what_the_daemon_would() {
         let single = ask_item_of(json!({"other": true}));
-        let said = |item: &NeedsYouItem, picks: Vec<u32>, text: Option<&str>| ask_answer(item.clone(), picks, text.map(str::to_owned));
+        let said = |item: &NeedsYouItem, picks: Vec<u32>, text: Option<&str>| item_answer(item.clone(), picks, text.map(str::to_owned));
         assert_eq!(said(&single, vec![1], None), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }));
         assert_eq!(said(&single, vec![], Some("  my own  ")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["my own".into()] }));
         assert_eq!(said(&single, vec![0], Some("and more")), None, "a single pick takes one answer");
@@ -804,7 +938,7 @@ mod tests {
         assert_eq!(said(&closed, vec![], Some("text")), None, "an ask with other false refuses typed text");
         let multi = ask_item_of(json!({"multi": true, "other": true}));
         assert_eq!(said(&multi, vec![0, 1], Some("x")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["A".into(), "B".into(), "x".into()] }));
-        assert_eq!(ask_answer(NeedsYouItem { source: NeedsYouSource::TerminalQuestion, ..single }, vec![0], None), None);
+        assert_eq!(item_answer(NeedsYouItem { source: NeedsYouSource::Permission, ..single }, vec![0], None), None);
     }
 
     #[test]
@@ -855,7 +989,7 @@ mod tests {
         let items = derive(&snap, &evidence);
         assert_eq!(
             (items.len(), items[0].title.as_str(), items[0].session.clone(), items[0].options[0].answer.clone()),
-            (1, "bash build.sh", None, Some(Answer::TerminalDigit { terminal: "box/t9".into(), digit: 1 }))
+            (1, "bash build.sh", None, Some(Answer::Terminal { terminal: "box/t9".into(), seen: "Overwrite?".into(), picks: vec!["yes".into()], text: None }))
         );
     }
 
@@ -880,7 +1014,7 @@ mod tests {
         let mut evidence = Evidence::default();
         let wanted = screens_to_read(&snap, &evidence);
         assert_eq!(wanted.len(), 1);
-        evidence.screens.insert(wanted[0].0.clone(), Reading { key: wanted[0].1.clone(), turn: 0, value: None });
+        evidence.screens.insert(wanted[0].0.clone(), ScreenReading::new(wanted[0].1.clone(), 1, String::new()));
         assert!(screens_to_read(&snap, &evidence).is_empty(), "the same report is not read twice");
         snap.sessions[0].terminals[0].report_msg = Some("answer: Next? (c · d)".into());
         assert_eq!(screens_to_read(&snap, &evidence).len(), 1, "a new question is read");
@@ -1011,11 +1145,85 @@ mod tests {
             multi: false,
             other: false,
             at_ms,
+            seen: None,
+            round: 0,
         };
         let groups = group_by_machine(vec![item("a", "box", 9), item("b", "local", 1), item("c", "box", 5), item("d", "air", 7), item("e", "local", 3)]);
         assert_eq!(
             groups.iter().map(|g| (g.machine.as_str(), g.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>(),
             [("local", vec!["e", "b"]), ("air", vec!["d"]), ("box", vec!["a", "c"])]
         );
+    }
+
+    fn recorded(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/tests/fixtures/claude-ask/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn asking(report: &str, updated_ms: i64) -> Snapshot {
+        snapshot(vec![session("local/s-1", "api", "blocked", vec![terminal("t1", "blocked", Some(report))], updated_ms)])
+    }
+
+    /// The items after the hub read these screens one after the other, each under the row it goes with.
+    fn after(reads: &[(&Snapshot, &str)]) -> Vec<NeedsYouItem> {
+        let mut evidence = Evidence::default();
+        for (turn, (snap, text)) in reads.iter().enumerate() {
+            let key = screen_key(snap, "t1").unwrap();
+            keep_newer_screens(&mut evidence.screens, vec![("t1".into(), ScreenReading::new(key, turn as u64 + 1, (*text).to_owned()))]);
+        }
+        derive(reads.last().unwrap().0, &evidence)
+    }
+
+    #[test]
+    fn an_answered_question_leaves_while_the_terminal_still_reports_it() {
+        let (row, later) = (asking("answer: Which lands first? (a · b)", 7), asking("answer: Which lands first? (a · b)", 8));
+        assert_eq!(after(&[(&row, &recorded("one"))]).len(), 1);
+        assert_eq!(after(&[(&row, &recorded("one")), (&row, "● Working\n")]), [], "nor does the session's own blank item come back");
+        assert_eq!(after(&[(&row, &recorded("one")), (&later, "● Working\n")]), [], "another change of the session is no new question");
+        let next = asking("approve Bash: make", 9);
+        assert_eq!(after(&[(&row, &recorded("one")), (&next, "● Working\n")])[0].question, "approve Bash: make", "a new report is");
+    }
+
+    #[test]
+    fn a_question_the_terminal_is_too_short_for_still_waits_and_does_not_show_the_first_ones_words() {
+        let row = asking("answer: Which lands first? (a · b)", 7);
+        let short = "  +5 more options\n  enter to select · esc to cancel\n";
+        assert_eq!(after(&[(&row, short)])[0].question, "Which lands first?");
+        let items = after(&[(&row, &recorded("three-1-wide")), (&row, short)]);
+        assert_eq!((items[0].question.as_str(), items[0].options.len()), ("Open the terminal to answer", 0));
+    }
+
+    #[test]
+    fn a_menu_with_checkboxes_is_answered_whole_or_not_at_all() {
+        let row = asking("answer: Checks? (a · b)", 7);
+        let picked = after(&[(&row, &recorded("three-2-multi-picked-wide"))]).remove(0);
+        assert!(picked.multi && !picked.other && picked.options.iter().all(|o| o.answer.is_none()));
+        assert_eq!(picked.header.as_deref(), Some("type your own in the terminal"));
+        assert_eq!(picked.options.iter().map(|o| o.picked).collect::<Vec<_>>(), [true, false, true]);
+        let Some(Answer::Terminal { picks, text: None, .. }) = item_answer(picked.clone(), vec![0, 1], None) else { panic!() };
+        assert_eq!(picks, ["UnittestsFast", "UItestsSlow"]);
+        assert_eq!(item_answer(picked, vec![0], Some("mine".into())), None);
+        let clipped = recorded("three-2-multi-wide").replace("       Next", "  +2 more options");
+        let cut = after(&[(&row, &clipped)]).remove(0);
+        assert_eq!((cut.multi, cut.header.as_deref()), (false, Some("+2 in the terminal")));
+        assert_eq!(item_answer(cut, vec![0], None), None, "the phone does not see every checkbox");
+    }
+
+    #[test]
+    fn a_menu_that_takes_typed_text_now_offers_no_option() {
+        let row = asking("answer: Order? (a · b)", 7);
+        let typing = after(&[(&row, &recorded("one-typing"))]).remove(0);
+        assert!(!typing.other && typing.options.iter().all(|o| o.answer.is_none()));
+        let open = after(&[(&row, &recorded("one"))]).remove(0);
+        assert!(open.other);
+        assert!(matches!(item_answer(open, vec![], Some(" Neither ".into())), Some(Answer::Terminal { picks, text: Some(text), .. }) if picks.is_empty() && text == "Neither"));
+    }
+
+    #[test]
+    fn an_older_read_of_a_screen_does_not_bring_an_answered_question_back() {
+        let row = asking("answer: Q? (a · b)", 7);
+        let key = screen_key(&row, "t1").unwrap();
+        let mut held = HashMap::from([("t1".to_owned(), ScreenReading { asked: true, ..ScreenReading::new(key.clone(), 5, "● Working\n".into()) })]);
+        keep_newer_screens(&mut held, vec![("t1".into(), ScreenReading::new(key, 4, recorded("one")))]);
+        assert_eq!(derive(&row, &Evidence { screens: held, ..Evidence::default() }), []);
     }
 }

@@ -113,14 +113,6 @@ struct NeedsYouBanner: View {
         Array(item.options.enumerated()).filter { $0.element.answer != nil }
     }
 
-    /// An answer that went, or one that was given elsewhere, has nothing left to ask: the banner leaves soon after it.
-    private var settled: Bool {
-        switch store.answerStates[item.id] {
-        case .sent, .elsewhere: true
-        default: false
-        }
-    }
-
     var body: some View {
         let options = Array(answerable.prefix(Self.optionLimit))
         VStack(alignment: .leading, spacing: 8) {
@@ -143,7 +135,11 @@ struct NeedsYouBanner: View {
             if !options.isEmpty {
                 store.questionOptions(for: item.limited(to: options.map(\.offset)), idStem: "banner-option-\(item.id)", compact: true)
             }
-            status
+            if let failure = store.answerFailure(item) {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .accessibilityIdentifier("banner-failed")
+            }
             if more > 0 {
                 Button {
                     center.dismissAll()
@@ -164,35 +160,15 @@ struct NeedsYouBanner: View {
         .bannerCard(cornerRadius: 26)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("banner")
-        .bannerBehavior(entry, seconds: settled ? 1.5 : 12, announcement: "Needs you. \(item.title) on \(devices.label(of: item.machine)) asks: \(item.question)", haptic: .alert)
+        .bannerBehavior(entry, seconds: 12, announcement: "Needs you. \(item.title) on \(devices.label(of: item.machine)) asks: \(item.question)", haptic: .alert)
     }
 
     private var header: some View {
-        QuestionHeader(title: item.title, tag: item.source == .ask ? item.header : nil, place: place)
+        QuestionHeader(title: item.title, tag: item.header, place: place)
     }
 
     private var place: String {
         [item.repo.isEmpty ? nil : item.repo, devices.label(of: item.machine)].compactMap { $0 }.joined(separator: " \u{00b7} ")
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        switch store.answerStates[item.id] {
-        case .sent:
-            Label("Sent", systemImage: "paperplane")
-                .font(.caption.weight(.medium))
-                .accessibilityIdentifier("banner-sent")
-        case .failed(_, let message):
-            Label(message, systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .accessibilityIdentifier("banner-failed")
-        case .elsewhere:
-            Label("Answered elsewhere", systemImage: "checkmark.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .sending, nil:
-            EmptyView()
-        }
     }
 
     private var opensHint: String {

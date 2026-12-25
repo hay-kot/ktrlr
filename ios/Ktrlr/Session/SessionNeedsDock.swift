@@ -8,13 +8,30 @@ struct SessionNeedsDock: View {
 
     var body: some View {
         if !items.isEmpty {
-            VStack(spacing: 8) {
-                ForEach(items, id: \.id) { item in
-                    SessionNeedsCard(item: item)
+            FittedScroll {
+                VStack(spacing: 8) {
+                    ForEach(items, id: \.id) { item in
+                        SessionNeedsCard(item: item)
+                    }
                 }
             }
             .accessibilityIdentifier("session-needs")
         }
+    }
+}
+
+/// As tall as its content while there is room, and a scroll view in the room there is when the content is taller. `ViewThatFits` would swap
+/// two copies of the content, and the text the person types goes with the copy.
+struct FittedScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: height)
     }
 }
 
@@ -25,14 +42,14 @@ private struct SessionNeedsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            QuestionHeader(title: item.askedBy, tag: item.source == .ask ? item.header : nil)
+            QuestionHeader(title: item.askedBy, tag: item.header)
             Text(item.question)
                 .font(.subheadline)
                 .foregroundStyle(theme.color("foreground"))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             store.questionOptions(for: item, idStem: "session-needs-option-\(item.id)")
-            QuestionStatus(state: store.answerStates[item.id])
+            QuestionFailure(message: store.answerFailure(item), typed: store.unsentWords(item))
         }
         .padding(12)
         .background(theme.color("surface"), in: RoundedRectangle(cornerRadius: 14))
@@ -40,6 +57,13 @@ private struct SessionNeedsCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(item.askedBy)
         .accessibilityIdentifier("session-needs-\(item.id)")
+    }
+}
+
+extension HubStore {
+    /// The items that lie over the terminal at `address`.
+    func docked(_ items: [NeedsYouItem], over address: String) -> [NeedsYouItem] {
+        items.filter { $0.terminal != address || $0.takesAnswer || answerFailure($0) != nil }
     }
 }
 

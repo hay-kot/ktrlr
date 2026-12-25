@@ -66,9 +66,11 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 SessionNeedsDock(items: needs)
-                if let ask = view.ask {
-                    AskDock(ask: ask, enabled: store.canWrite, sent: chat.answered.contains(ask.request), answering: chat.answering == ask.request) { option in
-                        Task { await chat.answer(ask, option: option) }
+                if let ask = view.ask, !chat.answered.contains(ask.request), chat.answering != ask.request {
+                    FittedScroll {
+                        AskDock(ask: ask, enabled: store.canWrite) { option in
+                            Task { await chat.answer(ask, option: option) }
+                        }
                     }
                 }
                 if store.canWrite, let menu = commandMenu(draft: draft, agent: view.agent, commands: view.commands) {

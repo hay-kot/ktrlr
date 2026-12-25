@@ -65,10 +65,10 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
     assert_eq!(demo.ok("push.unregister", json!({"machine": "local", "device": "d1"})).await["removed"], false);
     let terminals = demo.ok("terminal.list", json!({})).await;
     let loose = terminals["terminals"][0]["address"].clone();
-    let (method, params) = answer_call(&Answer::TerminalDigit { terminal: loose.as_str().unwrap().into(), digit: 1 });
-    demo.ok(method, params).await;
+    demo.ok("terminal.keys", json!({"terminal": loose, "keys": ["1"]})).await;
     let read = demo.ok("terminal.read", json!({"terminal": loose, "lines": 0})).await;
     assert_eq!(read["text"], "demo@demo-mac ~/code/recipes % 1");
+    demo.ok("terminal.send", json!({"terminal": loose, "text": "2", "force": true})).await;
     assert_eq!(demo.refused("terminal.read", json!({"terminal": "t999"})).await, ErrorKind::NotFound);
     demo.ok("daemon.paths", json!({"machine": "demo-box"})).await;
     for method in ["repo.list", "agent.check"] {
@@ -81,12 +81,12 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
     let shown = demo.ok("conversation.show", chat.clone()).await;
     let request = shown["items"].as_array().unwrap().iter().find_map(|item| item["tool"]["request"].as_str()).unwrap().to_owned();
     assert_eq!(demo.refused("conversation.send", json!({"session": blocked, "agent": "claude", "text": "hi"})).await, ErrorKind::Conflict);
-    let (method, params) = answer_call(&Answer::Permission { session: blocked.clone(), agent: "claude".into(), request, allow: false });
+    let (method, params) = answer_call(&Answer::Permission { session: blocked.clone(), agent: "claude".into(), request, allow: false }).unwrap();
     demo.ok(method, params.clone()).await;
     assert_eq!(demo.refused(method, params).await, ErrorKind::NotFound, "it was answered");
 
     let asked = demo.ok("ask.list", json!({})).await["asks"][0]["id"].as_str().unwrap().to_owned();
-    let (method, params) = answer_call(&Answer::Ask { id: asked, options: vec!["Family".into()] });
+    let (method, params) = answer_call(&Answer::Ask { id: asked, options: vec!["Family".into()] }).unwrap();
     demo.ok(method, params).await;
 
     demo.ok("conversation.send", json!({"session": blocked, "agent": "claude", "text": "hi"})).await;

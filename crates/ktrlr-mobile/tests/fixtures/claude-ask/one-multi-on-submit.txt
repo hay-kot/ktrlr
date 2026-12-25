@@ -1,0 +1,14 @@
+──────────────────────────────────────────────────
+  Ask · Checks
+
+  Which checks should run before the merge?
+    1. [✔] Unit tests
+           Fast
+    2. [ ] UI tests
+           Slow
+    3. [✔] Lint
+           Style only
+    4. [ ] Type something else
+  ❯    Submit
+
+  enter to confirm · esc to cancel

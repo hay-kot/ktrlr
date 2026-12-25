@@ -1,0 +1,13 @@
+──────────────────────────────────────────────────
+  Ask  Order ✔   Checks ✔   Release ✔   Notes ✔
+   Submit
+
+  Order:    Catalog first
+  Checks:   UI tests
+  Release:  Next week
+  Notes:    Agent
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  enter to select · esc to cancel

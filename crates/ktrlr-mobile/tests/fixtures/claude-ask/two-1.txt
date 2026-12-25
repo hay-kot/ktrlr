@@ -1,0 +1,11 @@
+──────────────────────────────────────────────────
+  Ask  Release   Notes   Submit
+
+  When does it ship?
+  ❯ 1. Today
+       After the checks
+    2. Monday
+       With the notes
+    3. Type something else
+
+  enter to select · esc to cancel

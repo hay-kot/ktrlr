@@ -1,0 +1,40 @@
+       Line 34 of a long answer
+       Line 35 of a long answer
+       Line 36 of a long answer
+       Line 37 of a long answer
+       Line 38 of a long answer
+       Line 39 of a long answer
+       Line 40 of a long answer
+       Line 41 of a long answer
+       Line 42 of a long answer
+       Line 43 of a long answer
+       Line 44 of a long answer
+       Line 45 of a long answer
+       Line 46 of a long answer
+       Line 47 of a long answer
+       Line 48 of a long answer
+       Line 49 of a long answer
+       Line 50 of a long answer
+       Line 51 of a long answer
+       Line 52 of a long answer
+       Line 53 of a long answer
+       Line 54 of a long answer
+       Line 55 of a long answer
+       Line 56 of a long answer
+       Line 57 of a long answer
+       Line 58 of a long answer
+       Line 59 of a long answer
+       Line 60 of a long answer
+       Line 61 of a long answer
+       Line 62 of a long answer
+       Line 63 of a long answer
+       Line 64 of a long answer
+       Line 65 of a long answer
+       Line 66 of a long answer
+       Line 67 of a long answer
+       Line 68 of a long answer
+       Line 69 of a long answer
+       Line 70 of a long answer
+ ↑ 39 more lines · +2 more options
+  enter to submit · ctrl+g to edit in Vim · esc
+  to cancel

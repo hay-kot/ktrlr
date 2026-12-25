@@ -4,14 +4,18 @@
 //! options numbered from 1, one selected with a marker, and a footer of key hints. Pressing an option's digit picks it. This
 //! module finds the last such menu on a screen and gives the question and the options with their digits. The desktop has
 //! no reader of this kind (it shows the agent's question through the conversation or an ask card), so the rules are
-//! written here; the cases in the tests are the shapes the agents draw.
+//! written here; the cases in the tests are the shapes the agents draw, and `tests/fixtures/claude-ask` holds screens
+//! recorded from claude's question tool.
 //!
 //! One digit is one key, so a menu has at most nine options and a longer one is cut at nine.
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const SELECTORS: [char; 6] = ['❯', '>', '›', '▶', '→', '*'];
+const SELECTORS: [char; 8] = ['❯', '>', '›', '▶', '→', '*', SCROLLED_UP, '↓'];
+/// Marks the first visible option when claude had to scroll the ones above it out of a short terminal.
+const SCROLLED_UP: char = '↑';
 const RULES: [char; 4] = ['─', '━', '═', '-'];
+const BARS: [char; 3] = ['│', '┃', '║'];
 const CORNERS: [char; 18] = ['╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '├', '┤', '┏', '┓', '┗', '┛', '╔', '╗', '╚', '╝'];
 /// Lines that may follow the last option: a blank line, a rule, a footer of key hints, a prompt.
 const TAIL_LINES: usize = 8;
@@ -21,32 +25,110 @@ pub struct TerminalOption {
     /// The key that picks it: 1 to 9.
     pub digit: u8,
     pub label: String,
-    /// The line of explanation under the option, when the agent draws one.
+    /// The explanation under the option, when the agent draws one, joined over the lines it wraps to.
     pub detail: Option<String>,
+    /// Whether its checkbox is on. None for an option with no checkbox.
+    pub picked: Option<bool>,
+}
+
+impl TerminalOption {
+    /// What the option says, the same in a terminal of any width. A label that wraps continues where the explanation starts, so only both
+    /// together stay the same.
+    pub fn words(&self) -> String {
+        option_words(&self.label, self.detail.as_deref())
+    }
+}
+
+pub fn option_words(label: &str, detail: Option<&str>) -> String {
+    squeezed(label.chars().chain(detail.unwrap_or_default().chars()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalQuestion {
     pub question: String,
+    /// The options that one key picks. The row for an answer of the person's own is not among them.
     pub options: Vec<TerminalOption>,
+    /// The digit of the row that takes a typed answer ("Type something else").
+    pub other: Option<u8>,
+    /// The options have checkboxes, and a digit only turns one on or off.
+    pub multi: bool,
+    /// The selection is on the row that sends the checked options.
+    pub on_submit: bool,
+    /// The typed answer's row takes text now, so a digit would be typed into it.
+    pub typing: bool,
+    /// How many options the terminal has no room for.
+    pub hidden: u32,
+    /// What this question is told apart by: the words above the options, so that two dialogs with the same last line ("Do you want to
+    /// proceed?") and another command over it differ. The same in a terminal of any width.
+    pub seen: String,
 }
 
-/// The last menu on the screen, or None when it shows none. Asks for at least two options, numbered 1, 2, 3 in order.
+/// What a blocked terminal's screen says about its question.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    Menu(TerminalQuestion),
+    /// A question is open, but it is no menu that can be read: the terminal is too short for it, or it wants words.
+    Unreadable,
+    /// The words that a person types into the menu's row take so much room that the menu is not on the screen any more.
+    Typing,
+    /// Nothing on the screen asks.
+    Quiet,
+}
+
+pub fn read_screen(text: &str) -> Screen {
+    match parse_screen(text) {
+        Some(question) if question.typing || !takes_words(text) => Screen::Menu(question),
+        // A list among those words reads as a menu too.
+        _ if takes_words(text) => Screen::Typing,
+        _ if last_words(text).contains("esctocancel") || ends_in_a_prompt(text) => Screen::Unreadable,
+        _ => Screen::Quiet,
+    }
+}
+
+/// Whether claude's key hints are the ones it shows while its row for words is open.
+fn takes_words(text: &str) -> bool {
+    let hints = last_words(text);
+    // It names the editor only on a machine that has one.
+    hints.contains("entertosubmitctrl+gtoedit") || hints.contains("entertosubmitesctocancel")
+}
+
+/// Whether the screen stops at a question of a program that draws no menu, such as `Overwrite? [y/N]` or `Password:`.
+fn ends_in_a_prompt(text: &str) -> bool {
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_lowercase();
+    ["?", ":", "[y/n]", "(y/n)", "(yes/no)", "[yes/no]"].iter().any(|end| last.ends_with(end))
+}
+
+/// The end of the screen without its spaces, in lower case: a footer of key hints wraps anywhere in a narrow terminal.
+fn last_words(text: &str) -> String {
+    let mut lines: Vec<&str> = text.lines().rev().filter(|l| !l.trim().is_empty()).take(4).collect();
+    lines.reverse();
+    squeezed(lines.iter().flat_map(|l| l.chars())).to_lowercase()
+}
+
+/// Text without spaces, frames and marks. ASCII signs stay: they tell one command from another.
+fn squeezed(text: impl Iterator<Item = char>) -> String {
+    text.filter(|c| c.is_alphanumeric() || c.is_ascii_graphic()).collect()
+}
+
+/// The last menu on the screen, or None when it shows none. Asks for at least two options, numbered in order from 1, or from
+/// the first one in sight when the menu says that it is scrolled.
 pub fn parse_screen(text: &str) -> Option<TerminalQuestion> {
     let lines: Vec<&str> = text.lines().collect();
     let mut found: Option<Menu> = None;
     let mut open: Option<Menu> = None;
     for (at, line) in lines.iter().enumerate() {
         let cells = cells_of(line);
-        let numbered: Vec<&Cell> = cells.iter().filter(|c| c.number.is_some()).collect();
+        let typed = open.as_ref().is_some_and(|menu| menu.holds_typed(line));
+        let numbered: Vec<&Cell> = cells.iter().filter(|c| c.number.is_some() && !typed).collect();
         let continues = open.as_ref().is_some_and(|menu| numbered.first().is_some_and(|c| c.number == Some(menu.last + 1)));
-        if numbered.first().is_some_and(|c| c.number == Some(1)) && !continues {
+        let starts = numbered.first().is_some_and(|c| c.number == Some(1) || line.trim_start().starts_with(SCROLLED_UP));
+        if starts && !continues {
             if let Some(menu) = open.take().filter(Menu::is_menu) {
                 found = Some(menu);
             }
-            open = Some(Menu::start(at, &cells));
+            open = Some(Menu::start(at, line, &cells));
         } else if continues {
-            open.as_mut().expect("continues implies open").extend(at, &cells);
+            open.as_mut().expect("continues implies open").extend(at, line, &cells);
         } else if let Some(menu) = open.as_mut() {
             if !menu.absorb(at, line) {
                 if let Some(done) = open.take().filter(Menu::is_menu) {
@@ -132,7 +214,7 @@ fn cells_of(line: &str) -> Vec<Cell> {
 
 /// A line without its box borders and selector marker.
 fn strip_frame(line: &str) -> &str {
-    let line = line.trim().trim_matches(|c| matches!(c, '│' | '┃' | '║')).trim();
+    let line = line.trim().trim_matches(BARS).trim();
     let line = line.strip_prefix(|c| SELECTORS.contains(&c)).map_or(line, |rest| if rest.starts_with(char::is_whitespace) || rest.starts_with(|c: char| c.is_ascii_digit()) { rest } else { line });
     line.trim_start_matches(' ').trim()
 }
@@ -153,45 +235,75 @@ struct Menu {
     /// The line of the first option, and of the last thing that belongs to the menu.
     first: usize,
     end: usize,
+    /// The number of the last option.
     last: u8,
+    on_submit: bool,
+    /// The number of the option with the selector before it.
+    selected: Option<u8>,
+    /// The column of the last option's number.
+    column: usize,
     options: Vec<TerminalOption>,
     /// The words before option 1 on its own line ("Which first?" in an inline menu).
     lead: Option<String>,
 }
 
 impl Menu {
-    fn start(at: usize, cells: &[Cell]) -> Menu {
+    fn start(at: usize, line: &str, cells: &[Cell]) -> Menu {
         let lead = cells.first().filter(|c| c.number.is_none()).map(|c| c.text.clone());
-        let mut menu = Menu { first: at, end: at, last: 0, options: Vec::new(), lead };
-        menu.extend(at, cells);
+        let first = cells.iter().find_map(|c| c.number).unwrap_or(1);
+        let mut menu = Menu { first: at, end: at, last: first.saturating_sub(1), on_submit: false, selected: None, column: 0, options: Vec::new(), lead };
+        menu.extend(at, line, cells);
         menu
     }
 
-    fn extend(&mut self, at: usize, cells: &[Cell]) {
+    fn extend(&mut self, at: usize, line: &str, cells: &[Cell]) {
         self.end = at;
+        self.column = column_of(line, strip_frame(line));
+        if line.trim_matches(|c: char| c.is_whitespace() || BARS.contains(&c)).starts_with(SELECTORS) {
+            self.selected = cells.iter().find_map(|c| c.number);
+        }
         for cell in cells {
             let Some(number) = cell.number else { continue };
-            if number as usize != self.options.len() + 1 {
+            if number != self.last + 1 {
                 break;
             }
             if number <= 9 {
-                self.options.push(TerminalOption { digit: number, label: cell.text.clone(), detail: None });
+                let (label, picked) = checkbox(&cell.text);
+                self.options.push(TerminalOption { digit: number, label: label.to_owned(), detail: None, picked });
             }
             self.last = number;
         }
     }
 
-    /// Takes a line that is not an option when it belongs to the menu: an explanation under an option, or a blank line or
-    /// rule between options. False ends the menu.
+    /// Whether the line is inside the selected last option: a list that a person types into the row for words has numbers too.
+    fn holds_typed(&self, line: &str) -> bool {
+        self.is_menu() && self.selected == Some(self.last) && column_of(line, strip_frame(line)) > self.column
+    }
+
+    /// Takes a line that is not an option when it belongs to the menu: an explanation under an option, the row that sends the checked
+    /// options, or a blank line or rule between options. False ends the menu.
     fn absorb(&mut self, at: usize, line: &str) -> bool {
         if line.trim().is_empty() || is_rule(line) {
+            return true;
+        }
+        let text = strip_frame(line);
+        if matches!(text, "Submit" | "Next") && self.options.iter().any(|o| o.picked.is_some()) {
+            self.on_submit = line.trim() != text;
+            self.end = at;
             return true;
         }
         let indented = line.len() - line.trim_start().len() >= 3;
         if indented && !self.options.is_empty() {
             let option = self.options.last_mut().expect("checked non-empty");
-            if option.detail.is_none() {
-                option.detail = Some(strip_frame(line).to_owned());
+            match &mut option.detail {
+                None => option.detail = Some(text.to_owned()),
+                Some(detail) if self.end + 1 == at => {
+                    if !(detail.ends_with(breaks_anywhere) && text.starts_with(breaks_anywhere)) {
+                        detail.push(' ');
+                    }
+                    detail.push_str(text);
+                }
+                Some(_) => {}
             }
             self.end = at;
             true
@@ -205,9 +317,71 @@ impl Menu {
     }
 
     fn into_question(self, lines: &[&str]) -> TerminalQuestion {
-        let question = self.lead.clone().filter(|l| !l.is_empty()).or_else(|| question_above(lines, self.first)).unwrap_or_else(|| "Choose an option".to_owned());
-        TerminalQuestion { question, options: self.options }
+        let lead = self.lead.clone().filter(|l| !l.is_empty());
+        let mut options = self.options;
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        let above = if labels == ["Submit answers", "Cancel"] { answers_above(lines, self.first) } else { question_above(lines, self.first) };
+        let after = squeezed(lines[self.end + 1..].iter().flat_map(|l| l.chars())).to_lowercase();
+        let other = options.iter().position(|o| o.label.starts_with("Type something")).map(|at| options.remove(at).digit);
+        let mut seen = lead.as_ref().map(|l| squeezed(l.chars())).unwrap_or_default();
+        seen.insert_str(0, &words_above(lines, self.first));
+        TerminalQuestion {
+            question: lead.or(above).unwrap_or_else(|| "Choose an option".to_owned()),
+            other,
+            multi: options.iter().any(|o| o.picked.is_some()),
+            on_submit: self.on_submit,
+            // Claude offers the editor under other dialogs too, and there a digit still picks. Its row for words is always the last.
+            typing: self.selected == Some(self.last) && (after.contains("entertosubmitesc") || after.contains("ctrl+gtoedit")),
+            hidden: hidden_options(&after),
+            seen,
+            options,
+        }
     }
+}
+
+/// A label without the checkbox before it, and whether that one is on.
+fn checkbox(label: &str) -> (&str, Option<bool>) {
+    let mut chars = label.chars();
+    let (Some('['), Some(mark), Some(']')) = (chars.next(), chars.next(), chars.next()) else { return (label, None) };
+    let rest = chars.as_str();
+    if rest.starts_with(char::is_whitespace) && matches!(mark, ' ' | 'x' | 'X' | '✔' | '✓') { (rest.trim(), Some(mark != ' ')) } else { (label, None) }
+}
+
+/// The number of a `+3 more options` line.
+fn hidden_options(after: &str) -> u32 {
+    let Some((before, _)) = after.split_once("moreoption") else { return 0 };
+    before.rsplit_once('+').and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+}
+
+/// The answers that claude lists over its last step, one per line.
+fn answers_above(lines: &[&str], first: usize) -> Option<String> {
+    let says_something = |line: &&str| !strip_frame(line).is_empty() && !is_rule(line);
+    let last = lines[..first].iter().rposition(says_something)?;
+    let top = lines[..last].iter().rposition(|l| !says_something(l)).map_or(0, |blank| blank + 1);
+    let answers: Vec<String> = lines[top..=last].iter().map(|l| strip_frame(l).split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    Some(answers.join("\n"))
+}
+
+/// The words above the menu, back to the rule or box border its dialog starts with. A rule right over the question belongs inside the
+/// dialog (it closes a diff or a command), so the words over that one count too. A line of hyphens is part of the command or the diff
+/// that is asked about: what stands over it can be the only difference between two dialogs.
+fn words_above(lines: &[&str], first: usize) -> String {
+    let border = |line: &str| {
+        let line = line.replace('-', " ");
+        is_rule(&line) || is_titled_rule(&line)
+    };
+    let Some(last) = lines[..first].iter().rposition(|l| !squeezed(l.chars()).is_empty() && !border(l)) else { return String::new() };
+    let question = lines[..=last].iter().rposition(|l| strip_frame(l).is_empty() || border(l)).map_or(0, |at| at + 1);
+    let mut top = question;
+    while top > 0 {
+        let line = lines[top - 1];
+        let has_more = lines[top..question].iter().any(|l| !border(l) && !squeezed(l.chars()).is_empty());
+        if border(line) && has_more {
+            break;
+        }
+        top -= 1;
+    }
+    squeezed(lines[top..=last].iter().filter(|l| !border(l)).flat_map(|l| l.chars()))
 }
 
 /// The closest words above the menu, with the lines they wrap over.
@@ -323,7 +497,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
         let question = parse_screen(screen).unwrap();
         assert_eq!(question.question, "Which lands first: PR #88 or the catalog?");
         let labels: Vec<_> = question.options.iter().map(|o| (o.digit, o.label.as_str())).collect();
-        assert_eq!(labels, [(1, "#88 first (Recommended)"), (2, "Catalog first"), (3, "Type something."), (4, "Chat about this")]);
+        assert_eq!(labels, [(1, "#88 first (Recommended)"), (2, "Catalog first"), (4, "Chat about this")]);
+        assert_eq!(question.other, Some(3), "the row for typed text is no option");
         assert_eq!(question.options[0].detail.as_deref(), Some("Ships the fix now"));
         assert_eq!(question.options[2].detail, None);
     }
@@ -628,5 +803,179 @@ Should search match aliases?
         );
         assert_eq!(parse_report("answer: Open question"), Some(("Open question".into(), vec![])));
         assert_eq!(parse_report("approve Bash: touch x"), None);
+    }
+
+    fn recorded(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/tests/fixtures/claude-ask/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn menu(name: &str) -> TerminalQuestion {
+        match read_screen(&recorded(name)) {
+            Screen::Menu(question) => question,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    fn labels(question: &TerminalQuestion) -> Vec<(u8, &str)> {
+        question.options.iter().map(|o| (o.digit, o.label.as_str())).collect()
+    }
+
+    #[test]
+    fn a_recorded_question_gives_its_options_and_the_row_for_typed_text() {
+        let one = menu("one");
+        assert_eq!(one.question, "Which lands first: the search endpoint or the catalog?");
+        assert_eq!(labels(&one), [(1, "Endpoint first"), (2, "Catalog first")]);
+        assert_eq!((one.other, one.multi, one.typing, one.hidden), (Some(3), false, false, 0));
+        let four = menu("four-1");
+        assert_eq!(four.question, "Two changes are ready and both touch the search. Which one lands first, the endpoint or the catalog behind a setting?");
+        assert_eq!(four.options[0].detail.as_deref(), Some("Ships the fix now, and the catalog follows after its review is done"), "an explanation keeps the lines it wraps to");
+    }
+
+    #[test]
+    fn each_question_of_one_recorded_ask_is_told_from_the_others() {
+        let asks = ["three-1-wide", "three-2-multi-wide", "three-3-wide", "three-review-wide"].map(menu);
+        assert_eq!(
+            asks.each_ref().map(|q| q.question.as_str()),
+            [
+                "Which lands first: the search endpoint or the catalog?",
+                "Which checks should run before the merge?",
+                "When does it ship?",
+                "Order: Endpoint first\nChecks: Unit tests, Lint\nRelease: Monday"
+            ]
+        );
+        assert_eq!(labels(&asks[3]), [(1, "Submit answers"), (2, "Cancel")]);
+        for (at, ask) in asks.iter().enumerate() {
+            assert!(asks[at + 1..].iter().all(|other| other.seen != ask.seen), "{}", ask.question);
+        }
+    }
+
+    #[test]
+    fn recorded_checkboxes_say_which_are_on_and_turning_one_on_is_the_same_question() {
+        let (empty, picked) = (menu("three-2-multi-wide"), menu("three-2-multi-picked-wide"));
+        assert!(empty.multi && picked.multi);
+        assert_eq!(empty.options.iter().map(|o| o.picked).collect::<Vec<_>>(), [Some(false); 3]);
+        assert_eq!(picked.options.iter().map(|o| o.picked).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
+        assert_eq!(labels(&picked), [(1, "Unit tests"), (2, "UI tests"), (3, "Lint")]);
+        assert_eq!(picked.options[2].detail.as_deref(), Some("Style only"), "the row after the options is not an explanation");
+        assert_eq!(empty.seen, picked.seen);
+    }
+
+    #[test]
+    fn the_recorded_row_that_sends_the_checks_is_told_from_the_options() {
+        assert!(!menu("one-multi").on_submit);
+        let ready = menu("one-multi-on-submit");
+        assert!(ready.on_submit && !ready.typing);
+        assert_eq!(ready.seen, menu("one-multi").seen);
+    }
+
+    #[test]
+    fn a_recorded_row_that_takes_text_says_so_because_a_digit_would_be_typed() {
+        for name in ["one-typing", "one-multi-typing-row"] {
+            assert!(menu(name).typing, "{name}");
+        }
+        assert_eq!(menu("one-typing").seen, menu("one").seen);
+    }
+
+    #[test]
+    fn a_recorded_short_terminal_says_how_many_options_it_hides() {
+        let clipped = menu("short-clipped");
+        assert_eq!((labels(&clipped), clipped.hidden, clipped.other), (vec![(1, "Today"), (2, "Monday")], 3, None));
+        let scrolled = menu("short-scrolled");
+        assert_eq!((labels(&scrolled), scrolled.hidden), (vec![(2, "Monday"), (3, "Friday")], 3), "the digits stay the ones claude takes");
+        assert_eq!(scrolled.question, "When does it ship?");
+        assert_eq!(scrolled.seen, clipped.seen);
+    }
+
+    #[test]
+    fn a_dialog_is_told_apart_by_the_command_over_the_same_question() {
+        let dialog = |command: &str, rule: &str| {
+            let screen = format!("● Working on it\n{rule}\n Bash command\n\n   {command}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n");
+            parse_screen(&screen).unwrap()
+        };
+        let long = "─".repeat(60);
+        assert_eq!(dialog("rm a", &long).question, dialog("rm a*", &long).question);
+        assert_ne!(dialog("rm a", &long).seen, dialog("rm a*", &long).seen);
+        assert_eq!(dialog("rm a", &long).seen, dialog("rm a", &long[..90]).seen, "a narrower terminal shows the same dialog");
+        let diff = |line: &str| parse_screen(&format!("{long}\n Edit file\n{long}\n 1 {line}\n{long}\n Do you want to make this edit?\n 1. Yes\n 2. No\n")).unwrap().seen;
+        assert_ne!(diff("a = 1"), diff("a = 2"), "a rule between the change and the question does not hide the change");
+    }
+
+    #[test]
+    fn a_line_of_dashes_in_a_command_does_not_hide_the_words_over_it() {
+        let rule = "─".repeat(50);
+        for line in ["# ---", "---", "--- a/list.txt", "# ─── cleanup"] {
+            let dialog = |target: &str| {
+                parse_screen(&format!("{rule}\n Bash command\n\n   drop {target}\n   {line}\n   print done\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n")).unwrap().seen
+            };
+            assert_ne!(dialog("prod"), dialog("scratch"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_long_command_is_told_apart_by_its_first_line() {
+        let dialog = |target: &str| parse_screen(&format!(" rm {target}\n{} Do you want to proceed?\n ❯ 1. Yes\n   2. No\n", " echo the same words again\n".repeat(80))).unwrap().seen;
+        assert_ne!(dialog("prod"), dialog("scratch"));
+    }
+
+    #[test]
+    fn a_question_on_the_line_of_its_options_tells_it_apart() {
+        let seen = |file: &str| parse_screen(&format!("Delete {file}?  1. Yes  2. No\n")).unwrap().seen;
+        assert_ne!(seen("a"), seen("b"));
+    }
+
+    #[test]
+    fn a_list_typed_into_the_row_for_words_is_no_menu() {
+        for list in ["1. endpoint\n       2. catalog", "Do both:\n       1. endpoint\n       2. catalog", "Then:\n       4. endpoint\n       5. catalog"] {
+            let typed = parse_screen(&recorded("one-typing").replace("Type something else", list)).unwrap();
+            assert!(typed.typing, "{list}");
+            assert_eq!((typed.question, typed.seen), (menu("one").question, menu("one").seen), "{list}");
+            assert_eq!(typed.options.iter().filter(|o| o.digit != 3).map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Endpoint first", "Catalog first"], "{list}");
+        }
+    }
+
+    #[test]
+    fn a_hint_for_the_editor_is_no_typing_until_the_row_for_words_is_selected() {
+        let plan = menu("plan-approval-wide");
+        assert_eq!(plan.question, "Would you like to proceed?");
+        assert!(!plan.typing);
+        assert!(!parse_screen("Deploy?\n❯ 1. Yes\n  2. No\n\nenter to submit answer | esc to interrupt\n").unwrap().typing);
+        let on_words = recorded("plan-approval-wide").replace(" ❯ 1.", "   1.").replace("   3. Tell", " ❯ 3. Tell");
+        assert!(parse_screen(&on_words).unwrap().typing, "a digit would go into the words");
+    }
+
+    #[test]
+    fn every_recorded_question_of_the_longer_asks_reads_whole() {
+        for (name, question, options) in [
+            ("two-1", "When does it ship?", vec![(1, "Today"), (2, "Monday")]),
+            ("four-2-multi", "Which checks should run before the merge?", vec![(1, "Unit tests"), (2, "UI tests"), (3, "Lint")]),
+            ("four-3", "When does it ship?", vec![(1, "Today"), (2, "Monday")]),
+            ("four-4", "Who writes the notes?", vec![(1, "Agent"), (2, "Person")]),
+            ("four-review", "Order: Catalog first\nChecks: UI tests\nRelease: Next week\nNotes: Agent", vec![(1, "Submit answers"), (2, "Cancel")]),
+            ("short-clipped-second", "When does it ship?", vec![(1, "Today"), (2, "Monday")]),
+        ] {
+            let read = menu(name);
+            assert_eq!((read.question.as_str(), labels(&read)), (question, options), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_wraps_is_the_same_one_in_another_width() {
+        let wide = "Should search match aliases, or only the ingredient name?\n1. Name and aliases of it\n2. Name only\n";
+        let narrow = "Should search match aliases, or\nonly the ingredient name?\n1. Name and\n   aliases of it\n2. Name only\n";
+        let (wide, narrow) = (parse_screen(wide).unwrap(), parse_screen(narrow).unwrap());
+        assert_eq!(wide.seen, narrow.seen);
+        assert_eq!(wide.options[0].words(), narrow.options[0].words());
+    }
+
+    #[test]
+    fn a_question_too_tall_to_read_is_not_a_quiet_screen() {
+        assert_eq!(read_screen("  Ask  Release   Notes\n\n  +5 more options\n  enter to select · esc to\n  cancel\n"), Screen::Unreadable);
+        assert_eq!(read_screen(&recorded("one-typing-long")), Screen::Typing);
+        let list = recorded("one-typing-long").replace("Line 35", "1. Line").replace("Line 36", "2. Line");
+        assert_eq!(read_screen(&list), Screen::Typing, "a list among the words is no menu");
+        assert_eq!(read_screen(&list.replace(" · ctrl+g to edit in Vim", "")), Screen::Typing, "claude found no editor");
+        assert_eq!(read_screen("Overwrite the file? [y/N] "), Screen::Unreadable, "a prompt with no menu still asks");
+        assert_eq!(read_screen("● Done. Catalog first.\n\n❯ \n"), Screen::Quiet);
+        assert_eq!(read_screen(""), Screen::Quiet);
     }
 }

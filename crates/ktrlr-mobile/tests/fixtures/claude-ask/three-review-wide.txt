@@ -1,0 +1,11 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Order ✔   Checks ✔   Release ✔   Submit
+
+  Order:    Endpoint first
+  Checks:   Unit tests, Lint
+  Release:  Monday
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

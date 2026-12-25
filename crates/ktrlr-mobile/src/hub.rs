@@ -7,16 +7,17 @@
 //! with `unavailable`.
 //!
 //! The Needs you items are part of every snapshot. They come from the sessions, `ask.list`, the unread plugin notifications, the
-//! screens of blocked terminals (`terminal.read`, once per report) and the pending requests of blocked conversation sessions
+//! screens of blocked terminals (`terminal.read`, once per report and with each full read) and the pending requests of blocked conversation sessions
 //! (`conversation.show`); [`needs_you`](crate::needs_you) turns that evidence into items.
 
 use crate::model::{self, HubError, LooseTerminal, Snapshot};
-use crate::needs_you::{self, Answer, Evidence, Reading};
+use crate::needs_you::{self, Answer, Evidence, Reading, ScreenReading};
 use crate::rpc::{Notice, Notices, RpcClient};
 use crate::terminal::{TermPalette, Terminal, TerminalListener};
+use crate::terminal_question::{self, Screen, TerminalQuestion};
 use crate::transport::{CoreStream, CoreStreams, LinkFactory};
 use core_client::{ConnectOptions, Core};
-use ktrlr_proto::Topic;
+use ktrlr_proto::{ErrorKind, Topic};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -147,7 +148,10 @@ pub(crate) struct Inner {
     options: HubOptions,
     state: Mutex<State>,
     wake: Notify,
+    /// Taken before `state` by whoever needs both.
     evidence: Mutex<Evidence>,
+    /// Held while the keys of one answer go to a terminal.
+    answering: tokio::sync::Mutex<()>,
     ask_retry: watch::Sender<AskRetry>,
     names: Mutex<crate::parts::Names>,
     /// Asks the connection's task to read the names again.
@@ -178,6 +182,7 @@ impl Hub {
             state: Mutex::new(state),
             wake: Notify::new(),
             evidence: Mutex::new(Evidence::default()),
+            answering: tokio::sync::Mutex::new(()),
             ask_retry: watch::Sender::default(),
             names: Mutex::default(),
             unnamed: Notify::new(),
@@ -216,13 +221,32 @@ impl Hub {
         Ok(())
     }
 
-    /// Sends one tap's answer through the op that takes it. Fails with `unavailable` while the hub is not connected, and with the
-    /// daemon's kind otherwise (`not_found` or `conflict` mean it was answered elsewhere). Nothing is queued. The daemon's events
-    /// bring the item's removal.
+    /// Sends an answer. Fails with `unavailable` while the hub is not connected, and with the daemon's kind otherwise (`not_found` or
+    /// `conflict` mean it was answered elsewhere). Nothing is queued. The daemon's events bring the item's removal. For a terminal's menu
+    /// this returns once the terminal took the answer, and the snapshot already has its next question or no item; `conflict` means that
+    /// the terminal asks something else now, and the snapshot has what it asks. It got no key for that question, but it can have got
+    /// some for the one before. `unanswered` means that a key or the text went out and can still arrive.
     pub async fn answer(&self, answer: Answer) -> Result<(), HubError> {
         let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
-        let (method, params) = answer_call(&answer);
-        client.call(method, params).await?;
+        match &answer {
+            Answer::Terminal { terminal, seen, picks, text } => self.inner.answer_terminal(&client, terminal, seen, picks, text.as_deref()).await,
+            _ => {
+                let (method, params) = answer_call(&answer).expect("every other answer is one call");
+                client.call(method, params).await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads what a blocked terminal asks again: no event says that a person answered in the terminal itself or on another device while
+    /// the agent goes on to its next question. Does nothing for a terminal that does not wait, or while an answer goes to one.
+    pub async fn recheck_question(&self, terminal: String) -> Result<(), HubError> {
+        let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        let Ok(_free) = self.inner.answering.try_lock() else { return Ok(()) };
+        if needs_you::screen_key(&self.inner.snapshot(), &terminal).is_some() {
+            let look = self.inner.look_settled(&client, &terminal).await?;
+            self.inner.keep_look(&terminal, look);
+        }
         Ok(())
     }
 
@@ -309,7 +333,10 @@ impl Inner {
     fn publish(&self, mut snapshot: Snapshot) {
         snapshot.as_of_ms = now_ms();
         {
+            // An answer can have changed the evidence since `complete` let go of it.
+            let evidence = self.evidence.lock().unwrap();
             let mut state = self.state.lock().unwrap();
+            snapshot.needs_you = needs_you::derive(&snapshot, &evidence);
             crate::parts::apply_names(&mut snapshot, &state.snapshot, &self.names.lock().unwrap());
             if crate::parts::has_new_parts(&snapshot, &state.snapshot) {
                 self.unnamed.notify_one();
@@ -348,6 +375,69 @@ impl Inner {
             named
         };
         self.announce(named);
+    }
+
+    /// Keeps what a terminal's screen says now and pushes a snapshot when that changes an item.
+    fn keep_look(&self, address: &str, look: Look) {
+        self.show_look(address, look, false);
+    }
+
+    /// `taken`: this look is the first one after the terminal took an answer. The new round and the screen without the answered question
+    /// go in together, or a snapshot between them would show that question as a new one.
+    fn show_look(&self, address: &str, look: Look, taken: bool) {
+        let asked = {
+            let mut evidence = self.evidence.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            if taken {
+                *evidence.rounds.entry(address.to_owned()).or_default() += 1;
+            }
+            let Some(key) = needs_you::screen_key(&state.snapshot, address) else { return };
+            needs_you::keep_newer_screens(&mut evidence.screens, vec![(address.to_owned(), ScreenReading::new(key, look.turn, look.text))]);
+            let needs_you = needs_you::derive(&state.snapshot, &evidence);
+            if needs_you == state.snapshot.needs_you {
+                return;
+            }
+            state.snapshot.needs_you = needs_you;
+            state.snapshot.clone()
+        };
+        self.announce(asked);
+    }
+
+    async fn look(&self, client: &RpcClient, address: &str) -> Result<Look, HubError> {
+        let turn = self.next_turn();
+        let reply = self.terminal_call(client, "terminal.read", json!({"terminal": address, "lines": 0})).await?;
+        let text = reply["text"].as_str().unwrap_or_default().to_owned();
+        Ok(Look { turn, screen: terminal_question::read_screen(&text), text })
+    }
+
+    /// A read can catch the terminal between two drawings, and one with nothing on it would drop a question that still waits: a screen
+    /// that went quiet has to be so twice.
+    async fn look_settled(&self, client: &RpcClient, address: &str) -> Result<Look, HubError> {
+        let look = self.look(client, address).await?;
+        let asked = self.evidence.lock().unwrap().screens.get(address).is_some_and(|r| r.asked);
+        if look.screen != Screen::Quiet || !asked {
+            return Ok(look);
+        }
+        sleep(REDRAW).await;
+        self.look(client, address).await
+    }
+
+    async fn terminal_call(&self, client: &RpcClient, method: &'static str, params: Value) -> Result<Value, HubError> {
+        timeout(self.options.probe_timeout, client.call(method, params)).await.map_err(|_| HubError::unavailable("the hub did not answer in time"))?.map_err(HubError::from)
+    }
+
+    /// Answers the menu of a terminal the way a person does, with its keys, and looks before each key: the terminal gets none for a
+    /// question other than `seen`. Ends when the terminal took the answer. One round trip lies between a look and its key, since
+    /// herdr-core has no key press that asks for a screen.
+    async fn answer_terminal(&self, client: &RpcClient, address: &str, seen: &str, picks: &[String], text: Option<&str>) -> Result<(), HubError> {
+        let _one_at_a_time = self.answering.lock().await;
+        let answer = TerminalAnswer { inner: self, client, address, seen };
+        let given = answer.give(picks, text).await;
+        // Also after a failure: the person sees what the terminal asks now.
+        if let Ok(look) = self.look_settled(client, address).await {
+            self.keep_look(address, look);
+        }
+        given
     }
 
     pub(crate) fn core_link(&self) -> Result<Arc<CoreLease>, HubError> {
@@ -398,7 +488,8 @@ impl Inner {
             {
                 // A machine that is slow now does not list its asks, and they still wait.
                 let mut evidence = self.evidence.lock().unwrap();
-                *evidence = Evidence { asks: std::mem::take(&mut evidence.asks), turns: evidence.turns, asks_turn: evidence.asks_turn, ..Evidence::default() };
+                *evidence =
+                    Evidence { asks: std::mem::take(&mut evidence.asks), turns: evidence.turns, asks_turn: evidence.asks_turn, rounds: std::mem::take(&mut evidence.rounds), ..Evidence::default() };
             }
             self.ask_retry.send_replace(AskRetry::default());
             let turn = self.next_turn();
@@ -570,8 +661,8 @@ impl Inner {
         }
     }
 
-    /// Fills what the lists do not say, the workspace names and `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
-    /// the items. A read that fails or times out keeps what the hub had; the next change tries it again. `rows` is the turn of the lists
+    /// Fills in the workspace names and reads the evidence for `snapshot.needs_you`, which `publish` derives: what `dirty` names and what a
+    /// blocked terminal or conversation still lacks. A read that fails or times out keeps what the hub had; the next change tries it again. `rows` is the turn of the lists
     /// that `snapshot` was read from, None when it holds the rows on show.
     async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty, rows: Option<u64>) {
         let patience = self.options.probe_timeout;
@@ -587,6 +678,9 @@ impl Inner {
         let mut listed = None;
         if dirty.requests {
             evidence.requests.clear();
+        }
+        if rows.is_some() {
+            evidence.screens.clear();
         }
         let (workspaces, asks, approvals) =
             tokio::join!(async { if dirty.workspaces { call("workspace.list", json!({})).await } else { None } }, async { if dirty.asks { call("ask.list", json!({})).await } else { None } }, async {
@@ -611,8 +705,8 @@ impl Inner {
         }
         let (mut screens, mut requests) = (Vec::new(), Vec::new());
         for (address, key) in needs_you::screens_to_read(snapshot, &evidence) {
-            if let Some(Ok(reply)) = call("terminal.read", json!({"terminal": address, "lines": 0})).await {
-                screens.push((address, Reading { key, turn, value: reply["text"].as_str().map(str::to_owned) }));
+            if let Ok(look) = self.look_settled(client, &address).await {
+                screens.push((address, ScreenReading::new(key, look.turn, look.text)));
             }
         }
         for (session, agent, key) in needs_you::conversations_to_read(snapshot, &evidence) {
@@ -638,7 +732,7 @@ impl Inner {
             held.approvals = needs_you::decode_approvals(&reply);
             held.approvals_turn = turn;
         }
-        needs_you::keep_newer(&mut held.screens, screens);
+        needs_you::keep_newer_screens(&mut held.screens, screens);
         if held.requests_turn < seen {
             if dirty.requests {
                 held.requests.retain(|_, reading| reading.turn > seen);
@@ -647,7 +741,6 @@ impl Inner {
             needs_you::keep_newer(&mut held.requests, requests);
         }
         needs_you::prune(snapshot, &mut held);
-        snapshot.needs_you = needs_you::derive(snapshot, &held);
     }
 }
 
@@ -664,14 +757,224 @@ impl Dirty {
     const ALL: Dirty = Dirty { asks: true, approvals: true, requests: true, workspaces: true };
 }
 
-/// The op and params that carry one answer.
-pub fn answer_call(answer: &Answer) -> (&'static str, Value) {
-    match answer {
+/// A terminal's screen at one moment, with the turn the read started in.
+struct Look {
+    turn: u64,
+    text: String,
+    screen: Screen,
+}
+
+/// How long a program may take to draw its screen again.
+const REDRAW: Duration = Duration::from_millis(250);
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+/// How long a terminal may take to show that it took a key.
+const TAKEN_LIMIT: Duration = Duration::from_secs(5);
+/// How long `terminal.send` may take. It waits some 5 s for the agent to report a new turn, which one that goes on to its next question
+/// never does.
+const TEXT_LIMIT: Duration = Duration::from_secs(15);
+
+struct TerminalAnswer<'a> {
+    inner: &'a Inner,
+    client: &'a RpcClient,
+    address: &'a str,
+    seen: &'a str,
+}
+
+/// What a wait for a menu ended with.
+enum Watched {
+    Ready(TerminalQuestion),
+    /// The question is gone, and this is what the terminal shows.
+    Gone(Look),
+}
+
+fn asks_something_else() -> HubError {
+    HubError::Failed { kind: "conflict".into(), message: "The terminal asks something else now. Nothing was sent.".into() }
+}
+
+fn not_taken() -> HubError {
+    HubError::Failed { kind: "not_taken".into(), message: "The terminal did not take the answer. Open it to answer there.".into() }
+}
+
+impl TerminalAnswer<'_> {
+    async fn give(&self, picks: &[String], text: Option<&str>) -> Result<(), HubError> {
+        let menu = self.asked(self.inner.look(self.client, self.address).await?.screen)?;
+        if menu.typing {
+            return Err(HubError::Failed { kind: "not_taken".into(), message: "Someone types an answer in the terminal. Nothing was sent.".into() });
+        }
+        match text {
+            Some(text) if picks.is_empty() && !menu.multi => self.give_text(&menu, text).await,
+            Some(_) => Err(not_taken()),
+            None if menu.multi => self.give_checks(menu, picks).await,
+            None => {
+                let [pick] = picks else { return Err(not_taken()) };
+                self.press(&digit_of(&menu, pick)?.to_string()).await?;
+                self.taken().await
+            }
+        }
+    }
+
+    /// The text goes over a connection of its own: the daemon answers one connection's calls in order, so on the shared one no look at
+    /// the terminal and no `wake` would get a reply before `terminal.send` ends. It opens before the first key, so that the terminal is
+    /// not left in its row for words when it cannot.
+    async fn give_text(&self, menu: &TerminalQuestion, text: &str) -> Result<(), HubError> {
+        let words = menu.other.ok_or_else(asks_something_else)?.to_string();
+        let opened = timeout(self.inner.options.probe_timeout, self.inner.open_client("answer")).await;
+        let (sender, _notices) = opened.map_err(|_| HubError::unavailable("the hub did not answer in time"))?.map_err(HubError::unavailable)?;
+        self.press(&words).await?;
+        self.until(|menu| menu.typing).await?;
+        let sent = async {
+            let call = sender.call("terminal.send", json!({"terminal": self.address, "text": text, "force": true}));
+            timeout(TEXT_LIMIT, call).await.map_err(|_| HubError::unanswered("The hub did not answer. The text may still arrive."))?.map_err(HubError::from)
+        };
+        tokio::select! {
+            sent = sent => {
+                sent?;
+                self.taken().await
+            }
+            Ok(Watched::Gone(look)) = self.watch(|_| false) => {
+                self.took(look);
+                Ok(())
+            }
+        }
+    }
+
+    /// Each checkbox is turned and seen to turn before the next key, and the row that sends them comes last, so a key that got lost
+    /// never sends a part of the answer.
+    async fn give_checks(&self, mut menu: TerminalQuestion, picks: &[String]) -> Result<(), HubError> {
+        if menu.hidden > 0 || picks.is_empty() {
+            return Err(not_taken());
+        }
+        let wanted = picks.iter().map(|pick| digit_of(&menu, pick)).collect::<Result<Vec<u8>, _>>()?;
+        let is_on = |menu: &TerminalQuestion, digit: u8| menu.options.iter().any(|o| o.digit == digit && o.picked == Some(true));
+        for digit in menu.options.iter().map(|o| o.digit).collect::<Vec<_>>() {
+            let on = wanted.contains(&digit);
+            if is_on(&menu, digit) != on {
+                self.press(&digit.to_string()).await?;
+                menu = self.until(|menu| is_on(menu, digit) == on).await?;
+            }
+        }
+        if menu.options.iter().any(|o| is_on(&menu, o.digit) != wanted.contains(&o.digit)) {
+            return Err(not_taken());
+        }
+        if !menu.on_submit {
+            self.press("right").await?;
+            // The only question of an ask has its own row to send it. One of several goes on to the next question.
+            if let Watched::Gone(look) = self.watch(|menu| menu.on_submit).await? {
+                self.took(look);
+                return Ok(());
+            }
+        }
+        self.press("enter").await?;
+        self.taken().await
+    }
+
+    /// The menu on the screen, when it is the one that the person saw.
+    fn asked(&self, screen: Screen) -> Result<TerminalQuestion, HubError> {
+        match screen {
+            Screen::Menu(menu) if menu.seen == self.seen => Ok(menu),
+            _ => Err(asks_something_else()),
+        }
+    }
+
+    async fn press(&self, key: &str) -> Result<(), HubError> {
+        let call = self.client.call("terminal.keys", json!({"terminal": self.address, "keys": [key]}));
+        let reply = timeout(self.inner.options.probe_timeout, call).await.map_err(|_| HubError::unanswered("The hub did not answer. The key may still arrive."))?;
+        reply.map(drop).map_err(HubError::from)
+    }
+
+    fn took(&self, look: Look) {
+        self.inner.show_look(self.address, look, true);
+    }
+
+    /// Waits until the same question's menu shows `ready`. Fails with `conflict` when the question goes first.
+    async fn until(&self, ready: impl Fn(&TerminalQuestion) -> bool) -> Result<TerminalQuestion, HubError> {
+        match self.watch(ready).await? {
+            Watched::Ready(menu) => Ok(menu),
+            Watched::Gone(_) => Err(HubError::Failed { kind: "conflict".into(), message: "The terminal asks something else now. Open it to see what it took.".into() }),
+        }
+    }
+
+    async fn watch(&self, ready: impl Fn(&TerminalQuestion) -> bool) -> Result<Watched, HubError> {
+        let mut deadline = Instant::now() + TAKEN_LIMIT;
+        let mut has_failed = false;
+        let mut gone = None;
+        loop {
+            let mut late = not_taken();
+            match self.inner.look(self.client, self.address).await {
+                // A key is out by now, so one failed look says nothing about the answer.
+                Err(HubError::Failed { kind, message }) if kind == ErrorKind::NotFound.as_str() => return Err(HubError::Failed { kind, message }),
+                Err(_) => {
+                    late = HubError::unanswered("The hub did not answer. The terminal may have taken the answer.");
+                    // A look that hangs takes the whole wait, so the first one that fails starts it again.
+                    if !std::mem::replace(&mut has_failed, true) {
+                        deadline = Instant::now() + TAKEN_LIMIT;
+                    }
+                }
+                Ok(look) => match self.asked(look.screen.clone()) {
+                    Ok(menu) if ready(&menu) => return Ok(Watched::Ready(menu)),
+                    Ok(_) => gone = None,
+                    // Long words push the question off the screen before the enter key sends them.
+                    Err(_) if is_typed_into(&look.screen) => gone = None,
+                    // Twice the same: a screen that is half drawn is no other question. Not its text, which a spinner changes all the time.
+                    Err(_) if gone.as_ref() == Some(&look.screen) => return Ok(Watched::Gone(look)),
+                    Err(_) => gone = Some(look.screen),
+                },
+            }
+            if Instant::now() > deadline {
+                return Err(late);
+            }
+            sleep(LOOK_AGAIN).await;
+        }
+    }
+
+    /// Waits until the question is gone. A program that leaves its old menu on the screen has taken the answer when it no longer waits.
+    async fn taken(&self) -> Result<(), HubError> {
+        match self.watch(|_| false).await {
+            Ok(Watched::Gone(look)) => {
+                self.took(look);
+                Ok(())
+            }
+            Err(HubError::Failed { kind, message }) if kind == "not_taken" => {
+                let terminals = self.inner.terminal_call(self.client, "terminal.list", json!({})).await?;
+                let waits = terminals["terminals"].as_array().into_iter().flatten().any(|t| t["address"] == self.address && t["report"]["state"] == "blocked");
+                if waits {
+                    return Err(HubError::Failed { kind, message });
+                }
+                // No event tells of a terminal outside a session.
+                self.inner.wake.notify_one();
+                Ok(())
+            }
+            Err(error) => Err(error),
+            Ok(Watched::Ready(_)) => unreachable!("no menu is ready"),
+        }
+    }
+}
+
+fn is_typed_into(screen: &Screen) -> bool {
+    match screen {
+        Screen::Menu(menu) => menu.typing,
+        Screen::Typing => true,
+        Screen::Unreadable | Screen::Quiet => false,
+    }
+}
+
+/// The digit of the one option with these words.
+fn digit_of(menu: &TerminalQuestion, words: &str) -> Result<u8, HubError> {
+    let mut found = menu.options.iter().filter(|o| o.words() == words);
+    match (found.next(), found.next()) {
+        (Some(option), None) => Ok(option.digit),
+        _ => Err(asks_something_else()),
+    }
+}
+
+/// The op and params that carry one answer. None for a terminal's menu, which takes several calls.
+pub fn answer_call(answer: &Answer) -> Option<(&'static str, Value)> {
+    Some(match answer {
         Answer::Ask { id, options } => ("ask.answer", json!({"id": id, "answer": options})),
         Answer::Permission { session, agent, request, allow } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "allow": allow})),
         Answer::Question { session, agent, request, answers } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "answers": answers})),
-        Answer::TerminalDigit { terminal, digit } => ("terminal.keys", json!({"terminal": terminal, "keys": [digit.to_string()]})),
-    }
+        Answer::Terminal { .. } => return None,
+    })
 }
 
 /// A link that held this long was a working one: its drop is retried at once instead of after the backoff.

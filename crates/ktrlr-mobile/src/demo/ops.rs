@@ -18,6 +18,7 @@ const OPS: &[(&str, Handler)] = &[
     ("terminal.list", terminal_list),
     ("terminal.read", terminal_read),
     ("terminal.keys", terminal_keys),
+    ("terminal.send", terminal_send),
     ("workspace.list", workspace_list),
     ("notification.list", notification_list),
     ("notification.read", notification_read),
@@ -102,10 +103,16 @@ fn key_bytes(name: &str) -> &[u8] {
         "backspace" => b"\x7f",
         "up" => b"\x1b[A",
         "down" => b"\x1b[B",
+        "right" => b"\x1b[C",
         "ctrl+c" => b"\x03",
         "ctrl+d" => b"\x04",
         text => text.as_bytes(),
     }
+}
+
+fn terminal_send(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    world.type_into(text(params, "terminal"), format!("{}\r", text(params, "text")).as_bytes())?;
+    Ok(json!({"turn": 0}))
 }
 
 fn terminal_keys(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {

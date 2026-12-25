@@ -220,6 +220,8 @@ mod tests {
             multi: false,
             other: false,
             at_ms,
+            seen: None,
+            round: 0,
         }
     }
 

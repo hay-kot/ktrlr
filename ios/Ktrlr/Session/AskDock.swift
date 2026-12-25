@@ -7,8 +7,6 @@ struct AskDock: View {
     @Environment(\.theme) private var theme
     let ask: ChatAsk
     let enabled: Bool
-    let sent: Bool
-    let answering: Bool
     let pick: (NeedsYouOption) -> Void
 
     private var answerable: Bool { ask.options.contains { $0.answer != nil } }
@@ -24,14 +22,9 @@ struct AskDock: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("chat-ask-question")
-            if sent {
-                Label("Sent", systemImage: "checkmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(theme.color("muted"))
-                    .accessibilityIdentifier("chat-ask-sent")
-            } else if answerable {
+            if answerable {
                 QuestionOptions(
-                    choices: ask.options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: $0.answer != nil) }, enabled: enabled && !answering,
+                    choices: ask.options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: $0.answer != nil) }, enabled: enabled,
                     idStem: "chat-ask-option", pick: { index in pick(ask.options[index]) }, submit: { _, _ in })
             } else {
                 Text("This one has several parts. Answer it in the terminal or on your desktop.")

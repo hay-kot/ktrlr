@@ -1,0 +1,13 @@
+──────────────────────────────────────────────────
+  Ask · Order
+
+  │ Which lands first: the search endpoint or
+  │ the catalog?
+    1. Endpoint first
+       Ships the fix now
+    2. Catalog first
+       Waits on review
+  ❯ 3. Type something else
+
+  enter to submit · ctrl+g to edit in Nvim · esc
+  to cancel

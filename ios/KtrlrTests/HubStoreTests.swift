@@ -88,10 +88,16 @@ final class FakeHub: HubClient, @unchecked Sendable {
         return unread
     }
 
+    /// Runs while an answer is on its way, as a hub that is slow to take it.
+    var whileAnswering: (() async -> Void)?
+
     func answer(answer: Answer) async throws {
+        await whileAnswering?()
         if let answerError { throw answerError }
         answered.append(answer)
     }
+
+    func recheckQuestion(terminal: String) async throws {}
 
     func openTerminal(address: String, cols: UInt16, rows: UInt16, palette: TermPalette, listener: TerminalListener) async throws -> Terminal {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no terminals")
@@ -362,40 +368,74 @@ final class HubStoreTests: XCTestCase {
         }
     }
 
-    private func item(_ id: String, answer: Answer? = .terminalDigit(terminal: "t1", digit: 2)) -> NeedsYouItem {
-        NeedsYouItem(id: id, source: .terminalQuestion, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", agent: "claude", question: "Which first?",
+    private let tap = Answer.terminal(terminal: "t1", seen: "Whichfirst?", picks: ["Two"], text: nil)
+
+    private func item(_ id: String, question: String = "Which first?", answer: Answer? = nil, source: NeedsYouSource = .terminalQuestion) -> NeedsYouItem {
+        NeedsYouItem(id: id, source: source, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", agent: "claude", question: question,
             options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], header: nil, multi: false, other: false, atMs: 1)
+    }
+
+    private func push(_ hub: FakeHub, _ items: [NeedsYouItem]) async {
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: items))
+        await flush()
     }
 
     private func connected(_ hub: FakeHub, items: [NeedsYouItem]) async -> HubStore {
         let store = store(hub)
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: items))
-        await flush()
+        await push(hub, items)
         return store
     }
 
-    func testAnAnswerIsSentOnceAndShowsAsSentUntilTheItemGoes() async {
+    func testAnAnsweredItemLeavesWithTheTapAndStaysAwayWhileTheHubStillHasIt() async {
         let hub = FakeHub()
-        let one = item("terminal:t1")
+        let one = item("terminal:t1", answer: tap)
         let store = await connected(hub, items: [one])
-        XCTAssertEqual(store.needsYou.count, 1)
+        XCTAssertEqual(store.needsYouCount, 1)
+        hub.whileAnswering = { @MainActor in
+            XCTAssertEqual(store.needsYouCount, 0, "before the hub said anything")
+            hub.whileAnswering = nil
+            await store.answer(one, option: 0)
+        }
         await store.answer(one, option: 1)
-        XCTAssertEqual(hub.answered, [.terminalDigit(terminal: "t1", digit: 2)])
-        XCTAssertEqual(store.answerStates["terminal:t1"], .sent(option: 1))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: []))
-        await flush()
-        XCTAssertTrue(store.answerStates.isEmpty, "the state goes with the item")
+        XCTAssertEqual(hub.answered, [tap], "a second tap sends nothing")
+        await push(hub, [one])
+        XCTAssertEqual(store.needsYouCount, 0, "a snapshot from before the answer does not bring it back")
+        await push(hub, [])
+        await push(hub, [one])
+        XCTAssertEqual(store.needsYouCount, 1, "asked again after it was gone, it is a new question")
+    }
+
+    func testTheNextQuestionOfATerminalShowsThoughItHasTheSameId() async {
+        let hub = FakeHub()
+        let store = await connected(hub, items: [item("terminal:t1", answer: tap)])
+        let next = item("terminal:t1", question: "And then?", answer: tap)
+        hub.whileAnswering = { @MainActor in await self.push(hub, [next]) }
+        await store.answer(store.needsYou[0], option: 1)
+        XCTAssertEqual(store.needsYou, [next])
+        hub.whileAnswering = nil
+        await store.answer(next, option: 0)
+        XCTAssertEqual(hub.answered.count, 2)
+        XCTAssertTrue(store.needsYou.isEmpty)
+
+        var dialog = item("terminal:t1", question: "Do you want to proceed?", answer: tap)
+        dialog.seen = "lsDoyouwanttoproceed?"
+        await push(hub, [dialog])
+        await store.answer(dialog, option: 0)
+        dialog.seen = "makeDoyouwanttoproceed?"
+        await push(hub, [dialog])
+        XCTAssertEqual(store.needsYou, [dialog], "the same words over another command are another question")
     }
 
     func testNothingIsSentWhileTheHubIsAwayAndNothingIsQueued() async {
         let hub = FakeHub()
-        let one = item("terminal:t1")
+        let one = item("terminal:t1", answer: tap)
         let store = await connected(hub, items: [one])
         hub.listener?.onLink(link: .reconnecting)
         await flush()
         await store.answer(one, option: 0)
         XCTAssertTrue(hub.answered.isEmpty)
+        XCTAssertEqual(store.needsYouCount, 1)
         hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
         await flush()
         XCTAssertTrue(hub.answered.isEmpty, "coming back sends nothing the person tapped while away")
@@ -403,23 +443,170 @@ final class HubStoreTests: XCTestCase {
 
     func testAnOptionTheDaemonCannotAnswerSendsNothing() async {
         let hub = FakeHub()
-        let one = item("ask:a", answer: nil)
+        let one = item("request:a", source: .conversationQuestion)
         let store = await connected(hub, items: [one])
         await store.answer(one, option: 0)
         XCTAssertTrue(hub.answered.isEmpty)
-        XCTAssertNil(store.answerStates["ask:a"])
+        XCTAssertEqual(store.needsYouCount, 1)
     }
 
-    func testAFailedAnswerKeepsItsMessageAndAnsweredElsewhereReadsAgain() async {
+    func testAFailedAnswerBringsItsItemBackWithTheMessage() async {
         let hub = FakeHub()
-        let one = item("terminal:t1")
+        let one = item("terminal:t1", answer: tap)
         let store = await connected(hub, items: [one])
         hub.answerError = .Failed(kind: "internal", message: "boom")
         await store.answer(one, option: 0)
-        XCTAssertEqual(store.answerStates["terminal:t1"], .failed(option: 0, message: "boom"))
+        XCTAssertEqual(store.needsYou, [one])
+        XCTAssertEqual(store.answerFailure(one), "boom")
+
+        let next = item("terminal:t1", question: "And then?", answer: tap)
+        hub.answerError = .Failed(kind: "conflict", message: "The terminal asks something else now.")
+        hub.whileAnswering = { @MainActor in await self.push(hub, [next]) }
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.needsYou, [next])
+        XCTAssertEqual(store.answerFailure(next), "The terminal asks something else now.", "it says so on the question that is there now")
+        XCTAssertEqual(hub.refreshes, 0)
+    }
+
+    func testAnAnswerThatFailsLateLeavesTheAnswerToTheNextQuestionAlone() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1", answer: tap)
+        let next = item("terminal:t1", question: "And then?", answer: tap)
+        let store = await connected(hub, items: [one])
+        hub.whileAnswering = { @MainActor in
+            hub.whileAnswering = nil
+            await self.push(hub, [next])
+            await store.answer(next, option: 0)
+            hub.answerError = .Failed(kind: "unanswered", message: "The hub did not answer.")
+        }
+        await store.answer(one, option: 0)
+        XCTAssertEqual(hub.answered.count, 1)
+        XCTAssertEqual(store.needsYou, [], "the next question is answered")
+        XCTAssertNil(store.answerFailure(next))
+    }
+
+    func testAnAnswerThatFailsAfterTheHubWasReplacedSaysNothingOnTheNewOne() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1", answer: tap)
+        let store = await connected(hub, items: [one])
+        hub.answerError = .Failed(kind: "unavailable", message: "gone")
+        hub.whileAnswering = { @MainActor in
+            store.attach(ssh: false) { _ in FakeHub(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: [one])) }
+        }
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.needsYou, [one])
+        XCTAssertNil(store.answerFailure(one))
+    }
+
+    func testAnAskAnsweredElsewhereStaysAwayAndIsReadAgain() async {
+        let hub = FakeHub()
+        let one = item("ask:a", answer: .ask(id: "a", options: ["One"]), source: .ask)
+        let store = await connected(hub, items: [one])
         hub.answerError = .Failed(kind: "conflict", message: "answered already")
         await store.answer(one, option: 0)
-        XCTAssertEqual(store.answerStates["terminal:t1"], .elsewhere)
+        XCTAssertTrue(store.needsYou.isEmpty)
         XCTAssertEqual(hub.refreshes, 1, "it reads again to drop the item")
+    }
+
+    private func question(_ labels: [String], multi: Bool = false) -> NeedsYouItem {
+        var question = item("terminal:t1", answer: multi ? nil : tap)
+        question.options = labels.map { NeedsYouOption(label: $0, detail: nil, answer: multi ? nil : tap) }
+        question.seen = "Whichfirst?"
+        question.multi = multi
+        return question
+    }
+
+    func testAnAnswerFromASurfaceWithFewerOptionsTakesTheQuestionAway() async {
+        let hub = FakeHub()
+        let four = question(["One", "Two", "Three", "Four"])
+        let store = await connected(hub, items: [four])
+        let shown = four.limited(to: [0, 1, 2])
+        await store.answer(shown, option: 1)
+        XCTAssertEqual(store.needsYouCount, 0, "it leaves with the tap")
+        await push(hub, [four])
+        await store.answer(shown, option: 1)
+        XCTAssertEqual(hub.answered.count, 1, "a second tap sends nothing")
+    }
+
+    func testTheSameWordsAskedInALaterRoundAreAnotherQuestion() async {
+        let hub = FakeHub()
+        var one = question(["One", "Two"])
+        let store = await connected(hub, items: [one])
+        await store.answer(one, option: 0)
+        one.round = 1
+        await push(hub, [one])
+        XCTAssertEqual(store.needsYou, [one])
+    }
+
+    func testAFailedAnswerKeepsWhatThePersonPickedAndTyped() async {
+        let hub = FakeHub()
+        let checks = question(["One", "Two", "Three"], multi: true)
+        let store = await connected(hub, items: [checks])
+        XCTAssertNil(store.answerDraft(checks))
+        hub.answerError = .Failed(kind: "not_taken", message: "not taken")
+        await store.answer(checks, picks: [0, 2], text: nil)
+        XCTAssertEqual(store.answerDraft(checks), AnswerDraft(picks: [0, 2], text: nil))
+
+        var next = checks
+        next.question = "And then?"
+        hub.whileAnswering = { @MainActor in await self.push(hub, [next]) }
+        await store.answer(checks, picks: [1], text: nil)
+        XCTAssertEqual(store.answerFailure(next), "not taken")
+        XCTAssertNil(store.answerDraft(next), "the picks were for another question")
+    }
+
+    func testTypedWordsThatWereNotSentStayInSightWhenTheTerminalWaitsForWords() async {
+        let hub = FakeHub()
+        var one = question(["One", "Two"])
+        one.other = true
+        var typing = question(["One", "Two"])
+        typing.options = typing.options.map { NeedsYouOption(label: $0.label, detail: nil, answer: nil) }
+        let store = await connected(hub, items: [one])
+        hub.answerError = .Failed(kind: "unanswered", message: "The hub did not answer.")
+        hub.whileAnswering = { @MainActor in await self.push(hub, [typing]) }
+        await store.answer(one, picks: [], text: "Neither")
+        XCTAssertEqual(store.unsentWords(typing), "Neither")
+        XCTAssertNil(store.unsentWords(one), "the field shows them")
+
+        var filled = typing
+        filled.options.append(NeedsYouOption(label: "Neither", detail: nil, answer: nil))
+        await push(hub, [])
+        await push(hub, [one])
+        hub.whileAnswering = { @MainActor in await self.push(hub, [filled]) }
+        await store.answer(one, picks: [], text: "Neither")
+        XCTAssertEqual(store.unsentWords(filled), "Neither", "the words are in the terminal's row and were not sent")
+    }
+
+    func testTheMarksOfTheTreeLeaveWithTheTap() async {
+        let hub = FakeHub()
+        let one = question(["One", "Two"])
+        let store = await connected(hub, items: [one])
+        XCTAssertEqual(store.shownSnapshot.needsYou, [one])
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.shownSnapshot.needsYou, [])
+    }
+
+    func testTheReasonAnAnswerFailedShowsOverTheTerminalThoughNothingCanBeTapped() async {
+        let hub = FakeHub()
+        let one = question(["One", "Two"])
+        var words = one
+        words.options = []
+        words.question = "Open the terminal to answer"
+        words.seen = nil
+        let store = await connected(hub, items: [words])
+        XCTAssertEqual(store.docked([words], over: "t1"), [], "it would only cover the question itself")
+        XCTAssertEqual(store.docked([words], over: "t2"), [words])
+        await push(hub, [one])
+        hub.answerError = .Failed(kind: "conflict", message: "The terminal asks something else now.")
+        hub.whileAnswering = { @MainActor in await self.push(hub, [words]) }
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.docked([words], over: "t1"), [words])
+    }
+
+    func testOptionsThatAreCheckboxesAreNotListedAgainAsWords() {
+        XCTAssertEqual(question(["One", "Two"], multi: true).unanswerable.map(\.label), [])
+        var words = question(["One", "Two"])
+        words.options = words.options.map { NeedsYouOption(label: $0.label, detail: nil, answer: nil) }
+        XCTAssertEqual(words.unanswerable.map(\.label), ["One", "Two"])
     }
 }

@@ -1,0 +1,16 @@
+──────────────────────────────────────────────────
+  Ask  Order   Checks   Release   Notes
+   Submit
+
+  │ Two changes are ready and both touch the
+  │ search. Which one lands first, the endpoint
+  │ or the catalog behind a setting?
+  ❯ 1. Endpoint first
+       Ships the fix now, and the catalog
+       follows after its review is done
+    2. Catalog first
+       Waits on review, which can take until
+       Monday
+    3. Type something else
+
+  enter to select · esc to cancel

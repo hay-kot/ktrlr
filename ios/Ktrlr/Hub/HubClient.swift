@@ -14,6 +14,7 @@ protocol HubClient: AnyObject, Sendable {
     func connectAndRetry() async -> ConnectOutcome
     func disconnect() async
     func answer(answer: Answer) async throws
+    func recheckQuestion(terminal: String) async throws
     func pushList() async throws -> PushPhones
     func pushRegister(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool) async throws
     func pushUnregister(device: String) async throws

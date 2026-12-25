@@ -547,6 +547,8 @@ mod tests {
             multi: false,
             other: false,
             at_ms: 0,
+            seen: None,
+            round: 0,
         }
     }
 

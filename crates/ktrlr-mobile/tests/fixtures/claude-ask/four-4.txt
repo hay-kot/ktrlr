@@ -1,0 +1,12 @@
+──────────────────────────────────────────────────
+  Ask  Order ✔   Checks ✔   Release ✔   Notes
+   Submit
+
+  Who writes the notes?
+  ❯ 1. Agent
+       From the commits
+    2. Person
+       By hand
+    3. Type something else
+
+  enter to select · esc to cancel

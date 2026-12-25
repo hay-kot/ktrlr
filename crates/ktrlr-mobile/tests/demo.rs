@@ -9,7 +9,7 @@ use ktrlr_mobile::conversation::{Conversation, ConversationListener, SendOutcome
 use ktrlr_mobile::hub::{Hub, LinkState};
 use ktrlr_mobile::lifecycle::{RecycleOutcome, SessionAction};
 use ktrlr_mobile::model::{HubError, Session, Snapshot};
-use ktrlr_mobile::needs_you::{Answer, NeedsYouItem, NeedsYouSource};
+use ktrlr_mobile::needs_you::{NeedsYouItem, NeedsYouSource};
 use ktrlr_mobile::new_session::{NewSessionForm, NewSessionMode};
 use ktrlr_mobile::parts::NewPart;
 use ktrlr_mobile::terminal::{TermKey, TermKeyCode, Terminal, TerminalListener};
@@ -343,7 +343,7 @@ async fn a_shell_answers_and_shows_the_same_screen_when_it_is_opened_again() {
     loose.shows(PROMPT).await;
     loose.enter("help");
     loose.until(|text| text.contains("this list") && text.ends_with(PROMPT)).await;
-    hub.answer(Answer::TerminalDigit { terminal: address.clone(), digit: 7 }).await.unwrap();
+    loose.terminal.text("7".into());
     loose.until(|text| text.ends_with("% 7")).await;
     loose.key(TermKeyCode::Backspace, false);
 

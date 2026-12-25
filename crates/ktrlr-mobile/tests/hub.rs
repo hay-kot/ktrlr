@@ -6,6 +6,7 @@ use support::heard::{Listened, listener};
 
 use ktrlr_mobile::hub::{Hub, HubOptions, LinkState, read_cache};
 use ktrlr_mobile::model::{HubError, Snapshot};
+use ktrlr_mobile::needs_you::{Answer, NeedsYouItem, item_answer};
 use ktrlr_mobile::transport::{DuplexTransport, LinkFactory};
 use ktrlr_proto::{ErrorKind, notification, reply};
 use serde_json::{Value, json};
@@ -74,9 +75,13 @@ fn replies(sessions: Vec<Value>) -> Replies {
 
 impl Daemon {
     async fn request(&mut self) -> Value {
+        self.next_request().await.expect("the hub closed the link")
+    }
+
+    /// None once the hub closed the link.
+    async fn next_request(&mut self) -> Option<Value> {
         let mut line = String::new();
-        assert!(self.reader.read_line(&mut line).await.unwrap() > 0, "the hub closed the link");
-        serde_json::from_str(&line).unwrap()
+        (self.reader.read_line(&mut line).await.unwrap() > 0).then(|| serde_json::from_str(&line).unwrap())
     }
 
     async fn send(&mut self, message: Value) {
@@ -579,12 +584,10 @@ async fn a_blocked_terminal_becomes_a_needs_you_item_that_a_tap_answers_with_its
     let answer = item.options[1].answer.clone().expect("a menu option answers");
     rig.heard.connected().await;
 
-    let hub = rig.hub.clone();
-    let sending = tokio::spawn(async move { hub.answer(answer).await });
-    let keys = daemon.calls.request().await;
-    assert_eq!((keys["method"].as_str(), keys["params"].clone()), (Some("terminal.keys"), json!({"terminal": "box/t7", "keys": ["2"]})));
-    daemon.calls.send(reply(keys["id"].clone(), Ok(json!({"address": "box/t7", "turn": 1})))).await;
-    sending.await.unwrap().unwrap();
+    let mut shown = Play::new(&blocked_replies().screen, &[("2", "chose 2\n")]);
+    shown.answer(&rig.hub, &mut daemon.calls, answer).await.unwrap();
+    assert_eq!(shown.got, ["2"]);
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
 }
 
 #[tokio::test]
@@ -1221,4 +1224,428 @@ async fn the_ask_retry_doubles_to_two_minutes_and_skips_offline_machines_and_old
         beats.abort();
         rig.hub.stop().await;
     }
+}
+
+/// A terminal that shows a screen until it gets the key (or the text) that leads to the next one.
+struct Play {
+    screen: String,
+    next: std::collections::VecDeque<(String, String)>,
+    /// Every key and text it got, also one that led nowhere.
+    got: Vec<String>,
+    /// Whether `terminal.list` says that it waits.
+    waits: bool,
+    /// Each read shows the next number for `{n}`, as a spinner with a clock does.
+    reads: u32,
+    /// How long `terminal.send` holds its reply and every call after it on the same connection.
+    text_reply_after: Duration,
+    /// The connection that the hub opens for `terminal.send`.
+    sender: Option<Daemon>,
+    /// Which reads fail, counted from 1.
+    reads_that_fail: std::ops::Range<u32>,
+    read_error: ErrorKind,
+    /// The read that gets its reply only after this long, as every call after it on the same connection.
+    slow_read: Option<(u32, Duration)>,
+}
+
+/// Between the frames of one screen in a `Play`: each read shows the next one, and the last one stays.
+const FRAME: char = '\u{c}';
+
+impl Play {
+    fn new(screen: &str, next: &[(&str, &str)]) -> Play {
+        Play {
+            screen: screen.into(),
+            next: next.iter().map(|(key, screen)| ((*key).to_owned(), (*screen).to_owned())).collect(),
+            got: Vec::new(),
+            waits: true,
+            reads: 0,
+            text_reply_after: Duration::ZERO,
+            sender: None,
+            reads_that_fail: 0..0,
+            read_error: ErrorKind::Unavailable,
+            slow_read: None,
+        }
+    }
+
+    fn respond(&mut self, request: &Value) -> Value {
+        let input = match request["method"].as_str().unwrap() {
+            "terminal.read" => {
+                self.reads += 1;
+                if self.reads_that_fail.contains(&self.reads) {
+                    return reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(self.read_error, "the core is slow")));
+                }
+                let (frame, rest) = self.screen.split_once(FRAME).map_or((self.screen.clone(), None), |(frame, rest)| (frame.to_owned(), Some(rest.to_owned())));
+                self.screen = rest.unwrap_or(self.screen.clone());
+                let text = frame.replace("{n}", &self.reads.to_string());
+                return reply(request["id"].clone(), Ok(json!({"address": "box/t7", "text": text, "complete": true})));
+            }
+            "terminal.list" => {
+                let state = if self.waits { "blocked" } else { "working" };
+                return reply(request["id"].clone(), Ok(json!({"terminals": [{"address": "box/t7", "report": {"state": state}}]})));
+            }
+            "terminal.keys" => request["params"]["keys"][0].as_str().unwrap().to_owned(),
+            "terminal.send" => {
+                assert_eq!(request["params"]["force"], true, "the daemon refuses text for a terminal that waits");
+                request["params"]["text"].as_str().unwrap().to_owned()
+            }
+            other => {
+                assert!(!self.waits, "unexpected call {other}");
+                let after = replies(vec![session("box/s-1", "review", "working")]);
+                let result = match other {
+                    "session.list" => after.sessions,
+                    "machine.list" => after.machines,
+                    "workspace.list" => after.workspaces.unwrap(),
+                    "ask.list" => after.asks,
+                    "notification.list" => after.notifications,
+                    other => panic!("unexpected call {other}"),
+                };
+                return reply(request["id"].clone(), Ok(result));
+            }
+        };
+        if self.next.front().is_some_and(|(key, _)| *key == input) {
+            self.screen = self.next.pop_front().unwrap().1;
+        }
+        self.got.push(input);
+        reply(request["id"].clone(), Ok(json!({"address": "box/t7", "turn": 1})))
+    }
+
+    async fn while_running<T>(&mut self, calls: &mut Daemon, work: impl std::future::Future<Output = T>) -> T {
+        tokio::pin!(work);
+        let mut sender = self.sender.take();
+        let mut held: Option<(tokio::time::Instant, Value)> = None;
+        loop {
+            let due = held.as_ref().map(|(at, _)| *at);
+            tokio::select! {
+                done = &mut work => {
+                    self.sender = sender;
+                    return done;
+                }
+                request = async { sender.as_mut().unwrap().next_request().await }, if sender.is_some() && held.is_none() => match request {
+                    Some(request) if request["method"] == "hello" => {
+                        let hello = json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []});
+                        sender.as_mut().unwrap().send(reply(request["id"].clone(), Ok(hello))).await;
+                    }
+                    Some(request) => held = Some((tokio::time::Instant::now() + self.text_reply_after, self.respond(&request))),
+                    None => sender = None,
+                },
+                // timing: the daemon's wait, on a paused clock
+                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                    sender.as_mut().unwrap().send(held.take().unwrap().1).await;
+                }
+                request = calls.request() => {
+                    let answer = self.respond(&request);
+                    if request["method"] == "terminal.send" {
+                        tokio::time::sleep(self.text_reply_after).await; // timing: the daemon's wait, on a paused clock
+                    }
+                    if let Some((_, wait)) = self.slow_read.take_if(|(read, _)| request["method"] == "terminal.read" && *read == self.reads) {
+                        tokio::time::sleep(wait).await; // timing: a hub that hangs, on a paused clock
+                    }
+                    calls.send(answer).await;
+                }
+            }
+        }
+    }
+
+    async fn answer(&mut self, hub: &Hub, calls: &mut Daemon, answer: Answer) -> Result<(), HubError> {
+        self.while_running(calls, hub.answer(answer)).await
+    }
+}
+
+fn recorded(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/fixtures/claude-ask/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+const WORKING: &str = "● Catalog first it is.\n\n❯ \n";
+
+/// A hub whose one blocked terminal shows `screen`, and the item it makes of it.
+async fn asked(screen: &str) -> (Rig, Pipes, NeedsYouItem) {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&Replies { screen: screen.into(), ..blocked_replies() }).await;
+    let item = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await.needs_you[0].clone();
+    rig.heard.connected().await;
+    (rig, daemon, item)
+}
+
+fn failure(result: Result<(), HubError>) -> String {
+    let HubError::Failed { kind, .. } = result.unwrap_err();
+    kind
+}
+
+#[tokio::test]
+async fn every_question_of_a_recorded_ask_shows_and_is_answered_in_order() {
+    let (first, checks, both, when) = (recorded("three-1-wide"), recorded("three-2-multi-wide"), recorded("three-2-multi-picked-wide"), recorded("three-3-wide"));
+    let one_check = checks.replace("1. [ ]", "1. [✔]");
+    let typing = when.replace("  ❯ 1.", "    1.").replace("    3.", "  ❯ 3.").replace("enter to select", "enter to submit");
+    let review = recorded("three-review-wide");
+    let (mut rig, mut daemon, item) = asked(&first).await;
+    let mut shown = Play::new(&first, &[("2", &checks), ("1", &one_check), ("3", &both), ("right", &when), ("3", &typing), ("Next week", &review), ("1", WORKING)]);
+    shown.sender = Some(rig.connection());
+
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[1].answer.clone().unwrap()).await.unwrap();
+    let item = rig.heard.snapshot(|s| s.needs_you[0].multi).await.needs_you[0].clone();
+    assert_eq!((item.id.as_str(), item.question.as_str()), ("terminal:box/t7", "Which checks should run before the merge?"));
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![0, 2], None).unwrap()).await.unwrap();
+    let item = rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await.needs_you[0].clone();
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![], Some("Next week".into())).unwrap()).await.unwrap();
+    let item = rig.heard.snapshot(|s| s.needs_you[0].options[0].label == "Submit answers").await.needs_you[0].clone();
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+
+    assert_eq!(shown.got, ["2", "1", "3", "right", "3", "Next week", "1"]);
+    let done = rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+    assert_eq!(done.sessions[0].status.as_deref(), Some("blocked"), "the hub does not know yet that the ask is over");
+}
+
+#[tokio::test]
+async fn the_checks_of_a_single_question_go_with_its_submit_row() {
+    let on = recorded("one-multi").replace("2. [ ]", "2. [✔]");
+    let (mut rig, mut daemon, item) = asked(&on).await;
+    assert!(item.options[1].picked);
+    let first = recorded("one-multi").replace("1. [ ]", "1. [✔]");
+    let ready = first.replace("  ❯ 1.", "    1.").replace("       Submit", "  ❯    Submit");
+    let mut shown = Play::new(&on, &[("1", &on.replace("1. [ ]", "1. [✔]")), ("2", &first), ("right", &ready), ("enter", WORKING)]);
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![0], None).unwrap()).await.unwrap();
+    assert_eq!(shown.got, ["1", "2", "right", "enter"], "a box that was on and is not picked goes off");
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_answer_never_goes_to_another_question_than_the_one_the_person_saw() {
+    let dialog = |command: &str| format!("{}\n Bash command\n\n   {command}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(50));
+    for (seen, now) in
+        [(dialog("ls build"), dialog("rm -r build")), (recorded("three-1-wide"), recorded("three-3-wide")), (recorded("one"), WORKING.to_owned()), (recorded("one"), recorded("one-typing"))]
+    {
+        let (mut rig, mut daemon, item) = asked(&seen).await;
+        let mut shown = Play::new(&now, &[]);
+        let result = shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await;
+        assert!(matches!(failure(result).as_str(), "conflict" | "not_taken"));
+        assert_eq!(shown.got, [""; 0], "no key for {now}");
+        rig.heard.snapshot(|s| s.needs_you.first() != Some(&item)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_changes_between_two_keys_gets_no_more_of_them() {
+    let (mut rig, mut daemon, item) = asked(&recorded("three-2-multi-wide")).await;
+    let mut shown = Play::new(&recorded("three-2-multi-wide"), &[("1", &recorded("three-3-wide"))]);
+    let HubError::Failed { kind, message } = shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![0, 2], None).unwrap()).await.unwrap_err();
+    assert_eq!(kind, "conflict");
+    assert!(!message.contains("Nothing was sent"), "{message}");
+    assert_eq!(shown.got, ["1"]);
+    rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_the_terminal_does_not_take_fails_and_the_question_stays() {
+    let (mut rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play::new(&recorded("one"), &[]);
+    let answer = item.options[0].answer.clone().unwrap();
+    assert_eq!(failure(shown.answer(&rig.hub, &mut daemon.calls, answer.clone()).await), "not_taken");
+    assert_eq!(rig.hub.snapshot().needs_you, [item]);
+    // A script that prints under its old menu has gone on.
+    shown.waits = false;
+    shown.answer(&rig.hub, &mut daemon.calls, answer).await.unwrap();
+    shown.while_running(&mut daemon.calls, rig.heard.snapshot(|s| s.needs_you.is_empty())).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_taken_when_the_agent_works_on_under_a_moving_spinner() {
+    let (mut rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play::new(&recorded("one"), &[("1", "● Endpoint first.\n\n✻ Working ({n}s)\n\n❯ \n")]);
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_question_after_a_typed_answer_does_not_wait_for_a_turn_that_does_not_start() {
+    let (one, next) = (recorded("one"), recorded("three-3-wide"));
+    let (mut rig, mut daemon, item) = asked(&one).await;
+    let started = tokio::time::Instant::now();
+    let mut shown = Play { text_reply_after: Duration::from_millis(5300), sender: Some(rig.connection()), ..Play::new(&one, &[("3", &recorded("one-typing")), ("Neither", &next)]) };
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![], Some("Neither".into())).unwrap()).await.unwrap();
+    assert_eq!(shown.got, ["3", "Neither"]);
+    rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await;
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed()); // timing: a paused clock
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_typed_list_is_no_other_question_while_it_stands_in_the_terminals_row() {
+    let (one, words) = (recorded("one"), "Do both:\n1. endpoint\n2. catalog");
+    let typed = recorded("one-typing").replace("Type something else", "Do both:\n       1. endpoint\n       2. catalog");
+    let (mut rig, mut daemon, item) = asked(&one).await;
+    let frames = [typed.as_str(), &typed, &typed, &typed, &recorded("three-3-wide")].join(&FRAME.to_string());
+    let mut shown = Play { text_reply_after: Duration::from_millis(5300), sender: Some(rig.connection()), ..Play::new(&one, &[("3", &recorded("one-typing")), (words, &frames)]) };
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item.clone(), vec![], Some(words.into())).unwrap()).await.unwrap();
+    let next = rig.heard.snapshot(|s| s.needs_you.first().is_some_and(|i| i.question != item.question)).await;
+    assert_eq!(next.needs_you[0].question, "When does it ship?");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_typed_answer_that_pushes_the_question_off_the_screen_is_not_taken_before_it_is_sent() {
+    let (one, long, typing, next) = (recorded("one"), recorded("one-typing-long"), recorded("one-typing"), recorded("three-3-wide"));
+    let (_, cut) = typing.split_once("the search endpoint or").unwrap();
+    // Claude leaves the hint out on a machine that has no editor.
+    let no_editor = long.replace(" · ctrl+g to edit in Vim", "");
+    assert_ne!(no_editor, long);
+    for (typed, last, taken) in [(long.as_str(), &next, true), (cut, &next, true), (&long, &long, false), (&no_editor, &next, true), (&no_editor, &no_editor, false)] {
+        let (rig, mut daemon, item) = asked(&one).await;
+        let frames = [typed, typed, typed, typed, last].join(&FRAME.to_string());
+        let mut shown = Play { text_reply_after: Duration::from_millis(5300), sender: Some(rig.connection()), ..Play::new(&one, &[("3", &typing), ("Long", &frames)]) };
+        let result = shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![], Some("Long".into())).unwrap()).await;
+        assert!(shown.reads > 6, "it was taken while the words stood in the row, after {} looks", shown.reads);
+        if taken {
+            result.unwrap();
+            assert_eq!(rig.hub.snapshot().needs_you[0].question, "When does it ship?");
+        } else {
+            assert_eq!(failure(result), "not_taken", "the enter got lost");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_typed_answer_that_the_daemon_still_holds_can_have_arrived() {
+    let one = recorded("one");
+    let (rig, mut daemon, item) = asked(&one).await;
+    let mut shown = Play { text_reply_after: Duration::from_secs(30), sender: Some(rig.connection()), ..Play::new(&one, &[("3", &recorded("one-typing"))]) };
+    let result = shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![], Some("Neither".into())).unwrap()).await;
+    assert_eq!(failure(result), "unanswered");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_drawn_screen_is_no_other_question() {
+    let checks = recorded("three-2-multi-wide");
+    let (first, both) = (checks.replace("1. [ ]", "1. [✔]"), recorded("three-2-multi-picked-wide"));
+    let (rig, mut daemon, item) = asked(&checks).await;
+    let mut shown = Play::new(&checks, &[("1", &format!("half{FRAME}{first}")), ("3", &both), ("right", WORKING)]);
+    shown.answer(&rig.hub, &mut daemon.calls, item_answer(item.clone(), vec![0, 2], None).unwrap()).await.unwrap();
+    assert_eq!(shown.got, ["1", "3", "right"]);
+
+    let (rig, mut daemon, item) = asked(&checks).await;
+    let mut shown = Play::new(&format!("half{FRAME}{checks}"), &[]);
+    shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
+    assert_eq!(rig.hub.snapshot().needs_you, [item]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recheck_stays_out_of_the_way_of_an_answer() {
+    let (rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play::new(&recorded("one"), &[("1", WORKING)]);
+    let both = async { tokio::join!(biased; rig.hub.answer(item.options[0].answer.clone().unwrap()), rig.hub.recheck_question("box/t7".into())) };
+    let (answered, rechecked) = shown.while_running(&mut daemon.calls, both).await;
+    answered.unwrap();
+    rechecked.unwrap();
+    assert_eq!(shown.reads, 5, "the look before the key, two that it is gone, and two for what comes next");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_question_asked_again_at_once_is_another_item() {
+    let one = recorded("one");
+    let (mut rig, mut daemon, item) = asked(&one).await;
+    let mut shown = Play::new(&one, &[("1", &format!("{WORKING}{FRAME}{WORKING}{FRAME}{one}"))]);
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+    let again = tokio::time::timeout(Duration::from_secs(20), rig.heard.snapshot(|s| s.needs_you.first().is_some_and(|i| *i != item))).await.expect("the phone hears that it is asked again");
+    assert_eq!(again.needs_you[0].question, item.question);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_went_through_is_not_forgotten_when_the_look_after_it_fails() {
+    let (mut rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play { reads_that_fail: 4..u32::MAX, ..Play::new(&recorded("one"), &[("1", &recorded("three-3-wide"))]) };
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(20), rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?")).await;
+    next.expect("the next question shows");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_look_that_fails_after_the_key_does_not_make_a_taken_answer_fail() {
+    let (mut rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play { reads_that_fail: 2..4, ..Play::new(&recorded("one"), &[("1", &recorded("three-3-wide"))]) };
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await;
+
+    let (rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play { reads_that_fail: 2..u32::MAX, ..Play::new(&recorded("one"), &[("1", WORKING)]) };
+    let result = shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await;
+    assert_eq!(failure(result), "unanswered", "the key went out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_look_that_hangs_after_the_key_does_not_make_a_taken_answer_fail() {
+    let (mut rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play { slow_read: Some((2, Duration::from_millis(5200))), ..Play::new(&recorded("one"), &[("1", &recorded("three-3-wide"))]) };
+    shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_that_ended_with_the_answer_is_not_found_at_once() {
+    let (rig, mut daemon, item) = asked(&recorded("one")).await;
+    let mut shown = Play { reads_that_fail: 2..u32::MAX, read_error: ErrorKind::NotFound, ..Play::new(&recorded("one"), &[]) };
+    let started = tokio::time::Instant::now();
+    let result = shown.answer(&rig.hub, &mut daemon.calls, item.options[0].answer.clone().unwrap()).await;
+    assert_eq!(failure(result), "not_found");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed()); // timing: a paused clock
+}
+
+#[tokio::test]
+async fn a_new_question_whose_screen_cannot_be_read_is_not_hidden_by_the_answered_one() {
+    let (mut rig, mut daemon, _) = asked(&recorded("one")).await;
+    let mut shown = Play::new(WORKING, &[]);
+    shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+
+    shown.reads_that_fail = 0..u32::MAX;
+    let mut row = blocked_replies().sessions["sessions"][0].clone();
+    row["terminals"][0]["report"] = json!({"state": "blocked", "kind": "permission", "msg": "approve Bash: rm -r build"});
+    daemon.events.event("session.updated", row).await;
+    let heard = rig.heard.snapshot(|s| s.sessions[0].terminals[0].report_msg.as_deref() == Some("approve Bash: rm -r build"));
+    let snapshot = shown.while_running(&mut daemon.calls, heard).await;
+    assert_eq!(snapshot.needs_you.iter().map(|i| i.question.as_str()).collect::<Vec<_>>(), ["approve Bash: rm -r build"]);
+}
+
+#[tokio::test]
+async fn an_answered_menu_does_not_hide_the_error_of_its_session() {
+    let mut replies = blocked_replies();
+    replies.sessions["sessions"][0]["status"] = json!("error");
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies).await;
+    rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
+    rig.heard.connected().await;
+    let mut shown = Play::new(WORKING, &[]);
+    shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
+    assert_eq!(rig.hub.snapshot().needs_you.len(), 1);
+}
+
+#[tokio::test]
+async fn a_cache_with_an_item_of_an_older_app_keeps_its_sessions() {
+    let (rig, _daemon, _) = asked(&recorded("one")).await;
+    let path = scratch("older-item").join("cache.json");
+    ktrlr_mobile::hub::write_cache(&path, &rig.hub.snapshot());
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["snapshot"]["needs_you"][0]["options"][0]["answer"] = json!({"TerminalDigit": {"terminal": "box/t7", "digit": 1}});
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let read = read_cache(&path).expect("the snapshot is kept");
+    assert_eq!((read.sessions.len(), read.needs_you.len()), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_checkbox_that_does_not_turn_sends_nothing() {
+    let (rig, mut daemon, item) = asked(&recorded("one-multi")).await;
+    let mut shown = Play::new(&recorded("one-multi"), &[]);
+    assert_eq!(failure(shown.answer(&rig.hub, &mut daemon.calls, item_answer(item, vec![0, 1], None).unwrap()).await), "not_taken");
+    assert_eq!(shown.got, ["1"], "neither the other check nor the submit row");
+}
+
+#[tokio::test]
+async fn a_recheck_shows_what_was_answered_in_the_terminal_itself() {
+    let (mut rig, mut daemon, _) = asked(&recorded("three-1-wide")).await;
+    let mut shown = Play::new(&recorded("three-3-wide"), &[]);
+    shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you[0].question == "When does it ship?").await;
+    shown.screen = WORKING.into();
+    shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
+    rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
+    rig.hub.recheck_question("t9".into()).await.unwrap();
 }

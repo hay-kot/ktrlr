@@ -1,0 +1,10 @@
+──────────────────────────────────────────────────
+  Ask  Release   Notes   Submit
+
+  When does it ship?
+  ↑ 2. Monday
+       With the notes
+  ❯ 3. Friday
+       After the review
+  +3 more options
+  enter to select · esc to cancel

@@ -8,9 +8,6 @@ struct NeedsYouRow: View {
     @Environment(\.theme) private var theme
     let item: NeedsYouItem
 
-    private var state: AnswerState? { store.answerStates[item.id] }
-    private var unanswerable: [NeedsYouOption] { item.source == .ask ? [] : item.options.filter { $0.answer == nil } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
@@ -19,8 +16,8 @@ struct NeedsYouRow: View {
                 .foregroundStyle(theme.color("foreground"))
                 .fixedSize(horizontal: false, vertical: true)
             store.questionOptions(for: item, idStem: "needs-option-\(item.id)")
-            if !unanswerable.isEmpty {
-                Text(unanswerable.map(\.label).joined(separator: " \u{00b7} "))
+            if !item.unanswerable.isEmpty {
+                Text(item.unanswerable.map(\.label).joined(separator: " \u{00b7} "))
                     .font(.caption)
                     .foregroundStyle(theme.color("muted"))
             }
@@ -32,17 +29,13 @@ struct NeedsYouRow: View {
     }
 
     private var header: some View {
-        QuestionHeader(title: item.title, tag: item.source == .ask ? item.header : nil, place: item.repo, atMs: item.atMs)
+        QuestionHeader(title: item.title, tag: item.header, place: item.repo, atMs: item.atMs)
     }
 
     @ViewBuilder
     private var footer: some View {
-        QuestionStatus(state: state)
-        if state == nil || isSending { openLink }
-    }
-
-    private var isSending: Bool {
-        if case .sending = state { true } else { false }
+        QuestionFailure(message: store.answerFailure(item), typed: store.unsentWords(item))
+        openLink
     }
 
     @ViewBuilder

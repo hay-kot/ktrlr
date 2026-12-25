@@ -35,8 +35,6 @@ final class NeedsYouUITests: XCTestCase {
         try save(app, shots, "needs-you.png")
 
         second.tap()
-        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 30), "the row says the answer went")
-        try save(app, shots, "needs-you-sent.png")
         try waitFor(askRow, "exists == false", "the answered question leaves the list")
 
         XCTAssertTrue(app.descendants(matching: .any)["needs-you-\(trust)"].exists, "the dialog is still listed")
