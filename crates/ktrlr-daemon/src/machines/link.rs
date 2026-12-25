@@ -159,14 +159,16 @@ fn classify(stderr: &str) -> LinkState {
 }
 
 /// dash and busybox ash say `sh: 1: /path/ktrl-0.1.339: not found` (dash puts the line number in). Only that whole shape counts:
-/// ssh's own lines can end in "not found" too, with words in between.
+/// ssh's own lines can end in "not found" too, with words in between. The command must be a ktrl: a via command's missing helper
+/// (`sh: 1: fly: not found` from the local sh) has the same shape and means the machine was never reached.
 fn is_a_shells_not_found(line: &str) -> bool {
     let Some(rest) = line.trim().strip_suffix(": not found") else { return false };
     let parts: Vec<&str> = rest.split(": ").collect();
     let word = |part: &&str| !part.is_empty() && !part.contains(char::is_whitespace);
+    let ktrl = |command: &&str| word(command) && command.rsplit('/').next().is_some_and(|name| name.starts_with("ktrl-"));
     match parts.as_slice() {
-        [shell, command] => word(shell) && word(command),
-        [shell, line, command] => word(shell) && line.bytes().all(|b| b.is_ascii_digit()) && !line.is_empty() && word(command),
+        [shell, command] => word(shell) && ktrl(command),
+        [shell, line, command] => word(shell) && line.bytes().all(|b| b.is_ascii_digit()) && !line.is_empty() && ktrl(command),
         _ => false,
     }
 }
@@ -527,6 +529,12 @@ mod classify_tests {
             ("Warning: Identity file /home/demo/.ssh/missing not accessible: No such file or directory.\ndemo@box: Permission denied (publickey).\n", LinkState::NeedsLogin),
             ("ssh: connect to host box port 22: Connection refused\n", LinkState::Offline),
             ("kex_exchange_identification: read: Connection reset by peer: not found here\n", LinkState::Offline),
+            ("sh: 1: fly: not found\n", LinkState::Offline),
+            ("sh: cloudflared: not found\n", LinkState::Offline),
+            ("/bin/sh: 1: exec: cloudflared: not found\n", LinkState::Offline),
+            ("sh: x: /p/ktrl-0.1.339: not found\n", LinkState::Offline),
+            ("sh: 1: /p/ktrl-0.1.339: not found\ndemo@box: Permission denied (publickey).\n", LinkState::NeedsLogin),
+            ("sh: 1: /p/ktrl-0.1.339: not found\nHost key verification failed.\n", LinkState::HostKey),
         ] {
             assert_eq!(classify(stderr), state, "{stderr}");
         }
