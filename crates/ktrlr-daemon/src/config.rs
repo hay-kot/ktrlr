@@ -618,8 +618,8 @@ pub fn merge_fields(home: &Path, key: &str, fields: serde_json::Map<String, serd
             let mut merged = match serde_json::from_str::<serde_json::Value>(&text) {
                 Ok(serde_json::Value::Object(mut file)) => match file.remove(key) {
                     Some(serde_json::Value::Object(section)) => section,
+                    None | Some(serde_json::Value::Null) => serde_json::Map::new(),
                     Some(_) => return Err(format!("{}: {key} is not an object", path.display())),
-                    None => serde_json::Map::new(),
                 },
                 _ if text.trim().is_empty() => serde_json::Map::new(),
                 _ => return Err(format!("{}: not a JSON object", path.display())),
@@ -992,6 +992,8 @@ mod tests {
         write(home.path(), "{\"log\": \"info\"}");
         let config = merge_fields(home.path(), "share", fields("name", serde_json::json!("Bo")), |_| {}).unwrap();
         assert_eq!(config.share.name, "Bo");
+        write(home.path(), "{\"share\": null}");
+        assert_eq!(merge_fields(home.path(), "share", fields("name", serde_json::json!("Cy")), |_| {}).unwrap().share.name, "Cy");
         write(home.path(), "{\"share\": 3}");
         assert!(merge_fields(home.path(), "share", fields("name", serde_json::json!("Bo")), |_| {}).unwrap_err().contains("share is not an object"));
     }

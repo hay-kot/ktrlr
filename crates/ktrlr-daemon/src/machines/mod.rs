@@ -839,7 +839,7 @@ fn move_config_entry(inner: &Inner, from: &str, to: &str) -> Result<Option<Moved
     // The watcher reads under this lock. Without it, it could read the file half written and drop every machine's override.
     let _writing = crate::config::writing();
     let path = inner.options.paths.config_home.join(crate::config::FILE);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::config::read_past_a_save(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot read {}: {e}; nothing changed", path.display()))),
