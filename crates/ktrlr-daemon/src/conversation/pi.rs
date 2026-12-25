@@ -398,14 +398,33 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
             let text = text_of(&message["content"]);
             let images = images_of(items, &message["content"]);
             let Some(id) = user_id(message).filter(|_| !text.trim().is_empty() || !images.is_empty()) else { return Vec::new() };
+            // A `!command` row is the daemon's own: pi's history keeps the run only as the words that carried it to pi.
+            let (runs, text) = match super::shell::read_back_words(&text) {
+                Some((runs, words)) => (runs, words.to_owned()),
+                None => (Vec::new(), text),
+            };
+            let mut changed: Vec<String> = runs
+                .iter()
+                .enumerate()
+                .map(|(n, (command, stdout, stderr))| {
+                    let row = format!("{id}-shell-{n}");
+                    items.entry(&row, || super::shell::history_row(&row, command, stdout, stderr));
+                    row
+                })
+                .collect();
+            if text.trim().is_empty() && images.is_empty() {
+                return changed;
+            }
             if let Some((typed, body)) = skills::pi_message(&text).filter(|_| images.is_empty()) {
                 items.entry(&id, || skills::item(&id, &typed, &body));
-                return vec![id];
+                changed.push(id);
+                return changed;
             }
             let item = items.entry(&id, || new_item(&id, ItemKind::User));
             item.text = text;
             item.images = images;
-            vec![id]
+            changed.push(id);
+            changed
         }
         "assistant" => {
             let mut changed = Vec::new();

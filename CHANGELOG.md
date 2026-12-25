@@ -23,6 +23,7 @@
 
 #### Fixes
 
+- A `!` command you ran in a pi chat stays a command row when pi's long log is shortened and Ktrlr restarts. Before, it came back as text at the start of the message you sent after it.
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.
 - **Stop** in a pi conversation takes back the messages pi has not read yet. They wait first in the queue above the box. Before, pi could still read them after the stop, or together with your next message.
 - A message queue you stopped with **Stop** stays stopped when Ktrlr or the agent starts again, for example after an update. Before, the first queued message went to the agent at once. A queue you did not stop still goes on.

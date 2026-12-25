@@ -249,6 +249,27 @@ pub(crate) fn read_back(text: &str) -> Option<(Vec<ReadRun>, &str)> {
     (!runs.is_empty()).then(|| (runs, rest.trim_start()))
 }
 
+/// The runs `for_agent` put before a message in pi's words, read back from pi's history as `read_back` does for claude's tags.
+/// A run that did not end well has its ending line as its error output, which `history_row` reads.
+pub(crate) fn read_back_words(text: &str) -> Option<(Vec<ReadRun>, &str)> {
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while let Some(after) = rest.strip_prefix("Ran `") {
+        let (command, after) = after.split_once("`\n```\n")?;
+        let (output, after) = after.split_once("\n```\n")?;
+        let (ended, after) = match after.strip_prefix('\n') {
+            Some(after) => ("", after),
+            None => {
+                let (line, after) = after.split_once('\n')?;
+                (line, after.strip_prefix('\n')?)
+            }
+        };
+        runs.push((command.to_owned(), output.to_owned(), ended.to_owned()));
+        rest = after;
+    }
+    (!runs.is_empty()).then_some((runs, rest))
+}
+
 /// The row of a run read back from history: `for_agent` ends the error output with how a run ended when it did not
 /// end well.
 pub(crate) fn history_row(id: &str, command: &str, stdout: &str, stderr: &str) -> Item {
@@ -288,6 +309,17 @@ mod tests {
         assert!(capped.starts_with(&"a".repeat(10)) && capped.ends_with(&"b".repeat(10)), "{capped}");
         assert!(capped.contains("80 characters cut"), "{capped}");
         assert_eq!(cap(&"é".repeat(30), 10).chars().filter(|c| *c == 'é').count(), 10, "it counts characters, not bytes");
+    }
+
+    #[test]
+    fn pis_words_read_back_into_runs_and_the_words_after_them() {
+        let runs = [run("git status", "clean\n", "", Some(0)), run("false", "", "oops\n", Some(1)), run("true", "", "", Some(0))];
+        let text = format!("{}fix it", for_agent(Agent::Pi, &runs));
+        let (read, words) = read_back_words(&text).unwrap();
+        assert_eq!(read, [("git status".into(), "clean".into(), String::new()), ("false".into(), "oops".into(), "(exit code 1)".into()), ("true".into(), String::new(), String::new())]);
+        assert_eq!(words, "fix it");
+        assert_eq!(read_back_words("Ran `ls` by hand, no fence"), None);
+        assert_eq!(read_back_words("just words"), None);
     }
 
     #[test]

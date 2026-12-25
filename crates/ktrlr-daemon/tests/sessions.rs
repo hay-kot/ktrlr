@@ -23446,6 +23446,57 @@ fn a_transcript_a_widget_named_is_still_known_after_a_moved_replay_start() {
     assert_eq!(call["tool"]["subagents"][0]["has_transcript"], true, "{call}");
 }
 
+/// t-477fi59g: a pi `!command` row stays a row when a compaction moves the replay start past its note. Pi's history has the run
+/// only as the words `shell::for_agent` put before the message that carried it.
+#[cfg(unix)]
+#[test]
+fn a_pi_command_row_stays_a_row_after_a_moved_replay_start() {
+    for compact in [true, false] {
+        let mut h = Harness::start_seeded(|paths, _| {
+            if compact {
+                std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap()
+            }
+        });
+        let (id, mut script) = PiScript::start(&h, "pi-shell-kept");
+        let mut conn = h.conn();
+        let folder = conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned();
+        script.say(&[settled()]);
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        conn.call("conversation.shell", json!({"session": id, "command": "echo between"})).unwrap();
+        shell_row(&mut conn, &id, "done");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        prompted(&h, &id, 2);
+        script.say(&[settled()]);
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && user_rows(v).last().is_some_and(|t| t == "two"));
+        let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+        std::fs::create_dir_all(&sessions).unwrap();
+        let carried = "Ran `echo between`\n```\nbetween\n```\n\ntwo";
+        let entries = [
+            json!({"type": "message", "id": "e1", "parentId": null, "message": {"role": "user", "content": "look into it", "timestamp": 1}}),
+            json!({"type": "message", "id": "e2", "parentId": "e1", "message": {"role": "assistant", "content": [{"type": "text", "text": "looked"}], "stopReason": "stop", "timestamp": 2}}),
+            json!({"type": "message", "id": "e3", "parentId": "e2", "message": {"role": "user", "content": carried, "timestamp": 3}}),
+            json!({"type": "message", "id": "e4", "parentId": "e3", "message": {"role": "assistant", "content": [{"type": "text", "text": "seen"}], "stopReason": "stop", "timestamp": 4}}),
+        ];
+        let conversation = held_conversation(&mut conn, &id);
+        std::fs::write(sessions.join(format!("2026-12-24T10-00-00-000Z_{conversation}.jsonl")), entries.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+        let replay_from = |h: &Harness| {
+            let meta: Value = serde_json::from_slice(&std::fs::read(conversation_hosts(h, bare(&id))[0].0.join("meta.json")).unwrap()).unwrap();
+            meta["replay_from"].as_u64().unwrap()
+        };
+        conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+        prompted(&h, &id, 3);
+        script.say(&[settled()]);
+        let live = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && user_rows(v).last().is_some_and(|t| t == "three"));
+        assert_eq!(replay_from(&h) > 0, compact, "compact {compact}: the send moved the replay start");
+        assert_eq!(asked_rows(&live), ["look into it", "!echo between", "two", "three"], "compact {compact}: {live}");
+
+        h.restart();
+        let mut conn = h.conn();
+        let view = conversation_until(&mut conn, &id, |v| user_rows(v).last().is_some_and(|t| t == "three"));
+        assert_eq!(asked_rows(&view), ["look into it", "!echo between", "two", "three"], "compact {compact}: {view}");
+    }
+}
+
 /// Core carries out the start that a daemon asked for before it was gone, and the daemon that runs now hears of it.
 #[cfg(unix)]
 fn carry_out_after_a_restart(h: &mut Harness) -> String {
