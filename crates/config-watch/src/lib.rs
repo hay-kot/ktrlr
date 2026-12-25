@@ -44,6 +44,7 @@ impl Drop for Watch {
 
 /// Starts a thread that watches `folder` and calls `reload` once per burst of edits to `file`. One edit can reach it twice, through
 /// the stat check and through a file event that comes later, so `reload` must treat a read that finds nothing new as no change.
+/// An empty `file` is read only at the look after the one that found it empty (see [`Looks`]).
 /// It returns false to end the thread.
 ///
 /// Returns at once, and the file watch is set up on a thread of its own: on macOS notify's `watch` starts a new FSEvents
@@ -76,6 +77,7 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
             }
         }
         let mut _watcher = None;
+        let mut looks = Looks::default();
         let mut signal = Signal::Read;
         loop {
             if !take(signal, &mut _watcher) {
@@ -87,13 +89,14 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
                 }
             }
             let seen = stamp(&path);
-            if !reload() {
+            let waiting = looks.next(&seen) == Look::Wait;
+            if !waiting && !reload() {
                 return;
             }
             signal = loop {
                 match rx.recv_timeout(STAT_EVERY) {
                     Ok(next) => break next,
-                    Err(mpsc::RecvTimeoutError::Timeout) if stamp(&path) != seen => break Signal::Read,
+                    Err(mpsc::RecvTimeoutError::Timeout) if waiting || stamp(&path) != seen => break Signal::Read,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -101,6 +104,33 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
         }
     })?;
     Ok(Watch { signals: tx })
+}
+
+/// What one look at the file does.
+#[derive(Debug, PartialEq)]
+enum Look {
+    Read,
+    Wait,
+}
+
+/// An editor that saves in place truncates the file and then writes it. A read between the two finds the file empty, and its
+/// parse error showed as a sticky toast for a save that was still in progress (t-g0l32555). So a look that finds the file
+/// empty waits for the next one, which reads it whatever it finds: a file emptied on purpose still gives its error.
+#[derive(Default)]
+struct Looks {
+    waited_on_empty: bool,
+}
+
+impl Looks {
+    fn next(&mut self, seen: &Stamp) -> Look {
+        let empty = matches!(seen, Some((_, 0)));
+        if empty && !self.waited_on_empty {
+            self.waited_on_empty = true;
+            return Look::Wait;
+        }
+        self.waited_on_empty = false;
+        Look::Read
+    }
 }
 
 /// Folds one signal into the burst: false on stop. A live watcher is kept.
@@ -159,6 +189,49 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    fn emptied(file: &Path) {
+        std::fs::File::create(file).unwrap();
+    }
+
+    #[test]
+    fn a_file_found_empty_waits_for_the_rest_of_its_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        std::fs::write(&file, "{}").unwrap();
+        let mut looks = Looks::default();
+        assert_eq!(looks.next(&stamp(&file)), Look::Read);
+        emptied(&file);
+        assert_eq!(looks.next(&stamp(&file)), Look::Wait, "an editor that saves in place truncates the file before it writes");
+        std::fs::write(&file, r#"{"log": "debug"}"#).unwrap();
+        assert_eq!(looks.next(&stamp(&file)), Look::Read);
+        emptied(&file);
+        assert_eq!(looks.next(&stamp(&file)), Look::Wait, "each save gets its wait");
+    }
+
+    #[test]
+    fn a_file_that_stays_empty_is_read_at_the_next_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        emptied(&file);
+        let mut looks = Looks::default();
+        assert_eq!(looks.next(&stamp(&file)), Look::Wait);
+        assert_eq!(looks.next(&stamp(&file)), Look::Read, "a file emptied on purpose still gets its error");
+        assert_eq!(looks.next(&None), Look::Read, "a missing file is no save in progress");
+    }
+
+    #[test]
+    fn a_file_emptied_on_purpose_is_read_with_no_further_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("daemon.json");
+        std::fs::write(&file, "{}").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let read = file.clone();
+        let _watch = start("config-empty-test", dir.path(), "daemon.json", false, move || tx.send(std::fs::read_to_string(&read).unwrap_or_default()).is_ok()).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), "{}");
+        emptied(&file);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)).expect("the look after the wait reads the empty file"), "");
+    }
 
     #[test]
     fn an_edit_applies_without_a_file_event() {
