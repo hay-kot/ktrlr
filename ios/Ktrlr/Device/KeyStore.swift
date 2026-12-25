@@ -11,8 +11,9 @@ import UIKit
 ///
 /// A new Secure Enclave key needs the person (`.userPresence`: biometry or passcode) for every signature. It signs with the
 /// LAContext from `KeyAuthentication`, which the app lock fills when it unlocks, so one unlock covers the connect without a second
-/// prompt; with no unlock before it the first signature asks, and the ones after it reuse that answer. A key made before this had no access control and keeps working unprompted: a
-/// new key would change the public key and the hub would need it again.
+/// prompt; with no hub saved there is no unlock, so the first signature asks, and the ones after it reuse that answer. While the app is
+/// locked or in the background such a key fails and does not ask. A key made before this had no access control and keeps working
+/// unprompted: a new key would change the public key and the hub would need it again.
 final class KeyStore: KeySigner, @unchecked Sendable {
     static let defaultService = "app.ktrlr.ios.device-key"
 

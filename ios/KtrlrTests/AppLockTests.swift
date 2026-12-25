@@ -1,3 +1,5 @@
+import CryptoKit
+import LocalAuthentication
 import XCTest
 
 @testable import Ktrlr
@@ -48,13 +50,39 @@ final class LockPolicyTests: XCTestCase {
 private final class ScriptedAuthenticator: Authenticator {
     var promptsOnShow = false
     var results: [AuthResult]
+    /// What the system does while the prompt is open.
+    var whileAsking: (() -> Void)?
+    var onAsk: (() -> Void)?
     private(set) var asked = 0
 
     init(_ results: [AuthResult]) { self.results = results }
 
     func authenticate(reason: String) async -> AuthResult {
         asked += 1
+        onAsk?()
+        whileAsking?()
         return results.isEmpty ? .cancelled : results.removeFirst()
+    }
+}
+
+/// Answers only when the test says so, as the system does for an app that was suspended while the prompt was open.
+@MainActor
+private final class HeldAuthenticator: Authenticator {
+    let promptsOnShow = true
+    private(set) var asked = 0
+    private var answers: [Int: AuthResult] = [:]
+    private var open: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func authenticate(reason: String) async -> AuthResult {
+        let prompt = asked
+        asked += 1
+        await withCheckedContinuation { open[prompt] = $0 }
+        return answers[prompt] ?? .cancelled
+    }
+
+    func answer(_ prompt: Int, _ result: AuthResult) {
+        answers[prompt] = result
+        open.removeValue(forKey: prompt)?.resume()
     }
 }
 
@@ -108,6 +136,7 @@ final class AppLockTests: XCTestCase {
     func testSignaturesBeforeTheFirstUnlockShareOneAnswerUntilTheAppLocks() {
         let (lock, _) = lock(hasSavedHub: { false })
         let first = lock.keyAuthentication.forSigning()
+        XCTAssertFalse(first.interactionNotAllowed, "the first pairing asks")
         XCTAssertTrue(lock.keyAuthentication.forSigning() === first)
         lock.didEnterBackground(now: start)
         lock.didBecomeActive(now: start.addingTimeInterval(61))
@@ -164,6 +193,312 @@ final class AppLockTests: XCTestCase {
         XCTAssertTrue(lock.isLocked)
         XCTAssertNil(lock.failure)
         XCTAssertEqual(authenticator.asked, 1)
+    }
+
+    /// iOS shows one prompt at a time. The app connects while it is locked, and a key that asks for Face ID to sign would close the
+    /// unlock's prompt and take the person's Face ID for itself.
+    func testASignatureWhileLockedNeverAsksThePerson() async {
+        let unlocked = LAContext()
+        let (lock, authenticator) = lock([.success(unlocked)])
+        XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed, "before the first unlock")
+        authenticator.whileAsking = { XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed, "while the unlock asks") }
+        await lock.unlock()
+        XCTAssertTrue(lock.keyAuthentication.forSigning() === unlocked, "one unlock covers the connect")
+        XCTAssertFalse(unlocked.interactionNotAllowed)
+
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(61))
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed, "after it locked again")
+    }
+
+    /// The hub notices on its own that its link died while the phone slept, and signs before the app is active and can tell that it must lock.
+    func testASignatureBeforeTheReturnIsCompleteNeverAsksThePerson() async {
+        let unlocked = LAContext()
+        let (lock, _) = lock([.success(unlocked)])
+        await lock.unlock()
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        XCTAssertFalse(lock.keyAuthentication.forSigning() === unlocked, "nobody knows yet whether the answer still counts")
+        XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed)
+        var heard = 0
+        lock.onKeyReady = {
+            heard += 1
+            XCTAssertTrue(lock.keyAuthentication.forSigning() === unlocked)
+        }
+        lock.didBecomeActive(now: start.addingTimeInterval(30))
+        XCTAssertTrue(lock.keyAuthentication.forSigning() === unlocked)
+        XCTAssertEqual(heard, 1, "a connect that was refused meanwhile is tried again")
+
+        lock.willResignActive()
+        lock.didBecomeActive(now: start.addingTimeInterval(40))
+        XCTAssertEqual(heard, 1, "the app was not away")
+        lock.didEnterBackground(now: start.addingTimeInterval(50))
+        lock.didBecomeActive(now: start.addingTimeInterval(111))
+        XCTAssertEqual(heard, 1, "it is locked now")
+        XCTAssertTrue(lock.isLocked)
+    }
+
+    /// The phone can suspend the app before the system's reply to a closed prompt arrives.
+    func testAReplyThatIsStillMissingOnTheReturnDoesNotHoldBackTheNextPrompt() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(90))
+        await until { held.asked == 2 }
+        XCTAssertEqual(held.asked, 2, "the return asks")
+
+        held.answer(0, .success(nil))
+        await flush()
+        XCTAssertTrue(lock.isLocked, "an answer from before the time away opens nothing")
+        XCTAssertFalse(lock.offersUnlock, "the second prompt is still open")
+        held.answer(1, .success(nil))
+        await until { !lock.isLocked }
+        XCTAssertFalse(lock.isCovered)
+    }
+
+    func testAPromptThatIsGoneWithNoReplyLeavesTheButton() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        XCTAssertFalse(lock.offersUnlock, "the prompt is open")
+        lock.willResignActive()
+        lock.didBecomeActive(now: start)
+        XCTAssertTrue(lock.offersUnlock)
+        Task { await lock.unlock() }
+        await until { held.asked == 2 }
+        held.answer(0, .interrupted)
+        held.answer(1, .success(nil))
+        await until { !lock.isLocked }
+        XCTAssertFalse(lock.isCovered)
+    }
+
+    func testAReplyAfterTheAppIsActiveAgainStillBringsThePromptBack() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        lock.willResignActive()
+        lock.didBecomeActive(now: start)
+        held.answer(0, .interrupted)
+        await until { held.asked == 2 }
+        XCTAssertEqual(held.asked, 2)
+        held.answer(1, .cancelled)
+        await until { !lock.isAuthenticating }
+    }
+
+    func testAPromptTheSystemClosesWhileTheAppStaysActiveComesBackOnce() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        held.answer(0, .interrupted)
+        await until { held.asked == 2 }
+        held.answer(1, .interrupted)
+        await flush()
+        XCTAssertEqual(held.asked, 2)
+        XCTAssertTrue(lock.offersUnlock)
+    }
+
+    func testACancelAfterAnInterruptedPromptIsNotAskedAgain() async {
+        let (lock, authenticator) = lock([.interrupted, .interrupted, .cancelled, .success(nil)])
+        authenticator.promptsOnShow = true
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start) }
+        await flush()
+        XCTAssertEqual(authenticator.asked, 2)
+        authenticator.whileAsking = { lock.willResignActive() }
+        await lock.unlock()
+        lock.didBecomeActive(now: start)
+        await flush()
+        XCTAssertEqual(authenticator.asked, 3)
+        XCTAssertTrue(lock.offersUnlock)
+    }
+
+    func testAPromptTheSystemClosesAgainAndAgainEndsAtTheButton() async {
+        let (lock, authenticator) = lock(Array(repeating: .interrupted, count: 20))
+        authenticator.promptsOnShow = true
+        for _ in 0..<10 {
+            lock.didBecomeActive(now: start)
+            await flush()
+            lock.willResignActive()
+        }
+        lock.didBecomeActive(now: start)
+        await flush()
+        XCTAssertEqual(authenticator.asked, 2, "one more try, then the person decides")
+        XCTAssertTrue(lock.offersUnlock)
+
+        lock.didEnterBackground(now: start)
+        lock.didBecomeActive(now: start.addingTimeInterval(1))
+        await flush()
+        XCTAssertGreaterThan(authenticator.asked, 2, "a return is a new start")
+    }
+
+    private func until(_ done: () -> Bool) async {
+        let limit = Date().addingTimeInterval(10)
+        while !done(), Date() < limit { await Task.yield() }
+        XCTAssertTrue(done(), "waited 10 s")
+    }
+
+    private func flush() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    func testTheHubHearsOfAnUnlockWhenTheKeyCanSignAndTheAppIsStillCovered() async {
+        let unlocked = LAContext()
+        let (lock, _) = lock([.cancelled, .interrupted, .failed("no"), .success(unlocked)])
+        var heard = 0
+        lock.onKeyReady = {
+            heard += 1
+            XCTAssertTrue(lock.keyAuthentication.forSigning() === unlocked)
+            XCTAssertTrue(lock.isCovered)
+        }
+        for _ in 0..<3 { await lock.unlock() }
+        XCTAssertEqual(heard, 0)
+        await lock.unlock()
+        XCTAssertEqual(heard, 1)
+    }
+
+    func testOnlyASuccessOpensTheCover() async {
+        for setting in LockAfter.allCases {
+            for result in [AuthResult.cancelled, .interrupted, .failed("no")] {
+                let (lock, _) = lock([result, result])
+                lock.lockAfter = setting
+                await lock.unlock()
+                lock.didBecomeActive(now: start)
+                XCTAssertTrue(lock.isLocked && lock.isCovered, "\(setting) \(result)")
+                lock.willResignActive()
+                lock.didEnterBackground(now: start)
+                lock.didBecomeActive(now: start.addingTimeInterval(1))
+                await lock.unlock()
+                XCTAssertTrue(lock.isLocked && lock.isCovered, "\(setting) \(result), after a trip away")
+                XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed)
+            }
+        }
+    }
+
+    /// A key made before the lock has no access control. The simulator refuses to make one with it, so only a phone shows the other kind.
+    func testAnOlderKeySignsAlsoWhileTheAppIsLocked() throws {
+        try XCTSkipUnless(SecureEnclave.isAvailable)
+        let (lock, _) = lock()
+        let made = try SecureEnclave.P256.Signing.PrivateKey()
+        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: made.dataRepresentation, authenticationContext: lock.keyAuthentication.forSigning())
+        XCTAssertTrue(made.publicKey.isValidSignature(try key.signature(for: Data("x".utf8)), for: Data("x".utf8)))
+    }
+
+    func testAnUnlockWithNoContextLetsTheKeyAsk() async {
+        let (lock, _) = lock()
+        await lock.unlock()
+        XCTAssertFalse(lock.keyAuthentication.forSigning().interactionNotAllowed)
+    }
+
+    /// The order the system sends: the answer comes while the app is still inactive, and it gets active after it.
+    func testASuccessOpensTheAppWhenItGetsActiveAgain() async {
+        for setting in LockAfter.allCases {
+            let (lock, authenticator) = lock()
+            lock.lockAfter = setting
+            authenticator.whileAsking = { lock.willResignActive() }
+            await lock.unlock()
+            lock.didBecomeActive(now: start)
+            XCTAssertFalse(lock.isCovered, "\(setting)")
+            XCTAssertEqual(authenticator.asked, 1, "\(setting)")
+        }
+    }
+
+    func testLeavingDuringThePromptAsksAgainOnTheReturn() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        held.answer(0, .interrupted)
+        await flush()
+        XCTAssertEqual(held.asked, 1, "nothing asks in the background")
+        lock.didBecomeActive(now: start.addingTimeInterval(2))
+        await until { held.asked == 2 }
+        held.answer(1, .success(nil))
+        await until { !lock.isLocked }
+    }
+
+    func testAPromptTheSystemClosesAfterATripAwayStillComesBackOnce() async {
+        let held = HeldAuthenticator()
+        let lock = AppLock(hasSavedHub: { true }, authenticator: held, defaults: defaults, now: start)
+        lock.didBecomeActive(now: start)
+        await until { held.asked == 1 }
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        held.answer(0, .interrupted)
+        await flush()
+        lock.didBecomeActive(now: start.addingTimeInterval(2))
+        await until { held.asked == 2 }
+        lock.willResignActive()
+        held.answer(1, .interrupted)
+        await flush()
+        lock.didBecomeActive(now: start.addingTimeInterval(3))
+        await until { held.asked == 3 }
+    }
+
+    func testACancelledPromptComesBackAfterATripAway() async {
+        let (lock, authenticator) = lock([.cancelled, .success(nil)])
+        authenticator.promptsOnShow = true
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start) }
+        lock.willResignActive()
+        lock.didEnterBackground(now: start)
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start.addingTimeInterval(2)) }
+        XCTAssertFalse(lock.isLocked)
+    }
+
+    /// The reply can arrive when the person has just left. Nothing signs with it before the return, and "Immediately" asks again then.
+    func testASuccessThatArrivesWhileAwayCountsOnTheReturn() async {
+        for setting in LockAfter.allCases {
+            let unlocked = LAContext()
+            let (lock, authenticator) = lock([.success(unlocked)])
+            lock.lockAfter = setting
+            authenticator.whileAsking = {
+                lock.willResignActive()
+                lock.didEnterBackground(now: self.start)
+            }
+            await lock.unlock()
+            XCTAssertTrue(lock.isCovered, "\(setting)")
+            XCTAssertTrue(lock.keyAuthentication.forSigning().interactionNotAllowed, "\(setting)")
+            lock.didBecomeActive(now: start.addingTimeInterval(1))
+            XCTAssertEqual(lock.isLocked, setting == .immediately, "\(setting)")
+            XCTAssertEqual(lock.offersUnlock, setting == .immediately, "\(setting)")
+        }
+    }
+
+    func testAPromptTheSystemClosedComesBackWhenTheAppIsActive() async {
+        let (lock, authenticator) = lock([.interrupted, .success(nil)])
+        authenticator.promptsOnShow = true
+        authenticator.whileAsking = { lock.willResignActive() }
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start) }
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start) }
+        XCTAssertEqual(authenticator.asked, 2)
+    }
+
+    func testAPromptThePersonClosedWaitsForTheButton() async {
+        let (lock, authenticator) = lock([.cancelled, .success(nil)])
+        authenticator.promptsOnShow = true
+        await ask(authenticator, lock) { lock.didBecomeActive(now: self.start) }
+        lock.willResignActive()
+        let notAsked = expectation(description: "asked again")
+        notAsked.isInverted = true
+        authenticator.onAsk = { notAsked.fulfill() }
+        lock.didBecomeActive(now: start)
+        await fulfillment(of: [notAsked], timeout: 0.5) // timing: nothing happens in a window
+        XCTAssertTrue(lock.offersUnlock)
+    }
+
+    /// Runs `event` and waits for the prompt it opens and its answer.
+    private func ask(_ authenticator: ScriptedAuthenticator, _ lock: AppLock, _ event: () -> Void) async {
+        let before = authenticator.asked
+        event()
+        await until { authenticator.asked > before && !lock.isAuthenticating }
     }
 
     func testTheLockAfterSettingIsKept() {

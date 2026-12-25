@@ -5,7 +5,10 @@ import SwiftUI
 enum AuthResult {
     /// `context` is the unlocked LAContext, which the device key signs with so one unlock also covers the connect.
     case success(LAContext?)
+    /// The person closed the prompt.
     case cancelled
+    /// The system closed the prompt or did not show it: the app went to the background, a call came in, or another prompt took its place.
+    case interrupted
     case failed(String)
 }
 
@@ -34,7 +37,8 @@ struct DeviceAuthenticator: Authenticator {
         }
         if granted { return .success(context) }
         switch (error as? LAError)?.code {
-        case .userCancel, .appCancel, .systemCancel: return .cancelled
+        case .userCancel: return .cancelled
+        case .appCancel, .systemCancel, .notInteractive: return .interrupted
         default: return .failed(error?.localizedDescription ?? "Could not unlock.")
         }
     }
@@ -44,6 +48,8 @@ struct DeviceAuthenticator: Authenticator {
 final class KeyAuthentication: @unchecked Sendable {
     private let lock = NSLock()
     private var context: LAContext?
+    private var isLocked = false
+    private var isAway = false
 
     var current: LAContext? {
         lock.lock()
@@ -53,19 +59,42 @@ final class KeyAuthentication: @unchecked Sendable {
 
     /// The context to sign with. Before the first hub is saved there was no unlock, so the first signature asks the person. The new
     /// context stays here, so that one answer also covers the connects after it, until the app locks.
+    ///
+    /// The app also connects while it is locked. A key that needs the person must fail then and not ask: iOS shows one prompt at a time, so
+    /// the signature's prompt would cancel the unlock's and take the person's Face ID, and the app would stay locked. A key with no
+    /// access control still signs.
     func forSigning() -> LAContext {
         lock.lock()
         defer { lock.unlock() }
+        if isLocked || isAway {
+            let silent = LAContext()
+            silent.interactionNotAllowed = true
+            return silent
+        }
         if let context { return context }
         let made = LAContext()
         context = made
         return made
     }
 
-    func set(_ next: LAContext?) {
+    func unlock(with next: LAContext?) { replace(with: next, isLocked: false) }
+
+    /// Ends the answer the person gave. `isLocked` is false with no hub saved: there is no unlock to wait for, so a signature may ask.
+    func forget(isLocked: Bool) { replace(with: nil, isLocked: isLocked) }
+
+    /// While the app is away nothing signs with the answer the person gave: the hub connects again on a return before the app is active, and
+    /// only then does the lock know whether that answer still counts.
+    func setAway(_ away: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        isAway = away
+    }
+
+    private func replace(with next: LAContext?, isLocked: Bool) {
         lock.lock()
         let old = context
         context = next
+        self.isLocked = isLocked
         lock.unlock()
         if old !== next { old?.invalidate() }
     }
@@ -89,11 +118,19 @@ final class AppLock {
     /// The lock is off only in debug builds that did not ask for it (see `standard`).
     let enabled: Bool
     let keyAuthentication = KeyAuthentication()
+    /// Runs when the key can sign again: at an unlock, right before the app shows, and at a return that does not lock.
+    @ObservationIgnored var onKeyReady: (() -> Void)?
     private let hasSavedHub: () -> Bool
     private let authenticator: any Authenticator
     private let defaults: UserDefaults
     private var backgroundedAt: Date?
     private var promptedSinceLocked = false
+    /// The number of the last prompt. A reply to an earlier one counts for nothing.
+    private var prompt = 0
+    /// The app is active again and the system has not said how the prompt ended.
+    private var promptIsGone = false
+    /// A prompt that the system closes comes back once and then waits for the person, so it can never flash up in a loop.
+    private var promptCameBack = false
     @ObservationIgnored private var window: LockWindow?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
@@ -105,6 +142,7 @@ final class AppLock {
         let saved = defaults.string(forKey: Self.defaultsKey).flatMap(LockAfter.init(rawValue:)) ?? .standard
         lockAfter = saved
         isLocked = enabled && hasSavedHub() && LockPolicy.shouldLock(after: saved, backgroundedAt: nil, now: now)
+        keyAuthentication.forget(isLocked: isLocked)
     }
 
     /// Release builds always have the lock. A debug build locks only with `KTRLR_LOCK` set, so the poke bridge and the other UI tests are not
@@ -124,7 +162,7 @@ final class AppLock {
     }
 
     var isCovered: Bool { enabled && hasSavedHub() && (isLocked || isInactive) }
-    var offersUnlock: Bool { isLocked && !isAuthenticating }
+    var offersUnlock: Bool { isLocked && (!isAuthenticating || promptIsGone) }
 
     // MARK: Scene events
 
@@ -135,43 +173,69 @@ final class AppLock {
 
     func didEnterBackground(now: Date = Date()) {
         backgroundedAt = now
+        keyAuthentication.setAway(true)
+        // The system closes a prompt that is open now, and a return is a new try.
+        promptedSinceLocked = false
+        promptCameBack = false
         if lockAfter == .immediately { lock() }
     }
 
     func didBecomeActive(now: Date = Date()) {
         isInactive = false
+        promptIsGone = isAuthenticating
         if let away = backgroundedAt {
             backgroundedAt = nil
             if enabled, !isLocked, LockPolicy.shouldLock(after: lockAfter, backgroundedAt: away, now: now) { lock() }
+            keyAuthentication.setAway(false)
+            if !isLocked { onKeyReady?() }
+            // The system closed the prompt when the app left. Its reply can still be on the way.
+            isAuthenticating = false
+            prompt += 1
         }
         showCover()
-        if isLocked, !promptedSinceLocked, authenticator.promptsOnShow {
-            promptedSinceLocked = true
-            Task { await unlock() }
-        }
+        askIfNeeded()
+    }
+
+    private func askIfNeeded() {
+        guard isLocked, !isInactive, !isAuthenticating, !promptedSinceLocked, authenticator.promptsOnShow else { return }
+        promptedSinceLocked = true
+        Task { await unlock() }
     }
 
     func unlock() async {
-        guard isLocked, !isAuthenticating else { return }
+        guard offersUnlock else { return }
+        prompt += 1
+        let mine = prompt
         isAuthenticating = true
+        promptIsGone = false
+        promptedSinceLocked = true
         failure = nil
         let result = await authenticator.authenticate(reason: "Unlock Ktrlr")
+        guard mine == prompt else { return }
         isAuthenticating = false
+        promptIsGone = false
         switch result {
         case .success(let context):
-            keyAuthentication.set(context)
+            keyAuthentication.unlock(with: context)
+            onKeyReady?()
             isLocked = false
         case .cancelled: break
+        case .interrupted:
+            guard backgroundedAt == nil, !promptCameBack else { break }
+            promptCameBack = true
+            promptedSinceLocked = false
         case .failed(let message): failure = message
         }
         showCover()
+        askIfNeeded()
     }
 
     private func lock() {
         guard enabled else { return }
         // Also with no hub: a key that signed for a hub that was never saved must ask again after the time away.
-        keyAuthentication.set(nil)
-        guard hasSavedHub() else { return }
+        let locks = hasSavedHub()
+        keyAuthentication.forget(isLocked: locks)
+        guard locks else { return }
         isLocked = true
         promptedSinceLocked = false
         failure = nil

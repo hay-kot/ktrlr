@@ -80,6 +80,7 @@
 - A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone, or its file was marked viewed elsewhere. Before, the box went away with your text in it.
 - A question you answer in the iPhone app leaves the screen at once, in a terminal, a chat and **Needs you**, also when your computer is slow to report it. It comes back with the reason when the answer does not go through. A question with many options scrolls and no longer pushes the back button under the clock.
 - The iPhone app shows each question of an agent that asks several in its terminal, one after the other, with checkboxes and typed answers. Before, it stayed on the first one. The app looks at the terminal right before it sends an answer: when it asks something else by then, nothing is sent and you see the new question.
+- The iPhone app opens after one Face ID. Before, its connection to your computer could ask for Face ID at the same moment, which closed the unlock's own prompt, so the app stayed locked after your face matched. A prompt that closes because you leave the app, open Notification Center or get a call comes back when you return. If it closes a second time while the app is open, tap **Unlock**.
 
 ### Drive
 

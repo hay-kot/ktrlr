@@ -23,6 +23,8 @@ final class HubStore {
     private var client: HubClient?
     private var viaSsh = false
     private var connecting = false
+    /// The device key could sign again while a connect ran, which may have failed to sign before that.
+    private var keyCameMeanwhile = false
     private var generation = 0
     private var relay: HubRelay
     private let networkWatcher = NetworkWatcher()
@@ -133,6 +135,7 @@ final class HubStore {
     private func connect() async {
         guard let client, viaSsh, !connecting else { return }
         connecting = true
+        keyCameMeanwhile = false
         let mine = generation
         link = .connecting
         await refreshNetwork()
@@ -140,6 +143,7 @@ final class HubStore {
         let outcome = await client.connectAndRetry()
         guard mine == generation else { return }
         connecting = false
+        if case .unreachable = outcome, keyCameMeanwhile { return await connect() }
         if case .connected = outcome {
             connectIssue = nil
             routeInUse = client.routeInUse().map(Int.init)
@@ -158,6 +162,23 @@ final class HubStore {
         }
         // A changed host key is a hard stop: nothing retries until the person removes the device.
         if changedHostKey == nil { Task { await connect() } }
+    }
+
+    /// The device key can sign again. A connect while the app was locked or away fails when the key needs the person, and that failure says
+    /// nothing about the hub. It goes at once, also when the core is just trying again, so that a tapped note waits for the hub and does not
+    /// open what is cached.
+    func keyReady() {
+        guard viaSsh, changedHostKey == nil, !isLive else { return wake() }
+        if connecting {
+            keyCameMeanwhile = true
+            connectIssue = nil
+            return wake()
+        }
+        let gotThrough = link == .connecting && connectIssue == nil
+        guard !gotThrough else { return wake() }
+        connectIssue = nil
+        link = .connecting
+        Task { await connect() }
     }
 
     /// Tells the core which network this is, so it dials the routes that fit it. A live link over a route that no longer fits is closed

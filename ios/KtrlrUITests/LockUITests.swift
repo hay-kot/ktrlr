@@ -22,14 +22,21 @@ final class LockUITests: XCTestCase {
 
     private func setLockAfter(_ app: XCUIApplication, _ title: String) {
         app.openSettings()
-        let picker = app.buttons["settings-lock-after"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let picker = lockAfterRow(app)
         picker.tap()
         app.buttons[title].tap()
         app.buttons["page-back"].tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue(picker.label.contains(title), "the picker shows \(title): \(picker.label)")
         app.closeSettings()
+    }
+
+    /// Settings is longer than the screen, and its list makes only the rows in sight.
+    private func lockAfterRow(_ app: XCUIApplication) -> XCUIElement {
+        let row = app.buttons["settings-lock-after"]
+        for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings has the Lock after row")
+        return row
     }
 
     private func unlock(_ app: XCUIApplication) {
@@ -106,8 +113,7 @@ final class LockUITests: XCTestCase {
         app = launch()
         unlock(app)
         app.openSettings()
-        XCTAssertTrue(app.buttons["settings-lock-after"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["settings-lock-after"].label.contains("5 minutes"), "the setting survived a relaunch")
+        XCTAssertTrue(lockAfterRow(app).label.contains("5 minutes"), "the setting survived a relaunch")
         app.closeSettings()
 
         // Inside the 5 minutes the app comes back unlocked.

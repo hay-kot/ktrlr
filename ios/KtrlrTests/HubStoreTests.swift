@@ -38,10 +38,14 @@ final class FakeHub: HubClient, @unchecked Sendable {
     var outcome = ConnectOutcome.unreachable(step: .tcp, message: "a fake does not connect")
     private(set) var connects = 0
     private(set) var disconnects = 0
+    /// A connect takes its outcome at the start and returns it when this ends.
+    var holdConnect: (@Sendable () async -> Void)?
 
     func connectAndRetry() async -> ConnectOutcome {
         connects += 1
-        return outcome
+        let result = outcome
+        await holdConnect?()
+        return result
     }
 
     func disconnect() async { disconnects += 1 }
@@ -251,6 +255,153 @@ final class HubStoreTests: XCTestCase {
         while hub.connects < 2 { await Task.yield() }
         await flush()
         XCTAssertNil(store.connectIssue)
+    }
+
+    func testAnUnlockConnectsAgainOnceAndForgetsTheFailureAtOnce() async {
+        let hub = FakeHub()
+        hub.outcome = .unreachable(step: .auth, message: "User interaction required.")
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while store.connectIssue == nil { await Task.yield() }
+
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        store.keyReady()
+        XCTAssertNil(store.connectIssue, "gone before the app shows")
+        // The app gets active right after the unlock.
+        store.wake()
+        while hub.connects < 2 { await Task.yield() }
+        await flush()
+        XCTAssertEqual(hub.connects, 2)
+        XCTAssertNil(store.connectIssue)
+    }
+
+    func testAnUnlockWhileTheCoreTriesAgainForgetsTheFailureToo() async {
+        let hub = FakeHub()
+        hub.outcome = .unreachable(step: .auth, message: "User interaction required.")
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while store.connectIssue == nil { await Task.yield() }
+        hub.listener?.onLink(link: .reconnecting)
+        await flush()
+
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        store.keyReady()
+        XCTAssertNil(store.connectIssue)
+        XCTAssertEqual(store.link, .connecting, "a tapped note waits for the hub")
+        while hub.connects < 2 { await Task.yield() }
+        await flush()
+        XCTAssertEqual(hub.connects, 2)
+    }
+
+    func testAConnectThatFailedToSignBeforeTheUnlockIsTriedAgain() async {
+        let hub = FakeHub()
+        hub.outcome = .unreachable(step: .auth, message: "User interaction required.")
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        hub.holdConnect = { for await _ in gate { break } }
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+
+        store.keyReady()
+        hub.holdConnect = nil
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        open.yield()
+        let limit = Date().addingTimeInterval(10)
+        while hub.connects < 2, Date() < limit { await Task.yield() }
+        await flush()
+        XCTAssertNil(store.connectIssue)
+        XCTAssertEqual(hub.connects, 2)
+    }
+
+    func testAFailedSignatureThatALaterDeadRouteHidesIsTriedAgain() async {
+        let hub = FakeHub()
+        // The core reports the step of the last route it tried.
+        hub.outcome = .unreachable(step: .tcp, message: "User interaction required.; the second route did not answer")
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        hub.holdConnect = { for await _ in gate { break } }
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+
+        store.keyReady()
+        hub.holdConnect = nil
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        open.yield()
+        let limit = Date().addingTimeInterval(10)
+        while hub.connects < 2, Date() < limit { await Task.yield() }
+        await flush()
+        XCTAssertNil(store.connectIssue)
+        XCTAssertEqual(hub.connects, 2)
+    }
+
+    func testAnUnlockDoesNotDialAgainWhenTheConnectGotThrough() async {
+        let hub = FakeHub()
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+        await flush()
+        XCTAssertEqual(store.link, .connecting, "the core still reads")
+
+        store.keyReady()
+        await flush()
+        XCTAssertEqual(hub.connects, 1)
+        XCTAssertEqual(hub.wakes, 1)
+    }
+
+    func testAnUnlockLeavesAChangedHostKeyShut() async {
+        let hub = FakeHub()
+        hub.outcome = .hostKeyChanged(pinned: "ssh-ed25519 AAAA", offered: demoHostKey)
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while store.connectIssue == nil { await Task.yield() }
+        store.keyReady()
+        await flush()
+        XCTAssertNotNil(store.changedHostKey)
+        XCTAssertEqual(hub.connects, 1)
+    }
+
+    func testAnUnlockLeavesALiveLinkAlone() async {
+        let hub = FakeHub()
+        hub.outcome = .connected(kex: "k", postQuantum: false, hostKey: demoHostKey)
+        let store = HubStore(factory: { _ in nil })
+        store.attach(ssh: true) { listener in
+            hub.listener = listener
+            return hub
+        }
+        store.start()
+        while hub.connects == 0 { await Task.yield() }
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        await flush()
+        store.keyReady()
+        await flush()
+        XCTAssertEqual(hub.connects, 1)
+        XCTAssertEqual(hub.wakes, 1)
+        XCTAssertTrue(store.isLive)
     }
 
     func testAHubThatComesUpOnItsOwnAfterAFailedConnectClearsTheIssue() async {

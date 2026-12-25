@@ -25,6 +25,7 @@ struct KtrlrApp: App {
         _lock = State(initialValue: lock)
         let store = HubStore(factory: Self.pokeFactory)
         devices.attachActive(to: store)
+        lock.onKeyReady = { store.keyReady() }
         let navigation = AppNavigation()
         let push = PushCenter(store: store, navigation: navigation, system: SystemPush(), relay: PushRelayClient(), environment: .current)
         devices.push = push
