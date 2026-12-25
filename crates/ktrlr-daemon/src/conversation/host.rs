@@ -256,7 +256,7 @@ fn cut_mid_record(dir: &Path) -> bool {
 
 /// Whether the agent never got `request`, the last record a daemon noted, which has no mark that it went in (`cut_mid_record`). A record is noted
 /// before it goes, and the first one goes only once the new process reads, so a daemon can be gone in between. An answer in
-/// the log says that the agent has it. One it has and did not answer yet goes out twice, which an agent can refuse; without it the agent waits forever.
+/// the log says that the agent has it. One that it has and did not answer yet counts as lost too.
 fn is_lost(dir: &Path, request: &serde_json::Value) -> bool {
     let is_answer = |line: &[u8]| serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|r| r["method"].is_null() && !r["id"].is_null() && r["id"] == request["id"]);
     request["method"].is_string() && !std::fs::read(dir.join("out")).unwrap_or_default().split(|b| *b == b'\n').any(is_answer)
@@ -723,6 +723,9 @@ fn end_cut_switches(inner: &Arc<Inner>, dirs: &[PathBuf]) {
     }
     for (dir, meta) in hosts.iter().filter(|(_, meta)| ended.contains(&(meta.session.clone(), meta.terminal.clone()))) {
         tracing::info!(session = %meta.session, agent = meta.terminal.as_deref().unwrap_or("-"), "a restart cut off a switch: this agent's process ends");
+        if let Some(hook) = &inner.options.agent_start_hook {
+            hook(crate::AgentStartStep::EndingCutSwitch);
+        }
         if alive(meta.pid) {
             end(meta.pid);
         }

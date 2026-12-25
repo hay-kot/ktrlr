@@ -3988,6 +3988,13 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     let token = agent_sessions::issue_agent_token(inner, &session.id, name)
         .map_err(|e| tracing::warn!(session = %session.id, agent = %name, error = %e.message, "cannot give the agent its own token; it starts without one"))
         .ok();
+    let replaces = inner.state().conversations.by_key.get(key).and_then(|c| c.replaces.clone());
+    // The token counts as the row's activity. Until the process is noted with its own mark, the row must read as one whose switch is under way.
+    if let Some(replaces) = &replaces
+        && let Err(e) = inner.state().sessions.set_agent_active_at(&session.id, name, replaces.new_active_at())
+    {
+        tracing::warn!(session = %session.id, agent = %name, error = %e, "cannot mark the agent as one whose switch is under way");
+    }
     let prepare = |cmd: &mut Command| {
         cmd.current_dir(&session.path);
         cmd.envs(agent_env(inner, session, Some(name)));
@@ -4000,7 +4007,6 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let (stdin, process, reader): (Input, Process, Box<dyn FnOnce() + Send>) = if host::hosts(agent) {
-        let replaces = inner.state().conversations.by_key.get(key).and_then(|c| c.replaces.clone());
         let started = host::start(inner, key, agent, &argv, history, replaces, prepare).map_err(cannot_start)?;
         let stdin: Input = Arc::new(started.stdin);
         let (reader, reader_key, pid, link) = (Arc::clone(inner), key.clone(), started.pid, started.link);

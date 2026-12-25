@@ -106,6 +106,12 @@ struct Fake {
     refuse_kill: AtomicBool,
     /// How many of the next sends core refuses because the terminal's output has not settled, in its own words.
     unsettled_sends: AtomicUsize,
+    /// How many of the next sends core types and then does not answer.
+    unanswered_sends: AtomicUsize,
+    /// How many ends of a terminal core refused (`refuse_kill`).
+    refused_kills: AtomicUsize,
+    /// Runs at `AgentStartStep::EndingCutSwitch`.
+    at_cut_switch_end: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// How many callers found a conversation's agent with no process, or had a new setting for it (`AgentStartStep::Wanted`).
     starts_wanted: AtomicUsize,
     /// How many of them went on to launch one (`AgentStartStep::Launching`).
@@ -136,6 +142,10 @@ impl Fake {
     }
 
     fn agent_start(&self, step: AgentStartStep) {
+        if step == AgentStartStep::EndingCutSwitch {
+            self.at_cut_switch_end.lock().unwrap().iter().for_each(|look| look());
+            return;
+        }
         if step == AgentStartStep::Wanted {
             self.starts_wanted.fetch_add(1, Ordering::SeqCst);
             let hold = {
@@ -261,6 +271,9 @@ impl Fake {
                 launch_label_hold: Mutex::default(),
                 refuse_kill: AtomicBool::new(false),
                 unsettled_sends: AtomicUsize::new(0),
+                unanswered_sends: AtomicUsize::new(0),
+                refused_kills: AtomicUsize::new(0),
+                at_cut_switch_end: Mutex::default(),
                 starts_wanted: AtomicUsize::new(0),
                 starts_launched: AtomicUsize::new(0),
             }),
@@ -351,12 +364,15 @@ impl Terminals for Fake {
     fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError> {
         let mut core = self.core.lock().unwrap();
         core.terminals.get(terminal).ok_or_else(|| missing(terminal))?;
-        if self.unsettled_sends.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+        if self.unsettled_sends.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
             let said = format!("herdr-core: terminal.send: {terminal} is still starting: its output has not settled (nothing was typed; check hc read {terminal}, then retry)");
             return Err(RpcError::new(ErrorKind::Internal, said));
         }
         core.sent.push((terminal.into(), text.into()));
         core.sent_if.push(options.only_if.clone());
+        if self.unanswered_sends.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+            return Err(RpcError::new(ErrorKind::Unavailable, "herdr-core: terminal.send: no answer"));
+        }
         Ok(SendResult { turn: 1, status: Some("working".into()), started: Some(true), wait: None })
     }
 
@@ -370,6 +386,7 @@ impl Terminals for Fake {
         let hold = self.kill_hold.lock().unwrap().take();
         wait_in(hold);
         if self.refuse_kill.load(Ordering::SeqCst) {
+            self.refused_kills.fetch_add(1, Ordering::SeqCst);
             return Err(RpcError::new(ErrorKind::Unavailable, "core does not answer"));
         }
         let mut core = self.core.lock().unwrap();
@@ -14437,26 +14454,84 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
     assert!(typed.contains("SUMMARY-FOR-THE-TERMINAL") && typed.contains("continues a conversation the person had with claude"), "{typed}");
 }
 
+/// Has claude hand over to an agent in a terminal, which gets its summary once it is idle.
+fn handoff_to_a_terminal(h: &Harness, name: &str) -> (String, String) {
+    let mut conn = h.conn();
+    let folder = h.folder(name);
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = held_conversation(&mut conn, &id);
+    std::fs::write(claude_project(h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    let address = agent_terminals(h, &id)[0].address.clone();
+    (id, address)
+}
+
+/// The agent in the terminal is idle now. Answers what core typed there until the daemon let go of the handoff.
+fn typed_once_idle(h: &Harness, id: &str, address: &str) -> Vec<(String, String)> {
+    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    let kept = h.paths.data_home.join("handoffs").join(bare(id));
+    wait_until("the handoff to go out", || std::fs::read_dir(&kept).unwrap().next().is_none());
+    h.fake.core.lock().unwrap().sent.clone()
+}
+
 /// codex reports idle while its screen still draws, and core types nothing then.
 #[test]
 fn a_handoff_that_core_would_not_type_yet_reaches_the_terminal_a_moment_later() {
     let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-early");
+    h.fake.unsettled_sends.store(2, Ordering::SeqCst);
+    let sent = typed_once_idle(&h, &id, &address);
+    assert!(sent.len() == 1 && sent[0].0 == address && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
+}
+
+/// The text can be in the terminal when no answer comes.
+#[test]
+fn a_handoff_that_core_did_not_answer_is_not_typed_again() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-unanswered");
+    h.fake.unanswered_sends.store(1, Ordering::SeqCst);
+    assert_eq!(typed_once_idle(&h, &id, &address).len(), 1);
+}
+
+#[test]
+fn a_handoff_that_waits_for_its_terminal_is_typed_once_by_the_next_daemon() {
+    let mut h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-waits");
+    // timing: the stopped daemon looks at the terminal four times a second, and must leave the handoff alone when it sees that it stops
+    h.restart_after(|_| std::thread::sleep(Duration::from_millis(600)));
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let sent = typed_once_idle(&h, &id, &address);
+    assert!(sent.len() == 1 && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
+}
+
+/// The daemon can go after the new agent has its message and before it removed the kept one.
+#[cfg(unix)]
+#[test]
+fn a_handoff_that_the_agent_has_does_not_also_show_as_not_sent() {
+    let mut h = Harness::start();
     let mut conn = h.conn();
-    let folder = h.folder("handoff-early");
+    let folder = h.folder("handoff-has");
     let bin = h.dir.path().join("bin");
-    let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
+    let claude = handoff_claude(&bin, "SUMMARY-FROM-CLAUDE");
     let gemini = executable(&bin.join("gemini"), STUB_ACP);
-    let id = create_id(&mut conn, json!({"name": "handoff-early", "path": folder, "agent": claude.to_string_lossy()}));
+    let id = create_id(&mut conn, json!({"name": "handoff-has", "path": folder, "agent": claude.to_string_lossy()}));
     let claude_id = held_conversation(&mut conn, &id);
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
-    h.fake.unsettled_sends.store(2, Ordering::SeqCst);
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
-    let address = agent_terminals(&h, &id)[0].address.clone();
-    h.fake.core.lock().unwrap().terminals.get_mut(&address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
-    let kept = h.paths.data_home.join("handoffs").join(bare(&id));
-    wait_until("the handoff to go out", || std::fs::read_dir(&kept).unwrap().next().is_none());
-    let sent = h.fake.core.lock().unwrap().sent.clone();
-    assert!(sent.len() == 1 && sent[0].0 == address && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let kept_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    let handoff = json!({"session": bare(&id), "agent": "gemini", "from": "claude", "daemon": "an earlier one", "kept_at": kept_at, "text": "SUMMARY-FROM-CLAUDE"});
+    h.restart_after(|paths| {
+        let folder = paths.data_home.join("handoffs").join(bare(&id));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x.json"), handoff.to_string()).unwrap();
+    });
+    let view = conversation_until(&mut h.conn(), &id, |v| texts(v).iter().any(|text| text.contains("SUMMARY-FROM-CLAUDE")));
+    assert!(unsent(&view).is_empty(), "{view}");
 }
 
 fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {
@@ -23757,6 +23832,104 @@ fn a_switch_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
     h.conn().call("session.list", json!({})).unwrap();
     let both = vec!["claude".to_owned(), "pi".to_owned()];
     assert_eq!(terminals_and_running_rows(&h, &id), (both.clone(), both));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_in_the_conversation_view_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER no_close BEFORE UPDATE ON session_agents WHEN NEW.name = 'claude' AND NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    db.execute_batch("DROP TRIGGER no_close").unwrap();
+    h.restart();
+    let mut both = hosted_agents(&h, &id);
+    both.sort();
+    assert_eq!(both, ["claude", "pi"]);
+}
+
+/// Core can refuse to end the old agent after the restart. The mark stays then, and the daemon tries again.
+#[cfg(unix)]
+#[test]
+fn an_old_agent_that_core_would_not_end_after_a_restart_ends_a_moment_later() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = hold_in(&h.fake.kill_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the old agent's end is under way");
+    h.fake.refuse_kill.store(true, Ordering::SeqCst);
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("core to refuse", || h.fake.refused_kills.load(Ordering::SeqCst) > 0);
+    h.fake.refuse_kill.store(false, Ordering::SeqCst);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let pi = vec!["pi".to_owned()];
+    wait_until("one agent", || terminals_and_running_rows(&h, &id) == (pi.clone(), pi.clone()));
+}
+
+/// The marks go last, so a daemon that goes while it ends the process leaves the decision to the next one.
+#[cfg(unix)]
+#[test]
+fn the_process_of_a_cut_off_switch_ends_while_its_mark_is_still_there() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let marks = Arc::new(Mutex::new(Vec::new()));
+    let (seen, hosts) = (Arc::clone(&marks), h.paths.data_home.join("conversation-hosts"));
+    *h.fake.at_cut_switch_end.lock().unwrap() = Some(Box::new(move || {
+        let metas = std::fs::read_dir(&hosts).unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("meta.json")).ok());
+        seen.lock().unwrap().push(metas.filter(|meta| meta.contains("\"replaces\":{")).count());
+    }));
+    h.restart();
+    assert_eq!(hosted_agents(&h, &id), ["claude"]);
+    assert_eq!(*marks.lock().unwrap(), [1]);
+}
+
+/// The old agent can exit by itself while no daemon runs. Its row still says running then, and the new agent is the only one left.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_switch_whose_old_agent_exited_meanwhile_keeps_the_new_one() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let old = agent_terminals(&h, &id)[0].address.clone();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let fake = Arc::clone(&h.fake);
+    h.restart_after(|_| drop(fake.core.lock().unwrap().terminals.remove(&old)));
+    // An op reads core's terminals before the watcher does, and so before the old row closes.
+    h.conn().call("session.show", json!({"session": id})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the daemon to decide", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.replaces")));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+}
+
+/// The new agent's process is noted after its row has its token, and a daemon can go in between.
+#[cfg(unix)]
+#[test]
+fn a_switch_cut_off_before_the_new_process_was_noted_leaves_the_old_agent() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, _go) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.restart_after(|paths| {
+        for dir in std::fs::read_dir(paths.data_home.join("conversation-hosts")).unwrap().flatten() {
+            let meta: Value = serde_json::from_slice(&std::fs::read(dir.path().join("meta.json")).unwrap()).unwrap();
+            if meta["terminal"] == "pi" {
+                std::fs::remove_dir_all(dir.path()).unwrap();
+            }
+        }
+    });
+    let running: Vec<String> = agent_rows(&mut h.conn(), &id).into_iter().filter(|(_, state, _)| state == "running").map(|(name, ..)| name).collect();
+    assert_eq!(running, ["claude"]);
 }
 
 /// A daemon can go again while it settles a cut-off switch: it closed the new agent's row and did not end its process. The mark is still there,

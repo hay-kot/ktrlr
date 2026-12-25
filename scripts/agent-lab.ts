@@ -337,6 +337,10 @@ async function arrived(s: string, where: "terminal" | "conversation", from: Prog
     assert(found.length === 1, `the handoff is there ${found.length} times`);
     if (!found[0]!.not_sent) return "was sent";
     await turn(s, found[0]!.text!);
+    // The not sent one, and the one that went out now. A third would be a second delivery.
+    const now = view(s).items.filter(isHandoff);
+    assert(now.length <= 2 && now.filter((i) => !i.not_sent).length === 1, `the handoff is there ${now.length} times after it was sent`);
+    assert(tops().length === 1, `${tops().length} agents run after the handoff`);
     return "showed as not sent";
   }
   const kept = join(lab, "ktrlr/data/handoffs", s.replace(/^local\//, ""));

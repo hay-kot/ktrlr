@@ -63,11 +63,11 @@ Before `conversation.switch` to the conversation view kills an agent terminal, t
 
 The daemon puts a new id on each agent terminal and shell it starts for a session, but not on the setup terminal, and takes it off once the start is over. When core does not answer a start in time but carries it out later, the daemon knows the terminal by this id and ends it, because the start has failed for everybody by then. A client never writes it.
 
+The id is `<home>/<daemon run>/<start>`, where the home is the machine id and a hash of the data folder's path. A terminal that still has the id of an earlier run of this daemon comes from a start that a restart cut off. The daemon keeps an agent's terminal when the session is active, the agent runs in the terminal view and it has no other terminal. It keeps a shell when the session is active. Any other terminal it ends. While a start of the agent is under way it waits, and when it cannot tell, such as with a new session store, it keeps the terminal. It leaves the ids of another home on the same core alone.
+
 ## `ktrlr.replaces`: which agent a new one takes over from
 
-The daemon puts it on the terminal of the agent that a `session.switch` starts, and takes it off together with `ktrlr.launch` once the old agent has ended. A daemon that finds both labels after a restart ends one of the two agents: the new one when the old agent was not closed yet, the old one when it was. Without the label it ends neither. A client never writes it.
-
-The id is `<home>/<daemon run>/<start>`, where the home is the machine id and a hash of the data folder's path. A terminal that still has the id of an earlier run of this daemon comes from a start that a restart cut off. The daemon keeps an agent's terminal when the session is active, the agent runs in the terminal view and it has no other terminal. It keeps a shell when the session is active. Any other terminal it ends. While a start of the agent is under way it waits, and when it cannot tell, such as with a new session store, it keeps the terminal. It leaves the ids of another home on the same core alone.
+The daemon puts it on the terminal of the agent that a `session.switch` starts, and takes it off together with `ktrlr.launch` once the old agent has ended. A daemon that finds both labels after a restart ends one of the two agents: the new one when the old agent was not closed yet, the old one when it was. It ends neither without the label, or when the old agent was opened again since. A client never writes it.
 
 ## `ktrlr.role`: agent or shell
 

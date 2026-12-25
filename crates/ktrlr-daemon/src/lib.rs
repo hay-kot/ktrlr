@@ -217,6 +217,8 @@ pub type AgentStartHook = Arc<dyn Fn(AgentStartStep) + Send + Sync>;
 /// Where the start of an agent's process, or its switch to the terminal, stands when [`DaemonOptions::agent_start_hook`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentStartStep {
+    /// A daemon start is about to end a hosted process of a switch that a restart cut off.
+    EndingCutSwitch,
     /// A caller found no process, or wants to change or end the agent, before it waits for another caller's start of the same agent.
     Wanted,
     /// The one caller that starts the process, before it launches anything.
