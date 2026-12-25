@@ -6,7 +6,8 @@
 #                                        <file.ts> or <folder>     copied into the lab
 #                                        <page.md>                 the first ts block of a docs page
 #                                        own                       copies of your own pi's extensions and packages
-#   scripts/pi-lab up --no-login ...   without your login: enough for the checks that ask no model (screen, form, expiry)
+#   scripts/pi-lab up --no-login ...   without your login: enough for the checks that ask no model (screen, form, expiry, endswitch)
+#   scripts/pi-lab up --core ...       with a herdr-core of its own, for the checks that open terminals (terminal, endswitch)
 #   scripts/pi-lab ktrl <args>...      this build's ktrl, on the lab's daemon
 #   scripts/pi-lab session [name]      a pi conversation in a new throwaway repo; prints its id
 #   scripts/pi-lab check [name]...     the checks of scripts/pi-lab-checks.ts, all by default
@@ -16,7 +17,8 @@
 # By hand only: never part of mise run test or CI. It uses your login, so each prompt counts on your account.
 #
 # Everything lives under /var/tmp/ktrlr-<id>/pi: a scratch home, a scratch ktrlr home and an agent dir of its own, so your
-# ~/.pi, your app and your daemon are not touched. There is no terminal core: sessions open in the conversation view.
+# ~/.pi, your app and your daemon are not touched. Without --core there is no terminal core: sessions open in the
+# conversation view. The core of --core is the installed one's program, in a core session of the lab.
 #
 # The login is a link to your auth.json, never a copy. pi trades a refresh token for a new one, so of two copies one
 # is logged out at the next refresh. Through the link both pis take one lock on one file, and the second reads what the
@@ -41,9 +43,10 @@ tool() { mise which "$1" 2>/dev/null || command -v "$1" || fail "needs $1 on PAT
 
 # A clean environment: an agent's terminal carries the token and socket of the real daemon.
 lab() {
-  env -i HOME="$root/home" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}" TERM=dumb TMPDIR="$root/tmp" SHELL=/bin/bash \
+  # The core's socket is in the state folder, and a socket's path must be short.
+  env -i HOME="$root/home" XDG_STATE_HOME="$root/state" USER="${USER:-}" LANG="${LANG:-en_US.UTF-8}" TERM=dumb TMPDIR="$root/tmp" SHELL=/bin/bash \
     PATH="$checkout/target/debug:$(dirname "$(tool pi)"):$(dirname "$(tool node)"):/usr/bin:/bin:/usr/sbin:/sbin" \
-    KTRLR_APP_HOME="$root/ktrlr" KTRLR_HC=/usr/bin/false KTRLR_HC_SESSION="pi-lab-$id" PI_CODING_AGENT_DIR="$agent" "$@"
+    KTRLR_APP_HOME="$root/ktrlr" KTRLR_HC="$(cat "$root/hc" 2>/dev/null || echo /usr/bin/false)" KTRLR_HC_SESSION="pi-lab-$id" PI_CODING_AGENT_DIR="$agent" "$@"
 }
 
 # The pids of everything that runs with the lab's agent dir: the daemon, its pis and what they started.
@@ -105,17 +108,25 @@ add_own_packages() {
 }
 
 up() {
-  local login=1
-  [[ ${1:-} != --no-login ]] || { login=; shift; }
+  local login=1 hc=
+  while [[ ${1:-} == --* ]]; do
+    case "$1" in
+      --no-login) login= ;;
+      --core) hc=$HOME/.local/share/ktrlr/bin/hc; [[ -x $hc ]] || fail "no installed herdr-core at $hc: start Ktrlr once" ;;
+      *) fail "no option $1" ;;
+    esac
+    shift
+  done
   [[ -z $(pids) ]] || fail "it is up already: scripts/pi-lab down first"
   [[ -z $login ]] || check_login
   "$here/cargo" build --locked -q -p ktrl
   rm -rf "$root"
   (umask 077 && mkdir -p "$root" "$root"/{home,tmp,repos,ktrlr} "$agent/extensions")
   [[ -z $login ]] || ln -s "$own/auth.json" "$agent/auth.json"
+  [[ -z $hc ]] || printf '%s' "$hc" >"$root/hc"
   jq -n --arg model "$model" --arg level "${KTRLR_PI_THINKING:-low}" \
     '{defaultProvider: ($model | split("/")[0]), defaultModel: ($model | split("/")[1:] | join("/")), defaultThinkingLevel: $level, enableInstallTelemetry: false, quietStartup: true}' >"$agent/settings.json"
-  # No shells: there is no core to run them.
+  # No shells: most labs have no core to run them.
   echo '{"agents": {"open_in": {"pi": "conversation"}}, "rules": [{"pattern": "", "terminals": []}]}' >"$root/ktrlr/daemon.json"
   local extension
   for extension in "$@"; do add "$extension"; done
@@ -161,6 +172,8 @@ down() {
     lab ktrl session list 2>/dev/null | jq -r '.sessions[]?.id' | while IFS= read -r s; do lab ktrl session stop "$s" >/dev/null 2>&1 || true; done || true
     lab ktrl daemon stop >/dev/null 2>&1 || true
   fi
+  # After the daemon, which would start it again.
+  if [[ -f $root/hc ]]; then lab env HC_SESSION="pi-lab-$id" "$(cat "$root/hc")" server stop >/dev/null 2>&1 || true; fi
   for _ in $(seq 50); do
     left=$(pids)
     [[ -n $left ]] || break

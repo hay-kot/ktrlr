@@ -214,7 +214,7 @@ pub type ReplayHook = Arc<dyn Fn(&serde_json::Value) + Send + Sync>;
 /// See [`DaemonOptions::agent_start_hook`].
 pub type AgentStartHook = Arc<dyn Fn(AgentStartStep) + Send + Sync>;
 
-/// Where the start of a conversation's agent process stands when [`DaemonOptions::agent_start_hook`] runs.
+/// Where the start of an agent's process, or its switch to the terminal, stands when [`DaemonOptions::agent_start_hook`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentStartStep {
     /// A caller found no process, or wants to change or end the agent, before it waits for another caller's start of the same agent.
@@ -223,6 +223,8 @@ pub enum AgentStartStep {
     Launching,
     /// A new mode, model or effort ended the process it needed to end, before it is in the agent's row.
     Changing,
+    /// The agent goes to its terminal, or gets a new one: a process it had ended and its row says so, before the terminal starts.
+    OpeningTerminal,
 }
 
 pub struct DaemonOptions {
@@ -301,7 +303,7 @@ pub struct DaemonOptions {
     /// Called on the share worker after an Editor's proposal was found waiting and before the worker decides it, with no lock held.
     /// Production: unset. Tests let the host approve in this gap, to prove the worker backs off and the agent gets the message once.
     pub before_role_decide: Option<RoleWriteHook>,
-    /// Called where a conversation's agent process is started (`AgentStartStep`), on the caller's thread with no lock held.
+    /// Called where an agent's process or its terminal is started (`AgentStartStep`), on the caller's thread with no lock held.
     /// Production: unset. Tests hold a start in it, to prove a second caller waits for that start instead of starting another.
     pub agent_start_hook: Option<AgentStartHook>,
     /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the

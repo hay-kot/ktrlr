@@ -314,7 +314,15 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
         let Ok(mut current) = state.sessions.get(&id) else { continue };
         // An agent in the conversation view runs with no terminal: the session is not over while one runs.
         let in_view = agent_rows::rows(&state, &id).iter().any(|agent| agent.state == AgentState::Running && agent_rows::in_conversation(agent));
-        if current.state != SessionState::Active || has_live(state.live.terminals.get(&id)) || in_view {
+        if current.state != SessionState::Active || has_live(state.live.terminals.get(&id)) {
+            continue;
+        }
+        // An agent on its way to its terminal has none yet, and may never get one.
+        if inner.conversation_starts.any_held(&id) {
+            stop_ended_once_settled(inner, id);
+            continue;
+        }
+        if in_view {
             continue;
         }
         current.state = SessionState::Stopped;
@@ -328,6 +336,21 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
         tracing::info!(session = %id, "session stopped: its last terminal ended");
         publish(&mut state, &current, "session.updated");
     }
+}
+
+/// Looks at session `id` again when none of its agents starts or switches: its last terminal ends only once, so no later event asks. On a
+/// thread of its own, because the watcher serves every session. While core does not answer, nobody knows what runs, so it waits.
+fn stop_ended_once_settled(inner: &Arc<Inner>, id: String) {
+    let inner = Arc::clone(inner);
+    std::thread::spawn(move || {
+        while !inner.stopping.load(Ordering::SeqCst) {
+            crate::conversation::settle_starts(&inner, &id);
+            if session_terminals(&inner, &id, false).is_ok() {
+                return stop_ended(&inner, vec![id]);
+            }
+            inner.nap(Duration::from_secs(1));
+        }
+    });
 }
 
 /// What follows an agent closing: a chat whose last agent closed stops. A code session keeps its shells and never stops on its own because an agent closed.
@@ -989,10 +1012,27 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
     let view = publish(&mut state, &next, "session.updated");
     drop(state);
     if !matches!(to, SessionState::Active | SessionState::Creating) {
-        // An agent could start until the state above was saved.
-        crate::conversation::stop_session(inner, &next.id);
+        end_late_agents(inner, &next);
     }
     view
+}
+
+/// Ends what an agent of `session` started, in either view, until the session's ended state was saved. The session may start again
+/// meanwhile, and what it starts then stays: a start saves the session as active before it starts anything, so what was there before a
+/// look that still finds the session ended is not from a later start.
+fn end_late_agents(inner: &Arc<Inner>, session: &Session) {
+    crate::conversation::stop_ended_session(inner, &session.id);
+    let there = live_terminals(inner, session);
+    if runs_again(&inner.state(), &session.id) {
+        return;
+    }
+    if let Err(e) = end_agent_terminals(inner, session, &there) {
+        tracing::warn!(session = %session.id, "cannot end an agent terminal that started while the session ended: {}", e.message);
+    }
+}
+
+pub(crate) fn runs_again(state: &State, session: &str) -> bool {
+    state.sessions.get(session).is_ok_and(|now| matches!(now.state, SessionState::Active | SessionState::Creating))
 }
 
 /// Changes the stored session and publishes it. Terminals, when given, replace the live ones of an active session.
@@ -1279,8 +1319,12 @@ pub(crate) fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<()
 /// Ends the agent terminals a stopped session still has in core, before its agents start again: an agent runs in one terminal, and the
 /// stop dropped the token a leftover one holds (t-rh1vifuu). The session's shells stay.
 pub(crate) fn end_leftover_agents(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError> {
-    for t in live_terminals(inner, session).iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
-        tracing::warn!(session = %session.id, terminal = %t.address, "an agent terminal outlived its stopped session: it ends before the session starts");
+    end_agent_terminals(inner, session, &live_terminals(inner, session))
+}
+
+fn end_agent_terminals(inner: &Arc<Inner>, session: &Session, terminals: &[Terminal]) -> Result<(), RpcError> {
+    for t in terminals.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
+        tracing::warn!(session = %session.id, terminal = %t.address, "an agent terminal outlived its stopped session: it ends now");
         if let Err(e) = inner.terminals.kill(&t.address)
             && e.kind() != ErrorKind::NotFound
         {
@@ -1375,10 +1419,17 @@ pub(crate) fn wrong_state(session: &Session) -> RpcError {
     RpcError::new(ErrorKind::Conflict, format!("session {} is {}", session.id, session.state.as_str()))
 }
 
-/// Closes the agents whose terminal core no longer has: they exited, and the watcher has not said so yet.
+/// Closes the agents whose terminal core no longer has: they exited, and the watcher has not said so yet. An agent on its way to its
+/// terminal has none yet either, so that move ends first, and an agent that seems gone is looked at again while it cannot move.
 fn settle_exited_agents(inner: &Arc<Inner>, session: &Session) {
-    if let Ok(live) = session_terminals(inner, &session.id, false) {
-        agent_rows::close_exited(inner, &session.id, &live);
+    crate::conversation::settle_starts(inner, &session.id);
+    let gone = || session_terminals(inner, &session.id, false).map(|live| agent_rows::without_terminal(&inner.state(), &session.id, &live)).unwrap_or_default();
+    for agent in gone() {
+        crate::conversation::while_it_stays(inner, &session.id, &agent, || {
+            if gone().contains(&agent) {
+                agent_rows::close_exited(inner, &session.id, &agent);
+            }
+        });
     }
 }
 
@@ -1388,6 +1439,14 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(wrong_state(&session));
     }
     settle_exited_agents(inner, &session);
+    // The session may have ended, or gone, during that wait.
+    let session = resolve(&inner.state(), &session.id)?;
+    if session.state == SessionState::Stopped {
+        return Ok(view(&inner.state(), &session));
+    }
+    if session.state != SessionState::Active {
+        return Err(wrong_state(&session));
+    }
     // A start brings back the agents that ran at the stop, each on its own conversation. They are stopped before their terminals end, so
     // the end of a terminal is no agent closing.
     let stopped = agent_rows::stop_running(&mut inner.state(), &session.id);
@@ -1569,8 +1628,15 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
         let view = publish(&mut inner.state(), &session, "session.updated");
         return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: name.clone() }), agent: Some(name) });
     }
-    if session.state == SessionState::Active {
+    let session = if session.state == SessionState::Active {
         settle_exited_agents(inner, &session);
+        // The session may have ended, or gone, during that wait.
+        resolve(&inner.state(), &session.id)?
+    } else {
+        session
+    };
+    if !matches!(session.state, SessionState::Active | SessionState::Stopped) {
+        return Err(wrong_state(&session));
     }
     let rows = agent_rows::rows(&inner.state(), &session.id);
     let agents = lock(&inner.config).agents.clone();
@@ -1767,6 +1833,14 @@ pub(crate) fn delete_session(inner: &Arc<Inner>, reference: &str) -> Result<Sess
     delete(inner, reference, false)
 }
 
+/// Ends what a deleted session's agent started when it went to its terminal while the delete ran. The session is gone, so a failure is no
+/// failure of the delete.
+fn end_late_terminals(inner: &Arc<Inner>, session: &Session) {
+    if let Err(e) = kill_terminals(inner, session) {
+        tracing::warn!(session = %session.id, "cannot end a terminal that started while the session was deleted: {}", e.message);
+    }
+}
+
 fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDeleteOut, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if session.state == SessionState::Creating {
@@ -1780,6 +1854,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     if session.kind == Kind::Chat {
         chats::delete(inner, &session)?;
         crate::conversation::forget(inner, &session.id);
+        end_late_terminals(inner, &session);
         return Ok(SessionDeleteOut { id: session.id, removed: false });
     }
     refuse_at_risk(inner, &session, force)?;
@@ -1807,6 +1882,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     drop(state);
     // An agent could start until the record was gone.
     crate::conversation::forget(inner, &session.id);
+    end_late_terminals(inner, &session);
     tracing::info!(session = %session.id, removed_folder = removed, "session deleted");
     Ok(SessionDeleteOut { id: session.id, removed })
 }

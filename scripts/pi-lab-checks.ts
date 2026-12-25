@@ -346,6 +346,16 @@ function addSettings(more: object) {
   const file = join(lab!, "agent/settings.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...more }, null, 2));
 }
+function needsCore() {
+  if (!existsSync(join(lab!, "hc"))) throw new NotRun("the lab is up without --core");
+}
+/** The pids of what works in the session's folder: its agent, in either view, and the shell of its terminal. By folder, because pi writes its title over the environment that ps would show. */
+function processesOf(s: Session): string[] {
+  const lines = Bun.spawnSync(["lsof", "-a", "-d", "cwd", "-Fpn"]).stdout.toString().split("\n");
+  return lines.flatMap((line, at) => (line.startsWith("n") && line.endsWith(join(lab!, "repos", s.repo)) ? [lines.slice(0, at).findLast((before) => before.startsWith("p"))!.slice(1)] : []));
+}
+type Shell = { address: string; name?: string; role?: string; state?: string };
+const terminalsOf = (s: Session): Shell[] => ktrl("session", "show", s.id).terminals ?? [];
 function needsSteps() {
   if (!extensions.includes("pi-lab-steps.ts")) throw new NotRun("the lab is up without scripts/pi-lab-steps.ts");
 }
@@ -1185,6 +1195,52 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     assert(/waits on request/.test(refused), `a late answer: ${refused || "taken"}`);
     assert(!answered(s).length, `pi was sent ${answered(s).join(" ")}`);
     return `${dialog(view, "Quick?")!.output}`;
+  },
+
+  /** The agent goes to its terminal and back: one pi at a time, on the same conversation. */
+  async terminal(s) {
+    needsCore();
+    await s.turn("Remember the word heliotrope. Reply with only the word ready.");
+    const held = s.view().agent_session_id;
+    ktrl("conversation", "switch", s.id, "terminal");
+    const shown = await until("terminal of the agent", () => { const now = terminalsOf(s); return now.length > 0 && now; }, 20);
+    await until("pi in the terminal", () => processesOf(s).length > 0, 20);
+    assert(shown.length === 1, `the session has ${JSON.stringify(shown)}`);
+    await Bun.sleep(3000);
+    ktrl("conversation", "switch", s.id, "conversation");
+    await until("end of the terminal", () => terminalsOf(s).length === 0, 20);
+    const said = await s.turn("Which word did I ask you to remember? Reply with only that word.");
+    const view = s.view();
+    assert(/heliotrope/i.test(said), `the agent said ${JSON.stringify(said)}`);
+    assert(held && view.agent_session_id === held, `the conversation was ${held} and is ${view.agent_session_id}`);
+    return "one terminal, gone after the switch back, and the same conversation in both views";
+  },
+
+  /** An agent that is ended while it goes to its terminal leaves nothing that runs. Each round ends it a bit later, so that some of them come between the end of its process and the start of its terminal. */
+  async endswitch(s) {
+    needsCore();
+    const ends: [string, string[], string[]][] = [
+      ["close", ["conversation", "close", s.id, "--agent", "pi"], ["session", "open", s.id, "agent"]],
+      ["stop", ["session", "stop", s.id], ["session", "start", s.id]],
+    ];
+    const left: string[] = [];
+    let moved = 0;
+    for (const [name, end, again] of ends) {
+      for (let wait = 0; wait <= 450; wait += 30) {
+        const moving = Bun.spawn([script, "ktrl", "conversation", "switch", s.id, "terminal", "--force"], { stdout: "ignore", stderr: "ignore" });
+        await Bun.sleep(wait);
+        ktrl(...end);
+        if ((await moving.exited) === 0) moved += 1;
+        const gone = await until("end of its processes", () => processesOf(s).length === 0, 5).catch(() => false);
+        if (!gone) left.push(`${name} after ${wait} ms`);
+        ktrl(...again);
+        ktrl("conversation", "switch", s.id, "conversation", "--force");
+        await until("pi in the view", () => s.view().status === "idle" && processesOf(s).length > 0, 30);
+      }
+    }
+    assert(!left.length, `still running: ${left.join(", ")}`);
+    assert(moved > 0, "no switch got to its terminal, so this proved nothing");
+    return `16 closes and 16 stops at different moments of the switch, and nothing ran on; ${moved} switches got to their terminal`;
   },
 
   /** Every extension the lab was started with loads, and none reports an error in a turn. */

@@ -1003,6 +1003,8 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
 
 fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Result<SessionView, RpcError> {
     in_step(run, "Stop terminals", |step| {
+        // An agent on its way to its terminal has none to end yet.
+        crate::conversation::settle_starts(inner, &session.id);
         kill_terminals(inner, session)?;
         crate::conversation::stop_session(inner, &session.id);
         crate::asks::session_ended(inner, &session.id);

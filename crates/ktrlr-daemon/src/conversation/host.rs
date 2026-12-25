@@ -429,10 +429,18 @@ pub(super) fn end(pid: u32) {
 /// started while the session stopped, or one an earlier daemon left), and removes their folders so no later daemon
 /// takes them over.
 pub(super) fn end_session(inner: &Inner, session: &str) {
-    let Ok(entries) = std::fs::read_dir(root(inner)) else { return };
-    for dir in entries.flatten().map(|e| e.path()) {
-        let Some(meta) = read_meta(&dir).filter(|meta| meta.session == session) else { continue };
-        end(meta.pid);
+    end_all(of_session(inner, session));
+}
+
+/// The folder and the pid of each agent process of `session`.
+pub(super) fn of_session(inner: &Inner, session: &str) -> Vec<(PathBuf, u32)> {
+    let Ok(entries) = std::fs::read_dir(root(inner)) else { return Vec::new() };
+    entries.flatten().map(|e| e.path()).filter_map(|dir| read_meta(&dir).filter(|meta| meta.session == session).map(|meta| (dir, meta.pid))).collect()
+}
+
+pub(super) fn end_all(hosted: Vec<(PathBuf, u32)>) {
+    for (dir, pid) in hosted {
+        end(pid);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

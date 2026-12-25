@@ -4,7 +4,8 @@
 //!
 //! What ends an agent or moves it to its terminal goes by the same guard, or a start under way puts a process in a slot nobody shows. It
 //! either writes the agent's or the session's new state first and then waits for the start, since a later start reads that state under
-//! the guard and refuses, or keeps the guard until the new state is written.
+//! the guard and refuses, or keeps the guard until the new state is written. A move to the terminal keeps it until the terminal is there.
+//! What ends terminals waits first and ends them then, and looks once more after the new state is written: a move can start in between.
 
 use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex};
@@ -39,6 +40,11 @@ impl Starts {
 
     pub(super) fn held(&self, key: &ConvKey) -> bool {
         crate::lock(&self.keys).contains(key)
+    }
+
+    /// Whether an agent of `session` starts or changes now. It does not wait, so a caller may hold the state lock.
+    pub(crate) fn any_held(&self, session: &str) -> bool {
+        crate::lock(&self.keys).iter().any(|key| key.session == session)
     }
 }
 

@@ -140,18 +140,17 @@ pub(crate) fn exited(inner: &Arc<Inner>, ended: &crate::agent_launches::Ended) {
     }
 }
 
-/// Closes the agents that run in a terminal according to their rows while `live`, the session's terminals in core, has none for them: their
-/// agents exited and the watcher has not said so yet. A call that acts on the session's agents settles this first.
-pub(crate) fn close_exited(inner: &Arc<Inner>, session: &str, live: &[Terminal]) {
-    let gone: Vec<AgentRecord> = rows(&inner.state(), session)
-        .into_iter()
-        .filter(|row| row.state == AgentState::Running && !in_conversation(row))
-        .filter(|row| crate::agent_sessions::agent_terminal(live, &row.name).is_none())
-        .collect();
-    for row in gone {
-        if close(inner, session, &row.name).is_ok() {
-            tracing::info!(session, agent = %row.name, "an agent's terminal is gone: its agent is closed");
-        }
+/// The agents that run in a terminal according to their rows while `live`, the session's terminals in core, has none for them: they exited
+/// and the watcher has not said so yet. A call that acts on the session's agents settles this first.
+pub(crate) fn without_terminal(state: &State, session: &str, live: &[Terminal]) -> Vec<String> {
+    let running = rows(state, session).into_iter().filter(|row| row.state == AgentState::Running && !in_conversation(row));
+    running.filter(|row| crate::agent_sessions::agent_terminal(live, &row.name).is_none()).map(|row| row.name).collect()
+}
+
+/// Closes an agent that `without_terminal` names.
+pub(crate) fn close_exited(inner: &Arc<Inner>, session: &str, agent: &str) {
+    if close(inner, session, agent).is_ok() {
+        tracing::info!(session, agent, "an agent's terminal is gone: its agent is closed");
     }
 }
 
