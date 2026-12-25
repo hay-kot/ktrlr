@@ -558,7 +558,10 @@ impl Scan<'_> {
 fn read(home: &Path) -> Result<Config, String> {
     let path = home.join(FILE);
     let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+        Ok(text) => {
+            saw_the_file(home);
+            text
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
@@ -634,7 +637,7 @@ pub fn merge_fields(home: &Path, key: &str, fields: serde_json::Map<String, serd
 fn write_text(home: &Path, edit: impl FnOnce(String, &Path) -> Result<String, String>, apply: impl FnOnce(&Config)) -> Result<Config, String> {
     let _writing = crate::lock(&WRITES);
     let path = home.join(FILE);
-    let text = match read_past_a_save(&path) {
+    let text = match read_past_a_save(home) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -643,24 +646,42 @@ fn write_text(home: &Path, edit: impl FnOnce(String, &Path) -> Result<String, St
     let config = parse(&next, &path)?;
     fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    saw_the_file(home);
     op_written().insert(home.to_path_buf(), config.clone());
     apply(&config);
     Ok(config)
 }
 
-/// How long an op waits for an empty `daemon.json` to fill before it starts from `{}`, as long as the watcher waits before it
-/// reports an empty file (`config-watch`'s `STAT_EVERY`).
+/// How long an op waits for an empty or missing `daemon.json` to come back before it starts from `{}`, as long as the watcher waits
+/// before it reports an empty file (`config-watch`'s `STAT_EVERY`).
 const SAVE_GRACE: Duration = Duration::from_secs(1);
 
-/// The file's text, read again while it is empty for up to `SAVE_GRACE`. An editor that saves in place empties the file before it
-/// writes it, and an op that took that moment for an empty config would write `{}` plus its key, which the editor's write or the op's
-/// then overwrites. A file that stays empty is empty on purpose.
-pub(crate) fn read_past_a_save(path: &Path) -> io::Result<String> {
+/// The config homes whose `daemon.json` this daemon has read or written. Keyed by home, because tests run many daemons in one process.
+static SEEN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn saw_the_file(home: &Path) {
+    crate::lock(&SEEN).insert(home.to_path_buf());
+}
+
+/// `daemon.json` in `home`, read again for up to `SAVE_GRACE` while a save may be in progress. An editor that saves in place empties the
+/// file before it writes it, and one that saves by rename (vim's default) has a moment with no file. An op that took either moment for an
+/// empty config would write `{}` plus its key, and the editor's write or the op's then replaces the other. A file that stays empty or missing
+/// is so on purpose. A missing file waits only when this daemon has seen it before, so the first write to a new home costs nothing.
+pub(crate) fn read_past_a_save(home: &Path) -> io::Result<String> {
+    let path = home.join(FILE);
+    let missing_may_come_back = crate::lock(&SEEN).contains(home);
     let gives_up = std::time::Instant::now() + SAVE_GRACE;
     loop {
-        let text = fs::read_to_string(path)?;
-        if !text.trim().is_empty() || std::time::Instant::now() >= gives_up {
-            return Ok(text);
+        let read = fs::read_to_string(&path);
+        let mid_save = match &read {
+            Ok(text) => text.trim().is_empty(),
+            Err(e) => missing_may_come_back && e.kind() == io::ErrorKind::NotFound,
+        };
+        if !mid_save || std::time::Instant::now() >= gives_up {
+            if read.is_ok() {
+                saw_the_file(home);
+            }
+            return read;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1014,6 +1035,65 @@ mod tests {
                 assert_eq!((&file["share"]["name"], &file["share"]["relay_only"]), (&serde_json::json!(format!("n{round}")), &serde_json::json!(round % 2 == 0)), "{text}");
             }
         });
+    }
+
+    #[test]
+    fn a_write_while_an_editor_replaces_the_file_keeps_the_saved_file() {
+        let home = tempfile::tempdir().unwrap();
+        let saved = r#"{"log": "debug", "share": {"name": "Ann"}}"#;
+        write(home.path(), saved);
+        load(home.path(), &Config::default());
+        fs::remove_file(home.path().join(FILE)).unwrap();
+        let path = home.path().join(FILE);
+        let editor = std::thread::spawn(move || {
+            // timing: the op must read while the editor has moved the old file away and not yet made the new one.
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(path, saved).unwrap();
+        });
+        write_keys(home.path(), &[("workspaces", serde_json::json!(["~/op"]))], |_| {}).unwrap();
+        editor.join().unwrap();
+        let config = load(home.path(), &Config::default());
+        assert_eq!((config.log.as_str(), config.workspaces.as_slice()), ("debug", ["~/op".to_owned()].as_slice()), "the op's write or the saved file was lost");
+    }
+
+    #[test]
+    fn an_op_right_after_the_daemon_starts_waits_for_a_file_saved_by_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let home = ktrlr_proto::Paths::under(root.path()).config_home;
+        fs::create_dir_all(&home).unwrap();
+        let saved = r#"{"log": "debug"}"#;
+        write(&home, saved);
+        let daemon = crate::Daemon::open_for_test(root.path());
+        fs::remove_file(home.join(FILE)).unwrap();
+        let path = home.join(FILE);
+        let editor = std::thread::spawn(move || {
+            // timing: the op must read while the editor has moved the old file away and not yet made the new one.
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(path, saved).unwrap();
+        });
+        write_key(&daemon.inner.options.paths.config_home, "workspaces", &serde_json::json!(["~/op"]), |_| {}).unwrap();
+        editor.join().unwrap();
+        let config = load(&home, &Config::default());
+        assert_eq!((config.log.as_str(), config.workspaces.as_slice()), ("debug", ["~/op".to_owned()].as_slice()), "the start read counts as seeing the file");
+    }
+
+    #[test]
+    fn a_missing_file_waits_only_in_a_home_whose_file_this_daemon_has_seen() {
+        let (seen, fresh) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write(seen.path(), r#"{"log": "debug"}"#);
+        load(seen.path(), &Config::default());
+        let started = std::time::Instant::now();
+        assert_eq!(read_past_a_save(fresh.path()).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // timing: a new home must not wait out SAVE_GRACE, though another home's file was seen. Timed without the writers' lock,
+        // which other tests hold.
+        assert!(started.elapsed() < SAVE_GRACE, "a new home waited {:?}", started.elapsed());
+        let config = write_key(fresh.path(), "workspaces", &serde_json::json!(["~/new"]), |_| {}).unwrap();
+        assert_eq!(config.workspaces, ["~/new"]);
+
+        fs::remove_file(seen.path().join(FILE)).unwrap();
+        let config = write_key(seen.path(), "workspaces", &serde_json::json!(["~/again"]), |_| {}).unwrap();
+        assert_eq!((config.log.as_str(), config.workspaces.as_slice()), ("info", ["~/again".to_owned()].as_slice()), "a file deleted on purpose still takes the write");
+        assert_eq!(fs::read_to_string(seen.path().join(FILE)).unwrap(), "{\n  \"workspaces\": [\n    \"~/again\"\n  ]\n}\n");
     }
 
     /// An editor that saves in place: it empties the file, then writes the whole text a moment later.
