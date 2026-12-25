@@ -97,7 +97,7 @@ pub(crate) struct Transcript {
     pub(crate) images: images::Images,
     /// The subagents that go on after their call.
     runs: pi::background::Runs,
-    /// `restart` emptied it since the runtime last looked: clients must drop the items they hold.
+    /// `restart` emptied it or an item moved since the runtime last looked: clients must take the whole list for the items they hold.
     restarted: bool,
 }
 
@@ -126,6 +126,16 @@ impl Transcript {
 
     pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.index.get(id).map(|at| &mut self.items[*at])
+    }
+
+    /// Moves the item at `from` behind the item `after`, or to the start when that is None. It stays when `after` is gone.
+    fn move_after(&mut self, from: usize, after: Option<&str>) {
+        let to = after.map_or(Some(0), |after| self.index.get(after).map(|at| at + 1));
+        if let Some(to) = to.filter(|to| *to < from) {
+            self.items[to..=from].rotate_right(1);
+            self.index = self.items.iter().enumerate().map(|(at, item)| (item.id.clone(), at)).collect();
+            self.restarted = true;
+        }
     }
 
     fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
@@ -992,22 +1002,23 @@ fn cut_off_before_input(item: &Item) -> bool {
 /// of them did now.
 fn stamp(item: &mut Item, now: u64) -> bool {
     let mut moved = false;
-    let mut mark = |at: &mut Option<u64>| {
+    let mut mark = |at: &mut Option<u64>, time: u64| {
         moved |= at.is_none();
-        at.get_or_insert(now);
+        at.get_or_insert(time);
     };
-    mark(&mut item.started_at);
+    mark(&mut item.started_at, now);
     for child in item.tool.iter_mut().flat_map(|tool| &mut tool.subagents) {
         if child.status != SubagentStatus::Queued {
-            mark(&mut child.started_at);
+            // Its end can have come first, with a time of its own.
+            mark(&mut child.started_at, child.ended_at.map_or(now, |end| end.min(now)));
         }
         if !child.status.open() {
-            mark(&mut child.ended_at);
+            mark(&mut child.ended_at, now);
         }
     }
     let settled = !item.streaming && item.tool.as_ref().is_none_or(|t| !matches!(t.status, ToolStatus::Running | ToolStatus::Asking));
     if settled {
-        mark(&mut item.ended_at);
+        mark(&mut item.ended_at, now);
     }
     moved
 }
@@ -3296,15 +3307,19 @@ fn look_at_background_runs(inner: &Arc<Inner>, key: &ConvKey) -> bool {
     let moved = conversation.transcript.runs.take_moved();
     changed.extend(conversation.mark_subagents(changed.union(&moved).cloned().collect()));
     let mut items = Vec::new();
-    for id in &changed {
-        let Some(item) = conversation.transcript.get_mut(id) else { continue };
+    // In the order of the conversation: a client puts each one it does not know last.
+    for item in conversation.transcript.items.iter_mut().filter(|item| changed.contains(&item.id)) {
         if let Some(agent) = conversation.agent {
             adapter::set_tool_kind(agent.adapter(), item);
         }
         stamp(item, now_ms());
         items.push(item.clone());
     }
-    items.iter().for_each(|item| publish_item(&mut state, key, item));
+    if std::mem::take(&mut conversation.transcript.restarted) {
+        publish_restarted(&mut state, key);
+    } else {
+        items.iter().for_each(|item| publish_item(&mut state, key, item));
+    }
     true
 }
 

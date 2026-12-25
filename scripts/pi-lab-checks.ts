@@ -264,6 +264,50 @@ function piOf(s: Session): number {
   return pis[0];
 }
 
+/** Asks pi-subagents for a method of its extension RPC, and answers what it said. */
+async function rpc(s: Session, method: string, params: object): Promise<string> {
+  const before = notices(s.view()).length;
+  s.send(`/rpc ${method} ${JSON.stringify(params)}`);
+  const reply = await until("reply of the package", () => notices(s.view()).slice(before).find((text) => text?.startsWith("got ")), 30);
+  if (!reply.includes('"success":true')) throw new NotRun(`the package refused ${method}: ${reply.slice(0, 300)}`);
+  return reply;
+}
+/** The folder of the workflow that the call of `s` started. */
+function workflowFolder(s: Session): string {
+  const folder = s.log("out").match(/"asyncDir":"([^"]+)"/)?.[1];
+  if (!folder?.startsWith(`${lab}/`)) throw new NotRun(`the run's folder is not in the lab: ${folder}`);
+  return folder;
+}
+/** A run that no call named ends while a workflow works. It has a row of its own, once, live and also after a restart and read back by a new pi. */
+async function beside(s: Session): Promise<{ live: string[]; replayed: string[]; loaded: string[]; id: string }> {
+  needs("pi-subagents");
+  needsSteps();
+  await launched(s, TWO_LATE(50, 55), 2);
+  const reply = await rpc(s, "spawn", { agent: "delegate", task: "Run the bash command sleep 5, then reply with only the word alone." });
+  const run = reply.match(/"(?:asyncId|runId)":"([\w-]+)"/)?.[1];
+  if (!run) throw new NotRun(`the reply names no run: ${reply.slice(0, 300)}`);
+  const id = `run-${run}`;
+  const row = (view: View) => view.items.find((i) => i.id === id)?.tool?.subagents;
+  const between = await until("row of the lone run", () => { const now = s.view(); return row(now)?.[0]?.status === "done" && now; }, 60);
+  if (children(between).filter(open).length !== 2) throw new NotRun(`the workflow ended first: ${states(children(between))}`);
+  await until("end of the workflow", () => !children(s.view()).some(open), 120);
+  await s.idle(60);
+  const ended = await settled(s);
+  restartDaemon();
+  await s.idle(30);
+  const replayed = await until("row after the restart", () => { const now = s.view(); return row(now) && now; }, 20);
+  const loaded = await reopened(s);
+  s.keep({ between: children(between), ended: ended.items, replayed: replayed.items, loaded: loaded.items });
+  for (const [when, view] of Object.entries({ live: ended, "after a restart": replayed, "read back": loaded })) {
+    const rows = view.items.filter((i) => i.tool?.subagents?.length);
+    assert(rows.length === 2 && rows[1].id === id && rows[0].tool!.subagents!.length === 2, `${when}: ${JSON.stringify(rows.map((i) => [i.id, states(i.tool!.subagents!)]))}`);
+    assert(rows.every((i) => i.tool!.subagents!.every((child) => child.status === "done")), `${when}: ${states(children(view))}`);
+  }
+  // A call that another tool made is not a row of its own, and pi's session file does not always have it.
+  const order = (view: View) => view.items.filter((i) => (i.kind === "tool" && !i.tool?.nested_in) || i.kind === "assistant").map((i) => i.id);
+  return { live: order(ended), replayed: order(replayed), loaded: order(loaded), id };
+}
+
 /** The run of the subagent `key` in the status file of the workflow in `folder`. */
 function childRun(folder: string, key: string): string | undefined {
   const file = join(folder, "status.json");
@@ -281,6 +325,7 @@ function runnerOf(folder: string): number {
 /** What pi-subagents reads from its own config when pi starts. A check without one runs on the package's defaults. */
 const packageConfig: Record<string, object> = {
   widgetless: { asyncWidget: false },
+  besidequiet: { asyncWidget: false },
   // The package takes a chain as data only when scripts are off.
   chain: { disabledFeatures: ["workflow-scripts"] },
 };
@@ -545,13 +590,19 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     const ended = s.transcript(place("again"));
     const steady = s.transcript(place("steady"));
     const notices = s.model().split("\n").filter((line) => line.includes('"customType":"subagent-notify"')).map((line) => JSON.parse(line).details);
-    s.keep({ firstRun, secondRun, before, after, notices, first, opened, live, ended, steady });
+    // A new daemon hears every message of pi again before it reads a file of a run, and a new pi has only its own session file.
+    restartDaemon();
+    const replayed = rows(await s.idle(30));
+    const readBack = rows(await reopened(s));
+    s.keep({ firstRun, secondRun, before, after, replayed, readBack, notices, first, opened, live, ended, steady });
     assert(isNew(ended), `at the end it shows the first try: ${JSON.stringify(said(ended))}`);
     whole(ended, "again", "the new try at the end");
     whole(steady, "steady", "the one that went on");
-    // Not what this check is about, so it is said and not a fail.
-    const extra = after.length > 1 ? `; the subagents are on ${after.length} rows: ${JSON.stringify(after)}` : "";
-    return `the first try was killed; the new one opened at work${isNew(opened) ? "" : ", after its first try showed for a moment,"} and is whole after it, as is the one that went on${extra}`;
+    for (const [when, shown] of Object.entries({ "after the kill": before, "at the end": after, "after a restart": replayed, "read back": readBack })) {
+      assert(shown.length === 1, `${when} the subagents are on ${shown.length} rows: ${JSON.stringify(shown)}`);
+    }
+    assert(JSON.stringify(replayed) === JSON.stringify(after) && JSON.stringify(readBack) === JSON.stringify(after), `at the end ${JSON.stringify(after)}, after a restart ${JSON.stringify(replayed)}, read back ${JSON.stringify(readBack)}`);
+    return `the first try was killed; the new one opened at work${isNew(opened) ? "" : ", after its first try showed for a moment,"} and is whole after it, as is the one that went on; one row throughout, also after a restart and read back`;
   },
 
   /** One subagent of a background workflow stops while the other goes on to its end. */
@@ -733,6 +784,49 @@ const checks: Record<string, (s: Session) => Promise<string>> = {
     assert(JSON.stringify(rows) === JSON.stringify(['["The slow one: running, The quick one: done"]', '["The slow one: done, The quick one: done"]']), `the rows went ${rows.join(" then ")}`);
     assert(ends(after) === ends(ended), `before the restart ${ends(ended)}, after it ${ends(after)}`);
     return "at work on its call after the workflow ended, then done, with no row of its own";
+  },
+
+  /** An agent that outlived its workflow is paused. It keeps the start its own file gives, also after a restart and read back by a new pi. */
+  async outlivespaused(s) {
+    needs("pi-subagents");
+    needsSteps();
+    writeFileSync(join(lab!, "repos", s.repo, "wf.js"), `await ${agent("slow", 90, ", async: true")};\nconst quick = await ${agent("quick", 4)};\nreturn quick.output;\n`);
+    await launched(s, SCRIPT, 2);
+    await told(s);
+    const folder = workflowFolder(s);
+    const run = childRun(folder, "slow");
+    if (!run) throw new NotRun("the workflow's file does not name the slow one");
+    await rpc(s, "interrupt", { runId: run });
+    const slow = (view: View) => children(view).find((child) => child.id === "slow")!;
+    await until("end of the slow one", () => !open(slow(s.view())), 60);
+    await s.idle(60);
+    const ended = await settled(s);
+    const read = (at: string) => JSON.parse(readFileSync(join(at, "status.json"), "utf8"));
+    const own = read(join(folder, "..", run));
+    const step = read(folder).steps.find((one: { workflowKey?: string }) => one.workflowKey === "slow");
+    if (own.state !== "paused") throw new NotRun(`the slow one is ${own.state}, not paused`);
+    restartDaemon();
+    const replayed = await s.idle(30);
+    const loaded = await reopened(s);
+    const starts = [ended, replayed, loaded].map((view) => slow(view).started_at);
+    s.keep({ own, step, ended: children(ended), replayed: children(replayed), loaded: children(loaded) });
+    [ended, replayed, loaded].forEach(oneRow);
+    assert(starts.every((at) => at === own.startedAt), `its file says ${own.startedAt} and its workflow ${step.startedAt}; live, after a restart and read back: ${starts.join(", ")}`);
+    return `paused on its call with the start of its own file, ${own.startedAt - step.startedAt} ms after the one its workflow gives, also after a restart and read back`;
+  },
+
+  /** A run of its own beside a workflow: the widget lists it at work. */
+  async beside(s) {
+    await beside(s);
+    return "a row of its own beside the workflow's, once, also after a restart and read back";
+  },
+
+  /** As `beside`, but without the widget only its message tells of it, and that waits for the workflow's file. */
+  async besidequiet(s) {
+    const { live, replayed, loaded, id } = await beside(s);
+    assert(!widgets(s).length, "pi-subagents sent its widget although asyncWidget is false");
+    assert(JSON.stringify(replayed) === JSON.stringify(live) && JSON.stringify(loaded) === JSON.stringify(live), `the order live ${live}, after a restart ${replayed}, read back ${loaded}`);
+    return `without the widget it has its row too, at place ${live.indexOf(id) + 1} of ${live.length}, also after a restart and read back`;
   },
 
   /** A run that a slash command started has one row, named by its task. */
@@ -1122,7 +1216,7 @@ for (const name of picked.length ? picked : Object.keys(checks)) {
     session = new Session(name);
     await until("pi", () => session!.view().status === "idle", 30);
     const note = await checks[name](session);
-    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "slash", "slashgone", "detach", "later", "showchild", "showforeground", "showdetached", "showfork", "showlater", "showlate", "showresumed", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
+    if (!["background", "workflow", "chain", "widgetless", "gone", "outlives", "outlivespaused", "beside", "besidequiet", "slash", "slashgone", "detach", "later", "showchild", "showforeground", "showdetached", "showfork", "showlater", "showlate", "showresumed", "stopchild", "stopworkflow", "stoprun", "stopbusy", "stopforeground", "subagents", "parallel", "halfway", "failure", "takeover", "stopped", "contract", "example", "steps", "compact", "appended"].includes(name)) session.keep();
     console.log(`pass     ${name}: ${note}`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

@@ -18829,6 +18829,76 @@ fn a_subagent_that_outlives_its_workflow_stays_on_the_launch_call() {
     assert_eq!(ended["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").count(), 1, "{ended}");
 }
 
+/// What a client that follows the events has of a conversation: it replaces an item it knows, puts a new one last, and takes a whole list.
+#[cfg(unix)]
+fn follow(sub: &mut Conn, session: &str, feed: &mut Vec<Value>, mut done: impl FnMut(&[Value]) -> bool) {
+    if done(feed) {
+        return;
+    }
+    sub.event_matching(|kind, data| {
+        if !data["session"].as_str().is_some_and(|s| s.ends_with(bare(session))) {
+            return false;
+        }
+        match kind {
+            "conversation.item" => match feed.iter_mut().find(|item| item["id"] == data["item"]["id"]) {
+                Some(held) => *held = data["item"].clone(),
+                None => feed.push(data["item"].clone()),
+            },
+            "conversation.changed" if data["items"].is_array() => *feed = data["items"].as_array().unwrap().clone(),
+            _ => {}
+        }
+        done(feed)
+    });
+}
+
+#[cfg(unix)]
+fn ids(items: &[Value]) -> Vec<&str> {
+    items.iter().map(|item| item["id"].as_str().unwrap()).collect()
+}
+
+/// The message of a run that no call started waits for the workflow's status file, and pi can say more meanwhile. Its row comes late, and
+/// it has the same place and time for a client that follows the events as for one that reads the conversation, over a restart too.
+#[cfg(unix)]
+#[test]
+fn the_late_row_of_a_run_beside_a_workflow_has_its_place_and_time_for_every_client() {
+    let mut h = Harness::start();
+    let (id, mut script) = PiScript::start(&h, "pi-late-row");
+    let runner = Runner::start();
+    std::fs::create_dir_all(script.runs.join("w1")).unwrap();
+    write_whole(&script.runs.join("w1/status.json"), &json!({"runId": "w1", "mode": "workflow", "state": "running", "pid": runner.0.id(), "steps": []}).to_string());
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let mut feed = h.conn().call("conversation.show", json!({"session": id})).unwrap()["items"].as_array().unwrap().clone();
+    let has = |wanted: &'static [&'static str]| move |feed: &[Value]| wanted.iter().all(|id| ids(feed).contains(id));
+    let shown = |h: &Harness| h.conn().call("conversation.show", json!({"session": id})).unwrap()["items"].as_array().unwrap().clone();
+
+    script.say(&[workflow_of_two(&script), vec![settled(), run_notice("b", "completed"), run_notice("a", "completed")]].concat());
+    follow(&mut sub, &id, &mut feed, has(&["call_1", "run-a", "run-b"]));
+    assert_eq!(ids(&feed), ids(&shown(&h)), "two rows that come together");
+
+    let answer = json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Noted"}], "timestamp": 9_500}});
+    script.say(&[run_notice("d", "completed"), run_notice("c", "completed"), answer]);
+    let all = &["call_1", "run-a", "run-b", "run-c", "run-d", "m9500:0"];
+    follow(&mut sub, &id, &mut feed, has(all));
+    let check = |feed: &[Value], shown: &[Value], when: &str| {
+        assert_eq!(ids(feed), ids(shown), "{when}");
+        assert_eq!(&ids(shown)[shown.len() - 6..], ["call_1", "run-b", "run-a", "run-d", "run-c", "m9500:0"], "{when}");
+        for row in shown.iter().filter(|item| item["id"].as_str().unwrap().starts_with("run-")) {
+            let child = &row["tool"]["subagents"][0];
+            assert_eq!([&row["started_at"], &row["ended_at"], &child["ended_at"]], [9_000, 9_000, 9_000], "{when}: {row}");
+            assert!(child["started_at"].as_u64() <= child["ended_at"].as_u64(), "{when}: {row}");
+        }
+    };
+    check(&feed, &shown(&h), "live");
+
+    h.restart();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let mut feed = shown(&h);
+    follow(&mut sub, &id, &mut feed, has(all));
+    check(&feed, &shown(&h), "after a restart");
+}
+
 /// pi's answer to `get_commands`, with the package's stop.
 #[cfg(unix)]
 fn stop_command_listed(name: &str) -> Value {

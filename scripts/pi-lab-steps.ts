@@ -1,9 +1,10 @@
-// The extension of the steps, later, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
+// The extension of the steps, later, beside, besidequiet, outlivespaused, retry, compact, appended, screen, form and expiry checks: scripts/pi-lab up scripts/pi-lab-steps.ts site/docs/guides/pi-extensions.md
 //
 // look_around calls other tools as any extension can, and send_helpers reports two helpers after its call has ended. While the lab's file `offline` exists, this pi reaches no model, so pi's own
 // retries run. /squash compacts the conversation, and /fold makes this extension append a compaction of its own when the next turn ends.
 // /screen shows a status, two widgets and a notice, and /blank takes them away. /form asks two dialogs at once, and /brief one with a time;
-// both say in a notice what they got.
+// both say in a notice what they got. /rpc asks pi-subagents for a method of its extension RPC, as another extension would: it starts
+// runs that no call and no slash command names.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -89,6 +90,17 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("brief", {
     description: "Ask a dialog that expires",
     handler: async (_args, ctx) => ctx.ui.notify(said(await ctx.ui.select("Quick?", ["A", "B"], { timeout: 3000 }))),
+  });
+
+  pi.registerCommand("rpc", {
+    description: "Ask pi-subagents: <method> <json params>",
+    handler: async (args, ctx) => {
+      const [, method, params] = args.match(/^(\w+) (.+)$/s)!;
+      const requestId = crypto.randomUUID();
+      const reply = new Promise((done) => pi.events.on(`subagents:rpc:v1:reply:${requestId}`, done));
+      pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: JSON.parse(params) });
+      ctx.ui.notify(said(await reply));
+    },
   });
 
   pi.registerCommand("squash", { description: "Compact the conversation", handler: async (_args, ctx) => ctx.compact() });
