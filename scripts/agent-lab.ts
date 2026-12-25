@@ -2,8 +2,9 @@
 // herdr-core: for what the stub agents in the tests cannot show.
 //
 //   mise run cargo build --locked -p ktrl
-//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks by default
+//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks but handover by default
 //   bun scripts/agent-lab.ts claude --folder <git repo> [check]...
+//   bun scripts/agent-lab.ts claude --folder <git repo> handover         needs both logins: one agent hands over to the other
 //   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
 //
 // By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about twelve short ones for all
@@ -20,7 +21,8 @@
 //   reads the repo's own settings and an agent you run there yourself would count as one of the lab's.
 
 import { type Subprocess } from "bun";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown };
@@ -50,7 +52,13 @@ const home = process.env.HOME!;
 const hc = join(home, ".local/share/ktrlr/bin/hc");
 const ktrlPath = join(checkout, "target/debug/ktrl");
 const codexHome = join(lab, "codex");
-const command = agent === "claude" ? "DISABLE_AUTOUPDATER=1 claude --model sonnet --effort low --setting-sources project,local --strict-mcp-config" : `CODEX_HOME=${codexHome} codex --ask-for-approval never --sandbox read-only`;
+const commands = {
+  claude: "DISABLE_AUTOUPDATER=1 claude --model sonnet --effort low --setting-sources project,local --strict-mcp-config",
+  codex: `CODEX_HOME=${codexHome} codex --ask-for-approval never --sandbox read-only`,
+};
+const command = commands[agent];
+/** `handover` runs codex too, in the lab of claude. */
+const usesCodex = agent === "codex" || args.includes("handover");
 
 const env: Record<string, string> = {
   HOME: home,
@@ -66,7 +74,7 @@ const env: Record<string, string> = {
   KTRLR_HC: hc,
   KTRLR_HC_SESSION: session,
   HC_SESSION: session,
-  ...(agent === "codex" ? { CODEX_HOME: codexHome } : {}),
+  ...(usesCodex ? { CODEX_HOME: codexHome } : {}),
 };
 
 function stop(why: string): never {
@@ -161,8 +169,8 @@ function processes(where = folder): Process[] {
   });
 }
 /** The agents among them. One that an agent started itself is a part of it. */
-function agents(): number[] {
-  const all = processes().filter((p) => p.program === agent);
+function agents(programs: string[] = [agent]): number[] {
+  const all = processes().filter((p) => programs.includes(p.program));
   return all.filter((p) => !all.some((other) => other.pid === p.parent)).map((p) => p.pid);
 }
 const nothingRuns = (seconds = 10) => until("end of every process", () => processes().length === 0, seconds).then(() => true, () => false);
@@ -178,7 +186,7 @@ let opensIn = "";
 async function openIn(where: "conversation" | "terminal") {
   if (opensIn === where) return;
   opensIn = where;
-  writeFileSync(join(lab, "ktrlr/daemon.json"), JSON.stringify({ agents: { open_in: { [agent]: where } }, rules: [{ pattern: "", terminals: [] }] }));
+  writeFileSync(join(lab, "ktrlr/daemon.json"), JSON.stringify({ agents: { open_in: { claude: where, codex: where } }, rules: [{ pattern: "", terminals: [] }] }));
   // A running daemon reads the file again by itself, and nothing tells when it has.
   if (daemon) await Bun.sleep(2000);
 }
@@ -276,6 +284,72 @@ async function holdStart(core: number, s: () => string, start: Start, whileHeld:
     if (window.to - window.from < 4) [window.from, window.to] = [Math.max(0, window.from - 60), window.to + 60];
   }
   throw new NotRun("no round stopped the core at the right moment");
+}
+type Program = keyof typeof commands;
+const tops = () => agents(Object.keys(commands));
+/** Runs `sql` on the lab daemon's session database. */
+function onSessions(sql: string) {
+  const db = new Database(join(lab, "ktrlr/data/sessions.db"), { readwrite: true });
+  db.exec(`PRAGMA busy_timeout = 30000; ${sql}`);
+  db.close();
+}
+type Cut = { old: string; next: string; oldClosed: boolean; running: number };
+/** Has the session's agent hand over to `to` and kills the daemon once the new agent was started ("before") or the old one's row is closed ("after"). The rows then say on which side of the close it really was. */
+async function crashInHandover(s: string, where: "terminal" | "conversation", to: Program, side: "before" | "after"): Promise<Cut> {
+  const rows = new Database(join(lab, "ktrlr/data/sessions.db"), { readonly: true });
+  const read = rows.query<{ name: string; state: string }, [string]>("SELECT name, state FROM session_agents WHERE session = ?");
+  const bare = s.replace(/^local\//, "");
+  const running = () => read.all(bare).filter((row) => row.state === "running").map((row) => row.name);
+  const [old] = running();
+  assert(old, "no agent to hand over");
+  const hosts = join(lab, "ktrlr/data/conversation-hosts");
+  const started = () => logged(STARTED) + (existsSync(hosts) ? readdirSync(hosts).filter((dir) => existsSync(join(hosts, dir, "meta.json"))).length : 0);
+  const before = started();
+  // In the conversation the new agent has only its row before the close, and its process starts with the first message. The close comes right after that row, too fast for a poll. A trigger that counts for seconds holds that write, and the kill rolls it back.
+  const slow = side === "before" && where === "conversation";
+  if (slow) onSessions("CREATE TRIGGER lab_slow_close BEFORE UPDATE ON session_agents WHEN OLD.state = 'running' AND NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'no count') WHERE (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000000) SELECT count(*) FROM n) = 0; END");
+  const call = background("session", "switch", s, "--to", commands[to], "--how", "handoff");
+  let next: string | undefined;
+  try {
+    // Without a pause: the old agent's row closes a few milliseconds after the new agent starts.
+    for (const end = Date.now() + 120_000; ; ) {
+      const now = running();
+      next ??= now.find((name) => name !== old);
+      if (next && (side === "after" ? !now.includes(old) : slow || started() > before)) break;
+      if (Date.now() > end || call.exitCode !== null) throw new Error(`the handover to ${to} came to no such point: ${(await answerOf(call)).text}`);
+      // The old agent writes its summary first, which takes seconds.
+      if (!next) await Bun.sleep(1);
+    }
+    await stopDaemon("crash");
+    return { old, next: next!, oldClosed: !running().includes(old), running: tops().length };
+  } finally {
+    rows.close();
+    if (slow) onSessions("DROP TRIGGER lab_slow_close");
+    if (call.exitCode === null) call.kill();
+    await call.exited;
+  }
+}
+/** Where the summary of `from` is after the restart: it reached the new agent once, or it shows as not sent and is sent here, as a person would. */
+async function arrived(s: string, where: "terminal" | "conversation", from: Program): Promise<string> {
+  const isHandoff = (i: Item) => i.kind === "user" && !!i.text?.includes(`continues a conversation the person had with ${from}`);
+  if (where === "conversation") {
+    const found = await until("handoff in the conversation", () => { const items = view(s).items.filter(isHandoff); return items.length > 0 && items; }, 30);
+    assert(found.length === 1, `the handoff is there ${found.length} times`);
+    if (!found[0]!.not_sent) return "was sent";
+    await turn(s, found[0]!.text!);
+    return "showed as not sent";
+  }
+  const kept = join(lab, "ktrlr/data/handoffs", s.replace(/^local\//, ""));
+  await until("end of the wait for the terminal", () => existsSync(kept) && !readdirSync(kept).length, 60);
+  // The agent shows as working a moment after it got the text.
+  await Bun.sleep(3000);
+  ktrl("session", "wait", s, "--until", "ready", "--timeout", "120");
+  ktrl("conversation", "switch", s, "conversation");
+  const found = await until("handoff in the conversation", () => { const now = view(s); return now.status === "idle" && now.items.some(isHandoff) && now.items.filter(isHandoff); }, 40);
+  assert(found.length === 1 && !found[0]!.not_sent, `the terminal got the handoff ${found.length} times`);
+  ktrl("conversation", "switch", s, "terminal");
+  await until("agent in its terminal", () => show(s).terminals.length === 1 && tops().length === 1);
+  return "reached the terminal";
 }
 const endCall = (end: string, s: string) => (end === "close" ? ["conversation", "close", s, "--agent", agent] : ["session", end, s, ...(end === "delete" ? ["--force"] : [])]);
 
@@ -454,6 +528,62 @@ const checks: Record<string, () => Promise<string>> = {
     return `the late terminal ended, the view said ${JSON.stringify(error)}, and the conversation went on`;
   },
 
+  /** One agent hands over to the other with a summary, and the daemon crashes in the middle: once before the old agent's row is closed, once after. One agent runs then, and the summary is with the new one or shows as not sent. From claude to codex and back, in both views, in one session each. */
+  async handover() {
+    if (agent !== "claude") throw new NotRun("run it with claude: it needs the folder that claude trusts, and runs codex too");
+    const seen: string[] = [];
+    for (const where of ["terminal", "conversation"] as const) {
+      await openIn(where);
+      const s = create("handover");
+      const settled = () => until("agent that is ready", () => ktrl("session", "wait", s, "--until", "ready", "--timeout", "0").timed_out === false && tops().length === 1, 60);
+      if (where === "terminal") {
+        await inTerminal(s);
+        terminalTurn(s, "Remember the number 4127. Reply with only the word ready. Use no tools.");
+      } else await turn(s, "Remember the number 4127. Reply with only the word ready. Use no tools.");
+      let from: Program = "claude";
+      for (const to of ["codex", "claude"] as const) {
+        for (const side of ["before", "after"] as const) {
+          let cut: Cut | undefined;
+          for (let tries = 0; !cut && tries < 4; tries += 1) {
+            await settled();
+            const found = await crashInHandover(s, where, to, side);
+            await startDaemon();
+            const stays = found.oldClosed ? found.next : found.old;
+            const program = found.oldClosed ? to : from;
+            // The conversation starts the new agent's process with its first message, so a crash can come before that. `arrived` sends one then.
+            const mayWait = where === "conversation" && found.oldClosed;
+            const runs = () => (tops().length === 1 && agents([program]).length === 1) || (mayWait && !tops().length);
+            const one = () => {
+              const rows = show(s).agents.filter((a) => a.state === "running");
+              return rows.length === 1 && rows[0]!.name === stays && rows[0]!.view === where && runs() && show(s).terminals.length === (where === "terminal" ? 1 : 0);
+            };
+            await until("one agent", one, 30).catch(() => { throw new Error(`${where}, ${from} to ${to}, ${JSON.stringify(found)}: ${state(s)}; processes ${JSON.stringify(processes())}`); });
+            // A second one must not come late either.
+            await Bun.sleep(3000);
+            assert(one(), `${where}, ${from} to ${to}, a moment later: ${state(s)}; processes ${JSON.stringify(processes())}`);
+            let handoff = "";
+            if (found.oldClosed) {
+              handoff = await arrived(s, where, from);
+              from = to;
+            }
+            console.log(`  ${seen.length + 1}. ${JSON.stringify(found)} in the ${where}`);
+            seen.push(`${where}, to ${to}, crash ${found.oldClosed ? "after" : "before"} the close with ${found.running} agent processes: ${stays} runs${handoff && `, the handoff ${handoff}`}`);
+            if (found.oldClosed === (side === "after")) cut = found;
+            // The switch got further than wanted, so there is no way back to the other side in this direction.
+            else if (found.oldClosed) throw new NotRun(`${where}, to ${to}: the crash came after the close, not before it\n         ${seen.join("\n         ")}`);
+          }
+          if (!cut) throw new NotRun(`${where}, to ${to}: no crash came ${side} the close`);
+        }
+      }
+      if (where === "terminal") await toView(s);
+      const end = await turn(s, "Reply with only the number the person asked to remember. Use no tools.");
+      assert(said(end, "assistant").at(-1)!.includes("4127"), `after two handovers the agent said ${JSON.stringify(said(end, "assistant").at(-1))}`);
+      ktrl("session", "delete", s, "--force");
+      assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
+    }
+    return seen.join("\n         ");
+  },
+
   /** The daemon stops and starts with one agent in a terminal and one in the conversation. Both keep their process and answer. */
   async restart() {
     await openIn("conversation");
@@ -482,7 +612,7 @@ const checks: Record<string, () => Promise<string>> = {
   },
 };
 
-const picked = cleans ? [] : args.length ? args : Object.keys(checks);
+const picked = cleans ? [] : args.length ? args : Object.keys(checks).filter((name) => name !== "handover");
 const unknown = picked.filter((name) => !(name in checks));
 if (unknown.length) stop(`no check ${unknown.join(", ")}; there are: ${Object.keys(checks).join(", ")}`);
 if (!existsSync(ktrlPath)) stop("no target/debug/ktrl: mise run cargo build --locked -p ktrl");
@@ -497,7 +627,7 @@ const folder: string = cleans ? JSON.parse(readFileSync(record, "utf8")).folder 
 function prepare(): string {
   if (named && !existsSync(join(named, ".git"))) stop(`${named} is not a git repository`);
   if (agent === "claude") refuseUntrusted();
-  else refuseOldLogin();
+  if (usesCodex) refuseOldLogin();
   const place = named ?? join(labs, `${agent}-repo`);
   if (!existsSync(place)) {
     mkdirSync(place, { recursive: true });
@@ -572,7 +702,7 @@ function cleanUp(): string[] {
   if (daemon?.exitCode === null) daemon.kill("SIGKILL");
   Bun.spawnSync([hc, "server", "stop"], { env, cwd: lab, timeout: 20_000 });
   const left: string[] = [];
-  if (agent === "codex" && lstatSync(login, { throwIfNoEntry: false })) {
+  if (lstatSync(login, { throwIfNoEntry: false })) {
     if (lstatSync(login).isSymbolicLink()) rmSync(login);
     else left.push(`codex refreshed its login into ${login}: your own ${realLogin} may no longer work, so log in again if codex asks`);
   }
@@ -593,7 +723,7 @@ if (cleans) finish(0);
 
 let failures = 0;
 try {
-  if (agent === "codex") {
+  if (usesCodex) {
     mkdirSync(codexHome, { mode: 0o700 });
     symlinkSync(realLogin, login);
     writeFileSync(join(codexHome, "config.toml"), `check_for_update_on_startup = false\nmodel_reasoning_effort = "low"\n\n[projects.${JSON.stringify(folder)}]\ntrust_level = "trusted"\n`);
