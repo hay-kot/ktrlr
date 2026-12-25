@@ -15441,20 +15441,26 @@ struct GitDaemon(std::process::Child, u16);
 impl GitDaemon {
     fn serve(dir: &Path) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let child = Command::new("git")
-            .args(["daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
-            .arg(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("git daemon");
+        let no_config = dir.join("empty.gitconfig");
+        std::fs::write(&no_config, "").unwrap();
+        let child = spawn::spawn(
+            Command::new("git")
+                .args(["daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
+                .arg(dir)
+                .env("GIT_CONFIG_GLOBAL", &no_config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .expect("git daemon");
         let mut served = GitDaemon(child, port);
         let probe = served.url("hay-kot-plugins");
         wait_until("git daemon answers", || {
             // A port taken between the probe bind and git's own shows as an exit here, not as a long wait.
             assert!(served.0.try_wait().unwrap().is_none(), "git daemon exited, likely on a taken port {port}");
-            Command::new("git").args(["ls-remote", &probe]).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null()).output().is_ok_and(|out| out.status.success())
+            spawn::output(Command::new("git").args(["ls-remote", &probe]).env("GIT_CONFIG_GLOBAL", &no_config).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null()))
+                .is_ok_and(|out| out.status.success())
         });
         served
     }
