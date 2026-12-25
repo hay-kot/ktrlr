@@ -88,6 +88,7 @@
 
 #### Fixes
 
+- Stopping Ktrlr while herdr-core does not answer, just as a session stops, no longer takes up to 10 seconds longer. Such a session is stopped when Ktrlr starts again, and a terminal that started while it stopped ends then.
 - A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone, or its file was marked viewed elsewhere. Before, the box went away with your text in it.
 - A question you answer in the iPhone app leaves the screen at once, in a terminal, a chat and **Needs you**, also when your computer is slow to report it. It comes back with the reason when the answer does not go through. A question with many options scrolls and no longer pushes the back button under the clock.
 - The iPhone app shows each question of an agent that asks several in its terminal, one after the other, with checkboxes and typed answers. Before, it stayed on the first one. The app looks at the terminal right before it sends an answer: when it asks something else by then, nothing is sent and you see the new question.

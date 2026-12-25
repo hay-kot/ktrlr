@@ -1036,7 +1036,8 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
 /// look that still finds the session ended is not from a later start.
 fn end_late_agents(inner: &Arc<Inner>, session: &Session) {
     crate::conversation::stop_ended_session(inner, &session.id);
-    let there = live_terminals(inner, session);
+    // The ended state is saved, so a stop of the daemon need not wait for core here.
+    let there = crate::server::waiting(|| live_terminals(inner, session));
     if may_run(&inner.state(), &session.id) {
         return;
     }
@@ -1535,7 +1536,8 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     }
     crate::conversation::stop_session(inner, &session.id);
     crate::asks::session_ended(inner, &session.id);
-    end_late_terminals(inner, &session);
+    // The terminals that started late are looked for only once the stopped state is saved: a daemon that stops may leave that look,
+    // and then the session must not stay active with its agents ended.
     let stopped = match still_to_stop(inner, &session.id)? {
         Some(session) => mark(inner, &session, SessionState::Stopped),
         None => shown(inner, &session.id)?,

@@ -23077,7 +23077,8 @@ fn a_shell_that_starts_while_its_session_ends_does_not_run_on() {
     assert_eq!(left, Vec::<&str>::new());
 }
 
-/// The end still ends late terminals while the session takes new shells: its ended state is saved after that.
+/// The end still ends late terminals while the session takes new shells: its ended state is saved after that. A stop saves it
+/// before it looks for late terminals (t-696pfc6v), so a shell opened during that look starts the session again and stays.
 #[cfg(unix)]
 #[test]
 fn a_shell_opened_while_an_end_ends_the_late_ones_does_not_run_on() {
@@ -23105,7 +23106,8 @@ fn a_shell_opened_while_an_end_ends_the_late_ones_does_not_run_on() {
         conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
         kill.send(()).unwrap();
         ending.join().unwrap().unwrap();
-        if !h.fake.terminals().is_empty() {
+        let runs_again = end == "session.stop" && state_of(&h, &id) == "active";
+        if !h.fake.terminals().is_empty() && !runs_again {
             left.push(end);
         }
     }
@@ -24112,6 +24114,40 @@ fn a_daemon_stops_with_a_start_done_while_core_holds_the_end_of_its_first_agent(
     h.daemon.stop();
     wait_until("the daemon to stop serving", || h.serving.is_finished());
     assert_eq!(agent_terminals(&h, &id).len(), 2, "both agents started");
+}
+
+/// t-696pfc6v: a stop saves the session as stopped before it looks at core for the terminals that started late, so a daemon that
+/// stops while core does not answer that look leaves at once, and leaves no session active with its agents ended. The terminal that
+/// started late ends with the next daemon.
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_stops_while_a_stop_looks_for_late_terminals_leaves_the_session_stopped() {
+    let mut h = Harness::start();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut h.conn(), "frozen-look");
+    let labels = agent_terminals(&h, &id).remove(0).labels;
+    let (mut held, mut release) = hold_in(&h.fake.list_hold);
+    let _stop = aside(&h, "session.stop", json!({"session": id}));
+    loop {
+        held.recv_timeout(TIMEOUT).expect("a look at the terminals");
+        if agent_terminals(&h, &id).is_empty() {
+            break;
+        }
+        let next = hold_in(&h.fake.list_hold);
+        release.send(()).unwrap();
+        (held, release) = next;
+    }
+    let labels: Vec<(&str, &str)> = labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let late = add_terminal(&h, &["claude"], &labels);
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(|| h.daemon.stop());
+        wait_until("the daemon to stop while core holds the look", || stop.is_finished());
+    });
+    wait_until("the daemon to stop serving", || h.serving.is_finished());
+    release.send(()).ok();
+
+    h.restart();
+    assert_eq!(state_of(&h, &id), "stopped");
+    wait_until("the late terminal to end", || !h.fake.terminals().iter().any(|t| t.address == late && t.is_live()));
 }
 
 /// A daemon that stops leaves a recycle's last look at core behind, so what the recycle drops goes before it.
