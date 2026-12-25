@@ -2,18 +2,19 @@
 //! resumed. An agent terminal that ends closes its agent's row (`agent_rows::exited`). The multi-agent chat failures of
 //! t-tzowuj8q left no trace here; herdr-core's finished terminals were the only record.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use core_client::startup::LOGIN_LABEL;
-use core_client::types::RunSpec;
-use ktrlr_proto::RpcError;
+use core_client::types::{RunSpec, Terminal};
+use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::Identity;
-use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, LAUNCH_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 
 use crate::Inner;
+use crate::conversation::Starting;
 
 /// An agent that ends this soon after a resume most likely could not open the conversation.
 const QUICK_EXIT: Duration = Duration::from_secs(10);
@@ -41,31 +42,99 @@ fn how(inner: &Inner, spec: &RunSpec) -> &'static str {
     if spec.argv.iter().any(|arg| arg.contains(&joined)) { "resume" } else { "new" }
 }
 
-/// Has core start the terminal `spec` describes and answers its address. An agent terminal gets its `agent launched`
-/// line and a place in the launch table.
-pub(crate) fn run(inner: &Inner, spec: &RunSpec) -> Result<String, RpcError> {
-    if spec.labels.get(ROLE_LABEL).is_none_or(|role| role != Role::Agent.as_str()) {
-        return inner.terminals.run(spec);
+/// The starts that failed, by `LAUNCH_LABEL`, and whether their terminal was ended since. Core can still carry out one that it did not
+/// answer in time, and nobody waits for that terminal any more.
+static LOST: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+/// A terminal that core started, and the id of that start (`LAUNCH_LABEL`).
+pub(crate) struct Launched {
+    pub(crate) address: String,
+    launch: String,
+}
+
+/// Has core start the terminal `spec` describes. An agent terminal gets its `agent launched` line and a place in the launch table.
+pub(crate) fn run(inner: &Arc<Inner>, spec: &RunSpec) -> Result<Launched, RpcError> {
+    let how = spec.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()).then(|| how(inner, spec));
+    let launch = sessions::new_uuid();
+    let mut spec = spec.clone();
+    spec.labels.insert(LAUNCH_LABEL.to_owned(), launch.clone());
+    match inner.terminals.run(&spec) {
+        Ok(address) => {
+            if let Some(how) = how {
+                launched(&spec, &address, how);
+            }
+            Ok(Launched { address, launch })
+        }
+        Err(e) => {
+            lose(inner, launch);
+            Err(e)
+        }
     }
-    let how = how(inner, spec);
-    let address = inner.terminals.run(spec)?;
-    launched(spec, &address, how);
-    Ok(address)
+}
+
+/// Keeps that nobody wants the terminal of start `launch`, and ends it when core has it by now: the watcher may have seen it before, and
+/// looks again only at the next news. Aside, since a core that was late once can be late again.
+fn lose(inner: &Arc<Inner>, launch: String) {
+    crate::lock(&LOST).insert(launch.clone(), false);
+    let inner = Arc::clone(inner);
+    std::thread::spawn(move || match inner.terminals.list(&[(LAUNCH_LABEL.to_owned(), launch)].into(), false) {
+        Ok(there) => drop(without_lost(&inner, there)),
+        Err(e) => tracing::warn!("cannot look for the terminal of a start that failed: {}", e.message),
+    });
+}
+
+/// `terminals` without those of starts that failed, which this ends. Call it outside the state lock.
+pub(crate) fn without_lost(inner: &Inner, terminals: Vec<Terminal>) -> Vec<Terminal> {
+    let is_lost = |t: &Terminal| t.labels.get(LAUNCH_LABEL).and_then(|id| crate::lock(&LOST).get(id).copied());
+    let (lost, known): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|t| is_lost(t).is_some());
+    for t in lost.iter().filter(|t| t.is_live() && is_lost(t) == Some(false)) {
+        tracing::warn!(terminal = %t.address, "core started a terminal after its start had failed: it ends now");
+        match inner.terminals.kill(&t.address) {
+            Err(e) if e.kind() != ErrorKind::NotFound => tracing::warn!(terminal = %t.address, "cannot end it: {}", e.message),
+            _ => {
+                crate::lock(&LOST).insert(t.labels[LAUNCH_LABEL].clone(), true);
+            }
+        }
+    }
+    known
+}
+
+/// Answers the address of the terminal that core started for a launch, when nothing ended its agent meanwhile. Otherwise it ends that terminal.
+pub(crate) fn finish(inner: &Inner, starting: Starting, terminal: Launched) -> Result<String, RpcError> {
+    let Err(ended) = starting.finish() else { return Ok(terminal.address) };
+    end_own(inner, terminal);
+    drop(ended);
+    Err(ended_meanwhile())
+}
+
+/// Ends a terminal that this daemon just started and nobody wants any more. When core does not end it now, the watcher tries again.
+pub(crate) fn end_own(inner: &Inner, terminal: Launched) {
+    ending(&terminal.address);
+    if let Err(e) = inner.terminals.kill(&terminal.address)
+        && e.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!(terminal = %terminal.address, "cannot end a terminal that was ended while it started: {}", e.message);
+        crate::lock(&LOST).insert(terminal.launch, false);
+    }
+}
+
+pub(crate) fn ended_meanwhile() -> RpcError {
+    RpcError::new(ErrorKind::Conflict, "it was ended while it started")
 }
 
 /// An optional login probe runs after core starts the terminal, so a broken probe cannot hold up session creation.
-pub(crate) fn run_checked(inner: &Arc<Inner>, spec: &RunSpec, identity: Option<&Identity>, line: &str) -> Result<String, RpcError> {
-    let address = run(inner, spec)?;
+pub(crate) fn run_checked(inner: &Arc<Inner>, spec: &RunSpec, identity: Option<&Identity>, line: &str) -> Result<Launched, RpcError> {
+    let launched = run(inner, spec)?;
     // An injected core has not necessarily launched anything on this daemon's machine.
     if inner.options.terminals.is_some() {
-        return Ok(address);
+        return Ok(launched);
     }
-    let Some(identity) = identity.filter(|identity| identity.wrapper.is_none()) else { return Ok(address) };
+    let Some(identity) = identity.filter(|identity| identity.wrapper.is_none()) else { return Ok(launched) };
     let registry = inner.agent_drivers.registry();
-    let Some(driver) = registry.get(&identity.driver) else { return Ok(address) };
-    let Some(check) = driver.terminal.login.clone() else { return Ok(address) };
-    let Some(command) = login_command(spec, line, &check.args) else { return Ok(address) };
-    let terminal = address.clone();
+    let Some(driver) = registry.get(&identity.driver) else { return Ok(launched) };
+    let Some(check) = driver.terminal.login.clone() else { return Ok(launched) };
+    let Some(command) = login_command(spec, line, &check.args) else { return Ok(launched) };
+    let terminal = launched.address.clone();
     let inner = Arc::clone(inner);
     let _ = std::thread::Builder::new().name("ktrl-login-check".into()).spawn(move || {
         if !signed_out(command, &check, Duration::from_secs(2)) {
@@ -75,7 +144,7 @@ pub(crate) fn run_checked(inner: &Arc<Inner>, spec: &RunSpec, identity: Option<&
             let _ = inner.terminals.label(&terminal, &[(LOGIN_LABEL.to_owned(), check.message)].into());
         }
     });
-    Ok(address)
+    Ok(launched)
 }
 
 fn login_command(spec: &RunSpec, line: &str, args: &[String]) -> Option<Command> {

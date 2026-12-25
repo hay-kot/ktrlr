@@ -59,6 +59,10 @@ On a claude or pi agent terminal, the conversation id the daemon started it with
 
 Before `conversation.switch` to the conversation view kills an agent terminal, the daemon puts `ktrlr.ending_view=conversation` on it. Core keeps the label on the finished record, so a client that sees the terminal end reads it with `terminal.get` and shows the agent's conversation in the same pane instead of closing it, whoever made the switch. A client reads the label and never writes it.
 
+## `ktrlr.launch`: which start a terminal is from
+
+The daemon puts a new id on each agent terminal and shell it starts for a session, but not on the setup terminal. When core does not answer a start in time but carries it out later, the daemon knows the terminal by this id and ends it, because the start has failed for everybody by then. A client never writes it.
+
 ## `ktrlr.role`: agent or shell
 
 The daemon puts `ktrlr.role=agent` or `ktrlr.role=shell` on each terminal it starts for a session. A terminal with no role counts as a shell.

@@ -111,13 +111,37 @@ fn hc(dir: &Path, args: &[String]) {
     }
 }
 
+fn write_reply(reply: &Value) {
+    let body = reply.to_string().into_bytes();
+    let mut frame = Vec::with_capacity(9 + body.len());
+    frame.extend_from_slice(&0u32.to_le_bytes());
+    frame.push(0);
+    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&body);
+    let mut out = io::stdout().lock();
+    out.write_all(&frame).unwrap();
+    out.flush().unwrap();
+}
+
+/// Starts the terminal `t-late` and answers when `run-holds` is gone. The other calls are answered meanwhile, as the real core does.
+fn run_later(dir: PathBuf, request: Value) {
+    append(&dir.join("runs.log"), &format!("{}\n", request["params"]));
+    std::thread::spawn(move || {
+        while dir.join("run-holds").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let terminal = json!({"address": "t-late", "state": "live", "labels": request["params"]["labels"]});
+        std::fs::write(dir.join("terminals.json"), json!([terminal]).to_string()).unwrap();
+        write_reply(&json!({"jsonrpc": "2.0", "id": request["id"], "result": {"address": "t-late"}}));
+    });
+}
+
 fn fake_core(dir: &Path) {
     let mut input = io::stdin().lock();
-    let mut out = io::stdout().lock();
     let mut hello = Vec::new();
     let _ = input.read_until(b'\n', &mut hello);
-    out.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"version\":\"fake\"}}\n").unwrap();
-    out.flush().unwrap();
+    io::stdout().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"version\":\"fake\"}}\n").unwrap();
+    io::stdout().flush().unwrap();
     loop {
         let mut header = [0u8; 9];
         if input.read_exact(&mut header).is_err() {
@@ -134,15 +158,11 @@ fn fake_core(dir: &Path) {
             continue;
         }
         let request: Value = serde_json::from_slice(&payload).expect("a JSON request");
-        let reply = core_reply(dir, &request);
-        let body = reply.to_string().into_bytes();
-        let mut frame = Vec::with_capacity(9 + body.len());
-        frame.extend_from_slice(&0u32.to_le_bytes());
-        frame.push(0);
-        frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&body);
-        out.write_all(&frame).unwrap();
-        out.flush().unwrap();
+        if request["method"] == "terminal.run" && dir.join("run-holds").exists() {
+            run_later(dir.to_path_buf(), request);
+            continue;
+        }
+        write_reply(&core_reply(dir, &request));
     }
 }
 
@@ -162,6 +182,11 @@ fn core_reply(dir: &Path, request: &Value) -> Value {
         Some("terminal.run") if dir.join("allow-run").exists() => {
             append(&dir.join("runs.log"), &format!("{}\n", request["params"]));
             json!({"jsonrpc": "2.0", "id": id, "result": {"address": "t1"}})
+        }
+        Some("terminal.kill") if request["params"].to_string().contains("t-late") => {
+            std::fs::write(dir.join("terminals.json"), "[]").unwrap();
+            append(&dir.join("kills.log"), "t-late\n");
+            json!({"jsonrpc": "2.0", "id": id, "result": {}})
         }
         _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "the fake core holds no terminals"}}),
     }

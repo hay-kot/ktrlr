@@ -69,11 +69,12 @@ use sessions::{AgentRecord, AgentState, Identity, Kind, Session, State as Sessio
 use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
 use self::input::{AgentInput, Limits, Pipe, Ticket, Undelivered};
+use crate::agent_launches::Launched;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
 use leaving::Leaving;
-use starts::Starting;
+pub(crate) use starts::{Planned, Since, Starting};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
@@ -2139,12 +2140,13 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
             .hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
     let name = slot.key.agent.clone();
+    let since = since(inner, &session.id, &name);
     if slot.view() == input.view {
         return show(inner, &session.id, Some(&name));
     }
     match input.view {
         AgentView::Conversation => {
-            let starting = hold_start(inner, &slot.key);
+            let starting = hold_launch(inner, &session.id, &name, since)?;
             let slot = self::slot(inner, &session, Some(&name))?;
             if slot.view() == input.view {
                 drop(starting);
@@ -2153,20 +2155,45 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
             to_conversation(inner, slot, agent, input.force, starting)?;
         }
         AgentView::Terminal => {
-            let starting = hold_start(inner, &slot.key);
+            let starting = hold_launch(inner, &session.id, &name, since)?;
             let slot = self::slot(inner, &session, Some(&name))?;
             if slot.view() == input.view {
                 drop(starting);
                 return show(inner, &session.id, Some(&name));
             }
-            let address = to_terminal(inner, slot, agent, input.force, &starting)?;
-            drop(starting);
+            let key = slot.key.clone();
+            let terminal = match to_terminal(inner, slot, agent, input.force, &starting) {
+                Ok(terminal) => terminal,
+                Err(e) => {
+                    drop(starting);
+                    go_on_with_queue(inner, &session, &key);
+                    return Err(e);
+                }
+            };
+            let address = crate::agent_launches::finish(inner, starting, terminal)?;
+            show_terminals(inner, &session, &key)?;
             if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
                 send_when_ready(inner, address, text);
             }
         }
     }
     show(inner, &session.id, Some(&name))
+}
+
+/// Starts agent `key` again after a switch that ended its process and then failed, when prompts wait in the queue: only a running agent
+/// takes them.
+fn go_on_with_queue(inner: &Arc<Inner>, session: &Session, key: &ConvKey) {
+    let Ok(slot) = slot(inner, session, Some(&key.agent)) else { return };
+    if slot.view() != AgentView::Conversation || !queue::goes_on(&inner.state(), key) {
+        return;
+    }
+    let started = ensure_process(inner, &slot);
+    end_unless_ready(inner, key);
+    let mut state = inner.state();
+    if let Err(e) = started {
+        note_failed_start(&mut state, key, e);
+    }
+    publish_changed(&mut state, key);
 }
 
 /// How long a terminal-only command waits for the agent terminal it was switched to.
@@ -2254,6 +2281,9 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     let (command_model, command_effort) = agent.adapter().command_choice(command);
     let model = history.model.or_else(|| row.model.clone()).or(command_model);
     let effort = history.effort.or_else(|| row.effort.clone()).or(command_effort);
+    if starting.ended() {
+        return Err(crate::agent_launches::ended_meanwhile());
+    }
     // The record changes first: the agent terminal's end must not close an agent that moved to the conversation view.
     agent_rows::change(inner, &key.session, &key.agent, |agent_row| {
         agent_row.view = AgentView::Conversation.as_str().to_owned();
@@ -2285,6 +2315,9 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     {
         tracing::warn!(terminal = %terminal.address, "cannot close the agent terminal for the conversation view: {}", e.message);
     }
+    if starting.ended() {
+        return Err(crate::agent_launches::ended_meanwhile());
+    }
     let record = resolve(&inner.state(), &key.session)?;
     let slot = self::slot(inner, &record, Some(&key.agent))?;
     let mut state = inner.state();
@@ -2295,17 +2328,18 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     conversation.status = ConversationStatus::Stopped;
     drop(state);
     // The load can start the agent, which takes the hold itself.
-    drop(starting);
+    starting.finish().map_err(|_ended| crate::agent_launches::ended_meanwhile())?;
     load(inner, &slot, agent)?;
     let mut state = inner.state();
     publish_changed(&mut state, &slot.key);
     Ok(())
 }
 
-/// Answers the address of the agent terminal it started. The caller keeps the start until then, also while core starts the terminal: before
-/// that the agent has neither a process nor a terminal, so whatever ends it must wait to find what it has to end. That wait is as long as
-/// the calls to core here take, each of which has a time limit of its own. Nothing on the way takes a start.
-fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, _starting: &Starting) -> Result<String, RpcError> {
+/// Answers the agent terminal it started, which the caller then finishes (`agent_launches::finish`): between the end of its
+/// process and core's answer the agent has nothing that whatever ends it could find. An agent whose terminal does not start stays in the
+/// view it was in, and that view says why.
+fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starting: &Starting) -> Result<Launched, RpcError> {
+    let was_in = slot.view();
     let Slot { key, session, agent: row, command, identity } = slot;
     // The caller read the session before it had the start, and the session may have ended since.
     let current = resolve(&inner.state(), &session.id)?;
@@ -2335,8 +2369,25 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, _start
         drop(state);
         stop_process(process);
     }
-    let back_to_view = |inner: &Arc<Inner>| agent_rows::change(inner, &key.session, &key.agent, |agent_row| agent_row.view = AgentView::Conversation.as_str().to_owned()).map(drop);
     let row = agent_rows::change(inner, &key.session, &key.agent, |agent_row| agent_row.view = AgentView::Terminal.as_str().to_owned()).unwrap_or(row);
+    let started = launch_terminal(inner, &Slot { key: key.clone(), session, agent: row, command, identity }, agent, starting);
+    match &started {
+        Ok(_) => entry(&mut inner.state(), &key, agent).error = None,
+        Err(_) if starting.ended() => return Err(crate::agent_launches::ended_meanwhile()),
+        Err(e) if was_in == AgentView::Conversation => {
+            agent_rows::change(inner, &key.session, &key.agent, |agent_row| agent_row.view = was_in.as_str().to_owned())?;
+            let mut state = inner.state();
+            entry(&mut state, &key, agent).error = Some(format!("cannot open the agent's terminal: {}", e.message));
+            publish_changed(&mut state, &key);
+        }
+        Err(_) => {}
+    }
+    started
+}
+
+/// Has core start the terminal of an agent whose row is in the terminal view already.
+fn launch_terminal(inner: &Arc<Inner>, slot: &Slot, agent: Agent, starting: &Starting) -> Result<Launched, RpcError> {
+    let Slot { key, session, agent: row, command, identity } = slot;
     // The stored record, not the published view: the view qualifies `workspace` with its machine, and a chat's command lookup takes the bare key.
     let record = resolve(&inner.state(), &session.id)?;
     let settings = settings_of(&row);
@@ -2371,19 +2422,12 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, _start
     if let (Some(runs), Some(slot_agent)) = (identity_of(&line), &identity)
         && runs.driver != slot_agent.adapter_name()
     {
-        back_to_view(inner)?;
         return Err(RpcError::new(ErrorKind::Conflict, format!("agent {} of session {} runs {}, and its start line would run {}: {line}", key.agent, record.id, slot_agent.driver, runs.driver))
             .hint("nothing was started; the agent stays in the conversation view"));
     }
     let line = terminal_launch(inner, identity.as_ref(), &line);
     let after = if session.kind == Kind::Chat { agent_sessions::AfterAgent::Close } else { agent_sessions::AfterAgent::Shell };
-    let argv = match agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), Path::new(&session.path), identity.as_ref(), &line, None, after) {
-        Ok(argv) => argv,
-        Err(error) => {
-            back_to_view(inner)?;
-            return Err(error);
-        }
-    };
+    let argv = agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), Path::new(&session.path), identity.as_ref(), &line, None, after)?;
     let mut spec = run_spec(inner, &record, None, &key.agent, Role::Agent, argv);
     spec.labels.extend(identity_labels(identity.as_ref()));
     if session.kind == Kind::Code {
@@ -2392,18 +2436,27 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, _start
     if let Some(id) = &row.conversation {
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
     }
+    if starting.ended() {
+        return Err(crate::agent_launches::ended_meanwhile());
+    }
     if let Some(hook) = &inner.options.agent_start_hook {
         hook(crate::AgentStartStep::OpeningTerminal);
     }
-    let address = crate::agent_launches::run_checked(inner, &spec, identity.as_ref(), &line)?;
-    let terminals = agent_sessions::live_terminals(inner, &record);
+    crate::agent_launches::run_checked(inner, &spec, identity.as_ref(), &line)
+}
+
+/// Publishes the session with the terminals it has now, after agent `key` got one.
+fn show_terminals(inner: &Arc<Inner>, session: &Session, key: &ConvKey) -> Result<(), RpcError> {
+    let terminals = agent_sessions::live_terminals(inner, session);
     let mut state = inner.state();
-    // A session that ended meanwhile waits for this start, and then ends the terminal.
-    if state.sessions.get(&record.id).is_ok_and(|now| now.state == SessionState::Active) {
+    // As it is now: something may have ended the session since.
+    let record = resolve(&state, &session.id)?;
+    if record.state == SessionState::Active {
         state.live.terminals.insert(record.id.clone(), terminals);
     }
-    publish_changed(&mut state, &key);
-    Ok(address)
+    publish(&mut state, &record, "session.updated");
+    publish_changed(&mut state, key);
+    Ok(())
 }
 
 /// The driver of a stored identity. None for an agent that has none yet (the ACP agents).
@@ -3673,18 +3726,70 @@ fn hold_start<'a>(inner: &'a Inner, key: &ConvKey) -> Starting<'a> {
     inner.conversation_starts.begin(key)
 }
 
-/// Waits until no agent of `session` starts or changes. Not from a caller that holds the start of one.
+/// Says that the caller is about to start `agents` in terminals (`Starts::plan`).
+pub(crate) fn plan_starts<'a>(inner: &'a Inner, agents: &[AgentRecord]) -> Planned<'a> {
+    inner.conversation_starts.plan(agents.iter().filter(|row| !agent_rows::in_conversation(row)).map(|row| ConvKey::new(&row.session, &row.name)).collect())
+}
+
+/// Where a call that starts agent `agent` begins (`Starts::since`).
+pub(crate) fn since(inner: &Inner, session: &str, agent: &str) -> Since {
+    inner.conversation_starts.since(&ConvKey::new(session, agent))
+}
+
+/// As `since`, for a call that starts what a session has, whichever agents that are.
+pub(crate) fn session_since(inner: &Inner, session: &str) -> Since {
+    since(inner, session, "")
+}
+
+/// Tells every call that knew agent `before` until now that it was ended, for an open that brings it back.
+pub(crate) fn end_agent_starts(inner: &Inner, before: &AgentRecord) {
+    let key = ConvKey::new(&before.session, &before.name);
+    if before.state == sessions::AgentState::Running {
+        inner.conversation_starts.end_agent_unless_launch(&key);
+    } else {
+        inner.conversation_starts.end_agent(&key);
+    }
+}
+
+/// Whether something ended the agent or its session after `since`. A call that was ended takes nothing back: a later one may own it by now.
+pub(crate) fn ended_since(inner: &Inner, session: &str, agent: &str, since: Since) -> bool {
+    inner.conversation_starts.ended(&ConvKey::new(session, agent), since)
+}
+
+pub(crate) fn session_ended_since(inner: &Inner, session: &str, since: Since) -> bool {
+    ended_since(inner, session, "", since)
+}
+
+/// As `hold_start`, for a caller that asks core for the agent's terminal, or moves the agent out of it. What ends the agent does not wait
+/// for this caller, which then looks at `Starting::ended` and `Starting::finish`. It fails when the agent ended after `since`.
+pub(crate) fn hold_launch<'a>(inner: &'a Inner, session: &str, agent: &str, since: Since) -> Result<Starting<'a>, RpcError> {
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    let starting = inner.conversation_starts.begin_launch(&ConvKey::new(session, agent), since);
+    if starting.ended() { Err(crate::agent_launches::ended_meanwhile()) } else { Ok(starting) }
+}
+
+/// The start of `agent`. None while a launch has it: the agent is on its way to a terminal, or out of one.
+pub(crate) fn hold_unless_launch<'a>(inner: &'a Inner, session: &str, agent: &str) -> Option<Starting<'a>> {
+    inner.conversation_starts.begin_unless_launch(&ConvKey::new(session, agent))
+}
+
+/// Tells the launches of `session` that their agents ended, and waits for the other starts, which are short.
+pub(crate) fn end_starts(inner: &Inner, session: &str) {
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    inner.conversation_starts.end_session(session);
+    inner.conversation_starts.settle_short(session);
+}
+
+/// Waits until no agent of `session` starts or changes, also as long as core takes. Not from a caller that holds the start of one.
 pub(crate) fn settle_starts(inner: &Inner, session: &str) {
     if let Some(hook) = &inner.options.agent_start_hook {
         hook(crate::AgentStartStep::Wanted);
     }
     inner.conversation_starts.settle(session);
-}
-
-/// Runs `look` while no other caller starts, switches or ends `agent`.
-pub(crate) fn while_it_stays(inner: &Inner, session: &str, agent: &str, look: impl FnOnce()) {
-    let _starting = hold_start(inner, &ConvKey::new(session, agent));
-    look();
 }
 
 /// Starts the agent of a conversation that has no process, for the caller that holds its start. It reads the agent itself: since the
@@ -4603,7 +4708,7 @@ fn subagent_stop(inner: &Arc<Inner>, input: ConversationSubagentStopIn) -> Resul
 
 /// Stops a session's conversation processes and forgets their items, when the session goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
-    settle_starts(inner, session);
+    end_starts(inner, session);
     {
         let mut state = inner.state();
         crate::share::session_deleted(&mut state, session);
@@ -4641,7 +4746,7 @@ pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
 /// Stops a session's conversation processes, when the session stops: each running one shows as stopped, with its items. A session whose
 /// state still lets agents start needs a second call once it does not (`agent_sessions::mark`).
 pub(crate) fn stop_session(inner: &Inner, session: &str) {
-    settle_starts(inner, session);
+    end_starts(inner, session);
     stop_conversations(inner, &mut inner.state(), session);
     host::end_session(inner, session);
 }
@@ -4649,11 +4754,21 @@ pub(crate) fn stop_session(inner: &Inner, session: &str) {
 /// As `stop_session`, once the session's ended state is saved. Nothing ends when the session runs again by now: a start saves that before
 /// it starts an agent, so the processes found before that look are all from before the end.
 pub(crate) fn stop_ended_session(inner: &Inner, session: &str) {
-    settle_starts(inner, session);
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    {
+        let state = inner.state();
+        if agent_sessions::may_run(&state, session) {
+            return;
+        }
+        inner.conversation_starts.end_session(session);
+    }
+    inner.conversation_starts.settle_short(session);
     let hosted = host::of_session(inner, session);
     {
         let mut state = inner.state();
-        if agent_sessions::runs_again(&state, session) {
+        if agent_sessions::may_run(&state, session) {
             return;
         }
         stop_conversations(inner, &mut state, session);
@@ -4673,7 +4788,7 @@ fn stop_conversations(inner: &Inner, state: &mut State, session: &str) {
 
 /// Ends conversation `key`'s process and forgets its items, but not the messages the agent never took: the next time the
 /// conversation loads they are there to send again. Answers the agent it ran.
-fn take_away(inner: &Inner, key: &ConvKey, _starting: &Starting) -> Option<Option<Agent>> {
+fn take_away(inner: &Inner, key: &ConvKey) -> Option<Option<Agent>> {
     let mut state = inner.state();
     if let Some(conversation) = state.conversations.by_key.get_mut(key) {
         conversation.give_back(ENDED_UNREAD, |_| true);
@@ -4685,6 +4800,42 @@ fn take_away(inner: &Inner, key: &ConvKey, _starting: &Starting) -> Option<Optio
     })
 }
 
+/// The start of an agent whose row is closed. None while a launch has it: that one is told that its agent ended, and nobody waits for it.
+fn hold_closed<'a>(inner: &'a Inner, key: &ConvKey) -> Option<Starting<'a>> {
+    if let Some(hook) = &inner.options.agent_start_hook {
+        hook(crate::AgentStartStep::Wanted);
+    }
+    {
+        let state = inner.state();
+        // An agent that was opened again meanwhile keeps its launch.
+        if !is_running(&state, key) {
+            inner.conversation_starts.end_agent(key);
+        }
+    }
+    inner.conversation_starts.begin_unless_launch(key)
+}
+
+fn is_running(state: &State, key: &ConvKey) -> bool {
+    agent_rows::row(state, &key.session, &key.agent).is_ok_and(|row| row.state == sessions::AgentState::Running)
+}
+
+/// Ends the terminals of an agent whose row is closed. It can have two while `conversation.new` replaces one. An open saves the row before
+/// it starts a terminal, so what was there before a look that finds the row not running is not from a later open.
+fn end_closed_terminals(inner: &Arc<Inner>, session: &Session, key: &ConvKey) {
+    let live = agent_sessions::live_terminals(inner, session);
+    if is_running(&inner.state(), key) {
+        return;
+    }
+    for terminal in live.iter().filter(|t| agent_sessions::agent_terminal(std::slice::from_ref(*t), &key.agent).is_some()) {
+        crate::agent_launches::ending(&terminal.address);
+        if let Err(e) = inner.terminals.kill(&terminal.address)
+            && e.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(terminal = %terminal.address, "cannot close the agent's terminal: {}", e.message);
+        }
+    }
+}
+
 /// `conversation.close`: ends agent `terminal`'s conversation process and its terminal when one runs, and marks its row closed, so that
 /// opening its program again resumes its conversation. The other agents of the session keep running. A chat whose last agent closes stops.
 fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationView, RpcError> {
@@ -4693,16 +4844,11 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
     let key = slot.key.clone();
     agent_rows::close(inner, &session.id, &key.agent)?;
     // The queue stays: opening the agent again resumes this same conversation, which the queued prompts were written for.
-    let agent = take_away(inner, &key, &hold_start(inner, &key));
-    let live = agent_sessions::live_terminals(inner, &session);
-    if let Some(terminal) = agent_sessions::agent_terminal(&live, &key.agent) {
-        crate::agent_launches::ending(&terminal.address);
-        if let Err(e) = inner.terminals.kill(&terminal.address)
-            && e.kind() != ErrorKind::NotFound
-        {
-            tracing::warn!(terminal = %terminal.address, "cannot close the agent's terminal: {}", e.message);
-        }
-    }
+    let agent = {
+        let _starting = hold_closed(inner, &key);
+        take_away(inner, &key)
+    };
+    end_closed_terminals(inner, &session, &key);
     agent_sessions::after_close(inner, &session.id);
     let record = resolve(&inner.state(), &session.id)?;
     let terminals = agent_sessions::live_terminals(inner, &record);
@@ -4732,11 +4878,11 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
             stop_hook_conflict(conversation, &session.id, "a new conversation", "start it after the hook answers, or pass force to end it")?;
         }
     }
-    let starting = hold_start(inner, &slot.key);
+    let starting = hold_launch(inner, &session.id, &slot.key.agent, since(inner, &session.id, &slot.key.agent))?;
     // Another call may have moved the agent, or given it a new terminal, before this one had its start.
     let slot = self::slot(inner, &session, Some(&slot.key.agent))?;
     let old_terminal = slot_terminal(&agent_sessions::live_terminals(inner, &session), &slot.key).cloned();
-    take_away(inner, &slot.key, &starting);
+    take_away(inner, &slot.key);
     // The final publish below sends the emptied queue.
     queue::forget_conversation(inner, &slot.key);
     let fresh = (!agent_picks_its_id(inner, slot.identity.as_ref())).then(sessions::new_uuid);
@@ -4749,26 +4895,32 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     } else {
         let record = resolve(&inner.state(), &session.id)?;
         let fresh_slot = self::slot(inner, &record, Some(&slot.key.agent))?;
-        to_terminal(inner, fresh_slot, agent, true, &starting)?;
-        // Before the start goes: a close ends one terminal of the agent, which must be the new one.
+        let terminal = match to_terminal(inner, fresh_slot, agent, true, &starting) {
+            Ok(terminal) => terminal,
+            Err(e) => {
+                // The old terminal still runs the old conversation. An agent that was ended and opened again goes on with the new one.
+                let held = slot.conversation().map(str::to_owned);
+                let opened_again = starting.ended() && agent_sessions::still_runs(inner, &session.id, &slot.key.agent);
+                if !opened_again && let Err(e) = agent_rows::change(inner, &session.id, &slot.key.agent, |row| row.conversation = held) {
+                    tracing::warn!(session = %session.id, agent = %slot.key.agent, "cannot keep the agent's old conversation: {}", e.message);
+                }
+                drop(starting);
+                // Unless it ended meanwhile, when the watcher left the agent to this call.
+                agent_sessions::settle_exited_agents(inner, &session);
+                agent_sessions::after_close(inner, &session.id);
+                return Err(e);
+            }
+        };
         if let Some(old) = old_terminal
             && let Err(e) = inner.terminals.kill(&old.address)
             && e.kind() != ErrorKind::NotFound
         {
             tracing::warn!(terminal = %old.address, "cannot end the old conversation's agent terminal: {}", e.message);
         }
-        drop(starting);
+        crate::agent_launches::finish(inner, starting, terminal)?;
     }
-    let terminals = agent_sessions::live_terminals(inner, &session);
-    let mut state = inner.state();
-    // As it is now: an end that waited for this start may have saved the session since.
-    let record = resolve(&state, &session.id)?;
-    if record.state == SessionState::Active {
-        state.live.terminals.insert(record.id.clone(), terminals);
-    }
-    publish(&mut state, &record, "session.updated");
-    publish_changed(&mut state, &slot.key);
-    view_of(&state, &slot.key, agent.as_str(), false)
+    show_terminals(inner, &session, &slot.key)?;
+    view_of(&inner.state(), &slot.key, agent.as_str(), false)
 }
 
 /// `conversation.adopt`: the calling agent terminal runs conversation `id` (a start, /clear, /new or /resume of claude or

@@ -40,6 +40,11 @@
 - A message or a second change right after you change Claude's effort or Codex's mode no longer runs the agent with the old setting.
 - Switching an agent to its terminal, or closing it, while it starts no longer leaves a second agent running that no view shows.
 - Closing an agent, or stopping, deleting or recycling its session, while it switches to its terminal no longer leaves the agent running there. A session you stop at that moment also brings the agent back when it starts again. Before, the agent stayed closed.
+- Stopping, closing, deleting or recycling while an agent starts in a terminal no longer leaves that agent running. This covers a session or chat that starts, an agent you open, and a switch to another agent. A shell that starts in a session you stop goes too.
+- **Stop**, **Close agent** and delete no longer wait for a terminal that is slow to start. The terminal ends as soon as it is there. For a session on another machine they still wait while a switch or start you asked for from here is under way.
+- An agent whose terminal does not start stays in its conversation, which shows the error, and you can switch again. Before, it was left in the terminal view with no terminal. A new conversation that does not start leaves the old one running.
+- Deleting a session that has unsaved work, or that the terminal core cannot end, no longer stops its agents when the delete is refused.
+- An agent you switch to its terminal soon after it left an older one no longer closes when Ktrlr learns late that the old terminal ended.
 - Two new conversations at almost the same moment in one agent's terminal no longer leave two agents running there.
 - A change of Claude's effort or Codex's mode right after Ktrlr restarted no longer loses a message or ends a turn that runs. Until Ktrlr has caught up with the agent, it asks you to try again in a moment.
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.

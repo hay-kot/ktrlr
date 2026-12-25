@@ -911,7 +911,8 @@ impl Create {
     fn start_terminals(&self, run: &RunHandle, session: &Session) -> Result<Vec<Terminal>, RpcError> {
         check_cancel(run)?;
         in_step(run, "Start terminals", |step| {
-            let failed = spawn_terminals(&self.inner, session, self.prompt.as_deref(), &mut |line| step.log(&line));
+            let since = crate::conversation::session_since(&self.inner, &session.id);
+            let failed = spawn_terminals(&self.inner, session, since, self.prompt.as_deref(), &mut |line| step.log(&line))?;
             if !failed.is_empty() {
                 if let Err(e) = kill_terminals(&self.inner, session) {
                     tracing::warn!(session = %session.id, "cannot end the terminals of a failed create: {}", e.message);
@@ -1003,11 +1004,16 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
 
 fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Result<SessionView, RpcError> {
     in_step(run, "Stop terminals", |step| {
-        // An agent on its way to its terminal has none to end yet.
+        // The checkout goes to another session next, so nothing may still start in it: this waits for core too.
+        // Nothing is told that it ended before core ended the terminals: a recycle that fails leaves the session as it was.
         crate::conversation::settle_starts(inner, &session.id);
         kill_terminals(inner, session)?;
+        // Until the new state is saved an agent can still move.
+        crate::conversation::end_starts(inner, &session.id);
+        crate::conversation::settle_starts(inner, &session.id);
         crate::conversation::stop_session(inner, &session.id);
         crate::asks::session_ended(inner, &session.id);
+        agent_sessions::end_late_terminals(inner, session);
         step.log("ended the session's terminals");
         Ok::<_, RpcError>(())
     })?;
@@ -1033,6 +1039,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
         })?;
     }
     let view = agent_sessions::mark(inner, session, SessionState::Recycled);
+    agent_sessions::end_terminals_of_ended(inner, session);
     crate::conversation::forget_unsent(inner, &session.id);
     if session.owned && added_worktree(inner, session).is_none() && !copied_clone(inner, session) {
         // Too many idle clones only cost disk, so a failure here shows on its step and the recycle still succeeds.

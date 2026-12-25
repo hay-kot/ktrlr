@@ -6125,6 +6125,36 @@ fn two_machines_conversation_switch() {
     assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
 }
 
+/// The box's core has not answered the start of the terminal when the agent ends there. The end does not wait for that core.
+#[cfg(unix)]
+#[test]
+fn a_remote_agent_that_ends_during_its_switch_to_the_terminal_leaves_none() {
+    for end in [["session", "stop"], ["conversation", "close"]] {
+        let c = Conversations::new();
+        c.switch("conversation");
+        let (local, remote) = (&c.f.machines.local, &c.f.machines.remote);
+        let qualified = Fixture::qualified();
+        let bare = qualified.strip_prefix("box/").unwrap();
+        remote.write_file("run-holds", "");
+        std::thread::scope(|scope| {
+            let switch = scope.spawn(|| local.run(&["conversation", "switch", &qualified, "terminal"]));
+            wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| runs.contains("agent/claude")));
+            let ended = remote.run(&[&end[..], &[bare]].concat());
+            let core_answered = remote.path("terminals.json").exists() || switch.is_finished();
+            std::fs::remove_file(remote.path("run-holds")).unwrap();
+            assert!(ended.status.success(), "{end:?}: {}", stderr(&ended));
+            assert!(!core_answered, "{end:?} waited for the box's core");
+            assert!(!switch.join().unwrap().status.success(), "{end:?}: the switch says that the agent ended");
+        });
+        wait_for("the box to end the late terminal", || std::fs::read_to_string(remote.path("kills.log")).is_ok_and(|kills| kills.contains("t-late")));
+        assert_eq!(std::fs::read_to_string(remote.path("terminals.json")).unwrap(), "[]", "{end:?}");
+        let there = c.f.there();
+        let expected = if end[0] == "session" { ("stopped", "stopped") } else { ("active", "closed") };
+        assert_eq!((there["state"].as_str().unwrap(), agent_of(&there, "claude")["state"].as_str().unwrap()), expected, "{there}");
+        assert_eq!(c.f.here()["state"], "active", "the session here with the same id goes on");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_new() {

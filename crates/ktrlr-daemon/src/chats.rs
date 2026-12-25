@@ -205,6 +205,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         let _ = inner.state().sessions.delete(&session.id);
         return Err(e);
     }
+    let since = crate::conversation::since(inner, &session.id, &row.name);
     let token = match agent_sessions::issue_token(inner, &session.id) {
         Ok(token) => token,
         Err(e) => {
@@ -213,7 +214,11 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         }
     };
     crate::agent_trust::trust_for_claude(inner, identity, &dir);
-    if !in_view && let Err(e) = agent_sessions::start_agent_terminal(inner, &session, &row, Some(&token), Some(prompt), &mut |_| {}, |_| {}) {
+    // A person who ended the agent meanwhile still has the chat.
+    if !in_view
+        && let Err(e) = agent_sessions::start_agent_terminal(inner, &session, &row, since, Some(&token), Some(prompt), &mut |_| {}, |_| {})
+        && !crate::conversation::ended_since(inner, &session.id, &row.name, since)
+    {
         let _ = inner.state().sessions.delete(&session.id);
         return Err(e);
     }
@@ -260,6 +265,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     agent_sessions::end_leftover_agents(inner, session)?;
     let folder = plans[0].dir.to_string_lossy().into_owned();
     let note = plans[0].note();
+    let planned = crate::conversation::plan_starts(inner, &bring_back);
     for (row, plan) in bring_back.iter().zip(&plans) {
         let revived = AgentRecord { state: AgentState::Running, identity: row.identity.clone().or_else(|| plan.identity.clone()), ..row.clone() };
         agent_rows::put(inner, &session.id, &revived)?;
@@ -272,6 +278,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             None => drop(s.props.remove(NOTE_PROP)),
         }
     })?;
+    let since = crate::conversation::session_since(inner, &session.id);
+    let agents_since: Vec<_> = bring_back.iter().map(|row| crate::conversation::since(inner, &session.id, &row.name)).collect();
     // The stored record, not the published view: the view qualifies `workspace` with its machine, and a chat's command lookup takes the bare key.
     let active = inner.state().sessions.get(&session.id).map_err(store_error)?;
     // Every other state change logs through `mark`; without this line a chat that came back showed no cause.
@@ -280,7 +288,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     let token = match agent_sessions::issue_token(inner, &active.id) {
         Ok(token) => token,
         Err(e) => {
-            agent_sessions::mark(inner, &active, SessionState::Stopped);
+            agent_sessions::undo_start(inner, &active);
             return Err(e);
         }
     };
@@ -288,10 +296,16 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     for (at, row) in bring_back.iter().enumerate().filter(|(_, row)| !agent_rows::in_conversation(row)) {
         crate::agent_trust::trust_for_claude(inner, plans[at].identity.as_ref(), &plans[at].dir);
         let row = agent_rows::row(&inner.state(), &session.id, &row.name)?;
-        match agent_sessions::start_agent_terminal(inner, &active, &row, Some(&token), None, &mut |_| {}, |_| {}) {
+        let started = agent_sessions::start_agent_terminal(inner, &active, &row, agents_since[at], Some(&token), None, &mut |_| {}, |_| {});
+        if crate::conversation::session_ended_since(inner, &session.id, since) {
+            return Err(crate::agent_launches::ended_meanwhile());
+        }
+        match started {
             Ok(_) => {}
+            // Something ended the agent while it started, and wrote how it is now.
+            Err(_) if crate::conversation::ended_since(inner, &session.id, &row.name, agents_since[at]) || !agent_sessions::still_runs(inner, &session.id, &row.name) => {}
             Err(e) if at == 0 => {
-                agent_sessions::mark(inner, &active, SessionState::Stopped);
+                agent_sessions::undo_start(inner, &active);
                 return Err(e);
             }
             Err(e) => {
@@ -300,6 +314,10 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             }
         }
     }
+    drop(planned);
+    // One that exited while the others still started was left alone then.
+    agent_sessions::settle_exited_agents(inner, &active);
+    agent_sessions::after_close(inner, &session.id);
     let record = inner.state().sessions.get(&session.id).map_err(store_error)?;
     let terminals = live_terminals(inner, &record);
     let view = {

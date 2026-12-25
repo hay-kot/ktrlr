@@ -133,8 +133,19 @@ pub(crate) fn exited(inner: &Arc<Inner>, ended: &crate::agent_launches::Ended) {
     if ended.replaced {
         return;
     }
-    let ran = row(&inner.state(), &ended.session, &ended.name).is_ok_and(|agent| agent.state == AgentState::Running && !in_conversation(&agent));
-    if ran && close(inner, &ended.session, &ended.name).is_ok() {
+    let runs = || row(&inner.state(), &ended.session, &ended.name).is_ok_and(|agent| agent.state == AgentState::Running && !in_conversation(&agent));
+    if !runs() {
+        return;
+    }
+    // The news can be late: the agent may have a new terminal by now, which the watcher has not seen, or be on its way to one. Whoever
+    // starts it then also looks after a start that fails.
+    let Some(starting) = crate::conversation::hold_unless_launch(inner, &ended.session, &ended.name) else { return };
+    if !crate::agent_sessions::lacks_agent_terminal(inner, &ended.session, &ended.name) || !runs() {
+        return;
+    }
+    let closed = close(inner, &ended.session, &ended.name).is_ok();
+    drop(starting);
+    if closed {
         tracing::info!(session = %ended.session, agent = %ended.name, "an agent's terminal ended: its agent is closed");
         crate::agent_sessions::after_close(inner, &ended.session);
     }

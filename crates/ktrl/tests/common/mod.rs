@@ -29,7 +29,8 @@ pub struct Scratch {
 /// with the list narrowed by the `labels` it is given, and every other call with an error.
 /// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,
 /// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1, starts nothing,
-/// and appends its params as one JSON line to `runs.log`.
+/// and appends its params as one JSON line to `runs.log`. While a file `run-holds` exists the answer waits for its end, and the
+/// terminal is `t-late`, which is in `terminals.json` from then until `terminal.kill` ends it and writes `kills.log`.
 ///
 /// `ssh` serves `port.forward`: it records its arguments in `ssh-calls.log` and its pid in `ssh-pids.log`, then
 /// listens where `-L 127.0.0.1:<local>:localhost:<port>` says and relays each connection to

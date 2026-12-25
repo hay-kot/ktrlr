@@ -90,6 +90,12 @@ struct Fake {
     list_hold: Mutex<Hold>,
     /// The caller that is the given number to come to `AgentStartStep::Wanted` waits here, as `start_hold` does.
     wanted_hold: Mutex<Option<(usize, (Sender<()>, Receiver<()>))>>,
+    /// Core gets the next start of the terminal with this name and does not answer yet, as `start_hold` does.
+    run_hold: Mutex<Option<(String, (Sender<()>, Receiver<()>))>>,
+    /// Core answers no start in time while this is set, and carries it out all the same.
+    late_run: AtomicBool,
+    /// With `late_run`, the next start waits here once core has the terminal, before it fails, as `start_hold` does.
+    late_hold: Mutex<Hold>,
     /// Core ends no terminal while this is set.
     refuse_kill: AtomicBool,
     /// How many callers found a conversation's agent with no process, or had a new setting for it (`AgentStartStep::Wanted`).
@@ -164,6 +170,14 @@ impl Fake {
         (is_held, release)
     }
 
+    /// Holds core's answer to the next start of terminal `name`.
+    fn hold_run(&self, name: &str) -> (Receiver<()>, Sender<()>) {
+        let (held, is_held) = channel();
+        let (release, released) = channel();
+        *self.run_hold.lock().unwrap() = Some((name.to_owned(), (held, released)));
+        (is_held, release)
+    }
+
     /// How many terminals core started so far.
     fn terminals_started(&self) -> u32 {
         self.core.lock().unwrap().next
@@ -219,6 +233,9 @@ impl Fake {
                 kill_hold: Mutex::default(),
                 list_hold: Mutex::default(),
                 wanted_hold: Mutex::default(),
+                run_hold: Mutex::default(),
+                late_run: AtomicBool::new(false),
+                late_hold: Mutex::default(),
                 refuse_kill: AtomicBool::new(false),
                 starts_wanted: AtomicUsize::new(0),
                 starts_launched: AtomicUsize::new(0),
@@ -253,6 +270,12 @@ impl Terminals for Fake {
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
+        let hold = {
+            let mut slot = self.run_hold.lock().unwrap();
+            let due = slot.as_ref().is_some_and(|(name, _)| spec.labels.get("ktrlr.terminal") == Some(name));
+            if due { slot.take().map(|(_, hold)| hold) } else { None }
+        };
+        wait_in(hold);
         let mut core = self.core.lock().unwrap();
         if core.refuse_run.is_some() && core.refuse_run.as_ref() == spec.labels.get("ktrlr.terminal") {
             return Err(RpcError::new(ErrorKind::Unavailable, "core cannot start the terminal"));
@@ -273,6 +296,12 @@ impl Terminals for Fake {
         }
         core.terminals.insert(address.clone(), terminal);
         core.env.insert(address.clone(), spec.env.clone());
+        if self.late_run.load(Ordering::SeqCst) {
+            drop(core);
+            let hold = self.late_hold.lock().unwrap().take();
+            wait_in(hold);
+            return Err(RpcError::new(ErrorKind::Unavailable, "core did not answer in time"));
+        }
         Ok(address)
     }
 
@@ -20928,7 +20957,7 @@ fn nothing_that_ends_an_agent_during_its_switch_to_the_terminal_leaves_that_term
             let before = wanted();
             params["session"] = json!(id);
             let ending = aside(&h, op, params);
-            wait_until("the end to wait for the switch, or to be done", || ending.is_finished() || wanted() > before);
+            wait_until("the end to come to the switch, or to be done", || ending.is_finished() || wanted() > before);
             let started = h.fake.terminals_started();
             release.send(()).unwrap();
             // Its answer may be an error, when the agent it shows is gone by then.
@@ -20962,7 +20991,7 @@ fn a_close_during_a_new_conversation_in_a_terminal_leaves_no_terminal() {
     held.recv_timeout(TIMEOUT).expect("the new conversation got to its terminal");
     let before = h.fake.starts_wanted.load(Ordering::SeqCst);
     let closing = aside(&h, "conversation.close", json!({"session": id}));
-    wait_until("the close to wait for the new terminal, or to be done", || closing.is_finished() || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
+    wait_until("the close to end the start, or to be done", || closing.is_finished() || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
     let started = h.fake.terminals_started();
     release.send(()).unwrap();
     let _ = new.join().unwrap();
@@ -21054,26 +21083,46 @@ fn state_of(h: &Harness, id: &str) -> Value {
     h.conn().call("session.show", json!({"session": id})).unwrap()["state"].take()
 }
 
-/// The shell's end is no news a second time, so what skipped the session then must look again.
+/// The agent is back in its conversation, where it can go on with no terminal, so the session is not over.
 #[cfg(unix)]
 #[test]
-fn a_session_whose_last_shell_ended_during_a_switch_that_fails_stops() {
+fn a_session_whose_last_shell_ended_during_a_switch_that_fails_goes_on_in_the_conversation() {
     let h = Harness::start();
+    let mut conn = h.conn();
     let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
-    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     let (held, release) = hold_in(&h.fake.terminal_hold);
     let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "terminal", "force": true}));
     held.recv_timeout(TIMEOUT).expect("the switch ended the process");
     end_all_terminals(&h);
+    h.fake.core.lock().unwrap().refuse_run = Some("claude".into());
+    release.send(()).unwrap();
+    switch.join().unwrap().expect_err("core refused the terminal");
+    // timing: a session that stops does so in this window
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((state_of(&h, &id), agent_rows(&mut conn, &id)), (json!("active"), vec![row("claude", "running", "conversation")]));
+}
+
+/// The shell's end is no news a second time, so what skipped the session then must look again.
+#[cfg(unix)]
+#[test]
+fn a_session_whose_last_shell_ended_during_a_new_conversation_that_fails_stops() {
+    let h = Harness::start();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    h.conn().call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let (held, release) = hold_in(&h.fake.terminal_hold);
+    let new = aside(&h, "conversation.new", json!({"session": id, "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new conversation is about to start its terminal");
+    end_all_terminals(&h);
     sub.event_matching(|kind, data| kind == "session.updated" && data["terminals"].as_array().map(Vec::len) == Some(0));
-    // timing: the watcher decides right after that event, and it must do so while the switch is under way
+    // timing: the watcher decides right after that event, and it must do so while the start is under way
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(state_of(&h, &id), "active");
     h.fake.core.lock().unwrap().refuse_run = Some("claude".into());
     release.send(()).unwrap();
-    switch.join().unwrap().expect_err("core refused the terminal");
+    new.join().unwrap().expect_err("core refused the terminal");
     wait_until("the session to stop", || state_of(&h, &id) == "stopped");
 }
 
@@ -21088,8 +21137,8 @@ fn a_session_that_starts_again_before_its_stop_is_done_keeps_its_agent() {
         if view == "terminal" {
             conn.call("conversation.switch", json!({"session": id, "view": view, "force": true})).unwrap();
         }
-        // The stop waits for starts before it ends terminals, before it ends processes, and once more after it saved the session.
-        let (held, release) = h.fake.hold_wanted(3);
+        // The stop waits for starts before it ends processes, and once more after it saved the session.
+        let (held, release) = h.fake.hold_wanted(2);
         let stop = aside(&h, "session.stop", json!({"session": id}));
         held.recv_timeout(TIMEOUT).expect("the stop saved the session");
         assert_eq!(state_of(&h, &id), "stopped");
@@ -21121,7 +21170,7 @@ fn a_stop_that_looks_while_an_agent_goes_to_its_terminal_does_not_close_it() {
     held.recv_timeout(TIMEOUT).expect("the switch ended the process");
     let before = h.fake.starts_wanted.load(Ordering::SeqCst);
     answer.send(()).unwrap();
-    wait_until("the stop to wait for the switch", || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
+    wait_until("the stop to end the starts of the session", || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
     release.send(()).unwrap();
     let _ = switch.join().unwrap();
     stop.join().unwrap().unwrap();
@@ -21189,16 +21238,29 @@ fn a_switch_that_waited_until_its_session_stopped_starts_no_terminal() {
 #[cfg(unix)]
 #[test]
 fn a_call_that_waited_goes_by_the_session_as_it_is_now() {
+    for before_the_terminals in [true, false] {
+        let h = Harness::start();
+        let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+        let (held, release) = if before_the_terminals { hold_in(&h.fake.list_hold) } else { h.fake.hold_wanted(1) };
+        let stop = aside(&h, "session.stop", json!({"session": id}));
+        held.recv_timeout(TIMEOUT).expect("the stop read the session");
+        h.conn().call("session.delete", json!({"session": id, "force": true})).unwrap();
+        release.send(()).unwrap();
+        let stopped = stop.join().unwrap();
+        assert_eq!(h.conn().call("session.show", json!({"session": id})).unwrap_err()["data"]["kind"], "not_found", "the stop brought the session back");
+        assert_eq!(stopped.unwrap_err()["data"]["kind"], "not_found");
+    }
+
     let h = Harness::start();
     let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
-    let (held, release) = h.fake.hold_wanted(1);
-    let stop = aside(&h, "session.stop", json!({"session": id}));
-    held.recv_timeout(TIMEOUT).expect("the stop read the session");
-    h.conn().call("session.delete", json!({"session": id, "force": true})).unwrap();
+    let (held, release) = hold_in(&h.fake.list_hold);
+    let open = aside(&h, "session.open", json!({"session": id, "terminal": "agent"}));
+    held.recv_timeout(TIMEOUT).expect("the open read the session");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
     release.send(()).unwrap();
-    let stopped = stop.join().unwrap();
-    assert_eq!(h.conn().call("session.show", json!({"session": id})).unwrap_err()["data"]["kind"], "not_found", "the stop brought the session back");
-    assert_eq!(stopped.unwrap_err()["data"]["kind"], "not_found");
+    // It has started nothing yet, so it starts the stopped session as an open that comes after the stop does.
+    open.join().unwrap().unwrap();
+    assert_eq!(state_of(&h, &id), "active");
 
     let h = Harness::start();
     let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
@@ -21207,12 +21269,250 @@ fn a_call_that_waited_goes_by_the_session_as_it_is_now() {
     held.recv_timeout(TIMEOUT).expect("the open read the session");
     h.conn().call("session.stop", json!({"session": id})).unwrap();
     release.send(()).unwrap();
-    // An open starts a stopped session, as one that comes after the stop does.
-    open.join().unwrap().unwrap();
-    assert_eq!(state_of(&h, &id), "active");
+    assert_eq!(open.join().unwrap().unwrap_err()["data"]["kind"], "conflict");
+    assert_eq!((state_of(&h, &id), agent_terminals(&h, &id)), (json!("stopped"), Vec::new()), "the open started an agent in a stopped session");
 }
 
-/// Core can fail while a stop waits for the switch: the stop goes on, and nothing of the agent runs.
+/// t-f2qmp2vl: every op that starts an agent's terminal, ended in every way while core has not answered the start. Nothing of the agent may
+/// run on, and the person who ends it does not wait for core.
+#[cfg(unix)]
+#[test]
+fn nothing_that_ends_an_agent_while_its_terminal_starts_waits_for_core_or_leaves_it() {
+    let claude = "claude";
+    let starts = [
+        ("session.start", json!({}), claude),
+        ("session.open", json!({"terminal": "agent", "agent": claude}), claude),
+        ("session.switch", json!({"to": "pi", "force": true}), "pi"),
+        ("conversation.switch", json!({"view": "terminal", "force": true}), claude),
+        ("conversation.new", json!({"force": true}), claude),
+    ];
+    let ends = [("conversation.close", json!({})), ("session.stop", json!({})), ("session.delete", json!({"force": true})), ("session.recycle", json!({"force": true}))];
+    let mut wrong = Vec::new();
+    for (start, start_params, name) in &starts {
+        for (end, end_params) in &ends {
+            let h = Harness::start();
+            let mut conn = h.conn();
+            let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "ends");
+            match *start {
+                "session.start" => drop(conn.call("session.stop", json!({"session": id})).unwrap()),
+                "session.open" => {
+                    conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+                    conn.call("conversation.close", json!({"session": id})).unwrap();
+                }
+                "conversation.switch" => drop(conn.call(start, json!({"session": id, "view": "conversation", "force": true})).unwrap()),
+                _ => {}
+            }
+            let (mut start_params, mut end_params) = (start_params.clone(), end_params.clone());
+            start_params["session"] = json!(id);
+            end_params["session"] = json!(id);
+            if *end == "conversation.close" {
+                end_params["terminal"] = json!(name);
+            }
+            let (held, release) = h.fake.hold_run(name);
+            let starting = aside(&h, start, start_params);
+            held.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("{start} got to core"));
+            let ending = aside(&h, end, end_params);
+            if *end == "session.recycle" {
+                // A recycle gives the checkout to another session, so it waits until nothing can start there any more.
+                // timing: one that does not wait is done in this window
+                std::thread::sleep(Duration::from_millis(300));
+                if ending.is_finished() {
+                    wrong.push(format!("{end} during {start} did not wait"));
+                }
+            } else {
+                wait_until(&format!("{end} during {start} to be done while core does not answer"), || ending.is_finished());
+            }
+            release.send(()).unwrap();
+            let _ = starting.join().unwrap();
+            if let Err(e) = ending.join().unwrap() {
+                wrong.push(format!("{end} during {start} failed: {e}"));
+            }
+            let left: Vec<String> = agent_terminals(&h, &id).iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+            // A close ends the one agent it names: with session.switch the old one goes on.
+            let expected: &[&str] = if (*start, *end) == ("session.switch", "conversation.close") { &["claude"] } else { &[] };
+            if left != expected {
+                wrong.push(format!("{end} during {start}: {left:?} runs on"));
+            }
+            let state = conn.call("session.show", json!({"session": id})).map_or_else(|e| e["data"]["kind"].clone(), |s| s["state"].clone());
+            let ended = match *end {
+                "conversation.close" => "active",
+                "session.stop" => "stopped",
+                "session.delete" => "not_found",
+                _ => "recycled",
+            };
+            if state != ended {
+                wrong.push(format!("{end} during {start}: the session is {state}"));
+            }
+            if *end == "session.stop" {
+                conn.call("session.start", json!({"session": id})).unwrap();
+                let back = agent_terminals(&h, &id).len() + usize::from(!no_agent_is_hosted(&h));
+                if back != 1 {
+                    wrong.push(format!("{end} during {start}: a start brings back {back} agents"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The switch to another agent closes the old one at its end. When another call closed it first, the person has what that call did, not both.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_gives_way_when_the_old_one_was_closed_meanwhile() {
+    for (meanwhile, params, left) in [("conversation.close", json!({"terminal": "claude"}), vec![]), ("session.switch", json!({"to": "pi", "force": true, "agent": "claude"}), vec!["pi-2"])] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "both");
+        let (held, release) = h.fake.hold_run("pi");
+        let first = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+        held.recv_timeout(TIMEOUT).expect("the switch got to core");
+        let mut params = params;
+        params["session"] = json!(id);
+        conn.call(meanwhile, params).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap().unwrap_err()["data"]["kind"], "conflict", "{meanwhile}");
+        let names: Vec<String> = agent_terminals(&h, &id).iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+        assert_eq!(names, left, "{meanwhile}");
+    }
+}
+
+/// A chat starts on a path of its own, and takes its start back when its first agent does not come up.
+#[cfg(unix)]
+#[test]
+fn a_chat_that_ends_while_core_starts_its_agent_stays_ended() {
+    let mut wrong = Vec::new();
+    for (end, ended) in [("session.stop", "stopped"), ("session.delete", "not_found")] {
+        let (h, id) = chat_with_claude_and_pi_in_views();
+        let mut conn = h.conn();
+        for name in ["claude", "pi"] {
+            conn.call("conversation.switch", json!({"session": id, "terminal": name, "view": "terminal", "force": true})).unwrap();
+        }
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        let (held, release) = h.fake.hold_run("claude");
+        let starting = aside(&h, "session.start", json!({"session": id}));
+        held.recv_timeout(TIMEOUT).expect("the start got to core");
+        let ending = aside(&h, end, json!({"session": id}));
+        wait_until("the end to be done while core does not answer", || ending.is_finished());
+        ending.join().unwrap().unwrap();
+        release.send(()).unwrap();
+        let _ = starting.join().unwrap();
+        let state = conn.call("session.show", json!({"session": id})).map_or_else(|e| e["data"]["kind"].clone(), |s| s["state"].clone());
+        if state != ended || !agent_terminals(&h, &id).is_empty() {
+            wrong.push((end, state, agent_terminals(&h, &id).len()));
+        }
+    }
+    assert_eq!(wrong, []);
+}
+
+/// A shell of the session is started after its agents, by the same call.
+#[cfg(unix)]
+#[test]
+fn a_session_that_stops_while_core_starts_its_shell_keeps_no_shell() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "shells", "path": h.folder("shells"), "agent": "claude", "terminals": ["shell"]}));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let (held, release) = h.fake.hold_run("shell");
+    let starting = aside(&h, "session.start", json!({"session": id}));
+    held.recv_timeout(TIMEOUT).expect("the start got to its shell");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    release.send(()).unwrap();
+    let _ = starting.join().unwrap();
+    assert_eq!(h.fake.terminals(), []);
+    assert_eq!(state_of(&h, &id), "stopped");
+}
+
+/// t-urpim4v1: a launch that fails leaves the agent where it was, says why, and can be tried again.
+#[cfg(unix)]
+#[test]
+fn an_agent_whose_terminal_does_not_start_stays_where_it_was_and_can_try_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    let refuse = |name: Option<&str>| h.fake.core.lock().unwrap().refuse_run = name.map(str::to_owned);
+    let to_terminal = json!({"session": id, "view": "terminal", "force": true});
+
+    refuse(Some("claude"));
+    let failed = conn.call("conversation.switch", to_terminal.clone()).unwrap_err();
+    assert!(message(&failed).contains("core cannot start the terminal"), "{failed}");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation")]);
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert!(view["error"].as_str().is_some_and(|e| e.contains("core cannot start the terminal")), "{view}");
+    let held = view["agent_session_id"].clone();
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && v["error"].is_null() && v["agent_session_id"] == held);
+
+    refuse(None);
+    conn.call("conversation.switch", to_terminal).unwrap();
+    assert_eq!(agent_terminals(&h, &id).len(), 1);
+    assert!(conn.call("conversation.show", json!({"session": id})).unwrap()["error"].is_null());
+
+    let before = (agent_terminals(&h, &id), conn.call("conversation.show", json!({"session": id})).unwrap()["agent_session_id"].clone());
+    refuse(Some("claude"));
+    conn.call("conversation.new", json!({"session": id, "force": true})).unwrap_err();
+    assert_eq!((agent_terminals(&h, &id), conn.call("conversation.show", json!({"session": id})).unwrap()["agent_session_id"].clone()), before, "the old conversation goes on in its terminal");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")]);
+}
+
+/// A start that core did not answer in time has failed for the person, so the terminal that comes of it later must not run beside the agent.
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_core_starts_after_its_start_failed_is_ended() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    h.fake.late_run.store(true, Ordering::SeqCst);
+    // The daemon's own look right after the failure ends nothing, so this is left to the watcher.
+    h.fake.refuse_kill.store(true, Ordering::SeqCst);
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap_err();
+    h.fake.late_run.store(false, Ordering::SeqCst);
+    assert_eq!(agent_terminals(&h, &id).len(), 1, "core has the terminal");
+    h.fake.refuse_kill.store(false, Ordering::SeqCst);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the late terminal to end", || agent_terminals(&h, &id).is_empty());
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation")]);
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    // timing: a second start is not a late one, and the watcher must leave it alone
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(agent_terminals(&h, &id).len(), 1);
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")]);
+}
+
+/// t-86wm6n3w: the daemon learns of a terminal's end from core's events, which can come after the agent has a new terminal, or is about to.
+#[cfg(unix)]
+#[test]
+fn the_late_end_of_an_old_terminal_does_not_close_the_agent_in_its_new_one() {
+    for while_it_starts in [true, false] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+        let to = |view: &str| json!({"session": id, "view": view, "force": true});
+        conn.call("conversation.switch", to("terminal")).unwrap();
+        h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+        conn.call("conversation.switch", to("conversation")).unwrap();
+        let without_agent = h.fake.terminals();
+        assert_eq!(agent_terminals(&h, &id), []);
+
+        let (held, release) = h.fake.hold_run("claude");
+        let switch = aside(&h, "conversation.switch", to("terminal"));
+        held.recv_timeout(TIMEOUT).expect("the switch got to core");
+        if !while_it_starts {
+            release.send(()).unwrap();
+            wait_until("the switch to end", || switch.is_finished());
+        }
+        h.changes.send(vec![Change::Snapshot(without_agent)]).unwrap();
+        // timing: the watcher closes the agent in this window, or not at all
+        std::thread::sleep(Duration::from_millis(400));
+        release.send(()).ok();
+        switch.join().unwrap().unwrap();
+        assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")], "while it starts: {while_it_starts}");
+        assert_eq!(agent_terminals(&h, &id).len(), 1);
+    }
+}
+
+/// Core can fail a switch while a stop runs: the stop goes on, and nothing of the agent runs.
 #[cfg(unix)]
 #[test]
 fn a_stop_that_waits_for_a_switch_that_fails_still_stops_the_session() {
@@ -21223,7 +21523,7 @@ fn a_stop_that_waits_for_a_switch_that_fails_still_stops_the_session() {
     held.recv_timeout(TIMEOUT).expect("the switch ended the process");
     let before = h.fake.starts_wanted.load(Ordering::SeqCst);
     let stop = aside(&h, "session.stop", json!({"session": id}));
-    wait_until("the stop to wait for the switch", || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
+    wait_until("the stop to end the starts of the session", || h.fake.starts_wanted.load(Ordering::SeqCst) > before);
     h.fake.core.lock().unwrap().refuse_run = Some("claude".into());
     release.send(()).unwrap();
     switch.join().unwrap().expect_err("core refused the terminal");
@@ -21274,9 +21574,10 @@ fn a_recycle_waits_for_a_switch_before_and_after_it_ends_the_terminals() {
     // timing: nothing may be ended while the switch is under way
     assert!(killing.recv_timeout(Duration::from_millis(300)).is_err(), "the recycle ended a terminal during the switch");
     release.send(()).unwrap();
-    let _ = first.join().unwrap();
-    killing.recv_timeout(TIMEOUT).expect("the recycle goes on");
+    // The switch ends its own terminal, or the recycle the shell: whichever comes first is held.
+    killing.recv_timeout(TIMEOUT).expect("the terminals end once core answered the switch");
     kill.send(()).unwrap();
+    let _ = first.join().unwrap();
     recycle.join().unwrap().unwrap();
     assert_eq!(agent_terminals(&h, &id), []);
 
@@ -21311,10 +21612,486 @@ fn a_recycle_that_cannot_end_a_terminal_leaves_the_agent_running() {
     assert!(!no_agent_is_hosted(&h), "the recycle failed and still ended the agent");
 }
 
-/// A close ends one terminal of the agent, so a new conversation keeps it waiting until the old terminal is gone.
+/// The names of the agent terminals that run, sorted, and of the agents whose rows say that they run in one.
+#[cfg(unix)]
+fn terminals_and_running_rows(h: &Harness, id: &str) -> (Vec<String>, Vec<String>) {
+    let mut terminals: Vec<String> = agent_terminals(h, id).iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+    let mut running: Vec<String> = agent_rows(&mut h.conn(), id).into_iter().filter(|(_, state, view)| state == "running" && view == "terminal").map(|(name, ..)| name).collect();
+    terminals.sort();
+    running.sort();
+    (terminals, running)
+}
+
+/// Runs `op` aside until it waits for the start that core has not answered.
+#[cfg(unix)]
+fn aside_until_it_waits(h: &Harness, id: &str, op: &'static str, params: Value) -> std::thread::JoinHandle<Result<Value, Value>> {
+    let wanted = h.fake.starts_wanted.load(Ordering::SeqCst);
+    let call = aside(h, op, params);
+    wait_until("the call to wait for the first start, or to be done", || call.is_finished() || (state_of(h, id) == "active" && h.fake.starts_wanted.load(Ordering::SeqCst) > wanted));
+    call
+}
+
+/// A stop does not wait for core, so the next start can come while the first one still does. The first one was ended: it takes nothing
+/// back and starts nothing more.
 #[cfg(unix)]
 #[test]
-fn a_close_waits_until_a_new_conversation_ended_the_old_terminal() {
+fn a_session_started_again_while_core_holds_its_first_start_runs() {
+    let mut wrong = Vec::new();
+    for kind in ["code", "chat"] {
+        let (h, id) = if kind == "chat" {
+            let (h, id) = chat_with_claude_and_pi_in_views();
+            for name in ["claude", "pi"] {
+                h.conn().call("conversation.switch", json!({"session": id, "terminal": name, "view": "terminal", "force": true})).unwrap();
+            }
+            (h, id)
+        } else {
+            let h = Harness::start();
+            let id = create_id(&mut h.conn(), json!({"name": "again", "path": h.folder("again"), "agent": "claude", "terminals": ["shell"]}));
+            h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+            (h, id)
+        };
+        let mut conn = h.conn();
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        let (held, release) = h.fake.hold_run("claude");
+        let first = aside(&h, "session.start", json!({"session": id}));
+        held.recv_timeout(TIMEOUT).expect("the first start got to core");
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        let second = aside_until_it_waits(&h, &id, "session.start", json!({"session": id}));
+        release.send(()).unwrap();
+        if outcome_kind(&first.join().unwrap()) != "conflict" {
+            wrong.push(format!("{kind}: the first start does not say that it was ended"));
+        }
+        if let Err(e) = second.join().unwrap() {
+            wrong.push(format!("{kind}: the second start failed: {e}"));
+        }
+        let mut names: Vec<String> = h.fake.terminals().iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+        names.sort();
+        let expected: &[&str] = if kind == "chat" { &["claude", "pi"] } else { &["claude", "pi", "shell"] };
+        if state_of(&h, &id) != "active" || names != expected {
+            wrong.push(format!("{kind}: the session is {} with {names:?}", state_of(&h, &id)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[cfg(unix)]
+fn outcome_kind(outcome: &Result<Value, Value>) -> &str {
+    outcome.as_ref().map_or_else(kind, |_| "ok")
+}
+
+/// An agent that was ended and opened again belongs to the second open, whatever the first one comes back with.
+#[cfg(unix)]
+#[test]
+fn an_agent_opened_again_while_core_holds_its_first_start_runs() {
+    let mut wrong = Vec::new();
+    for case in ["a new agent", "a closed agent", "a stopped session"] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let id = create_id(&mut conn, json!({"name": "reopen", "path": h.folder("reopen"), "agent": "claude", "terminals": ["shell"]}));
+        let open = |agent: &str| json!({"session": id, "terminal": "agent", "agent": agent});
+        let (name, end) = match case {
+            "a new agent" => ("pi", "conversation.close"),
+            "a closed agent" => {
+                conn.call("session.open", open("pi")).unwrap();
+                conn.call("conversation.close", json!({"session": id, "terminal": "pi"})).unwrap();
+                ("pi", "conversation.close")
+            }
+            _ => {
+                conn.call("session.stop", json!({"session": id})).unwrap();
+                ("claude", "session.stop")
+            }
+        };
+        let (held, release) = h.fake.hold_run(name);
+        let first = aside(&h, "session.open", open(name));
+        held.recv_timeout(TIMEOUT).expect("the first open got to core");
+        let ended = if end == "session.stop" { json!({"session": id}) } else { json!({"session": id, "terminal": name}) };
+        conn.call(end, ended).unwrap();
+        let second = aside_until_it_waits(&h, &id, "session.open", open(name));
+        release.send(()).unwrap();
+        if outcome_kind(&first.join().unwrap()) != "conflict" {
+            wrong.push(format!("{case}: the first open does not say that it was ended"));
+        }
+        if let Err(e) = second.join().unwrap() {
+            wrong.push(format!("{case}: the second open failed: {e}"));
+        }
+        let (terminals, running) = terminals_and_running_rows(&h, &id);
+        if state_of(&h, &id) != "active" || terminals != running || terminals.iter().filter(|t| *t == name).count() != 1 {
+            wrong.push(format!("{case}: the session is {}, terminals {terminals:?}, running rows {running:?}", state_of(&h, &id)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A switch ends the agent it read, not one that the person opened again under the same name meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_leaves_an_old_one_that_was_opened_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "back");
+    let (held, release) = h.fake.hold_run("pi");
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    let opened: Vec<String> = agent_terminals(&h, &id).into_iter().map(|t| t.address).collect();
+    release.send(()).unwrap();
+    assert_eq!(outcome_kind(&switch.join().unwrap()), "conflict");
+    assert_eq!(agent_terminals(&h, &id).into_iter().map(|t| t.address).collect::<Vec<_>>(), opened);
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// As above, for an old agent that exited by itself before the person opened it again.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_leaves_an_old_one_that_exited_and_was_opened_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "exit-back");
+    conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let (held, release) = h.fake.hold_run("pi");
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    h.fake.core.lock().unwrap().terminals.retain(|_, t| t.labels["ktrlr.terminal"] != "claude");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the exit to close claude", || agent_rows(&mut h.conn(), &id).contains(&row("claude", "closed", "terminal")));
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(outcome_kind(&switch.join().unwrap()), "conflict");
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The news of an exit comes once, also while the start still waits for another agent.
+#[cfg(unix)]
+#[test]
+fn an_agent_that_exits_while_its_session_still_starts_another_one_is_closed() {
+    let (h, id) = chat_with_claude_and_pi_in_views();
+    for name in ["claude", "pi"] {
+        h.conn().call("conversation.switch", json!({"session": id, "terminal": name, "view": "terminal", "force": true})).unwrap();
+    }
+    first_of_two_agents_exits_during_a_start(&h, &id);
+
+    let h = Harness::start();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut h.conn(), "exits-early");
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    first_of_two_agents_exits_during_a_start(&h, &id);
+}
+
+#[cfg(unix)]
+fn first_of_two_agents_exits_during_a_start(h: &Harness, id: &str) {
+    let mut conn = h.conn();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let (held, release) = h.fake.hold_run("pi");
+    let start = aside(h, "session.start", json!({"session": id}));
+    held.recv_timeout(TIMEOUT).expect("the start got to pi");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the watcher to see claude", || h.conn().call("session.show", json!({"session": id})).unwrap()["terminals"].as_array().map(Vec::len) == Some(1));
+    h.fake.core.lock().unwrap().terminals.clear();
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    wait_until("the watcher to see the exit", || h.conn().call("session.show", json!({"session": id})).unwrap()["terminals"].as_array().map(Vec::len) == Some(0));
+    release.send(()).unwrap();
+    start.join().unwrap().unwrap();
+    wait_until("claude to be closed", || agent_rows(&mut h.conn(), id) == [row("claude", "closed", "terminal"), row("pi", "running", "terminal")]);
+}
+
+/// Core can start a shell after the end listed the terminals and before it is saved.
+#[cfg(unix)]
+#[test]
+fn a_shell_that_starts_while_its_session_ends_does_not_run_on() {
+    let mut left = Vec::new();
+    for (end, params) in [("session.stop", json!({})), ("session.recycle", json!({"force": true})), ("session.delete", json!({"force": true}))] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "late-shell");
+        let (held, release) = h.fake.hold_run("shell-2");
+        let open = aside(&h, "session.open", json!({"session": id, "terminal": "shell"}));
+        held.recv_timeout(TIMEOUT).expect("the open got to core");
+        let (killing, kill) = hold_in(&h.fake.kill_hold);
+        let mut params = params;
+        params["session"] = json!(id);
+        let ending = aside(&h, end, params);
+        killing.recv_timeout(TIMEOUT).expect("the end listed the terminals");
+        release.send(()).unwrap();
+        let _ = open.join().unwrap();
+        kill.send(()).unwrap();
+        ending.join().unwrap().unwrap();
+        if !h.fake.terminals().is_empty() {
+            left.push(end);
+        }
+    }
+    assert_eq!(left, Vec::<&str>::new());
+}
+
+/// The end still ends late terminals while the session takes new shells: its ended state is saved after that.
+#[cfg(unix)]
+#[test]
+fn a_shell_opened_while_an_end_ends_the_late_ones_does_not_run_on() {
+    let mut left = Vec::new();
+    for (end, params) in [("session.stop", json!({})), ("session.recycle", json!({"force": true})), ("session.delete", json!({"force": true}))] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "later-shell");
+        let (held, release) = h.fake.hold_run("shell-2");
+        let open = aside(&h, "session.open", json!({"session": id, "terminal": "shell"}));
+        held.recv_timeout(TIMEOUT).expect("the open got to core");
+        let (killing, mut kill) = hold_in(&h.fake.kill_hold);
+        let mut params = params;
+        params["session"] = json!(id);
+        let ending = aside(&h, end, params);
+        killing.recv_timeout(TIMEOUT).expect("the end listed the terminals");
+        release.send(()).unwrap();
+        let _ = open.join().unwrap();
+        while h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] != "shell-2") {
+            let (killing, next) = hold_in(&h.fake.kill_hold);
+            kill.send(()).unwrap();
+            killing.recv_timeout(TIMEOUT).expect("the end got to its next terminal");
+            kill = next;
+        }
+        conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+        kill.send(()).unwrap();
+        ending.join().unwrap().unwrap();
+        if !h.fake.terminals().is_empty() {
+            left.push(end);
+        }
+    }
+    assert_eq!(left, Vec::<&str>::new());
+}
+
+/// Between its terminal and its process the agent has neither, so the open takes it for one that does not run.
+#[cfg(unix)]
+#[test]
+fn an_agent_opened_during_its_switch_to_the_conversation_view_runs_there() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    wait_until("the process to end", || no_agent_is_hosted(&h));
+    let (killing, kill) = hold_in(&h.fake.kill_hold);
+    let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "conversation", "force": true}));
+    killing.recv_timeout(TIMEOUT).expect("the switch ends the terminal");
+    let wanted = h.fake.starts_wanted.load(Ordering::SeqCst);
+    let open = aside(&h, "session.open", json!({"session": id, "terminal": "agent"}));
+    wait_until("the open to be done, or to wait for the switch", || open.is_finished() || h.fake.starts_wanted.load(Ordering::SeqCst) > wanted);
+    kill.send(()).unwrap();
+    switch.join().unwrap().expect("nobody ended the switch");
+    open.join().unwrap().unwrap();
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation")]);
+    assert_eq!(agent_terminals(&h, &id), []);
+    assert_ne!(conn.call("conversation.show", json!({"session": id})).unwrap()["status"], "stopped");
+}
+
+/// The old agent is to end anyway, so its own exit does not call the switch off.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_another_agent_goes_on_when_the_old_one_exits_by_itself() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "exits");
+    conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let (held, release) = h.fake.hold_run("pi");
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    h.fake.core.lock().unwrap().terminals.retain(|_, t| t.labels["ktrlr.terminal"] != "claude");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the exit to close claude", || agent_rows(&mut h.conn(), &id).contains(&row("claude", "closed", "terminal")));
+    release.send(()).unwrap();
+    switch.join().unwrap().expect("nobody ended the switch");
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+}
+
+/// The person started the session again: both agents have a row and at most one terminal, whichever of them the switch left.
+#[cfg(unix)]
+#[test]
+fn a_session_started_again_during_a_switch_to_another_agent_has_a_row_for_each_terminal() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "both-again");
+    let (held, release) = h.fake.hold_run("pi");
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let wanted = h.fake.starts_wanted.load(Ordering::SeqCst);
+    let start = aside(&h, "session.start", json!({"session": id}));
+    // The start comes to claude and then to pi, whose start the switch still has.
+    wait_until("the start to wait for pi, or to be done", || start.is_finished() || h.fake.starts_wanted.load(Ordering::SeqCst) >= wanted + 2);
+    release.send(()).unwrap();
+    assert_eq!(outcome_kind(&switch.join().unwrap()), "conflict");
+    start.join().unwrap().expect("the start brings the session back");
+    let (terminals, running) = terminals_and_running_rows(&h, &id);
+    assert_eq!(terminals, running);
+    assert!(terminals.contains(&"claude".to_owned()), "{terminals:?}");
+}
+
+/// An end that core refuses leaves the session as it was, also an agent that was on its way to its terminal.
+#[cfg(unix)]
+#[test]
+fn an_end_that_fails_does_not_end_a_switch_to_the_terminal() {
+    let mut wrong = Vec::new();
+    for (end, params) in [("session.stop", json!({})), ("session.recycle", json!({"force": true})), ("session.delete", json!({"force": true}))] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+        let (held, release) = h.fake.hold_run("claude");
+        let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "terminal", "force": true}));
+        held.recv_timeout(TIMEOUT).expect("the switch got to core");
+        h.fake.refuse_kill.store(true, Ordering::SeqCst);
+        let mut params = params;
+        params["session"] = json!(id);
+        let wanted = h.fake.starts_wanted.load(Ordering::SeqCst);
+        let ending = aside(&h, end, params);
+        // A recycle waits for the switch before it ends anything.
+        wait_until("the end to fail or to wait", || ending.is_finished() || (end == "session.recycle" && h.fake.starts_wanted.load(Ordering::SeqCst) > wanted));
+        release.send(()).unwrap();
+        let (switched, ended) = (switch.join().unwrap(), ending.join().unwrap());
+        h.fake.refuse_kill.store(false, Ordering::SeqCst);
+        if ended.is_ok() || switched.is_err() || state_of(&h, &id) != "active" || agent_rows(&mut conn, &id) != [row("claude", "running", "terminal")] || agent_terminals(&h, &id).len() != 1 {
+            wrong.push(format!("{end}: {ended:?}, the switch: {:?}, {:?}, {} terminals", switched.err(), agent_rows(&mut conn, &id), agent_terminals(&h, &id).len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delete_that_is_refused_for_unsaved_work_ends_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, folder) = claude_terminal_in_own_checkout(&h, &mut conn, "risky");
+    std::fs::write(folder.join("unsaved.txt"), "work").unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation", "force": true})).unwrap();
+    let (held, release) = h.fake.hold_run("claude");
+    let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "terminal", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    assert_eq!(kind(&conn.call("session.delete", json!({"session": id})).unwrap_err()), "conflict");
+    release.send(()).unwrap();
+    switch.join().unwrap().expect("the delete was refused, so the switch goes on");
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The person closed one agent of a session that is being made. That is no failure of the rest.
+#[cfg(unix)]
+#[test]
+fn an_agent_closed_while_its_session_is_created_does_not_fail_the_create() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (held, release) = h.fake.hold_run("claude");
+    let creating = aside(&h, "session.create", json!({"name": "made", "path": h.folder("made"), "agent": "claude", "terminals": ["shell"], "wait": true}));
+    held.recv_timeout(TIMEOUT).expect("the create got to core");
+    let id = conn.call("session.show", json!({"session": "made"})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    release.send(()).unwrap();
+    let made = creating.join().unwrap();
+    assert_eq!(state_of(&h, &id), "active", "{made:?}");
+    assert_eq!(h.fake.terminals().iter().map(|t| t.labels["ktrlr.terminal"].as_str()).collect::<Vec<_>>(), ["shell"]);
+}
+
+/// Core tells the watcher of a terminal before its answer to the start is late. No news comes after that.
+#[cfg(unix)]
+#[test]
+fn a_late_terminal_that_the_watcher_saw_before_its_start_failed_is_ended() {
+    let h = Harness::start();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    h.fake.late_run.store(true, Ordering::SeqCst);
+    let (held, release) = hold_in(&h.fake.late_hold);
+    let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "terminal", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("core started the terminal");
+    // The daemon's own label writes would be news too.
+    *h.fake.echo.lock().unwrap() = channel().0;
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the watcher to see the terminal", || h.conn().call("session.show", json!({"session": id})).unwrap()["terminals"].as_array().map(Vec::len) == Some(h.fake.terminals().len()));
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    wait_until("the late terminal to end", || agent_terminals(&h, &id).is_empty());
+    assert_eq!(agent_rows(&mut h.conn(), &id), [row("claude", "running", "conversation")]);
+}
+
+/// The stop said that it is done, so nobody else ends that terminal.
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_core_does_not_end_at_first_after_a_stop_is_ended_later() {
+    let h = Harness::start();
+    let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+    let (held, release) = h.fake.hold_run("claude");
+    let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "terminal", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the switch got to core");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    h.fake.refuse_kill.store(true, Ordering::SeqCst);
+    release.send(()).unwrap();
+    assert_eq!(outcome_kind(&switch.join().unwrap()), "conflict");
+    assert_eq!(agent_terminals(&h, &id).len(), 1, "core refused");
+    h.fake.refuse_kill.store(false, Ordering::SeqCst);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the terminal to end", || agent_terminals(&h, &id).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_opened_again_during_a_new_conversation_holds_the_one_its_terminal_runs() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "newer", "path": h.folder("newer"), "agent": claude.to_string_lossy(), "terminals": ["shell"]}));
+    let (held, release) = h.fake.hold_run("claude");
+    let new = aside(&h, "conversation.new", json!({"session": id, "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new conversation got to core");
+    conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    let open = aside_until_it_waits(&h, &id, "session.open", json!({"session": id, "terminal": "agent", "agent": "claude"}));
+    release.send(()).unwrap();
+    assert_eq!(outcome_kind(&new.join().unwrap()), "conflict");
+    open.join().unwrap().expect("the agent opens again");
+    let runs: Vec<String> = agent_terminals(&h, &id).iter().map(|t| t.labels["ktrlr.agent_session"].clone()).collect();
+    assert_eq!(runs, [held_conversation(&mut conn, &id)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_ends_on_its_way_to_the_conversation_view_runs_in_neither() {
+    let mut wrong = Vec::new();
+    for (end, state) in [("conversation.close", "closed"), ("session.stop", "stopped")] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let id = in_view_beside_a_shell(&h, "claude", STUB_CLAUDE);
+        conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+        let (killing, kill) = hold_in(&h.fake.kill_hold);
+        let switch = aside(&h, "conversation.switch", json!({"session": id, "view": "conversation", "force": true}));
+        killing.recv_timeout(TIMEOUT).expect("the switch ends the terminal");
+        conn.call(end, json!({"session": id})).unwrap();
+        kill.send(()).unwrap();
+        let switched = switch.join().unwrap();
+        let rows = agent_rows(&mut conn, &id);
+        wait_until("no agent process to be left", || no_agent_is_hosted(&h));
+        if outcome_kind(&switched) != "conflict" || rows[0].1 != state || !agent_terminals(&h, &id).is_empty() {
+            wrong.push(format!("{end}: {switched:?}, {rows:?}, {} terminals", agent_terminals(&h, &id).len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The turn ended with the process, so nothing else would send what waits behind it.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_goes_out_after_a_switch_that_fails() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), &slow_queue_codex());
+    std::fs::write(format!("{}.open", codex.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "waits", "path": h.folder("waits"), "agent": codex.to_string_lossy(), "terminals": ["shell"]}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && v["turn_started_at"].is_null());
+    queue_up(&mut conn, &id, "q-1", "queued");
+    h.fake.core.lock().unwrap().refuse_run = Some("codex".into());
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap_err();
+    conversation_until(&mut conn, &id, |v| queued(v).is_empty());
+    wait_until("the agent to get the prompt", || beside(&codex, "prompts").contains("queued"));
+}
+
+/// The agent has two terminals for a moment, and the close must end both.
+#[cfg(unix)]
+#[test]
+fn a_close_while_a_new_conversation_ends_the_old_terminal_leaves_none() {
     let h = Harness::start();
     let mut conn = h.conn();
     let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
@@ -21322,13 +22099,10 @@ fn a_close_waits_until_a_new_conversation_ended_the_old_terminal() {
     let (killing, kill) = hold_in(&h.fake.kill_hold);
     let new = aside(&h, "conversation.new", json!({"session": id}));
     killing.recv_timeout(TIMEOUT).expect("the new conversation ends the old terminal");
-    let closing = aside(&h, "conversation.close", json!({"session": id}));
-    // timing: a close that does not wait is done in this window
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!closing.is_finished(), "the close did not wait");
+    assert_eq!(agent_terminals(&h, &id).len(), 2);
+    conn.call("conversation.close", json!({"session": id})).unwrap();
     kill.send(()).unwrap();
     let _ = new.join().unwrap();
-    closing.join().unwrap().unwrap();
     assert_eq!(agent_terminals(&h, &id), []);
 }
 

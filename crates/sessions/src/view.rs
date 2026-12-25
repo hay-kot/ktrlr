@@ -34,6 +34,9 @@ pub const AGENT_WRAPPER_LABEL: &str = "ktrlr.agent_wrapper";
 /// Set before the kill, so whoever sees the terminal end (every screen, through core's finished record) reads why and
 /// keeps its pane as the conversation. Not the session prop `ktrlr.view`.
 pub const ENDING_VIEW_LABEL: &str = "ktrlr.ending_view";
+/// On an agent terminal or shell the daemon started for a session, not on its setup terminal: an id of that one start. When core answers a start too late, the daemon knows the
+/// terminal by it and ends it.
+pub const LAUNCH_LABEL: &str = "ktrlr.launch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

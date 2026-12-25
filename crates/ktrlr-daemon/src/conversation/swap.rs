@@ -22,6 +22,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
     let slot = slot(inner, &session, agent)?;
+    let old_since = since(inner, &session.id, slot.agent_name());
     let Some(from) = slot.agent() else {
         return Err(invalid(format!("session {} runs {}, which has no conversation to read", session.id, slot.program())).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
     };
@@ -101,17 +102,24 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
         ..AgentRecord { name: name.clone(), created_at: before.created_at, active_at: ktrlr_kernel::Timestamp::now(), ..before.clone() }
     };
     agent_rows::put(inner, &session.id, &next)?;
+    let new_since = since(inner, &session.id, &name);
     // The new agent runs before the old one ends: the watcher stops a session that has no live terminal, and an agent that does not
     // start leaves the old one as it was (t-rh1vifuu).
-    let address = match start_new_agent(inner, &session.id, &name, view, to) {
+    let address = match start_new_agent(inner, &session.id, &name, new_since, view, to) {
         Ok(address) => address,
         Err(e) => {
-            take_back(inner, &session.id, &name);
+            take_back(inner, &session.id, &name, new_since);
             return Err(e);
         }
     };
+    // Another call ended the old agent meanwhile, or switched it to another one: the agent it became here is not wanted, and an old one that
+    // runs again is not this call's to end. An old agent that exited by itself is no reason to stop.
+    if !inner.conversation_starts.end_agent_of(&slot.key, old_since) {
+        close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })?;
+        return Err(crate::agent_launches::ended_meanwhile());
+    }
     agent_rows::close(inner, &session.id, &before.name)?;
-    end_old_agent(inner, &slot, terminal.as_ref());
+    end_old_agent(inner, &session, &slot);
     agent_sessions::after_close(inner, &session.id);
     let summary = handoff.as_ref().map(|h| h.by);
     if let Some(handoff) = handoff {
@@ -245,7 +253,7 @@ fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view
 
 /// Starts the new agent `name` (agent `to`) in the view the old one is in. Its row is there already, with its new conversation, if it
 /// has one. Answers the address of its terminal, when it runs in one.
-fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, view: AgentView, to: Agent) -> Result<Option<String>, RpcError> {
+fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, since: Since, view: AgentView, to: Agent) -> Result<Option<String>, RpcError> {
     let record = resolve(&inner.state(), session)?;
     match view {
         AgentView::Conversation => {
@@ -257,15 +265,19 @@ fn start_new_agent(inner: &Arc<Inner>, session: &str, name: &str, view: AgentVie
         }
         AgentView::Terminal => {
             let row = agent_rows::row(&inner.state(), session, name)?;
-            agent_sessions::start_agent_terminal(inner, &record, &row, None, None, &mut |_| {}, |_| {}).map(Some)
+            agent_sessions::start_agent_terminal(inner, &record, &row, since, None, None, &mut |_| {}, |_| {}).map(Some)
         }
     }
 }
 
-/// Removes the new agent `name` of a switch that could not start it.
-fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
+/// Removes the new agent `name` of a switch that could not start it. Not once the session was ended and started again, which brought the
+/// agent back.
+fn take_back(inner: &Arc<Inner>, session: &str, name: &str, since: Since) {
     let key = ConvKey::new(session, name);
     let starting = hold_start(inner, &key);
+    if ended_since(inner, session, name, since) && agent_sessions::still_runs(inner, session, name) {
+        return;
+    }
     let mut state = inner.state();
     if let Err(e) = state.sessions.delete_agent(session, name) {
         tracing::warn!(session, agent = name, error = %e, "cannot take back the row of an agent whose switch failed");
@@ -277,23 +289,18 @@ fn take_back(inner: &Arc<Inner>, session: &str, name: &str) {
     }
 }
 
-/// Ends the process or terminal of the agent a switch replaced.
-fn end_old_agent(inner: &Arc<Inner>, old: &Slot, terminal: Option<&Terminal>) {
+/// Ends the process and the terminal of the agent a switch replaced. Its row is closed.
+fn end_old_agent(inner: &Arc<Inner>, session: &Session, old: &Slot) {
     // The old agent's runtime goes whole: its models, commands and items belong to the old agent.
     let runtime = {
-        let _starting = hold_start(inner, &old.key);
+        let _starting = hold_closed(inner, &old.key);
         let mut state = inner.state();
         // A share of the old agent's conversation ends with it: the new agent's conversation is another one.
         crate::share::conversation_closed(&mut state, Some(&old.key));
         remove(&mut state, &old.key)
     };
     stop_process(runtime.and_then(|conversation| conversation.process));
-    if let Some(terminal) = terminal
-        && let Err(e) = inner.terminals.kill(&terminal.address)
-        && e.kind() != ErrorKind::NotFound
-    {
-        tracing::warn!(terminal = %terminal.address, "cannot close the old agent's terminal: {}", e.message);
-    }
+    end_closed_terminals(inner, session, &old.key);
 }
 
 #[cfg(test)]
