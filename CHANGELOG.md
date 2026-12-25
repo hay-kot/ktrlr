@@ -94,6 +94,7 @@
 - The iPhone app opens after one Face ID. Before, its connection to your computer could ask for Face ID at the same moment, which closed the unlock's own prompt, so the app stayed locked after your face matched. A prompt that closes because you leave the app, open Notification Center or get a call comes back when you return. If it closes a second time while the app is open, tap **Unlock**.
 - When you stop a session from the iPhone while it is still starting, the app says that the start goes on and that you can stop it once it runs. Before, it said that nothing changed, and **Try again** closed as if the session had stopped.
 - When an answer from the iPhone fails late, its error no longer shows on a question you have not answered yet. It shows only when you have given that terminal no other answer since.
+- On a computer with no editor, the iPhone app sees that you are typing an answer in the terminal, to a question with checkboxes or to a plan. Before, a tap on the phone could type a digit into your words.
 
 ### Drive
 

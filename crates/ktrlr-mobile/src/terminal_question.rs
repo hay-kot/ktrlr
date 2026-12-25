@@ -235,8 +235,9 @@ struct Menu {
     /// The line of the first option, and of the last thing that belongs to the menu.
     first: usize,
     end: usize,
-    /// The number of the last option.
+    /// The number of the last option, and its line.
     last: u8,
+    last_line: usize,
     on_submit: bool,
     /// The number of the option with the selector before it.
     selected: Option<u8>,
@@ -251,13 +252,14 @@ impl Menu {
     fn start(at: usize, line: &str, cells: &[Cell]) -> Menu {
         let lead = cells.first().filter(|c| c.number.is_none()).map(|c| c.text.clone());
         let first = cells.iter().find_map(|c| c.number).unwrap_or(1);
-        let mut menu = Menu { first: at, end: at, last: first.saturating_sub(1), on_submit: false, selected: None, column: 0, options: Vec::new(), lead };
+        let mut menu = Menu { first: at, end: at, last: first.saturating_sub(1), last_line: at, on_submit: false, selected: None, column: 0, options: Vec::new(), lead };
         menu.extend(at, line, cells);
         menu
     }
 
     fn extend(&mut self, at: usize, line: &str, cells: &[Cell]) {
         self.end = at;
+        self.last_line = at;
         self.column = column_of(line, strip_frame(line));
         if line.trim_matches(|c: char| c.is_whitespace() || BARS.contains(&c)).starts_with(SELECTORS) {
             self.selected = cells.iter().find_map(|c| c.number);
@@ -322,6 +324,8 @@ impl Menu {
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
         let above = if labels == ["Submit answers", "Cancel"] { answers_above(lines, self.first) } else { question_above(lines, self.first) };
         let after = squeezed(lines[self.end + 1..].iter().flat_map(|l| l.chars())).to_lowercase();
+        let row = squeezed(lines[self.last_line..=self.end].iter().flat_map(|l| l.chars())).to_lowercase();
+        let typing = self.selected == Some(self.last) && row_takes_words(options.last().is_some_and(|o| o.picked.is_some()), &row, &after);
         let other = options.iter().position(|o| o.label.starts_with("Type something")).map(|at| options.remove(at).digit);
         let mut seen = lead.as_ref().map(|l| squeezed(l.chars())).unwrap_or_default();
         seen.insert_str(0, &words_above(lines, self.first));
@@ -330,13 +334,20 @@ impl Menu {
             other,
             multi: options.iter().any(|o| o.picked.is_some()),
             on_submit: self.on_submit,
-            // Claude offers the editor under other dialogs too, and there a digit still picks. Its row for words is always the last.
-            typing: self.selected == Some(self.last) && (after.contains("entertosubmitesc") || after.contains("ctrl+gtoedit")),
+            typing,
             hidden: hidden_options(&after),
             seen,
             options,
         }
     }
+}
+
+/// Whether claude's last row, while it is selected, takes words: a digit would be typed into it. `row` is the row with what stands in and
+/// under it, `after` is what stands under the menu, both squeezed.
+fn row_takes_words(has_checkbox: bool, row: &str, after: &str) -> bool {
+    // Claude offers the editor under other dialogs too, and there a digit still picks. It names it only on a machine that has one. Without
+    // it the hints under a checkbox question are those of a plain dialog, and a plan approval has none, only the words under its row.
+    after.contains("ctrl+gtoedit") || after.contains("entertosubmitesc") || (has_checkbox && after.contains("entertoconfirmesc")) || row.contains("shift+tabtoapprovewiththisfeedback")
 }
 
 /// A label without the checkbox before it, and whether that one is on.
@@ -874,6 +885,25 @@ Should search match aliases?
             assert!(menu(name).typing, "{name}");
         }
         assert_eq!(menu("one-typing").seen, menu("one").seen);
+    }
+
+    #[test]
+    fn a_recorded_row_that_takes_text_says_so_on_a_machine_with_no_editor() {
+        for (name, words, typed) in [("one-multi-typing-row-no-editor", "[ ] Type something else", "[✔] 1"), ("plan-approval-typing-row-no-editor-wide", "Tell Claude what to change", "1")] {
+            assert!(menu(name).typing, "{name}");
+            let typed = parse_screen(&recorded(name).replace(words, typed)).unwrap();
+            assert!(typed.typing, "{name}, with a digit typed into it");
+        }
+        assert!(menu("two-multi-typing-row-no-editor").typing);
+        assert!(menu("plan-approval-typed-lines-no-editor").typing, "an empty line stands between the words and claude's hint");
+        let with_editor = recorded("plan-approval-typing-row-no-editor-wide").replace("esc to cancel", "ctrl+g to edit in Vim · ~/.claude/plans/a.md · esc to cancel");
+        assert!(parse_screen(&with_editor).unwrap().typing, "the hints are indented as far as the rows");
+        let plan = recorded("plan-approval-typing-row-no-editor-wide").replace("❯ 3.", "  3.").replace("  1. Yes", "❯ 1. Yes");
+        assert!(!parse_screen(&plan).unwrap().typing);
+        for hints in ["Enter to confirm · Esc to cancel", "Esc to cancel · Tab to amend"] {
+            let dialog = parse_screen(&format!("Do you want to proceed?\n  1. Yes\n❯ 2. No\n\n{hints}\n")).unwrap();
+            assert!(!dialog.typing, "a digit still picks under {hints:?}");
+        }
     }
 
     #[test]

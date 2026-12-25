@@ -1,0 +1,12 @@
+──────────────────────────────────────────────────
+  Ask  Checks   Release   Submit
+
+  Which checks should run before the merge?
+    1. [ ] Unit tests
+           Fast
+    2. [ ] UI tests
+           Slow
+  ❯ 3. [ ] Type something else
+       Next
+
+  enter to confirm · esc to cancel
