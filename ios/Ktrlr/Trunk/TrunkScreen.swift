@@ -95,7 +95,7 @@ struct TrunkScreen: View {
 
     @ViewBuilder
     private var tree: some View {
-        let sections = trunk(snapshot: store.snapshot, query: filter)
+        let sections = trunk(snapshot: store.shownSnapshot, query: filter)
         if !sections.isEmpty {
             TreeList(sections: sections, filter: filter, lifecycle: lifecycle) {
                 showFilter(focus: false)

@@ -19,6 +19,7 @@ extension TerminalView {
         visibleLines = (0..<grid.rows).map { row in (rows[row] ?? []).map(\.text).joined().trimmingCharacters(in: .whitespaces) }
         accessibilityValue = visibleLines.joined(separator: "\n")
         lineElements = []
+        onTextEnd(CGFloat((visibleLines.lastIndex { !$0.isEmpty } ?? -1) + 1) * metrics.cellHeight)
         announceNewOutput()
     }
 

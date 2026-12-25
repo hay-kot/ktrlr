@@ -10,6 +10,7 @@ struct TerminalScreen: UIViewRepresentable {
     let hubLive: Bool
     var handle: TerminalHandle?
     var onCompose: () -> Void = {}
+    var onTextEnd: (CGFloat) -> Void = { _ in }
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(open: open, palette: TermPalette(theme: theme))
@@ -23,6 +24,7 @@ struct TerminalScreen: UIViewRepresentable {
         view.apply(palette: TermPalette(theme: theme))
         view.apply(theme: theme)
         view.onCompose = onCompose
+        view.onTextEnd = onTextEnd
         view.hubLive = hubLive
     }
 
@@ -34,14 +36,20 @@ struct TerminalScreen: UIViewRepresentable {
 /// A live terminal with the sheet its Compose key opens.
 struct ComposingTerminal: View {
     @Environment(HubStore.self) private var store
+    /// The height at the bottom that something else lies over. The terminal keeps its size and slides up until its last text is clear of it.
+    var covered: CGFloat = 0
     let open: TerminalView.Open
     @State private var handle = TerminalHandle()
     @State private var composing = false
+    @State private var textEnd: CGFloat = 0
 
     var body: some View {
-        TerminalScreen(open: open, hubLive: store.isLive, handle: handle, onCompose: { composing = true })
-            .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
-                ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
-            }
+        GeometryReader { area in
+            TerminalScreen(open: open, hubLive: store.isLive, handle: handle, onCompose: { composing = true }, onTextEnd: { textEnd = $0 })
+                .offset(y: covered > 0 ? min(0, area.size.height - covered - textEnd) : 0)
+        }
+        .sheet(isPresented: $composing, onDismiss: { handle.view?.focusInput() }) {
+            ComposeSheet { text, enter in handle.view?.sendComposed(text, enter: enter) }
+        }
     }
 }

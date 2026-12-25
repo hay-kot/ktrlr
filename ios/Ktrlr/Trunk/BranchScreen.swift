@@ -24,6 +24,7 @@ struct BranchScreen: View {
     /// What the person typed and did not send, by agent: another part on screen must not lose it.
     @State private var drafts: [String: String] = [:]
     @State private var lifecycle = SessionLifecycle()
+    @State private var dockHeight: CGFloat = 0
 
     init(ref: SessionRef) {
         self.ref = ref
@@ -63,7 +64,8 @@ struct BranchScreen: View {
             if let session {
                 let shown = shown(session)
                 let needs = partNeeds(items: store.needsYou, session: session, shown: shown?.id)
-                header(session, shown: shown)
+                // Over the page: a terminal that slides up for a question lies under the header, and its touches would go there.
+                header(session, shown: shown).zIndex(1)
                 ZStack(alignment: .top) {
                     content(session, shown: shown, needs: needs.here)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -247,11 +249,20 @@ struct BranchScreen: View {
             ChatScreen(chat: chat, needs: needs, draft: Binding(get: { drafts[agent] ?? "" }, set: { drafts[agent] = $0 }))
         // No check of the session's state: a terminal that a stopped session still lists outlived the stop.
         case .terminal(let address):
-            ComposingTerminal { cols, rows, palette, listener in
+            // The dock lies over the terminal and takes no rows from it: with fewer rows an agent cuts its menu short, and the options that
+            // are gone cannot be answered. The terminal slides up instead. A question with nothing to tap would only cover itself.
+            ComposingTerminal(covered: dockHeight) { cols, rows, palette, listener in
                 try await store.openTerminal(address: address, cols: cols, rows: rows, palette: palette, listener: listener)
             }
             .id(address)
-            .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    let asks = store.docked(needs, over: address)
+                    if !asks.isEmpty { needsDock(asks).padding(.top, 8) }
+                }
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { dockHeight = $0 }
+            }
+            .rechecksQuestion(of: address, waits: session.terminals.contains { $0.address == address && $0.status == "blocked" })
         case .stopped where session.state != "stopped":
             ContentUnavailableView("Stopped", systemImage: "stop.circle", description: Text("\(shown?.name ?? "This agent") is not running."))
                 .safeAreaInset(edge: .bottom, spacing: 0) { needsDock(needs) }
@@ -302,6 +313,35 @@ private struct ChatTarget: Equatable {
     var live: Bool
 }
 
+/// Follows what a blocked terminal asks while it is on screen and the app is in front: the person can also answer in it, or on another
+/// device, and the hub hears nothing of the next question.
+private struct QuestionRecheck: ViewModifier {
+    private struct Followed: Equatable {
+        var terminal: String
+        var waits: Bool
+    }
+
+    @Environment(HubStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
+    let terminal: String
+    let waits: Bool
+
+    func body(content: Content) -> some View {
+        let followed = Followed(terminal: terminal, waits: waits && store.isLive && scenePhase == .active)
+        content.task(id: followed) {
+            guard followed.waits else { return }
+            while !Task.isCancelled {
+                await store.recheckQuestion(terminal: terminal)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
+
+private extension View {
+    func rechecksQuestion(of terminal: String, waits: Bool) -> some View { modifier(QuestionRecheck(terminal: terminal, waits: waits)) }
+}
+
 private struct Asked: Equatable {
     var part: String?
     var turn: Int
@@ -347,6 +387,7 @@ struct LooseTerminalScreen: View {
                 try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, palette: palette, listener: listener)
             }
             .allowsHitTesting(lifecycle.renaming == nil)
+            .rechecksQuestion(of: terminal.address, waits: store.snapshot.looseTerminals.contains { $0.address == terminal.address && $0.status == "blocked" })
         }
         .background(theme.color("background"))
         .navigationTitle(name)

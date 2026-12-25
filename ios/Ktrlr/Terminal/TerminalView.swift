@@ -81,6 +81,8 @@ final class TerminalView: UIView {
     var keyboardShown = false
     var focusedOnce = false
     var onCompose: () -> Void = {}
+    /// Hears where the last line with text ends.
+    var onTextEnd: (CGFloat) -> Void = { _ in }
 
     init(open: @escaping Open, palette: TermPalette) {
         self.open = open
