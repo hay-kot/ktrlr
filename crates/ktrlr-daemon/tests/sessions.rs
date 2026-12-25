@@ -13229,6 +13229,45 @@ fn a_message_held_for_an_agent_that_never_starts_comes_back() {
     }
 }
 
+/// t-daxn6ger: a message that did not go to codex stands where the person wrote it, after the thread's history, also when
+/// a later daemon's codex answers that history anew.
+#[cfg(unix)]
+#[test]
+fn a_message_not_sent_to_codex_stays_after_the_history_its_next_process_answers() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let stub = STUB_CODEX.replacen("#!/bin/sh\n", "#!/bin/sh\n[ -e \"$0.deaf\" ] && exec sleep 600\n", 1);
+    let codex = executable(&h.dir.path().join("bin/codex"), &stub);
+    let folder = h.folder("unsent-codex");
+    let id = create_id(&mut conn, json!({"name": "unsent-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let day = h.paths.data_home.join("codex/sessions/2026/12/07");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+    std::fs::write(format!("{}.deaf", codex.display()), "").unwrap();
+    h.restart_after(|paths| patience(paths, NEVER, 400, NEVER, NEVER));
+    let mut conn = h.conn();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+
+    std::fs::remove_file(format!("{}.deaf", codex.display())).unwrap();
+    h.restart_after(|paths| std::fs::remove_file(paths.data_home.join("agent-patience")).unwrap());
+    let mut conn = h.conn();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: done".to_owned()) && !unsent(v).is_empty());
+    let last = view["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["not_sent"]["text"], "look", "the message stands after the history: {view}");
+}
+
 /// The unsent messages hold a person's words: only the owner reads them, and they go when they are sent, dismissed, or
 /// their session is recycled.
 #[cfg(unix)]

@@ -240,6 +240,8 @@ pub(crate) struct ModelNews {
     pub(crate) taken: Vec<String>,
     /// The turn that ended was one Ktrlr stopped, or the one that begins is one the agent still owes a stop.
     pub(crate) stopped: bool,
+    /// The items the record changed are the conversation's history, which the agent's process answered (codex).
+    pub(crate) history: bool,
 }
 
 /// One change of what an agent's extensions show beside the conversation, by the extension's own key. No text takes it away.
@@ -895,7 +897,7 @@ impl Conversation {
     }
 
     /// The transcript with the messages that were not sent where the person wrote them. What was read back from the agent's own
-    /// history is older than any of them, and its messages carry no time. Only codex's history has one: that of its replay.
+    /// history is older than any of them, and its messages carry no time, also the history codex's process answers (`apply`).
     fn items(&self) -> Vec<Item> {
         let mut items = self.transcript.items.clone();
         let history = items.iter().rposition(|item| item.started_at.is_none()).map_or(0, |last| last + 1);
@@ -4369,6 +4371,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let ready_on_record = driver.ready_on_record();
     let mut news = driver.take_news();
+    let history = news.history;
     let extension_ui = std::mem::take(&mut news.extension_ui);
     let mut expires = false;
     let mut status_moved = false;
@@ -4506,7 +4509,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             }
         }
     }
-    for id in &changed {
+    // History keeps no time, as one read from a file does: the time it came would put it after the messages that were not sent.
+    for id in changed.iter().filter(|_| !history) {
         if let Some(item) = conversation.transcript.get_mut(id) {
             time_moved |= stamp(item, wall);
         }

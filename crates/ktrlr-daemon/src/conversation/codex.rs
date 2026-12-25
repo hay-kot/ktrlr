@@ -485,11 +485,13 @@ impl Fold {
                     return (Vec::new(), Signal::SessionId(thread), vec![page]);
                 }
                 let changed = history(items, &result["thread"]);
+                self.news.history = true;
                 let out = self.history_done(items, &thread);
                 (changed, Signal::SessionId(thread), out)
             }
             Pending::Turns { thread } => {
                 let (changed, next) = page(items, result);
+                self.news.history = true;
                 let out = match next {
                     Some(cursor) => vec![self.request("thread/turns/list", turns_page(&thread, Some(&cursor)), Pending::Turns { thread })],
                     None => self.history_done(items, &thread),
@@ -498,6 +500,7 @@ impl Fold {
             }
             Pending::Hydrate { thread } => {
                 let changed = history(items, &result["thread"]);
+                self.news.history = true;
                 let out = self.history_done(items, &thread);
                 (changed, Signal::None, out)
             }
