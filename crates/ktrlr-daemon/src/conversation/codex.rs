@@ -299,6 +299,10 @@ pub(crate) struct Fold {
     steers: Vec<(String, Attachments)>,
     /// The resumed thread's history still arrives: a turn started now would land among it.
     paging: bool,
+    /// The rows of the `queued` messages, which the resumed thread's history replaces: they come back after it.
+    queued_rows: Vec<Item>,
+    /// A later daemon's fold of a process that ran on (`reattach_fold`).
+    reattached: bool,
     /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
     settings: Value,
     /// The model and effort every new turn asks for; none leaves codex's own choice.
@@ -324,6 +328,8 @@ impl Fold {
             queued: Vec::new(),
             steers: Vec::new(),
             paging: false,
+            queued_rows: Vec::new(),
+            reattached: false,
             settings,
             model,
             effort,
@@ -355,11 +361,22 @@ impl Fold {
         }
     }
 
-    /// The thread's history is in: the messages that waited for it start their turns.
-    fn history_done(&mut self, items: &mut Transcript, thread: &str) -> Vec<Value> {
+    /// The thread's history is in: the messages that waited for it show again after it, into `changed`, and start their
+    /// turns.
+    fn history_done(&mut self, items: &mut Transcript, thread: &str, changed: &mut Vec<String>) -> Vec<Value> {
         self.paging = false;
         for item in &mut items.items {
             settle(item);
+        }
+        for row in std::mem::take(&mut self.queued_rows) {
+            // The restart emptied the image table too, which the row's images name.
+            for image in &row.images {
+                if let Some(path) = &image.path {
+                    items.images.keep_file(&image.id, path);
+                }
+            }
+            changed.push(row.id.clone());
+            items.entry(&row.id.clone(), || row);
         }
         let mut queued = std::mem::take(&mut self.queued).into_iter();
         // One turn at a time: the rest steer it once `turn/start` names it.
@@ -431,7 +448,9 @@ impl Fold {
                 // No history to show; the conversation still goes on.
                 Pending::Hydrate { thread } => {
                     tracing::warn!(thread = %thread, "codex answered no history for the resumed thread: {message}");
-                    (Vec::new(), Signal::None, self.history_done(items, &thread))
+                    let mut changed = Vec::new();
+                    let out = self.history_done(items, &thread, &mut changed);
+                    (changed, Signal::None, out)
                 }
                 Pending::Other | Pending::Models | Pending::Skills => (Vec::new(), Signal::None, Vec::new()),
                 // The turn it meant to steer ended first: the message starts the next turn. When another turn runs by now (or one
@@ -473,8 +492,14 @@ impl Fold {
                 self.news.model = result["model"].as_str().map(str::to_owned);
                 self.news.effort = result["reasoningEffort"].as_str().map(str::to_owned);
                 self.news.approval = Some(super::codex_host::Approval::of_reply(result));
-                // codex's history is the record: it replaces what this daemon held, whose messages carry local ids.
+                // codex's history is the record: it replaces what this daemon held, whose messages carry local ids. The
+                // messages that wait for this thread are not in it yet. Each `conversation.send` added one local row
+                // before it queued its text, so they are the newest local rows. A replay queues nothing, but every local
+                // row it holds here came from this process's notes, before codex named its thread. codex's echo of a
+                // message is skipped (`put`), so only this keeps their rows.
                 if resumed {
+                    let waiting = if self.reattached { usize::MAX } else { self.queued.len() };
+                    self.queued_rows = queued_rows(items, waiting);
                     items.restart();
                 }
                 // A codex that ignores `excludeTurns` answers the whole history here, as before paging.
@@ -484,24 +509,24 @@ impl Fold {
                     let page = self.request("thread/turns/list", turns_page(&thread, None), Pending::Turns { thread: thread.clone() });
                     return (Vec::new(), Signal::SessionId(thread), vec![page]);
                 }
-                let changed = history(items, &result["thread"]);
+                let mut changed = history(items, &result["thread"]);
                 self.news.history = true;
-                let out = self.history_done(items, &thread);
+                let out = self.history_done(items, &thread, &mut changed);
                 (changed, Signal::SessionId(thread), out)
             }
             Pending::Turns { thread } => {
-                let (changed, next) = page(items, result);
+                let (mut changed, next) = page(items, result);
                 self.news.history = true;
                 let out = match next {
                     Some(cursor) => vec![self.request("thread/turns/list", turns_page(&thread, Some(&cursor)), Pending::Turns { thread })],
-                    None => self.history_done(items, &thread),
+                    None => self.history_done(items, &thread, &mut changed),
                 };
                 (changed, Signal::None, out)
             }
             Pending::Hydrate { thread } => {
-                let changed = history(items, &result["thread"]);
+                let mut changed = history(items, &result["thread"]);
                 self.news.history = true;
-                let out = self.history_done(items, &thread);
+                let out = self.history_done(items, &thread, &mut changed);
                 (changed, Signal::None, out)
             }
             Pending::Turn => {
@@ -726,6 +751,7 @@ impl AgentAdapter for Adapter {
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
         let mut fold = Fold::new(slot.conversation().map(str::to_owned), &session.path, &command);
         fold.next = adapter::reattach_ids();
+        fold.reattached = true;
         Ok(Box::new(fold))
     }
 
@@ -1039,6 +1065,13 @@ fn user_images(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
         }
     }
     images
+}
+
+/// The newest `count` rows that `conversation.send` added (`local-` ids), oldest first.
+fn queued_rows(items: &Transcript, count: usize) -> Vec<Item> {
+    let mut rows: Vec<Item> = items.items.iter().rev().filter(|item| item.id.starts_with("local-")).take(count).cloned().collect();
+    rows.reverse();
+    rows
 }
 
 /// Holds a thread's turns as codex answers them to `thread/resume` and `thread/read`, all settled. Answers the ids it put.

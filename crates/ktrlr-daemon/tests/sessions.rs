@@ -13292,6 +13292,65 @@ fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
     assert_eq!(last["not_sent"]["text"], "look", "the message stands after the history: {view}");
 }
 
+/// codex's app server for one thread `th-1` whose history is a "hello" turn. A turn echoes the person's message as
+/// codex does, with an id of its own, and answers "seen <message>".
+const STUB_CODEX_ECHO: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n' "$id" ;;
+    *'"method":"thread/resume"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"hello"}]},{"type":"agentMessage","id":"m-0","text":"seen hello"}]}]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      text=$(printf '%s' "$line" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
+      printf '{"id":%s,"result":{"turn":{"id":"tu-%s"}}}\n' "$id" "$id"
+      printf '{"method":"item/started","params":{"item":{"type":"userMessage","id":"u-%s","content":[{"type":"text","text":"%s"}]}}}\n' "$id" "$text"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m-%s","text":"seen %s"}}}\n' "$id" "$text"
+      printf '{"method":"turn/completed","params":{"turn":{"id":"tu-%s","status":"completed"}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// t-bsioqh3w: a message that starts codex again shows as its row once, after the thread's history, while codex echoes it
+/// and after the next daemon replays the turn.
+#[cfg(unix)]
+#[test]
+fn a_message_that_starts_a_stopped_codex_shows_once_after_the_history() {
+    use base64::Engine as _;
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), STUB_CODEX_ECHO);
+    let folder = h.folder("restart-codex");
+    let id = create_id(&mut conn, json!({"name": "restart-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+    let day = h.paths.data_home.join("codex/sessions/2026/12/07");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+
+    let data = base64::engine::general_purpose::STANDARD.encode(b"png");
+    let shot = conn.call("conversation.attach", json!({"session": id, "name": "shot.png", "data": data})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [shot["path"]], "start": true})).unwrap();
+    let expected = ["user: hello", "assistant: seen hello", "user: look", "assistant: seen look"].map(str::to_owned).to_vec();
+    let image_reads = |conn: &mut Conn, view: &Value| {
+        let image = view["items"][2]["images"][0]["id"].as_str().unwrap_or_default().to_owned();
+        conn.call("conversation.image", json!({"session": id, "image": image})).map(|read| read["data"] == data.as_str()).unwrap_or(false)
+    };
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen look".to_owned()));
+    assert_eq!(texts(&view), expected, "the message shows once, after the history: {view}");
+    assert!(image_reads(&mut conn, &view), "its image still reads: {view}");
+
+    h.restart();
+    let mut conn = h.conn();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen look".to_owned()));
+    assert_eq!(texts(&view), expected, "the next daemon shows it once too: {view}");
+    assert!(image_reads(&mut conn, &view), "its image still reads after the restart: {view}");
+}
+
 /// The unsent messages hold a person's words: only the owner reads them, and they go when they are sent, dismissed, or
 /// their session is recycled.
 #[cfg(unix)]
