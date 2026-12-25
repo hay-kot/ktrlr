@@ -826,7 +826,11 @@ pub(crate) fn refresh_if_cold(inner: &Arc<Inner>) {
         Ok(terminals) => {
             let known = crate::agent_launches::without_lost(inner, terminals);
             crate::conversation::cut_switch::settle_terminals(inner, &known);
-            drop(set_live(&mut inner.state(), known));
+            let mut state = inner.state();
+            // The watcher can have loaded them meanwhile. This list is older then, and what ended since would never be seen to end.
+            if !state.live.loaded {
+                drop(set_live(&mut state, known));
+            }
         }
         Err(e) => tracing::debug!("cannot list core terminals: {}", e.message),
     }
