@@ -153,6 +153,7 @@
 #### Fixes
 
 - A save of `daemon.json` or `actions.yml` from an editor that writes the file in place no longer leaves an "EOF while parsing" error on screen after the save applied. Ktrlr now waits for the rest of the save when it finds the file empty. A file you empty on purpose still shows its error, about a second later. `cloud.json` on a Ktrlr Cloud server waits the same way.
+- A setting that Ktrlr or an agent changes while an editor saves `daemon.json` in place no longer loses your other settings or the change. Before, a change that came while the editor had emptied the file wrote only that one setting, or the editor's save then took the change away. Ktrlr now waits up to a second for the rest of the save.
 
 ## [0.1.339] - 2026-12-24
 

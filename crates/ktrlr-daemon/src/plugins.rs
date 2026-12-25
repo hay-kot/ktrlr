@@ -651,15 +651,7 @@ fn create_default_collection(dir: &Path) -> io::Result<()> {
 
 /// Writes `plugins.collections` into `daemon.json` in `home`, keeping every other key of the file and of `plugins`.
 fn write_collections_in(home: &Path, list: &[String], apply: impl FnOnce(&Config)) -> Result<Config, String> {
-    let path = home.join(config::FILE);
-    let mut plugins = match std::fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => json!({}),
-        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", path.display()))?.get("plugins").cloned().unwrap_or_else(|| json!({})),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    plugins["collections"] = json!(list);
-    config::write_key(home, "plugins", &plugins, apply)
+    config::merge_fields(home, "plugins", std::iter::once(("collections".to_owned(), json!(list))).collect(), apply)
 }
 
 fn write_collections(inner: &Inner, list: &[String]) -> Result<(), String> {

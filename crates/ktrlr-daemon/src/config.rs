@@ -634,7 +634,7 @@ pub fn merge_fields(home: &Path, key: &str, fields: serde_json::Map<String, serd
 fn write_text(home: &Path, edit: impl FnOnce(String, &Path) -> Result<String, String>, apply: impl FnOnce(&Config)) -> Result<Config, String> {
     let _writing = crate::lock(&WRITES);
     let path = home.join(FILE);
-    let text = match fs::read_to_string(&path) {
+    let text = match read_past_a_save(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -646,6 +646,24 @@ fn write_text(home: &Path, edit: impl FnOnce(String, &Path) -> Result<String, St
     op_written().insert(home.to_path_buf(), config.clone());
     apply(&config);
     Ok(config)
+}
+
+/// How long an op waits for an empty `daemon.json` to fill before it starts from `{}`, as long as the watcher waits before it
+/// reports an empty file (`config-watch`'s `STAT_EVERY`).
+const SAVE_GRACE: Duration = Duration::from_secs(1);
+
+/// The file's text, read again while it is empty for up to `SAVE_GRACE`. An editor that saves in place empties the file before it
+/// writes it, and an op that took that moment for an empty config would write `{}` plus its key, which the editor's write or the op's
+/// then overwrites. A file that stays empty is empty on purpose.
+pub(crate) fn read_past_a_save(path: &Path) -> io::Result<String> {
+    let gives_up = std::time::Instant::now() + SAVE_GRACE;
+    loop {
+        let text = fs::read_to_string(path)?;
+        if !text.trim().is_empty() || std::time::Instant::now() >= gives_up {
+            return Ok(text);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Moves `agents.views` of `daemon.json` in `home`, which v0.1.198 to v0.1.203 wrote, to `agents.open_in`. Its one
@@ -994,6 +1012,44 @@ mod tests {
                 assert_eq!((&file["share"]["name"], &file["share"]["relay_only"]), (&serde_json::json!(format!("n{round}")), &serde_json::json!(round % 2 == 0)), "{text}");
             }
         });
+    }
+
+    /// An editor that saves in place: it empties the file, then writes the whole text a moment later.
+    fn save_in_place(home: &Path, text: &'static str) -> std::thread::JoinHandle<()> {
+        write(home, "");
+        let path = home.join(FILE);
+        std::thread::spawn(move || {
+            // timing: the op must read the file while it is empty, between the editor's truncate and its write.
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(path, text).unwrap();
+        })
+    }
+
+    #[test]
+    fn a_write_during_an_editors_save_keeps_the_saved_file() {
+        let home = tempfile::tempdir().unwrap();
+        let saved = r#"{"log": "debug", "share": {"name": "Ann"}}"#;
+        let editor = save_in_place(home.path(), saved);
+        write_keys(home.path(), &[("workspaces", serde_json::json!(["~/op"]))], |_| {}).unwrap();
+        editor.join().unwrap();
+        let config = load(home.path(), &Config::default());
+        assert_eq!((config.log.as_str(), config.share.name.as_str(), config.workspaces.as_slice()), ("debug", "Ann", ["~/op".to_owned()].as_slice()));
+
+        let editor = save_in_place(home.path(), saved);
+        let fields = std::iter::once(("relay_only".to_owned(), serde_json::json!(true))).collect();
+        merge_fields(home.path(), "share", fields, |_| {}).unwrap();
+        editor.join().unwrap();
+        let config = load(home.path(), &Config::default());
+        assert_eq!((config.log.as_str(), config.share.name.as_str(), config.share.relay_only), ("debug", "Ann", true));
+    }
+
+    #[test]
+    fn a_write_to_a_file_that_stays_empty_starts_from_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "");
+        let config = write_key(home.path(), "workspaces", &serde_json::json!(["~/code"]), |_| {}).unwrap();
+        assert_eq!(config.workspaces, ["~/code"]);
+        assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), "{\n  \"workspaces\": [\n    \"~/code\"\n  ]\n}\n");
     }
 
     #[test]

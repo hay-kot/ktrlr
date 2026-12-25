@@ -305,7 +305,7 @@ fn drop_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Strin
     }
     let config_home = &inner.options.paths.config_home;
     let section = |key: &str| {
-        let file = std::fs::read_to_string(config_home.join(config::FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let file = config::read_past_a_save(&config_home.join(config::FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
         file.and_then(|file| file.get(key).cloned()).unwrap_or_else(|| json!({}))
     };
     if !external.is_empty() {
