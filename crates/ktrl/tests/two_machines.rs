@@ -6125,7 +6125,8 @@ fn two_machines_conversation_switch() {
     assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
 }
 
-/// The box's core has not answered the start of the terminal when the agent ends there. The end does not wait for that core.
+/// The box's core has not answered the start of the terminal when the hub ends the agent. The end waits neither for that core nor for the switch,
+/// which holds the call stream.
 #[cfg(unix)]
 #[test]
 fn a_remote_agent_that_ends_during_its_switch_to_the_terminal_leaves_none() {
@@ -6134,12 +6135,12 @@ fn a_remote_agent_that_ends_during_its_switch_to_the_terminal_leaves_none() {
         c.switch("conversation");
         let (local, remote) = (&c.f.machines.local, &c.f.machines.remote);
         let qualified = Fixture::qualified();
-        let bare = qualified.strip_prefix("box/").unwrap();
+        wait_for("the connection for ends", || ends_opened(local) == 1);
         remote.write_file("run-holds", "");
         std::thread::scope(|scope| {
             let switch = scope.spawn(|| local.run(&["conversation", "switch", &qualified, "terminal"]));
             wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| runs.contains("agent/claude")));
-            let ended = remote.run(&[&end[..], &[bare]].concat());
+            let ended = local.run(&[&end[..], &[&qualified]].concat());
             let core_answered = remote.path("terminals.json").exists() || switch.is_finished();
             std::fs::remove_file(remote.path("run-holds")).unwrap();
             assert!(ended.status.success(), "{end:?}: {}", stderr(&ended));
@@ -6152,6 +6153,91 @@ fn a_remote_agent_that_ends_during_its_switch_to_the_terminal_leaves_none() {
         let expected = if end[0] == "session" { ("stopped", "stopped") } else { ("active", "closed") };
         assert_eq!((there["state"].as_str().unwrap(), agent_of(&there, "claude")["state"].as_str().unwrap()), expected, "{there}");
         assert_eq!(c.f.here()["state"], "active", "the session here with the same id goes on");
+    }
+}
+
+/// How many times `hub` opened a connection for ends.
+#[cfg(unix)]
+fn ends_opened(hub: &Scratch) -> usize {
+    std::fs::read_to_string(hub.path("data/daemon.log")).unwrap_or_default().matches("the connection for ends is open").count()
+}
+
+/// Links the fixture's machines again through a script that lets the first two connections through and runs `third` for each later one, with
+/// the real transport in `$@`. Every connection writes its pid to `transport.pids`, in the order they came.
+#[cfg(unix)]
+fn link_with_third_connection(f: &Fixture, third: &str) {
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    local.write_executable("transport", &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nfor n in 1 2; do\n  mkdir \"$0.$n\" 2>/dev/null && exec \"$@\"\ndone\n{third}\n"));
+    wait_for("the fixture's own connection for ends", || ends_opened(local) == 1);
+    let argv = [vec![local.path("transport").display().to_string()], remote.stdio_argv()].concat();
+    local.link_to(REMOTE, &argv, json!({"list_ms": 15_000, "backoff_ms": [50]}));
+    wait_for("the third connection", || transport_pids(local).len() >= 3);
+    local.wait_for_link(REMOTE, "connected");
+}
+
+#[cfg(unix)]
+fn transport_pids(hub: &Scratch) -> Vec<String> {
+    std::fs::read_to_string(hub.path("transport.pids")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+fn transport_runs(pid: &str) -> bool {
+    let out = spawn::output(Command::new("ps").args(["-o", "stat=", "-p", pid])).unwrap();
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// A machine can refuse a third login, or wait for a touch that nobody gives. It stays online, and a stop goes over the call stream.
+#[cfg(unix)]
+#[test]
+fn a_machine_that_lets_no_connection_for_ends_in_stays_online_and_a_stop_reaches_it() {
+    for third in ["exit 255", "exec sleep 600"] {
+        let f = Fixture::new(State::Active, State::Active);
+        let local = &f.machines.local;
+        link_with_third_connection(&f, third);
+        local.json(&["session", "stop", &Fixture::qualified()]);
+        assert_eq!(f.there()["state"], "stopped", "{third}");
+        let log = || std::fs::read_to_string(local.path("data/daemon.log")).unwrap();
+        wait_for("the hub to give the third connection up", || log().contains("cannot open a connection for ends"));
+        let pids = transport_pids(local);
+        assert!(pids.len() == 3 && !transport_runs(&pids[2]), "{third}: it is tried once, and nothing of it stays: {pids:?}");
+        assert_eq!(local.link_state(REMOTE), "connected", "{third}");
+        assert!(!log().contains("machine link lost"), "{third}: {}", log());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_connection_for_ends_that_breaks_opens_again_and_the_link_stays_up() {
+    let f = Fixture::new(State::Active, State::Active);
+    let local = &f.machines.local;
+    link_with_third_connection(&f, "exec \"$@\"");
+    wait_for("the connection for ends", || ends_opened(local) == 2);
+    let broken = transport_pids(local)[2].clone();
+    assert!(spawn::output(Command::new("kill").arg(&broken)).unwrap().status.success());
+    local.json(&["session", "stop", &Fixture::qualified()]);
+    assert_eq!(f.there()["state"], "stopped", "a stop at that moment goes out all the same");
+    wait_for("another connection for ends", || transport_pids(local).len() == 4 && ends_opened(local) == 3);
+    assert_eq!(local.link_state(REMOTE), "connected");
+    let log = std::fs::read_to_string(local.path("data/daemon.log")).unwrap();
+    assert!(!log.contains("machine link lost"), "{log}");
+
+    local.run(&["daemon", "stop"]);
+    let pids = transport_pids(local);
+    wait_for("every transport to end with the hub", || !pids.iter().any(|pid| transport_runs(pid)));
+}
+
+/// A stop goes over another connection than a start. One caller that waits for each answer keeps its order.
+#[cfg(unix)]
+#[test]
+fn a_remote_session_that_is_stopped_and_then_started_runs() {
+    let c = Conversations::new();
+    let local = &c.f.machines.local;
+    wait_for("the connection for ends", || ends_opened(local) == 1);
+    for _ in 0..5 {
+        local.json(&["session", "stop", &Fixture::qualified()]);
+        local.json(&["session", "start", &Fixture::qualified()]);
+        assert_eq!(c.f.there()["state"], "active");
     }
 }
 

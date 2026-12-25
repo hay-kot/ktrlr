@@ -1,5 +1,5 @@
 //! The link to one machine: a thread that opens the call and events
-//! relays, watches the events heartbeat, and reconnects with a backoff.
+//! relays (and beside them the one for ends, `ends`), watches the events heartbeat, and reconnects with a backoff.
 //! Only the link decides a machine's state: a failed call is that call's
 //! error, never a reason to mark the machine offline.
 
@@ -15,6 +15,7 @@ use ktrlr_proto::{Snapshot, SubscribeResult, request};
 use serde_json::json;
 
 use super::conn::Conn;
+use super::ends::{Ends, Peer};
 use super::install::KtrlVersion;
 use super::queue::{Inbox, queue};
 use super::relay::{HandshakeError, Input, Line, Relay, Stream, hello, reply_to};
@@ -135,9 +136,9 @@ struct Established {
     warning: Option<String>,
 }
 
-struct Failed {
+pub(super) struct Failed {
     state: LinkState,
-    error: String,
+    pub(super) error: String,
 }
 
 fn offline(error: impl Into<String>) -> Failed {
@@ -182,7 +183,7 @@ fn transport_failure(what: &str, relay: &Relay) -> Failed {
     Failed { state: classify(&stderr), error }
 }
 
-fn failure_of(error: HandshakeError, relay: &Relay) -> Failed {
+pub(super) fn failure_of(error: HandshakeError, relay: &Relay) -> Failed {
     match error {
         HandshakeError::Transport(what) => transport_failure(&what, relay),
         HandshakeError::Generation(what) => Failed { state: LinkState::Incompatible, error: what },
@@ -442,8 +443,13 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                 tracing::info!(machine = %name, version = %link.version, after_failures = failures, "machine connected");
                 failures = 0;
                 logged = None;
+                let ends = settings.argv.take().map(|argv| {
+                    let surface = link.surface.as_ref().map(|(_, surface)| Arc::clone(surface));
+                    Ends::open(&weak, Peer { name: name.clone(), argv, link: settings.link.clone(), machine_id: link.machine_id.clone(), surface, version: link.version.clone() })
+                });
                 let ended = watch(&weak, &name, &link, &wake);
                 drop_conn(&weak, &name, &link.call);
+                drop(ends);
                 // The next link tries this version first again: machine.update may have installed it meanwhile.
                 fallback = None;
                 match ended {

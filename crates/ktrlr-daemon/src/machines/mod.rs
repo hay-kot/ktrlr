@@ -13,6 +13,7 @@
 pub(crate) mod catalog;
 mod conn;
 pub(crate) mod drive_route;
+mod ends;
 pub(crate) mod inputs;
 pub(crate) mod install;
 mod link;
@@ -191,6 +192,8 @@ pub(crate) struct Hub {
     workers: Mutex<BTreeMap<String, Worker>>,
     /// The call stream of each machine whose link is up.
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
+    /// The connection for ends of each machine that has one open (`ends`).
+    ends: Mutex<BTreeMap<String, Arc<Conn>>>,
     /// Reading core's list and starting or stopping links happen one at a time.
     sync_lock: Mutex<()>,
     /// Core's list has been read once, so the entries are the machines and not an empty table that has not been filled yet.
@@ -214,6 +217,7 @@ impl Hub {
             owner: owner::OwnerRecord::open(data_home),
             workers: Mutex::default(),
             conns: Mutex::default(),
+            ends: Mutex::default(),
             sync_lock: Mutex::new(()),
             first_sync: (Mutex::new(false), Condvar::new()),
             manager: Arc::new(Wake::default()),
@@ -236,6 +240,10 @@ impl Hub {
     /// The call stream to `name`, while its link is up.
     pub(crate) fn conn(&self, name: &str) -> Option<Arc<Conn>> {
         lock(&self.conns).get(name).cloned()
+    }
+
+    fn conn_for_ends(&self, name: &str) -> Option<Arc<Conn>> {
+        lock(&self.ends).get(name).cloned()
     }
 
     fn progress(&self, name: &str) -> Option<Arc<Progress>> {

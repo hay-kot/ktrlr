@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use sessions::view::SessionView;
 
 use super::conn::Deadline;
+use super::ends::ENDS;
 use super::qualify;
 use super::remote::{cached_repos, cached_runs, cached_sessions, save_rows, saved_topic};
 use super::tasks;
@@ -434,7 +435,10 @@ pub(crate) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut param
     let Some(conn) = inner.machines.conn(machine) else { return Err(unreachable(inner, machine, changes)) };
     let link = crate::lock(&inner.config).link.clone();
     let within = if changes { link.change() } else { link.read() } + extra_wait;
-    let mut reply = conn.call(method, params, Deadline { within, write_line: link.write(), changes, op_id: op_id.as_deref() })?;
+    let deadline = Deadline { within, write_line: link.write(), changes, op_id: op_id.as_deref() };
+    let ends = if ENDS.contains(&method) { inner.machines.conn_for_ends(machine) } else { None };
+    let ended = ends.and_then(|ends| ends.call_while_open(method, params.clone(), deadline));
+    let mut reply = ended.unwrap_or_else(|| conn.call(method, params, deadline))?;
     qualify::reply(machine, method, &mut reply);
     Ok(reply)
 }

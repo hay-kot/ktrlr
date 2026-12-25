@@ -32,6 +32,8 @@ pub(crate) struct Conn {
     pending: Mutex<Option<(u64, Sender<Answer>)>>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    /// Whether a call with no answer closes the stream (`closing_on_silence`).
+    closes_on_silence: bool,
     /// What the machine accepts, from its hello; None from a daemon that predates surfaces, whose calls go unchecked.
     surface: Option<Arc<Surface>>,
     /// The machine's ktrl version, for the error of a call its surface lacks.
@@ -64,7 +66,30 @@ fn unanswered(what: String, deadline: Deadline) -> RpcError {
 
 impl Conn {
     pub(super) fn new(machine: &str, relay: Relay, surface: Option<Arc<Surface>>, version: String) -> Arc<Conn> {
-        Arc::new(Conn { machine: machine.to_owned(), relay, gate: Mutex::new(()), pending: Mutex::new(None), next_id: AtomicU64::new(FIRST_CALL_ID), closed: AtomicBool::new(false), surface, version })
+        Arc::new(Conn::on(machine, relay, surface, version))
+    }
+
+    /// A stream with no heartbeat beside it. It can die without a word, so a call with no answer closes it.
+    pub(super) fn closing_on_silence(machine: &str, relay: Relay, surface: Option<Arc<Surface>>, version: String) -> Arc<Conn> {
+        Arc::new(Conn { closes_on_silence: true, ..Conn::on(machine, relay, surface, version) })
+    }
+
+    fn on(machine: &str, relay: Relay, surface: Option<Arc<Surface>>, version: String) -> Conn {
+        Conn {
+            machine: machine.to_owned(),
+            relay,
+            gate: Mutex::new(()),
+            pending: Mutex::new(None),
+            next_id: AtomicU64::new(FIRST_CALL_ID),
+            closed: AtomicBool::new(false),
+            closes_on_silence: false,
+            surface,
+            version,
+        }
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Whether the machine is known to take `field` in `method`. False for a daemon that predates surfaces: it drops a field it does not know.
@@ -113,15 +138,24 @@ impl Conn {
 
     /// Sends `method` and waits for its reply. The remote's own error comes back as it is.
     /// Every other failure is `unavailable` and says whether the change may have applied.
-    pub(crate) fn call(&self, method: &str, mut params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+    pub(crate) fn call(&self, method: &str, params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+        self.call_while_open(method, params, deadline).unwrap_or_else(|| Err(self.unreachable()))
+    }
+
+    /// As `call`, but None when the stream was closed before the call went out, so that it can go another way.
+    pub(super) fn call_while_open(&self, method: &str, params: Value, deadline: Deadline) -> Option<Result<Value, RpcError>> {
+        self.send_and_wait(method, params, deadline).transpose()
+    }
+
+    fn send_and_wait(&self, method: &str, mut params: Value, deadline: Deadline) -> Result<Option<Value>, RpcError> {
         if let Some(surface) = &self.surface {
             super::older_agents::address(surface, method, &mut params);
         }
         self.supports(method, &params)?;
         let until = Instant::now() + deadline.within;
         let _turn = loop {
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(self.unreachable());
+            if self.is_closed() {
+                return Ok(None);
             }
             if let Ok(turn) = self.gate.try_lock() {
                 break turn;
@@ -131,8 +165,8 @@ impl Conn {
             }
             std::thread::sleep(GATE_POLL);
         };
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(self.unreachable());
+        if self.is_closed() {
+            return Ok(None);
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = channel();
@@ -140,16 +174,19 @@ impl Conn {
         if let Err(e) = self.relay.send(&request(json!(id), method, params), deadline.write_line) {
             lock(&self.pending).take();
             tracing::debug!(machine = %self.machine, error = %e, "cannot send a call");
-            return Err(self.unreachable());
+            return Ok(None);
         }
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(Answer::Reply(result)) => result.map(|mut reply| {
                 super::qualify::from_remote(&mut reply);
-                reply
+                Some(reply)
             }),
             Ok(Answer::Dropped) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unanswered(format!("the link to {} dropped during the call", self.machine), deadline)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.pending).take();
+                if self.closes_on_silence {
+                    self.close();
+                }
                 Err(unanswered(format!("{} did not answer in {} s", self.machine, deadline.within.as_secs_f32()), deadline))
             }
         }

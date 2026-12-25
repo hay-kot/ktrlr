@@ -271,3 +271,22 @@ fn after_an_identity_change_no_call_reaches_the_machine_until_connect_accepts_it
     assert_eq!(accepted["machine"]["link"], "connected", "{accepted}");
     assert_eq!(f.machines.local.json(&["task", "comment", TASK, "now"])["message"], "now");
 }
+
+/// Nothing says that an idle connection died until a call on it gets no answer. The next end must not go the same way.
+#[test]
+fn a_stop_that_got_no_answer_on_the_connection_for_ends_is_repeated_on_another_one() {
+    let f = Fixture::unlinked();
+    f.machines.remote.seed_session("s-same0001", "Same", &f.machines.remote.path("").display().to_string(), sessions::State::Active);
+    f.link();
+    f.machines.local.wait_for_link(REMOTE, "connected");
+    let log = || std::fs::read_to_string(f.machines.local.path("data/daemon.log")).unwrap_or_default();
+    wait_for("the connection for ends", || log().contains("the connection for ends is open"));
+
+    f.hostile.set(json!({"freeze_on": "session.stop"}));
+    let stop = ["session", "stop", "box/s-same0001", "--op-id", "stop-1"];
+    let (unanswered, _) = unavailable(&f, &stop);
+    assert!(message(&unanswered).contains("may have applied"), "{unanswered}");
+    f.hostile.behave();
+    assert_eq!(f.machines.local.json(&stop)["state"], "stopped", "the frozen connection is out of use");
+    assert_eq!(f.machines.local.link_state(REMOTE), "connected");
+}
