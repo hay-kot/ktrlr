@@ -12539,15 +12539,15 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
 
 /// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread) and 3
 /// (the first turn); its approval request is 0. `thread/resume` answers the whole thread, as a codex that ignores
-/// `excludeTurns` does. `thread/turns/list` answers two pages; once `$0.old` exists it is unknown, as in a codex from
-/// before paged history, and a read falls back to `thread/read`.
+/// `excludeTurns` does, or no turns once `$0.paged` exists. `thread/turns/list` answers two pages; once `$0.old` exists
+/// it is unknown, as in a codex from before paged history, and a read falls back to `thread/read`.
 const STUB_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
     *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[]}}}' ;;
-    *'"method":"thread/resume"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-1","items":[{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]},{"type":"agentMessage","id":"m-1","text":"done"}]}]}}}' ;;
+    *'"method":"thread/resume"'*) if [ -e "$0.paged" ]; then printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[]}}}'; else printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-1","items":[{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]},{"type":"agentMessage","id":"m-1","text":"done"}]}]}}}'; fi ;;
     *'"method":"thread/turns/list"'*)
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       if [ -e "$0.old" ]; then printf '{"id":%s,"error":{"code":-32601,"message":"unknown method"}}\n' "$id"
@@ -13234,6 +13234,27 @@ fn a_message_held_for_an_agent_that_never_starts_comes_back() {
 #[cfg(unix)]
 #[test]
 fn a_message_not_sent_to_codex_stays_after_the_history_its_next_process_answers() {
+    unsent_codex_message_stays_after_history(&[], "assistant: done");
+}
+
+/// The same with a codex that pages the history (`thread/turns/list`).
+#[cfg(unix)]
+#[test]
+fn a_message_not_sent_to_codex_stays_after_the_history_its_next_process_pages() {
+    unsent_codex_message_stays_after_history(&["paged"], "assistant: an earlier answer");
+}
+
+/// The same with a codex from before paged history, which answers it to `thread/read`.
+#[cfg(unix)]
+#[test]
+fn a_message_not_sent_to_codex_stays_after_the_history_an_old_codex_reads() {
+    unsent_codex_message_stays_after_history(&["paged", "old"], "assistant: an old answer");
+}
+
+/// `ways` are the files beside `STUB_CODEX` that set how the codex after the restart answers the history.
+/// `last_answer` is the history's answer the view shows.
+#[cfg(unix)]
+fn unsent_codex_message_stays_after_history(ways: &[&str], last_answer: &str) {
     let mut h = Harness::start();
     let mut conn = h.conn();
     let stub = STUB_CODEX.replacen("#!/bin/sh\n", "#!/bin/sh\n[ -e \"$0.deaf\" ] && exec sleep 600\n", 1);
@@ -13260,10 +13281,13 @@ fn a_message_not_sent_to_codex_stays_after_the_history_its_next_process_answers(
     conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
 
     std::fs::remove_file(format!("{}.deaf", codex.display())).unwrap();
+    for way in ways {
+        std::fs::write(format!("{}.{way}", codex.display()), "").unwrap();
+    }
     h.restart_after(|paths| std::fs::remove_file(paths.data_home.join("agent-patience")).unwrap());
     let mut conn = h.conn();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: done".to_owned()) && !unsent(v).is_empty());
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&last_answer.to_owned()) && !unsent(v).is_empty());
     let last = view["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["not_sent"]["text"], "look", "the message stands after the history: {view}");
 }

@@ -128,8 +128,8 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
-    /// Whether the agent writes a `timestamp` in its records. A replay of its records without one, and of any other agent's, needs the
-    /// times the daemon kept, and never takes the log's last write for one: see `ReplayClock`.
+    /// Whether the agent writes a `timestamp` in its records. A replay of a record without one takes the time the daemon
+    /// noted for it. Only an agent that does not date its records falls back to the log's last write: see `ReplayClock`.
     fn dates_records(&self) -> bool {
         false
     }
