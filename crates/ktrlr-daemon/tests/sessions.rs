@@ -2969,8 +2969,9 @@ fn plugin_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config(
     assert_eq!(added["ids"], json!(["local/workspace/personal:beta"]), "the watcher sees a folder added to the plugin");
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"]);
 
-    let file = h.paths.config_home.join("daemon.json");
-    std::fs::write(&file, r#"{"agent_workspaces": {"root": "relative/path"}}"#).unwrap();
+    // In one move: a watcher read between an in-place write's truncate and its write sends an "EOF while parsing" config.invalid
+    // first, and this test takes the first one (t-g2v617mo).
+    write_whole(&h.paths.config_home.join("daemon.json"), r#"{"agent_workspaces": {"root": "relative/path"}}"#);
     let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("agent_workspaces.root"), "{invalid}");
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"], "the last good config stays");
@@ -18810,7 +18811,6 @@ fn prompted(h: &Harness, id: &str, count: usize) {
 }
 
 /// Writes a file in one move, so that nobody reads half of it.
-#[cfg(unix)]
 fn write_whole(path: &Path, text: &str) {
     let part = path.with_extension("part");
     std::fs::write(&part, text).unwrap();
