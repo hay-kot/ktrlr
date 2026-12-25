@@ -423,6 +423,16 @@ mod tests {
     }
 
     /// The lines the agent reads until its input closes.
+    /// Waits until the agent's end can read the start of a record. A record given up before its first piece went out leaves no
+    /// torn line, so a test of the torn line waits here first: under load the writer may start only after the short limit.
+    fn first_piece_out(agents: &UnixStream) {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd { fd: agents.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd that lives for the call.
+        let ready = unsafe { libc::poll(&mut fd, 1, 60_000) };
+        assert_eq!(ready, 1, "the first piece of the record never went out");
+    }
+
     fn lines(mut agents: UnixStream) -> Vec<String> {
         let mut text = String::new();
         agents.read_to_string(&mut text).unwrap();
@@ -526,6 +536,7 @@ mod tests {
     fn a_message_given_up_takes_its_later_records_with_it() {
         let (input, agents) = input(SHORT);
         let tickets = [input.push(&big(), None), input.push(&json!({ "n": 2 }), None)];
+        first_piece_out(&agents);
         assert_eq!(wait_all(&tickets, SHORT), Err(Undelivered::Stalled));
         let reader = std::thread::spawn(move || lines(agents));
         input.push(&json!({ "n": 3 }), None).wait(LONG).unwrap();
@@ -545,7 +556,9 @@ mod tests {
     #[test]
     fn a_record_after_one_that_was_given_up_is_a_line_of_its_own() {
         let (input, agents) = input(SHORT);
-        assert_eq!(input.push(&big(), None).wait(input.limits()), Err(Undelivered::Stalled));
+        let big = input.push(&big(), None);
+        first_piece_out(&agents);
+        assert_eq!(big.wait(input.limits()), Err(Undelivered::Stalled));
         let reader = std::thread::spawn(move || lines(agents));
         input.push(&json!({ "n": 2 }), None).wait(LONG).unwrap();
         drop(input);
