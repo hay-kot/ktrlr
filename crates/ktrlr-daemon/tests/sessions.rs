@@ -19670,7 +19670,8 @@ fn a_claude_or_pi_that_ignores_a_stop_from_before_the_replay_showed_the_turn_is_
     }
 }
 
-/// The refusal of the first pick comes when the row has the second one already. After a restart only the row has the model that works.
+/// The refusal of the first pick comes when the row has the second one already. After a restart the replay tells which model works, and what
+/// was asked for before it.
 #[cfg(unix)]
 #[test]
 fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
@@ -19681,7 +19682,7 @@ fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
         printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$id\",\"error\":\"no such model $model\"}}"
         continue
       fi"#;
-    for restarts in [false, true] {
+    for restarts in ["never", "before the picks", "before the answers"] {
         let mut h = Harness::start();
         let mut conn = h.conn();
         let stub = STUB_CLAUDE_MODELS.replacen(r#"*'"subtype":"set_model"'*)"#, refuses, 1);
@@ -19692,7 +19693,7 @@ fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
         conn.call("conversation.model", json!({"session": id, "model": "sonnet"})).unwrap();
         let host = only_host(&h, &id);
         wait_until("claude to take the first pick", || std::fs::read_to_string(host.join("out")).unwrap().contains(r#""request_id":"model-"#));
-        if restarts {
+        if restarts == "before the picks" {
             h.restart();
             conn = h.conn();
             conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["model"] == "sonnet");
@@ -19700,6 +19701,13 @@ fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
         }
         ["refuses", "later"].iter().for_each(|name| flag(&claude, name));
         ["haiku", "opus"].iter().for_each(|model| drop(conn.call("conversation.model", json!({"session": id, "model": model})).unwrap()));
+        if restarts == "before the answers" {
+            let whole = |notes: &str| notes.rsplit_once(r#""model":"opus""#).is_some_and(|(_, after)| after.contains(r#""wrote":true"#));
+            wait_until("the picks to be noted as written", || whole(&std::fs::read_to_string(host.join("noted")).unwrap()));
+            h.restart();
+            conn = h.conn();
+            replay_ends(&mut conn, &id);
+        }
         std::fs::remove_file(format!("{}.later", claude.display())).unwrap();
         let says = |v: &Value| v["error"].as_str().is_some_and(|e| e.contains("no such model opus"));
         conversation_until(&mut conn, &id, says);

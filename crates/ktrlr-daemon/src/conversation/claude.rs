@@ -558,8 +558,7 @@ pub(crate) struct Fold {
     catching_up: bool,
     /// Messages sent during the replay.
     held: Vec<(String, Attachments)>,
-    /// The model of each `set_model` claude has not answered, by request id, in the order they went out: claude's refusal does not
-    /// name the model, and a restarted daemon counts its ids from the start again.
+    /// The model of each `set_model` claude has not answered, by request id: claude's refusal does not name the model.
     picks: Vec<(String, String)>,
     /// The model claude took last; none for its own default.
     model: Option<String>,
@@ -1681,7 +1680,8 @@ impl FoldApi for Fold {
     /// claude takes an effort only at launch, so it gets the model alone.
     fn choose(&mut self, model: Option<&str>, _effort: Option<&str>) -> Vec<Value> {
         let Some(model) = model else { return Vec::new() };
-        let id = format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
+        // Not from `REQUESTS`: a restarted daemon counts from the start again, and claude's answers to the earlier one still come.
+        let id = format!("{MODEL_REQUEST}{}", sessions::new_uuid());
         let record = set_model(&id, model);
         self.picks.push((id, model.to_owned()));
         vec![record]
@@ -1753,6 +1753,15 @@ mod tests {
         assert_eq!(info.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), MODES);
         let bypass = info.iter().find(|m| m.value == "bypassPermissions").unwrap();
         assert_eq!((bypass.label.as_str(), bypass.hint.as_str(), bypass.cycles, bypass.risky), ("Bypass permissions", "never asks", false, true));
+    }
+
+    /// A restarted daemon counts from the start again, and claude's answers to the earlier one still come.
+    #[test]
+    fn the_request_id_of_a_pick_does_not_come_from_a_count() {
+        let id = |record: &Value| record["request_id"].as_str().unwrap().strip_prefix(MODEL_REQUEST).unwrap().to_owned();
+        let mut fold = Fold::default();
+        let ids = ["sonnet", "sonnet"].map(|model| id(&FoldApi::choose(&mut fold, Some(model), None)[0]));
+        assert!(ids[0] != ids[1] && ids.iter().all(|id| id.parse::<u64>().is_err()), "{ids:?}");
     }
 
     #[test]
