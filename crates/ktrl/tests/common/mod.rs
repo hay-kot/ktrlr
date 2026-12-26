@@ -401,7 +401,8 @@ pub fn link_config(name: &str, argv: &[String], mut link: serde_json::Value) -> 
     if link.get("connect_ms").is_none() {
         link["connect_ms"] = serde_json::json!(45_000);
     }
-    serde_json::json!({"machines": {name: {"argv": argv}}, "link": link})
+    // A test sees in the log that a call waits in the hub.
+    serde_json::json!({"machines": {name: {"argv": argv}}, "link": link, "log": "info,ktrlr_daemon::machines::conn=debug"})
 }
 
 /// An absolute folder that exists, for a record that only needs a path.

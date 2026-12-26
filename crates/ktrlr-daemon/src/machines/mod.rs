@@ -3,7 +3,8 @@
 //! herdr-core owns the list of machines (`hc machine ls`); this daemon keeps
 //! only per-machine link state, keyed by core's name. Each non-temporary
 //! machine gets a link thread (`link`) that opens two relays to the machine's
-//! `ktrl daemon stdio`, a call stream and an events stream, and reports the
+//! `ktrl daemon stdio`, a call stream and an events stream, and beside them one
+//! for the calls that end something (`ends`), and reports the
 //! link's state as `machine.updated` events. The ops here wrap `hc machine`
 //! and run the long steps as runs.
 //!

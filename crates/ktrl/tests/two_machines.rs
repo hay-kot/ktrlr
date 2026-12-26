@@ -6227,6 +6227,43 @@ fn a_connection_for_ends_that_breaks_opens_again_and_the_link_stays_up() {
     wait_for("every transport to end with the hub", || !pids.iter().any(|pid| transport_runs(pid)));
 }
 
+/// A reconnect leaves no transport of the link before it behind.
+#[cfg(unix)]
+#[test]
+fn a_reconnect_ends_the_old_connection_for_ends() {
+    let f = Fixture::new(State::Active, State::Active);
+    let local = &f.machines.local;
+    link_with_third_connection(&f, "exec \"$@\"");
+    wait_for("the connection for ends", || ends_opened(local) == 2);
+    let old = transport_pids(local)[2].clone();
+    local.json(&["machine", "connect", REMOTE]);
+    wait_for("a new connection for ends", || ends_opened(local) == 3);
+    wait_for("the old transport for ends to end", || !transport_runs(&old));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_remote_recycle_or_delete_does_not_wait_for_another_call_to_the_machine() {
+    for end in ["recycle", "delete"] {
+        let f = Fixture::new(State::Active, State::Active);
+        let (local, remote) = (&f.machines.local, &f.machines.remote);
+        let qualified = Fixture::qualified();
+        remote.write_file("allow-run", "");
+        wait_for("the connection for ends", || ends_opened(local) == 1);
+        remote.write_file("run-holds", "");
+        std::thread::scope(|scope| {
+            let open = scope.spawn(|| local.run(&["session", "open", &qualified, "shell"]));
+            wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| !runs.is_empty()));
+            let ended = local.run(&["session", end, &qualified]);
+            let core_answered = remote.path("terminals.json").exists() || open.is_finished();
+            std::fs::remove_file(remote.path("run-holds")).unwrap();
+            assert!(ended.status.success(), "{end}: {}", stderr(&ended));
+            assert!(!core_answered, "{end} waited for the box's core");
+            open.join().unwrap();
+        });
+    }
+}
+
 /// A stop goes over another connection than a start. One caller that waits for each answer keeps its order.
 #[cfg(unix)]
 #[test]
@@ -6547,6 +6584,88 @@ fn a_remote_interrupt_does_not_wait_for_another_call_to_the_machine() {
         open.join().unwrap();
     });
     wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
+}
+
+/// A claude that works on a message until it is interrupted.
+#[cfg(unix)]
+const STUB_CLAUDE_WORKS_UNTIL_STOPPED: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  case "$line" in
+    *'"subtype":"interrupt"'*)
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"stopped"}' ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"working"}]}}' ;;
+  esac
+done
+"#;
+
+/// How many calls of `method` waited in `hub` for another call to the machine.
+#[cfg(unix)]
+fn waited_in_hub(hub: &Scratch, method: &str) -> usize {
+    let log = std::fs::read_to_string(hub.path("data/daemon.log")).unwrap_or_default();
+    log.lines().filter(|line| line.contains("a call waits for its turn") && line.contains(&format!("method=\"{method}\""))).count()
+}
+
+/// The person queues a message and then presses Stop, while another call holds the call stream. The stop goes ahead of the message in the hub,
+/// so the box would take the message as one that asks the agent to go on. The hub gives it back instead.
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_in_the_hub_does_not_run_after_a_stop_that_went_ahead() {
+    let by_name = format!("{REMOTE}/{SAME_NAME}");
+    for message in [&["conversation", "queue", "box/s-same0001", "q-1", "too late"][..], &["conversation", "send", "box/s-same0001", "too late"], &["conversation", "send", &by_name, "too late"]] {
+        let c = Conversations::with_agent("claude", STUB_CLAUDE_WORKS_UNTIL_STOPPED);
+        c.switch("conversation");
+        c.ktrl("send", &[&Fixture::qualified(), "start"]);
+        c.until(|v| v["status"] == "working");
+        let (local, remote) = (&c.f.machines.local, &c.f.machines.remote);
+        let qualified = Fixture::qualified();
+        wait_for("the connection for ends", || ends_opened(local) == 1);
+        remote.write_file("run-holds", "");
+        std::thread::scope(|scope| {
+            let open = scope.spawn(|| local.run(&["session", "open", &qualified, "shell"]));
+            wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| !runs.is_empty()));
+            let late = scope.spawn(|| local.run(message));
+            wait_for("the message to wait in the hub", || waited_in_hub(local, &message[..2].join(".")) == 1);
+            let interrupted = local.run(&["conversation", "interrupt", &qualified]);
+            wait_for("the box's agent to be idle", || remote.json(&["conversation", "show", SAME_ID])["status"] == "idle");
+            std::fs::remove_file(remote.path("run-holds")).unwrap();
+            assert!(interrupted.status.success(), "{}", stderr(&interrupted));
+            let late = late.join().unwrap();
+            assert!(open.join().unwrap().status.success(), "the stop of a turn leaves the start of a shell alone");
+            assert!(!late.status.success(), "{message:?} went to the box after the stop");
+            assert!(stderr(&late).contains("nothing changed"), "{}", stderr(&late));
+        });
+        assert!(!c.remote_stdin().contains("too late"), "{message:?} reached the agent");
+        c.ktrl("send", &[&qualified, "go on"]);
+        wait_for("a message after the stop to reach the agent", || c.remote_stdin().contains("go on"));
+    }
+}
+
+/// The same with an open and a stop of the session: the open came first, so the session ends up stopped.
+#[cfg(unix)]
+#[test]
+fn an_open_that_waits_in_the_hub_does_not_start_a_session_that_a_stop_ended() {
+    let c = Conversations::new();
+    let (local, remote) = (&c.f.machines.local, &c.f.machines.remote);
+    let qualified = Fixture::qualified();
+    wait_for("the connection for ends", || ends_opened(local) == 1);
+    remote.write_file("run-holds", "");
+    std::thread::scope(|scope| {
+        let held = scope.spawn(|| local.run(&["session", "open", &qualified, "shell"]));
+        wait_for("the box's core to get the start", || std::fs::read_to_string(remote.path("runs.log")).is_ok_and(|runs| !runs.is_empty()));
+        let late = scope.spawn(|| local.run(&["session", "open", &qualified, "shell"]));
+        wait_for("the second open to wait in the hub", || waited_in_hub(local, "session.open") == 1);
+        let stopped = local.run(&["session", "stop", &qualified]);
+        std::fs::remove_file(remote.path("run-holds")).unwrap();
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+        held.join().unwrap();
+        let late = late.join().unwrap();
+        assert!(!late.status.success(), "the open went to the box after the stop");
+        assert!(stderr(&late).contains("nothing changed"), "{}", stderr(&late));
+    });
+    assert_eq!(c.f.there()["state"], "stopped");
 }
 
 /// A message the box's claude ended on comes back through the hub as not sent. The local session with the same id holds no

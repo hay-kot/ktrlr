@@ -1,7 +1,7 @@
 //! The router in front of the session handlers (remote-machines design,
 //! Decision 6). An op that names a machine, through a qualified id or a
-//! `machine` input, goes to that machine's daemon over its call stream. A
-//! list asks every machine and merges. Everything else runs here.
+//! `machine` input, goes to that machine's daemon over its call stream, or
+//! over the connection for ends (`ends`). A list asks every machine and merges. Everything else runs here.
 //!
 //! The hub forwards every id as `local/<id>` and every create as
 //! `machine: "local"`, so the remote runs it on its own data and never
@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::repos::RepoListIn;
@@ -25,8 +25,8 @@ use runs::Run;
 use serde_json::{Value, json};
 use sessions::view::SessionView;
 
-use super::conn::Deadline;
-use super::ends::ENDS;
+use super::conn::{Conn, Deadline};
+use super::ends::{ENDS, names_of};
 use super::qualify;
 use super::remote::{cached_repos, cached_runs, cached_sessions, save_rows, saved_topic};
 use super::tasks;
@@ -427,6 +427,18 @@ pub(super) fn not_linked(name: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no machine {name:?} in core's list")).hint("ktrl machine list shows them; ktrl machine add adds one")
 }
 
+/// Sends an end over the connection for ends, or over the call stream in the time that is left.
+fn end(inner: &Inner, calls: &Conn, machine: &str, method: &str, params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+    let started = Instant::now();
+    let sessions = cached_sessions(&inner.state(), machine).map(|(_, rows)| rows).unwrap_or_default();
+    calls.go_ahead(method, &params, &names_of(params["session"].as_str().unwrap_or_default(), &sessions));
+    let Some(ends) = inner.machines.conn_for_ends(machine) else { return calls.call(method, params, deadline) };
+    ends.call_while_open(method, params.clone(), deadline).unwrap_or_else(|| {
+        let left = deadline.within.saturating_sub(started.elapsed());
+        calls.call(method, params, Deadline { within: Duration::from_millis(left.as_millis() as u64), ..deadline })
+    })
+}
+
 /// Calls `method` on `machine` and qualifies the reply. The caller has already made every id in `params` the remote's own.
 /// A write carries an `op_id`: the caller's, or one made here, so the remote runs a retry only once.
 pub(crate) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut params: Value, extra_wait: Duration) -> Result<Value, RpcError> {
@@ -436,9 +448,7 @@ pub(crate) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut param
     let link = crate::lock(&inner.config).link.clone();
     let within = if changes { link.change() } else { link.read() } + extra_wait;
     let deadline = Deadline { within, write_line: link.write(), changes, op_id: op_id.as_deref() };
-    let ends = if ENDS.contains(&method) { inner.machines.conn_for_ends(machine) } else { None };
-    let ended = ends.and_then(|ends| ends.call_while_open(method, params.clone(), deadline));
-    let mut reply = ended.unwrap_or_else(|| conn.call(method, params, deadline))?;
+    let mut reply = if ENDS.contains(&method) { end(inner, &conn, machine, method, params, deadline) } else { conn.call(method, params, deadline) }?;
     qualify::reply(machine, method, &mut reply);
     Ok(reply)
 }
