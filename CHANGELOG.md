@@ -17,6 +17,8 @@
 
 - Gemini, Copilot and OpenCode keep the model you set, and the effort and mode where Ktrlr offers them for the agent, when Ktrlr restarts while the agent opens its conversation. Before, the agent went on with its own defaults. What you pick while the conversation opens now counts too. OpenCode has no mode choice in Ktrlr yet.
 - The earlier messages of a Gemini, Copilot or OpenCode conversation no longer show twice when Ktrlr stops at the moment it asks the agent for them.
+- A message you send to Gemini, Copilot or OpenCode while Ktrlr catches up with the agent after a restart no longer comes back as not sent when the agent has it. Before, Ktrlr could also end the agent in the middle of its answer.
+- When Gemini, Copilot or OpenCode refuses an effort, the session keeps its model and shows the effort the agent has. Before, the next start went on with the agent's default model and asked for the refused effort again.
 
 ## [0.1.340] - 2026-12-26
 

@@ -216,6 +216,11 @@ pub(crate) trait Fold: Send {
         0
     }
 
+    /// Forgets the messages it holds only until a replay ends. False when it holds none for that.
+    fn drop_held(&mut self) -> bool {
+        false
+    }
+
     /// Whether `record` answers one of ours, which shows that the agent reads its input. What it says unasked while it
     /// starts does not. This is JSON-RPC's shape.
     fn is_reply(&self, record: &Value) -> bool {

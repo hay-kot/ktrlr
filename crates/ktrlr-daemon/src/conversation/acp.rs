@@ -221,8 +221,11 @@ enum Pending {
     Prompt,
     /// `session/set_mode` to this mode.
     Mode(String),
-    /// `session/set_config_option` for the model or the effort.
-    Option(Refused),
+    /// `session/set_config_option` of this option to this value.
+    Option {
+        id: String,
+        value: String,
+    },
 }
 
 /// What the session asks of the agent once its session is open: the mode, model and effort it had.
@@ -367,9 +370,15 @@ impl Fold {
         }
         self.read_options(&result["configOptions"]);
         let mut out = if self.catching_up { Vec::new() } else { self.ask_for_wanted() };
-        let queued = std::mem::take(&mut self.queued);
-        out.extend(queued.iter().map(|(text, attachments)| self.prompt(&session, text, attachments)).collect::<Vec<_>>());
+        if !self.catching_up {
+            out.extend(self.prompt_queued(&session));
+        }
         (Signal::SessionId(session), out)
+    }
+
+    fn prompt_queued(&mut self, session: &str) -> Vec<Value> {
+        let queued = std::mem::take(&mut self.queued);
+        queued.iter().map(|(text, attachments)| self.prompt(session, text, attachments)).collect()
     }
 
     fn mode_to_ask(&self) -> Option<String> {
@@ -440,9 +449,10 @@ impl Fold {
         }
     }
 
-    fn set_option(&mut self, option: Option<String>, value: &str, refused: Refused) -> Option<Value> {
-        let (session, option) = (self.session.clone()?, option?);
-        Some(self.request("session/set_config_option", json!({ "sessionId": session, "configId": option, "value": value }), Pending::Option(refused)))
+    fn set_option(&mut self, option: Option<String>, value: &str) -> Option<Value> {
+        let (session, id) = (self.session.clone()?, option?);
+        let params = json!({ "sessionId": session, "configId": id, "value": value });
+        Some(self.request("session/set_config_option", params, Pending::Option { id, value: value.to_owned() }))
     }
 
     fn reply(&mut self, items: &mut Transcript, id: &Value, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
@@ -499,12 +509,14 @@ impl Fold {
                 self.news.refused = Some((Refused::Mode, error));
                 (Vec::new(), Signal::None, Vec::new())
             }
-            (Pending::Option(_), None) => {
+            (Pending::Option { .. }, None) => {
                 self.read_options(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
-            (Pending::Option(refused), Some(error)) => {
+            (Pending::Option { id, value }, Some(error)) => {
+                let refused = if self.options.effort.as_ref() == Some(&id) { Refused::Effort } else { Refused::Model };
                 self.news.refused = Some((refused, error));
+                self.news.refused_value = Some(value);
                 (Vec::new(), Signal::None, Vec::new())
             }
             // A session the agent no longer has: start a new one rather than leave the person with none.
@@ -867,13 +879,17 @@ impl FoldApi for Fold {
         self.queued.len()
     }
 
+    fn drop_held(&mut self) -> bool {
+        self.catching_up && !std::mem::take(&mut self.queued).is_empty()
+    }
+
     /// `session/prompt` has no steer: a message sent mid-turn waits in the daemon's queue (`queue::hold_until_turn_ends`).
     fn steer(&self) -> Steer {
         Steer::AfterTurn
     }
 
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        match self.session.clone().filter(|_| !self.loading) {
+        match self.session.clone().filter(|_| !self.loading && !self.catching_up) {
             Some(session) => vec![self.prompt(&session, text, attachments)],
             None => {
                 self.queued.push((text.to_owned(), attachments.clone()));
@@ -922,8 +938,8 @@ impl FoldApi for Fold {
                 *picked = waits.then(|| new.to_owned());
             }
         }
-        let model = model.and_then(|m| self.set_option(self.options.model.clone(), m, Refused::Model));
-        let effort = effort.and_then(|e| self.set_option(self.options.effort.clone(), e, Refused::Model));
+        let model = model.and_then(|m| self.set_option(self.options.model.clone(), m));
+        let effort = effort.and_then(|e| self.set_option(self.options.effort.clone(), e));
         model.into_iter().chain(effort).collect()
     }
 
@@ -949,20 +965,24 @@ impl FoldApi for Fold {
         self.resume = None;
     }
 
-    /// The settings that no earlier daemon asked for: it was gone before the answer that opened the session.
+    /// The settings that no earlier daemon asked for: it was gone before the answer that opened the session. Then the messages sent during
+    /// the replay, which must not run without those settings.
     fn caught_up(&mut self) -> Vec<Value> {
         self.catching_up = false;
-        if self.session.is_some() { self.ask_for_wanted() } else { Vec::new() }
+        let Some(session) = self.session.clone() else { return Vec::new() };
+        let mut out = self.ask_for_wanted();
+        out.extend(self.prompt_queued(&session));
+        out
     }
 
     /// The earlier daemon's request is pending again, as it was there. A setting that daemon asked for is not `wanted` any more, and neither
-    /// is any once it sent something to the open session: it had its chance to ask. `session/new` or `session/load` replays before
+    /// is any once it sent something else to the open session: it had its chance to ask. It can have stopped between two settings. `session/new` or `session/load` replays before
     /// the `initialize` answer that made it, so that answer takes the same path again. A record with an id and no
     /// method is that daemon's answer to the agent's request of that id.
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         let Some(method) = record["method"].as_str() else { return record.get("id").map(Value::to_string) };
         let params = &record["params"];
-        if self.session.is_some() {
+        if self.session.is_some() && !matches!(method, "session/set_mode" | "session/set_config_option") {
             self.wanted = Wanted::default();
         }
         let pending = match method {
@@ -987,8 +1007,9 @@ impl FoldApi for Fold {
                 Pending::Mode(params["modeId"].as_str().unwrap_or_default().to_owned())
             }
             "session/set_config_option" => {
-                self.asked_options.extend(params["configId"].as_str().map(str::to_owned));
-                Pending::Option(Refused::Model)
+                let text = |name: &str| params[name].as_str().unwrap_or_default().to_owned();
+                self.asked_options.push(text("configId"));
+                Pending::Option { id: text("configId"), value: text("value") }
             }
             "session/cancel" => {
                 self.asking.clear();
@@ -1311,7 +1332,9 @@ mod tests {
             ("a daemon asked for the mode at the answer", Some(sent("session/set_mode")), None, None, options),
             ("a daemon asked for the model at the answer", Some(sent("session/set_config_option")), None, None, &["yolo", "high"]),
             ("a daemon sent a waiting message at the answer", Some(sent("session/prompt")), None, None, &[]),
-            ("a daemon sent something later", None, None, Some(sent("session/set_mode")), &[]),
+            ("a daemon asked for the mode later", None, None, Some(sent("session/set_mode")), options),
+            ("a daemon asked for the model later", None, None, Some(sent("session/set_config_option")), &["yolo", "high"]),
+            ("a daemon sent a message later", None, None, Some(sent("session/prompt")), &[]),
         ] {
             let mut fold = Fold::new("gemini", Some("s-1".into()), "/w");
             fold.catching_up = true;

@@ -272,8 +272,10 @@ pub(crate) struct ModelNews {
     pub(crate) mode: Option<String>,
     /// codex's approval and sandbox as its reply to the thread request reported them.
     pub(crate) approval: Option<codex_host::Approval>,
-    /// A mode or model change the agent refused, with what it said.
+    /// A mode, model or effort change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
+    /// The model or effort it refused, from an agent whose refusal tells.
+    pub(crate) refused_value: Option<String>,
     /// The tokens in the context as of the agent's last model call, and its model's context window.
     pub(crate) context_used: Option<u64>,
     pub(crate) context_window: Option<u64>,
@@ -323,6 +325,7 @@ pub(crate) enum Left {
 pub(crate) enum Refused {
     Mode,
     Model,
+    Effort,
 }
 
 /// The CLIs with a structured mode.
@@ -645,8 +648,9 @@ struct Conversation {
     /// Whether the host's own codex settings keep codex asking (`codex_host::check`). Computed off the state lock at the start of the process
     /// and of each turn. None until the first check.
     host_check: Option<codex_host::HostCheck>,
-    /// The model before the last `set_model`, which a refusal puts back.
+    /// The model and effort before the last `set_model`, which a refusal puts back.
     model_before: Option<String>,
+    effort_before: Option<String>,
     /// The models the agent listed. They stay across a restart of its process: the list is the same.
     models: Vec<ModelChoice>,
     /// The commands and skills the agent listed, kept across a restart like the models.
@@ -3625,7 +3629,18 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     let records = conversation.driver.as_mut().map(|d| d.interrupt()).unwrap_or_default();
     let taken = records.iter().map(|record| stdin.push(record, None)).last();
     let stops = in_turn(conversation.status) || conversation.status == ConversationStatus::Starting;
-    if stops && conversation.stopping.is_none() {
+    // The end of the replay would send them after the stop. They wait in the stopped queue instead.
+    let held = if conversation.driver.as_mut().is_some_and(|d| d.drop_held()) { conversation.take_held() } else { Vec::new() };
+    if !held.is_empty() {
+        requeue_held(inner, &mut state, &slot.key, held);
+        publish_restarted(&mut state, &slot.key);
+    }
+    let conversation = entry(&mut state, &slot.key, agent);
+    if conversation.unbegun {
+        conversation.status = conversation.after_turn();
+        conversation.end_turn();
+        publish_changed(&mut state, &slot.key);
+    } else if stops && conversation.stopping.is_none() {
         let stop = REQUESTS.fetch_add(1, Ordering::Relaxed);
         conversation.stopping = Some(stop);
         conversation.refresh_activity();
@@ -3671,6 +3686,7 @@ fn end_unless_stopped(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stop: 
 enum Setting {
     Mode,
     Model,
+    Effort,
 }
 
 impl Setting {
@@ -3678,6 +3694,7 @@ impl Setting {
         match self {
             Setting::Mode => &mut row.mode,
             Setting::Model => &mut row.model,
+            Setting::Effort => &mut row.effort,
         }
     }
 }
@@ -3693,6 +3710,15 @@ fn keep_setting(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, value: Opti
         return;
     }
     publish_changed(&mut inner.state(), key);
+}
+
+/// Puts `before` back as the setting whose value `refused` the agent refused. A replay brings refusals from before the person's last pick,
+/// so a setting that has another value by now stays.
+fn undo_setting(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, refused: Option<&str>, before: Option<&str>) {
+    let moved_on = |refused: &str| agent_rows::row(&inner.state(), &key.session, &key.agent).is_ok_and(|mut row| setting.field(&mut row).as_deref() != Some(refused));
+    if !refused.is_some_and(moved_on) {
+        keep_setting(inner, key, setting, before);
+    }
 }
 
 /// The permission modes of `agent` in `conversation`: its adapter's fixed list, else the ones the running agent named.
@@ -3879,6 +3905,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         }
         conversation.error = None;
         conversation.model_before = settings.model.map(str::to_owned);
+        conversation.effort_before = settings.effort.map(str::to_owned);
         let (stopped, items_changed) = if restart { conversation.take_process_between_turns() } else { (None, false) };
         let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
         let records = conversation.driver.as_mut().map(|d| d.choose(model, effort)).unwrap_or_default();
@@ -4470,10 +4497,11 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         }
     }
     conversation.mark_subagents(conversation.calls_with_subagents());
-    if let (Some(process), Some(driver), false) = (&conversation.process, &mut conversation.driver, sent.loads_again()) {
+    if let (true, Some(driver), false) = (conversation.process.is_some(), &mut conversation.driver, sent.loads_again()) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
-        opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).for_each(|record| drop(process.stdin.push(&record, None)));
+        let records: Vec<Value> = opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).collect();
+        push_released(inner, key, conversation, &records);
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
@@ -4506,12 +4534,7 @@ fn start_over(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
         let is_current = |c: &&mut Conversation| c.process.as_ref().is_some_and(|p| p.generation == generation);
         let Some(conversation) = state.conversations.by_key.get_mut(key).filter(is_current) else { return };
         let held = conversation.take_held();
-        if conversation.unbegun {
-            turn_changes::drop_open(conversation);
-            turn_changes::keep(inner, &state, key);
-        }
-        let queued = queue::put_back_first(inner, &mut state, key, held);
-        note_gone(&state, key, &queued);
+        requeue_held(inner, &mut state, key, held);
         let taken = state.conversations.by_key.get_mut(key).and_then(|conversation| conversation.take_process_between_turns().0);
         unsent::keep(inner, &state, key);
         taken
@@ -4526,6 +4549,39 @@ fn start_over(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     }
     publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
+}
+
+/// Puts messages that never reached the agent first in the queue. The turn one of them began is none.
+fn requeue_held(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, held: Vec<HandedBack>) {
+    if let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.unbegun) {
+        turn_changes::drop_open(conversation);
+        turn_changes::keep(inner, state, key);
+    }
+    let queued = queue::put_back_first(inner, state, key, held);
+    note_gone(state, key, &queued);
+}
+
+/// Writes what the fold sends by itself to the agent. The messages it held until the agent was ready are the last of these records, and from
+/// here on they count as sent.
+fn push_released(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversation, records: &[Value]) {
+    let Some(process) = conversation.process.as_ref().filter(|_| !records.is_empty()) else { return };
+    // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
+    let mut held: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect();
+    held.truncate(held.len().saturating_sub(conversation.driver.as_ref().map_or(held.len(), |driver| driver.held_messages())));
+    let last = records.len() - 1;
+    let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| process.stdin.push(record, held.last().filter(|_| n == last).map(String::as_str))).collect();
+    if held.is_empty() {
+        return;
+    }
+    for pending in conversation.pending.iter_mut().filter(|p| held.contains(&p.id)) {
+        pending.way = Way::Sent(tickets[last].clone());
+    }
+    let (inner, key, stdin) = (Arc::clone(inner), key.clone(), Arc::clone(&process.stdin));
+    let session = key.session.clone();
+    let watch = move || held.iter().for_each(|id| drop(deliver_message(&inner, &key, id, &stdin, &tickets, || {})));
+    if let Err(e) = std::thread::Builder::new().name("conversation-send".into()).spawn(watch) {
+        tracing::warn!(session, "cannot watch the message go out: {e}");
+    }
 }
 
 fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, committed: impl FnOnce()) {
@@ -4581,7 +4637,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut status_moved = false;
     let mut began_unsent = false;
     let mut mode_seen = news.mode.take();
-    let mut model_seen = None;
+    let refused_value = news.refused_value.take();
+    let mut undone = None;
     if let Some((refused, message)) = news.refused.take() {
         conversation.error = Some(message);
         match refused {
@@ -4590,7 +4647,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 let before = conversation.mode_before.take();
                 mode_seen = mode_seen.or(before);
             }
-            Refused::Model => model_seen = Some(conversation.model_before.take()),
+            Refused::Model => undone = Some((Setting::Model, conversation.model_before.take())),
+            Refused::Effort => undone = Some((Setting::Effort, conversation.effort_before.take())),
         }
         status_moved = true;
     }
@@ -4706,22 +4764,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.replay_requests.extend(replies.iter().filter(|r| r["method"].is_string()).map(|r| (at, r.clone())));
     }
     let watch_runs = !replaying && !conversation.background_watched && conversation.transcript.runs.to_watch();
-    if let Some(process) = conversation.process.as_ref().filter(|_| !replies.is_empty() && !replaying) {
-        // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
-        let mut held: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect();
-        held.truncate(held.len().saturating_sub(conversation.driver.as_ref().map_or(held.len(), |driver| driver.held_messages())));
-        let last = replies.len() - 1;
-        let tickets: Vec<Ticket> = replies.iter().enumerate().map(|(n, reply)| process.stdin.push(reply, held.last().filter(|_| n == last).map(String::as_str))).collect();
-        if !held.is_empty() {
-            for pending in conversation.pending.iter_mut().filter(|p| held.contains(&p.id)) {
-                pending.way = Way::Sent(tickets[last].clone());
-            }
-            let (inner, key, stdin) = (Arc::clone(inner), key.clone(), Arc::clone(&process.stdin));
-            let watch = move || held.iter().for_each(|id| drop(deliver_message(&inner, &key, id, &stdin, &tickets, || {})));
-            if let Err(e) = std::thread::Builder::new().name("conversation-send".into()).spawn(watch) {
-                tracing::warn!(session = session_id, "cannot watch the message go out: {e}");
-            }
-        }
+    if !replaying {
+        push_released(inner, key, conversation, &replies);
     }
     // History keeps no time, as one read from a file does: the time it came would put it after the messages that were not sent.
     for id in changed.iter().filter(|_| !history) {
@@ -4832,8 +4876,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if let Some(mode) = mode_seen {
         keep_setting(inner, key, Setting::Mode, Some(&mode));
     }
-    if let Some(model) = model_seen {
-        keep_setting(inner, key, Setting::Model, model.as_deref());
+    if let Some((setting, before)) = undone {
+        undo_setting(inner, key, setting, refused_value.as_deref(), before.as_deref());
     }
     if flush {
         let (flusher, flush_key) = (Arc::clone(inner), key.clone());
