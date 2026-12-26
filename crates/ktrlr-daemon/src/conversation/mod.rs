@@ -806,6 +806,21 @@ impl Conversation {
         messages.into_iter().map(|message| HandedBack { message, known: true }).chain(strays).collect()
     }
 
+    /// Takes the messages the fold holds until the agent is ready out of the conversation, for its next process.
+    fn take_held(&mut self) -> Vec<HandedBack> {
+        let (held, pending): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending).into_iter().partition(|p| matches!(p.way, Way::Held));
+        self.pending = pending;
+        let mut messages = Vec::new();
+        for Pending { id, began, draft, runs, .. } in held {
+            self.leaving.lost(&id);
+            self.transcript.retain(|item| item.id != id);
+            self.unbegun |= began;
+            let message = Unread { verbatim: self.approved_items.contains(&id), text: draft.text.clone(), id, draft, runs };
+            messages.push(HandedBack { message, known: true });
+        }
+        messages
+    }
+
     /// Names the record that is applied now, the same in a later daemon's replay of it.
     fn record_place(&self) -> String {
         let link = self.process.as_ref().and_then(|p| p.host.as_ref());
@@ -4482,14 +4497,22 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
 }
 
 /// Replaces the process of generation `generation`, which may or may not have the `session/load` an earlier daemon was sending. An agent
-/// that gets a second one can mix both replays of its history, and nothing in them tells which is which. It had no message yet, so a new
-/// process loses nothing.
+/// that gets a second one can mix both replays of its history, and nothing in them tells which is which. No message has reached it, and those
+/// that wait for it go first in the queue, so the new process gets them.
 fn start_over(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
     let starting = hold_start(inner, key);
     let taken = {
         let mut state = inner.state();
-        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-        let (taken, _) = conversation.take_process_between_turns();
+        let is_current = |c: &&mut Conversation| c.process.as_ref().is_some_and(|p| p.generation == generation);
+        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(is_current) else { return };
+        let held = conversation.take_held();
+        if conversation.unbegun {
+            turn_changes::drop_open(conversation);
+            turn_changes::keep(inner, &state, key);
+        }
+        let queued = queue::put_back_first(inner, &mut state, key, held);
+        note_gone(&state, key, &queued);
+        let taken = state.conversations.by_key.get_mut(key).and_then(|conversation| conversation.take_process_between_turns().0);
         unsent::keep(inner, &state, key);
         taken
     };
@@ -4562,7 +4585,11 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if let Some((refused, message)) = news.refused.take() {
         conversation.error = Some(message);
         match refused {
-            Refused::Mode => mode_seen = conversation.mode_before.take(),
+            // An agent that says which mode it has knows best: the one before may never have reached it.
+            Refused::Mode => {
+                let before = conversation.mode_before.take();
+                mode_seen = mode_seen.or(before);
+            }
             Refused::Model => model_seen = Some(conversation.model_before.take()),
         }
         status_moved = true;

@@ -18501,7 +18501,7 @@ fn an_acp_load_that_is_cut_off_keeps_the_earlier_messages_and_the_next_start_loa
 /// `STUB_ACP` that opens a session only when $0.hold is gone, with the default mode and model. While $0.changes exists it then moves both itself.
 #[cfg(unix)]
 fn acp_that_holds_its_opening(h: &Harness) -> PathBuf {
-    let opened = r#""modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]}]"#;
+    let opened = r#""modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"},{"id":"plan","name":"Plan"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]}]"#;
     let wait = r#"      while [ -e "$0.hold" ]; do sleep 0.05; done"#;
     let after = r#"      if [ -e "$0.changes" ]; then
         update '{"sessionUpdate":"current_mode_update","currentModeId":"plan"}'
@@ -18613,7 +18613,7 @@ fn a_mode_and_model_picked_while_an_acp_session_opens_are_the_ones_the_agent_get
         if restarts {
             h.restart();
         } else {
-            h.conn().call("conversation.mode", json!({"session": id, "mode": "default"})).unwrap();
+            h.conn().call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap();
         }
         let mut conn = h.conn();
         conn.call("conversation.model", json!({"session": id, "model": "own"})).unwrap();
@@ -18623,8 +18623,99 @@ fn a_mode_and_model_picked_while_an_acp_session_opens_are_the_ones_the_agent_get
         wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
         let lines = beside(&gemini, "lines");
         assert!(lines.contains(r#""value":"own""#) && !lines.contains(r#""value":"smart""#), "{restarts}: {lines}");
-        assert_eq!(acp_asked(&gemini, "session/set_mode"), usize::from(restarts), "{restarts}: {lines}");
+        let mode = if restarts { "yolo" } else { "plan" };
+        assert!(acp_asked(&gemini, "session/set_mode") == 1 && lines.contains(&format!(r#""modeId":"{mode}""#)), "{restarts}: {lines}");
+        conversation_until(&mut conn, &id, |v| v["mode"] == mode && v["model"] == "own");
     }
+}
+
+/// Holds the replay of the next daemon right after the record `matches` accepts, while `change` runs between the two daemons.
+#[cfg(unix)]
+fn restart_into_a_held_replay(h: &mut Harness, matches: impl Fn(&Value) -> bool + Send + 'static, change: impl FnOnce()) -> Sender<()> {
+    let ((held, reached), (release, waiting)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    let fake = Arc::clone(&h.fake);
+    h.restart_after(|_| {
+        change();
+        *fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(matches), held, release: waiting });
+    });
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the record");
+    release
+}
+
+/// The second daemon has read the answer when it stops too, so the mode of the agent must not have replaced the person's by then.
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_gets_its_mode_when_the_next_daemon_stops_right_after_it_read_the_answer() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_session_in_a_held_opening(&h, "session/load");
+    let _held = restart_into_a_held_replay(&mut h, |r| r["result"]["sessionId"] == "acp-s1", || acp_opens(&gemini));
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "yolo" && v["model"] == "smart");
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
+    assert_eq!((acp_asked(&gemini, "session/set_mode"), acp_asked(&gemini, "session/set_config_option")), (1, 1));
+}
+
+/// A message that runs before them would run in the agent's default mode.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_during_a_replay_goes_to_an_acp_agent_after_its_mode_and_model() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_session_in_a_held_opening(&h, "session/load");
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || acp_opens(&gemini));
+    h.conn().call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    held.send(()).unwrap();
+    wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
+    let lines = beside(&gemini, "lines");
+    let at = |method: &str| lines.find(&format!(r#""method":"{method}""#));
+    assert!(at("session/set_mode").is_some() && at("session/set_mode") < at("session/prompt") && at("session/set_config_option") < at("session/prompt"), "{lines}");
+}
+
+/// A conversation with one turn, whose agent starts again and has got its session/load. It drops as many loads as $0.drops has lines, holds its answer to
+/// the others while $0.hold exists, and writes $0.replayed before that.
+#[cfg(unix)]
+fn acp_session_with_a_load_under_way(h: &Harness, name: &str, drops: usize) -> (String, PathBuf) {
+    let stub = REFUSING_ACP
+        .replacen("    session/load)\n", "    session/load)\n      if [ -s \"$0.drops\" ]; then sed 1d \"$0.drops\" > \"$0.left\"; mv \"$0.left\" \"$0.drops\"; continue; fi\n", 1)
+        .replacen("done < \"$0.prompts\"\n", "done < \"$0.prompts\"\n      : > \"$0.replayed\"; while [ -e \"$0.hold\" ]; do sleep 0.05; done\n", 1);
+    assert!(stub.contains("$0.drops") && stub.contains("$0.replayed"), "the stub drops and waits");
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &stub);
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: one", "assistant: seen one"]);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(h, bare(&id)).is_empty());
+    flag(&gemini, "hold");
+    std::fs::write(format!("{}.drops", gemini.display()), "drop\n".repeat(drops)).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    acp_has_load(&gemini, 1, drops);
+    (id, gemini)
+}
+
+/// Waits until the agent has its load number `n`, of which it drops the first `drops`.
+#[cfg(unix)]
+fn acp_has_load(agent: &Path, n: usize, drops: usize) {
+    let left = || beside(agent, "drops").lines().count();
+    wait_until("the agent to have the load", || acp_asked(agent, "session/load") == n && if n <= drops { left() == drops - n } else { flagged(agent, "replayed") });
+}
+
+/// Leaves the notes of the agent's daemon as they are when it stops between the write of session/load and the note of that.
+#[cfg(unix)]
+fn forget_that_the_load_went_in(host: &Path) {
+    let noted = host.join("noted");
+    let notes = std::fs::read_to_string(&noted).unwrap();
+    let upto = notes.find(r#""method":"session/load""#).and_then(|at| Some(at + notes[at..].find('\n')? + 1)).unwrap();
+    let messages = notes[upto..].lines().filter(|line| line.contains("\"draft\"")).map(|line| format!("{line}\n")).collect::<String>();
+    std::fs::write(&noted, format!("{}{messages}", &notes[..upto])).unwrap();
+}
+
+#[cfg(unix)]
+fn only_host(h: &Harness, session: &str) -> PathBuf {
+    wait_until("one agent process", || conversation_hosts(h, bare(session)).len() == 1);
+    conversation_hosts(h, bare(session)).remove(0).0
 }
 
 /// t-7xzspr79: the daemon can go after a load went in and before it noted that, so the next one must ask again. The agent may have
@@ -18632,41 +18723,13 @@ fn a_mode_and_model_picked_while_an_acp_session_opens_are_the_ones_the_agent_get
 #[cfg(unix)]
 #[test]
 fn an_acp_conversation_shows_once_when_its_load_goes_out_twice() {
-    for (name, drops) in [("had-it", false), ("lost-it", true)] {
+    for (name, drops) in [("had-it", 0), ("lost-it", 1)] {
         let mut h = Harness::start();
-        let load = "    session/load)\n";
-        let held = REFUSING_ACP.replacen(
-            load,
-            r#"    session/load)
-      if [ -e "$0.drops" ]; then rm "$0.drops"; continue; fi
-"#,
-            1,
-        );
-        let answer = "done < \"$0.prompts\"\n";
-        let held = held.replacen(answer, "done < \"$0.prompts\"\n      : > \"$0.replayed\"; while [ -e \"$0.hold\" ]; do sleep 0.05; done\n", 1);
-        assert!(held.contains("$0.drops") && held.contains("$0.replayed"), "the stub drops and waits");
-        let gemini = executable(&h.dir.path().join("bin/gemini"), &held);
-        let mut conn = h.conn();
-        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
-        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
-        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: one", "assistant: seen one"]);
-        conn.call("session.stop", json!({"session": id})).unwrap();
-        wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
-
-        flag(&gemini, "hold");
-        if drops {
-            flag(&gemini, "drops");
-        }
-        conn.call("session.start", json!({"session": id})).unwrap();
-        wait_until("the first load", || if drops { acp_asked(&gemini, "session/load") == 1 && !flagged(&gemini, "drops") } else { flagged(&gemini, "replayed") });
-        let (dir, _) = conversation_hosts(&h, bare(&id)).remove(0);
-        h.restart_after(|_| {
-            let noted = dir.join("noted");
-            let notes = std::fs::read_to_string(&noted).unwrap();
-            let upto = notes.find(r#""method":"session/load""#).and_then(|at| Some(at + notes[at..].find('\n')? + 1)).unwrap();
-            std::fs::write(&noted, &notes[..upto]).unwrap();
-        });
+        let (id, gemini) = acp_session_with_a_load_under_way(&h, name, drops);
+        let host = only_host(&h, &id);
+        h.restart_after(|_| forget_that_the_load_went_in(&host));
+        // Before that, the first process would still answer, and nothing would be lost.
+        acp_has_load(&gemini, 2, drops);
         std::fs::remove_file(format!("{}.hold", gemini.display())).unwrap();
         let mut conn = h.conn();
         conversation_until(&mut conn, &id, |v| v["status"] == "idle");
@@ -18676,6 +18739,58 @@ fn an_acp_conversation_shows_once_when_its_load_goes_out_twice() {
         assert_eq!(read_prompts(&gemini), ["one", "two"], "{name}");
         assert_eq!(acp_asked(&gemini, "session/load"), 2, "{name}: each process loads once");
     }
+}
+
+/// Each daemon stops at the same place. Every one of them starts the agent once more, and what waited is neither lost nor sent twice.
+#[cfg(unix)]
+#[test]
+fn restarts_that_each_cut_an_acp_load_leave_one_agent_and_keep_the_queue() {
+    for stopped in [false, true] {
+        let mut h = Harness::start();
+        let (id, gemini) = acp_session_with_a_load_under_way(&h, "cut-again", 3);
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "early"})).unwrap();
+        conn.call("conversation.queue", json!({"session": id, "id": "q-a", "text": "queued"})).unwrap();
+        for load in 2..=4 {
+            let host = only_host(&h, &id);
+            h.restart_after(|paths| {
+                forget_that_the_load_went_in(&host);
+                let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+                store.queue_set_stopped(bare(&id), "gemini", stopped).unwrap();
+            });
+            acp_has_load(&gemini, load, 3);
+        }
+        only_host(&h, &id);
+        std::fs::remove_file(format!("{}.hold", gemini.display())).unwrap();
+        let mut conn = h.conn();
+        let left = if stopped { vec!["queued".to_owned()] } else { Vec::new() };
+        let prompts: &[&str] = if stopped { &["one"] } else { &["one", "queued"] };
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == left && read_prompts(&gemini) == prompts);
+        assert_eq!(unsent(&view).into_iter().map(|(_, text, _)| text).collect::<Vec<_>>(), ["early"], "{stopped}: {view}");
+        assert_eq!((acp_asked(&gemini, "session/load"), acp_asked(&gemini, "session/new")), (4, 1), "{stopped}: one load for each daemon");
+    }
+}
+
+/// Such a message waits for the session to open, and the process it waits in is replaced. It still goes, before the queue.
+#[cfg(unix)]
+#[test]
+fn messages_sent_while_a_cut_acp_load_replays_reach_the_next_process_once() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_session_with_a_load_under_way(&h, "in-replay", 1);
+    h.conn().call("conversation.queue", json!({"session": id, "id": "q-a", "text": "queued"})).unwrap();
+    let host = only_host(&h, &id);
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || forget_that_the_load_went_in(&host));
+    let mut conn = h.conn();
+    for text in ["two", "three"] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    }
+    std::fs::remove_file(format!("{}.hold", gemini.display())).unwrap();
+    held.send(()).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && (!unsent(v).is_empty() || read_prompts(&gemini).len() == 4 && queued_texts(v).is_empty()));
+    assert!(unsent(&view).is_empty(), "{view}");
+    assert_eq!(read_prompts(&gemini), ["one", "two", "three", "queued"]);
+    assert_eq!(user_rows(&view), ["one", "two", "three", "queued"], "{view}");
+    assert!(view["items"].as_array().unwrap().iter().all(|item| item["event"].is_null()), "no turn was cut off: {view}");
 }
 
 /// The refusal comes to this daemon, or to the next one, which reads it in the log of the agent. That one has the earlier turns only from the agent.

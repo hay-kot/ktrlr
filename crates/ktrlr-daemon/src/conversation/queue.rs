@@ -94,6 +94,23 @@ fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), Rp
     state.sessions.queue_reorder(&key.session, &key.agent, &order).map_err(store_error)
 }
 
+/// As `put_back`, for messages that were still on their way when their agent was replaced: also before the ones sent after them, which
+/// wait at the front for the turn these began.
+pub(super) fn put_back_first(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvKey, messages: Vec<HandedBack>) -> Vec<String> {
+    let ids = put_back(inner, state, key, messages);
+    if ids.is_empty() {
+        return ids;
+    }
+    let is_back = |row: &String| row.strip_prefix(STEER_PREFIX).is_some_and(|id| ids.iter().any(|back| back == id));
+    let ordered = waiting(state, key).into_iter().map(|row| row.id).collect::<Vec<String>>();
+    let (mut order, others): (Vec<String>, Vec<String>) = ordered.into_iter().partition(is_back);
+    order.extend(others);
+    if let Err(e) = state.sessions.queue_reorder(&key.session, &key.agent, &order) {
+        tracing::warn!(conversation = %key.address(), "cannot put the messages for the next process first in the queue: {e}");
+    }
+    ids
+}
+
 /// `conversation.send` while a turn runs, for an agent whose protocol has no steer (`Steer::AfterTurn`): the message goes to the
 /// front of the queue, so it is the next prompt written when the turn ends. A message that replaces an unsent one takes
 /// that item out of the conversation, as `send` does. None when `send` writes it as usual: the agent can steer, no turn
