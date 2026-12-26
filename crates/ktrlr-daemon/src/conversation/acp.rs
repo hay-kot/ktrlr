@@ -880,7 +880,7 @@ impl FoldApi for Fold {
     }
 
     fn drop_held(&mut self) -> bool {
-        self.catching_up && !std::mem::take(&mut self.queued).is_empty()
+        !std::mem::take(&mut self.queued).is_empty()
     }
 
     /// `session/prompt` has no steer: a message sent mid-turn waits in the daemon's queue (`queue::hold_until_turn_ends`).

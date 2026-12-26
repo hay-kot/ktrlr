@@ -19125,26 +19125,91 @@ fn a_message_an_acp_replay_sends_on_is_not_given_back() {
     assert_eq!(acp_asked(&gemini, "session/prompt"), 1);
 }
 
-/// The end of the replay would send it after the cancel.
+/// The fold holds the message until the session is open and the replay ended, and would send it after the cancel.
 #[cfg(unix)]
 #[test]
-fn a_stop_during_an_acp_replay_puts_the_message_that_waits_for_its_end_in_the_stopped_queue() {
-    for opened in [false, true] {
+fn a_stop_puts_a_message_that_waits_for_an_acp_agent_in_the_stopped_queue() {
+    for stage in ["opening", "replay before the answer", "replay after the answer"] {
         let mut h = Harness::start();
         let (id, gemini) = acp_session_in_a_held_opening(&h, "session/load");
-        let matches = move |r: &Value| if opened { r["result"]["sessionId"] == "acp-s1" } else { r["result"]["agentCapabilities"].is_object() };
-        let held = restart_into_a_held_replay(&mut h, matches, || acp_opens(&gemini));
+        let answered = stage == "replay after the answer";
+        let matches = move |r: &Value| if answered { r["result"]["sessionId"] == "acp-s1" } else { r["result"]["agentCapabilities"].is_object() };
+        let held = (stage != "opening").then(|| restart_into_a_held_replay(&mut h, matches, || acp_opens(&gemini)));
         let mut conn = h.conn();
         conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
         conn.call("conversation.interrupt", json!({"session": id})).unwrap();
-        held.send(()).unwrap();
+        match held {
+            Some(held) => held.send(()).unwrap(),
+            None => acp_opens(&gemini),
+        }
         wait_until("the settings", || acp_asked(&gemini, "session/set_mode") == 1 && acp_asked(&gemini, "session/set_config_option") == 1);
         let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "yolo");
-        assert_eq!((queued_texts(&view), user_rows(&view), unsent(&view).len()), (vec!["go".to_owned()], Vec::new(), 0), "{opened}: {view}");
+        assert_eq!((queued_texts(&view), user_rows(&view), unsent(&view).len()), (vec!["go".to_owned()], Vec::new(), 0), "{stage}: {view}");
         conn.call("conversation.send", json!({"session": id, "text": "next"})).unwrap();
         wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
-        assert!(beside(&gemini, "lines").contains(r#""text":"next""#), "{opened}: only what the person sent after the stop");
+        assert!(beside(&gemini, "lines").contains(r#""text":"next""#), "{stage}: only what the person sent after the stop");
     }
+}
+
+/// An ACP conversation whose first message, "one", the agent has. Its turn waits for an answer.
+#[cfg(unix)]
+fn acp_asks_in_its_first_turn(h: &Harness) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let gemini = executable(&h.dir.path().join("bin/gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "early", "path": h.folder("early"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let host = only_host(h, &id);
+    wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains(r#""wrote":true,"message":"#));
+    (id, gemini)
+}
+
+/// The replay tells only then that the agent has an earlier message, which says nothing about the one that waits.
+#[cfg(unix)]
+#[test]
+fn a_stop_keeps_a_message_sent_before_the_replay_reached_an_earlier_one() {
+    for running in [false, true] {
+        let mut h = Harness::start();
+        let (id, _) = acp_asks_in_its_first_turn(&h);
+        if !running {
+            h.conn().call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+            conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+        }
+        let first = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        let ((held, reached), (release, waiting)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let matches = move |r: &Value| if running { r["method"] == "session/request_permission" } else { r["result"]["stopReason"].is_string() };
+        *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(matches), held, release: waiting });
+        first.send(()).unwrap();
+        reached.recv_timeout(TIMEOUT).expect("the replay reaches the turn");
+        let stopped = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        assert!(!running || stopped["status"] != "idle", "the earlier turn still runs: {stopped}");
+        release.send(()).unwrap();
+        wait_until("the replay to end", || conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).is_err_and(|e| kind(&e) == "not_found"));
+        let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+        assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["two".to_owned()], vec!["one".to_owned()]), "{running}: {view}");
+    }
+}
+
+/// The replay ends an earlier turn after the send, and the conversation must not look idle for the queue then.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_waits_for_a_message_sent_before_the_replay_ended_an_earlier_turn() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_asks_in_its_first_turn(&h);
+    h.conn().call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    queue_up(&mut conn, &id, "q-later", "later");
+    held.send(()).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(queued_texts(&view), ["later"], "{view}");
+    assert_eq!(acp_asked(&gemini, "session/prompt"), 2, "{}", beside(&gemini, "lines"));
 }
 
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.

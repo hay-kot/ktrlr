@@ -216,7 +216,7 @@ pub(crate) trait Fold: Send {
         0
     }
 
-    /// Forgets the messages it holds only until a replay ends. False when it holds none for that.
+    /// Forgets the messages it holds until the agent is ready, for a stop. False when it holds none, or cannot forget them.
     fn drop_held(&mut self) -> bool {
         false
     }

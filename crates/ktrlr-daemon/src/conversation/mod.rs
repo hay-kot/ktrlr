@@ -3629,8 +3629,9 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     let records = conversation.driver.as_mut().map(|d| d.interrupt()).unwrap_or_default();
     let taken = records.iter().map(|record| stdin.push(record, None)).last();
     let stops = in_turn(conversation.status) || conversation.status == ConversationStatus::Starting;
-    // The end of the replay would send them after the stop. They wait in the stopped queue instead.
+    // They would go out after the stop, once the agent is ready. They wait in the stopped queue instead.
     let held = if conversation.driver.as_mut().is_some_and(|d| d.drop_held()) { conversation.take_held() } else { Vec::new() };
+    let stops_queue = stops || !held.is_empty();
     if !held.is_empty() {
         requeue_held(inner, &mut state, &slot.key, held);
         publish_restarted(&mut state, &slot.key);
@@ -3652,7 +3653,7 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
         publish_changed(&mut state, &slot.key);
     }
     // Also at a second Stop: a message sent since the first one asked the queue to go on.
-    if stops {
+    if stops_queue {
         queue::set_stopped(&mut state, &slot.key, true);
     }
     view_of(&state, &slot.key, agent.as_str(), false)
@@ -4361,7 +4362,11 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
     }
     if let Some(draft) = draft {
         conversation.sent_to_leave(&item.id, &draft.text);
-        let began = !in_turn(conversation.status) || conversation.turn_started_at.is_none();
+        let mut began = !in_turn(conversation.status) || conversation.turn_started_at.is_none();
+        // The turn is this message's, and not that of one the person sent during the replay.
+        for held in conversation.pending.iter_mut().filter(|p| matches!(p.way, Way::Held)) {
+            began |= std::mem::take(&mut held.began);
+        }
         conversation.pending.push(Pending { id: item.id.clone(), began, draft: draft.clone(), runs: Vec::new(), way: Way::Replayed });
     }
     conversation.transcript.entry(&item.id, || item.clone());
@@ -4385,9 +4390,9 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item,
 fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str, record: Option<&Value>) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    // Its record completes every message held before it too.
+    // Its record completes every message held before it too, but not one that the person sent to this daemon during the replay.
     if let Some(at) = conversation.pending.iter().position(|p| p.id == id) {
-        conversation.pending[..=at].iter_mut().for_each(|p| p.way = Way::Arrived);
+        conversation.pending[..=at].iter_mut().filter(|p| !matches!(p.way, Way::Held)).for_each(|p| p.way = Way::Arrived);
         if let Some(text) = conversation.driver.as_ref().zip(record).and_then(|(driver, record)| driver.message_text(record)) {
             let draft = conversation.pending[at].draft.clone();
             conversation.unread.push(Unread { id: id.to_owned(), verbatim: draft.text.starts_with(KEEP_PLAIN), draft, runs: Vec::new(), text });
@@ -4501,6 +4506,15 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
         let records: Vec<Value> = opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).collect();
+        // The replay can end an earlier turn after the person sent these. An idle conversation would let the queue go on top of them.
+        if !in_turn(conversation.status)
+            && let Some(first) = conversation.pending.iter_mut().find(|p| matches!(p.way, Way::Held))
+        {
+            first.began = true;
+            conversation.unbegun = false;
+            conversation.turn_started_at = Some(now_ms());
+            conversation.status = ConversationStatus::Working;
+        }
         push_released(inner, key, conversation, &records);
     }
     conversation.refresh_activity();
