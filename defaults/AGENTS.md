@@ -4015,7 +4015,8 @@ unavailable (exit 5) with the reason and both paths.
   Enter, waits while a person has an unsent draft in the box, refuses a
   blocked program without `--force`, and `--if idle|working` types only on
   that exact status. Text for an agent whose terminal shows a shell prompt instead (the agent exited, crashed or was suspended) is
-  refused with a conflict and nothing typed; so is `ktrl review send`. `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  refused with a conflict and nothing typed; so is `ktrl review send`. The daemon then closes that agent: a code session keeps the
+  terminal as a plain shell terminal, a chat ends it, and `ktrl session open <session> agent` brings the agent back on its conversation. `ktrl terminal list|read|send|keys` do the same for any core terminal.
   `ktrl hc --session <session> <hc command...>` runs any herdr-core `hc` command against a session's terminal on the machine it lives on
   (`--machine <name>` instead of a session runs it there with no terminal; `--agent pi-2` names the agent when the session has several, `--terminal shell` another terminal of the session). The terminal
   goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put, so

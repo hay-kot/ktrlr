@@ -698,6 +698,7 @@ fn watch(inner: &Arc<Inner>) {
     let mut backoff = Duration::from_secs(1);
     // Kept across streams: a terminal that ended while core was unreachable is missing from the next snapshot.
     let mut seen = pins::SeenTerminals::default();
+    let mut in_front = crate::agent_exits::AgentsInFront::default();
     let mut repeats = Repeats::default();
     while !inner.stopping.load(Ordering::SeqCst) {
         match inner.terminals.watch() {
@@ -728,6 +729,7 @@ fn watch(inner: &Arc<Inner>) {
                     crate::agent_launches::ended(inner, agents);
                     inner.herdr_labels.follow(inner, &changes);
                     screens.follow(inner, board.all());
+                    in_front.follow(inner, board.all());
                     stop_ended(inner, ended);
                     if closed {
                         break;
@@ -1891,6 +1893,10 @@ fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) 
     let session = resolve(&inner.state(), &caller.id)?;
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: its agent stays stopped", session.id, session.state.as_str())));
+    }
+    // Core starts a lost terminal in the home folder when its own is gone, where the agent would find none of its conversations.
+    if !Path::new(&session.path).is_dir() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the folder of session {} is gone ({}): its agent stays closed", session.id, session.path)));
     }
     let short = |address: &str| address.rsplit('/').next().unwrap_or(address).to_owned();
     let live = live_terminals(inner, &session);

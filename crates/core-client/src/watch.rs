@@ -332,6 +332,12 @@ impl StatusBoard {
                         known.turn = *turn;
                     }
                 }
+                // The record stays current for readers, as for a turn: a program that ends inside its terminal changes only this.
+                EventKind::Other { kind, data } if kind == "foreground" => {
+                    if let Some(known) = self.terminals.get_mut(address) {
+                        known.extra.insert("foreground".to_owned(), data.clone());
+                    }
+                }
                 EventKind::Title { .. } | EventKind::Lost | EventKind::Other { .. } => {}
             },
             Change::Closed => {}
@@ -585,6 +591,9 @@ mod tests {
         assert_eq!(other_kind.len(), 1);
         assert_eq!(board.apply(&event("t1", EventKind::Turn { turn: 4 })), vec![]);
         assert_eq!(board.terminals("s1").next().unwrap().turn, 4, "the record keeps the turn");
+        let shell = json!({"pid": 7, "name": "zsh", "argv": ["/bin/zsh", "-li"], "cwd": "/"});
+        assert_eq!(board.apply(&event("t1", EventKind::Other { kind: "foreground".into(), data: shell.clone() })), vec![]);
+        assert_eq!(board.terminals("s1").next().unwrap().extra.get("foreground"), Some(&shell), "the record keeps what runs in front");
         assert_eq!(board.apply(&event("t9", status("working", None, None))), vec![], "a terminal without the key");
     }
 

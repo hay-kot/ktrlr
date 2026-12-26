@@ -12030,6 +12030,21 @@ fn a_lost_chat_terminal_comes_back_on_the_chats_conversation() {
     assert_eq!(kind(&caller.call("session.revive", json!({"terminal": short})).unwrap_err()), "conflict");
 }
 
+/// Core starts a lost terminal in the home folder when its own is gone. The agent would resume nothing there, so it stays closed.
+#[test]
+fn a_lost_agent_terminal_whose_folder_is_gone_does_not_come_back() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("gone");
+    let id = create_id(&mut conn, json!({"name": "gone", "path": folder, "agent": "claude"}));
+    let terminal = agent_terminals(&h, &id).pop().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut caller = conn_as(&h, Some(&id), None);
+    let refused = caller.call("session.revive", json!({"terminal": terminal.address.rsplit('/').next().unwrap()})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("is gone"), "{refused}");
+}
+
 /// `conversation.new` (resume model rule 3, Hayden's Q3): a new conversation in the agent's own place, whichever view it
 /// shows in. A stopped session only forgets its conversation, and an agent that names its own id gets none from ktrlr.
 #[test]
@@ -14896,10 +14911,87 @@ fn a_summary_whose_terminal_does_not_get_ready_in_time_waits_as_not_sent() {
 }
 
 /// Puts `argv` in front of terminal `address`, as core's `foreground` reports it.
+/// Only core's record changes: the watcher hears nothing of it.
 fn in_front(h: &Harness, address: &str, argv: &[&str]) {
-    let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap();
-    let foreground = json!({"pid": 4242, "name": name, "argv": argv, "cwd": "/"});
-    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().extra.insert("foreground".into(), foreground);
+    foreground_record(h, address, argv, 4242);
+}
+
+fn foreground_record(h: &Harness, address: &str, argv: &[&str], pid: u32) -> Value {
+    let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap().trim_start_matches('-').to_owned();
+    let foreground = json!({"pid": pid, "name": name, "argv": argv, "cwd": "/"});
+    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().extra.insert("foreground".into(), foreground.clone());
+    foreground
+}
+
+/// Puts `argv` in front of terminal `address` and sends core's `foreground` event for it.
+fn in_front_as(h: &Harness, address: &str, argv: &[&str], pid: u32) {
+    let foreground = foreground_record(h, address, argv, pid);
+    h.changes.send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Other { kind: "foreground".into(), data: foreground } })]).unwrap();
+}
+
+/// A pid that no process has any more.
+#[cfg(unix)]
+fn ended_pid() -> u32 {
+    let mut child = spawn::spawn(&mut std::process::Command::new("true")).unwrap();
+    child.wait().unwrap();
+    child.id()
+}
+
+/// t-zpppudn7: a killed claude left its launch line's shell in its terminal, and its row said Running over it. A stopped agent (ctrl+z)
+/// lives on behind the shell, so it does not count as ended, nor does a launch line that still loads.
+#[cfg(unix)]
+#[test]
+fn an_agent_that_ends_inside_its_terminal_leaves_a_plain_shell_and_opens_again_on_its_conversation() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "ends-inside");
+    let conversation = held_conversation(&mut conn, &id);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let agent = agent_terminals(&h, &id)[0].clone();
+    let handed = |h: &Harness| h.fake.core.lock().unwrap().label_writes.iter().any(|(t, labels)| *t == agent.address && labels.get("ktrlr.role").is_some_and(|r| r == "shell"));
+
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-lic", "claude; exec \"$0\" -li", "/bin/zsh"], 4243);
+    let mut stopped = spawn::spawn(std::process::Command::new("sleep").arg("60")).unwrap();
+    in_front_as(&h, &agent.address, &["claude"], stopped.id());
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], 4243);
+    agent_status(&h, 1, "idle");
+    wait_for_status(&mut conn, &id, "idle");
+    assert!(!handed(&h), "a launch line that loads and a stopped agent leave the terminal to the agent");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")]);
+
+    stopped.kill().unwrap();
+    stopped.wait().unwrap();
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], 4243);
+    wait_until("the agent's terminal to become a plain terminal", || handed(&h));
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the agent to close", || agent_rows(&mut h.conn(), &id) == [row("claude", "closed", "terminal")]);
+    let shell = h.fake.terminals().into_iter().find(|t| t.address == agent.address).unwrap();
+    assert!(shell.is_live() && shell.labels["ktrlr.role"] == "shell" && shell.labels["ktrlr.terminal"].starts_with("shell"), "{:?}", shell.labels);
+    assert!(!shell.labels.contains_key("ktrlr.agent_session"), "{:?}", shell.labels);
+
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    let back = agent_terminals(&h, &id);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0].labels["ktrlr.terminal"], "claude", "the same agent comes back, not claude-2");
+    assert!(launched_line(&back[0]).contains(&conversation), "on its conversation: {}", launched_line(&back[0]));
+}
+
+/// In a chat, core starts a shell in place of an agent that died by a signal. A chat has no use for it.
+#[cfg(unix)]
+#[test]
+fn a_chat_whose_agent_ends_inside_its_terminal_ends_that_terminal_and_closes_the_agent() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let agent = chat_terminals(&h)[0].clone();
+    in_front_as(&h, &agent.address, &["claude"], ended_pid());
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-l"], 4243);
+    wait_until("the shell's terminal to end", || h.fake.core.lock().unwrap().killed.iter().any(|(t, _)| *t == agent.address));
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the agent to close", || agent_rows(&mut h.conn(), &id).iter().all(|(_, state, _)| state != "running"));
 }
 
 /// t-zpppudn7: an agent that exits or is killed leaves its launch line's shell, or core's own, in its terminal, and that shell runs

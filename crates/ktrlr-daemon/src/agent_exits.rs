@@ -1,0 +1,94 @@
+//! Agents that end inside a terminal that lives on. A code session's launch line runs `exec "$0" -li` after its agent, and core
+//! starts a login shell in place of a kept program that died by a signal, so the terminal stays live with a shell at its prompt
+//! and core reports no end. Its agent's row would say Running over that shell. This turns a code session's terminal into a plain
+//! shell terminal and ends a chat's, which has no use for a shell; the watcher then sees the agent terminal go and closes the row
+//! (`agent_rows::exited`), so `session.open` brings the agent back on its conversation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use core_client::types::{Labels, Terminal};
+use sessions::Kind;
+use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
+
+use crate::Inner;
+use crate::terminals::{is_shell, shell_in_front};
+
+/// The labels that make a terminal an agent's. A plain terminal keeps the session's and the tab's.
+const AGENT_LABELS: &[&str] = &[AGENT_SESSION_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_ADAPTER_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL];
+
+/// What the watcher knows of each agent terminal's foreground between batches.
+#[derive(Default)]
+pub(crate) struct AgentsInFront {
+    /// The last program other than a shell in front of each agent terminal: the agent, or a child it runs.
+    programs: BTreeMap<String, u32>,
+    /// Terminals handed over already, until core's news of it arrives.
+    handed: BTreeSet<String>,
+}
+
+impl AgentsInFront {
+    /// Hands over every agent terminal whose agent ended inside it. Reads and writes core, so call it outside the state lock.
+    pub(crate) fn follow<'a>(&mut self, inner: &Arc<Inner>, terminals: impl Iterator<Item = &'a Terminal>) {
+        let agents: Vec<&Terminal> = terminals.filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())).collect();
+        self.programs.retain(|address, _| agents.iter().any(|t| &t.address == address));
+        self.handed.retain(|address| agents.iter().any(|t| &t.address == address));
+        let mut ended = Vec::new();
+        for t in agents {
+            let Some((name, pid)) = foreground(t) else { continue };
+            if !is_shell(&name) {
+                self.programs.insert(t.address.clone(), pid);
+            } else if shell_in_front(t).is_some() && !self.handed.contains(&t.address) && !self.suspended(&t.address) {
+                ended.push(t.clone());
+            }
+        }
+        for t in ended {
+            if hand_over(inner, &t) {
+                self.handed.insert(t.address.clone());
+            }
+        }
+    }
+
+    /// A program stopped by ctrl+z lives on behind the shell, so the agent did not end. A program that ended is gone. With none known (the
+    /// daemon started after the agent was in front last) the agent counts as ended.
+    fn suspended(&self, address: &str) -> bool {
+        self.programs.get(address).is_some_and(|pid| crate::platform::alive(*pid))
+    }
+}
+
+fn foreground(t: &Terminal) -> Option<(String, u32)> {
+    let foreground = t.extra.get("foreground")?;
+    let name = foreground.get("name")?.as_str()?.to_owned();
+    let pid = foreground.get("pid")?.as_u64().and_then(|pid| u32::try_from(pid).ok())?;
+    Some((name, pid))
+}
+
+/// Makes agent terminal `t` a plain terminal of its code session, or ends it in a chat. Answers whether core took it.
+fn hand_over(inner: &Arc<Inner>, t: &Terminal) -> bool {
+    let (Some(session), Some(agent)) = (t.labels.get(SESSION_LABEL), t.labels.get(TERMINAL_LABEL)) else { return false };
+    let (kind, rows, live) = {
+        let state = inner.state();
+        let Ok(record) = state.sessions.get(session) else { return false };
+        let live = state.live.terminals.get(&record.id).cloned().unwrap_or_default();
+        (record.kind, crate::agent_rows::rows(&state, &record.id), live)
+    };
+    let done = match kind {
+        Kind::Code => {
+            let name = crate::agent_rows::free_name(&rows, &live, crate::agent_sessions::DEFAULT_SHELL);
+            let mut labels: Labels = AGENT_LABELS.iter().map(|key| ((*key).to_owned(), String::new())).collect();
+            labels.insert(ROLE_LABEL.to_owned(), Role::Shell.as_str().to_owned());
+            labels.insert(TERMINAL_LABEL.to_owned(), name);
+            inner.terminals.label(&t.address, &labels)
+        }
+        Kind::Chat => inner.terminals.kill(&t.address),
+    };
+    match done {
+        Ok(()) => {
+            tracing::info!(session, agent, terminal = %t.address, "an agent ended inside its terminal, which shows a shell prompt now: its agent closes");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(session, agent, terminal = %t.address, "cannot hand over the terminal of an agent that ended inside it: {}", e.message);
+            false
+        }
+    }
+}

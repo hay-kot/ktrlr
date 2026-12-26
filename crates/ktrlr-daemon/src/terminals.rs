@@ -294,13 +294,18 @@ pub(crate) fn send_text_last(terminals: &dyn Terminals, address: &str, text: &st
 /// that core starts in place of a lost program, or the shell a suspended agent leaves in front.
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "nu", "tcsh", "csh", "pwsh", "xonsh", "elvish"];
 
+/// Whether `name`, a program's name as the OS has it, is a shell's.
+pub(crate) fn is_shell(name: &str) -> bool {
+    SHELLS.contains(&name.strip_prefix('-').unwrap_or(name))
+}
+
 /// The name of the shell core shows in front of terminal `t` at its prompt: a known shell with no command to run. A
 /// launch line that still loads runs as `zsh -lic <line>`, so it does not count. None when core reports no foreground.
 pub(crate) fn shell_in_front(t: &Terminal) -> Option<String> {
     let foreground = t.extra.get("foreground")?;
     let name = foreground.get("name")?.as_str()?;
     let name = name.strip_prefix('-').unwrap_or(name);
-    if !SHELLS.contains(&name) {
+    if !is_shell(name) {
         return None;
     }
     let argv = foreground.get("argv").and_then(serde_json::Value::as_array);
@@ -318,7 +323,7 @@ pub(crate) fn refuse_shell(t: &Terminal, session: &str) -> Result<(), RpcError> 
     let Some(shell) = shell_in_front(t) else { return Ok(()) };
     let agent = t.labels.get(sessions::view::TERMINAL_LABEL).map_or("the agent", String::as_str);
     Err(RpcError::new(ErrorKind::Conflict, format!("{agent} of session {session} no longer runs in terminal {}: it shows a {shell} prompt, so nothing was typed", t.address))
-        .hint("the agent exited, crashed or was suspended; start it again in that terminal (fg brings back a suspended one) and send again"))
+        .hint(format!("the agent exited, crashed or was suspended; ktrl session open {session} {agent} brings it back on its conversation")))
 }
 
 /// [`refuse_shell`] on core's current record of `address`. A record core cannot give leaves the send to fail on its own.

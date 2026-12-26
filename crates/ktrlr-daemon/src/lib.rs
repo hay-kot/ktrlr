@@ -6,6 +6,7 @@ mod actions;
 mod agent_address;
 mod agent_alerts;
 mod agent_drivers;
+mod agent_exits;
 mod agent_launches;
 mod agent_rows;
 mod agent_sessions;
