@@ -92,6 +92,9 @@ const MODE_REQUEST: &str = "mode-";
 /// The request id prefix of `set_model` requests, so their error replies find their way to the view.
 const MODEL_REQUEST: &str = "model-";
 
+/// The request id prefix of `interrupt` requests, so their replies tell which turn a stop ended.
+const INTERRUPT_REQUEST: &str = "interrupt-";
+
 /// The request id prefix of the `initialize` request, whose reply lists the models.
 pub(crate) const INITIALIZE_REQUEST: &str = "init-";
 
@@ -554,6 +557,8 @@ pub(crate) struct Fold {
     main_model: Option<String>,
     /// The conversation the last `init` named.
     running: Option<String>,
+    /// claude took an interrupt from Ktrlr, and no turn has ended since.
+    interrupted: bool,
     /// A replay is under way, and only its end tells whether a turn runs that a message would join.
     catching_up: bool,
     /// Messages sent during the replay.
@@ -852,6 +857,10 @@ impl Fold {
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
+            "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INTERRUPT_REQUEST)) && record["response"]["subtype"] == "success" => {
+                self.interrupted = true;
+                (Vec::new(), Signal::None)
+            }
             // The whole list again, soon after a command, a skill or a plugin came or went.
             "system" if record["subtype"] == "commands_changed" => {
                 self.news.commands = Some(commands_of(record));
@@ -884,7 +893,9 @@ impl Fold {
                 self.turn_open = false;
                 self.news.answered = answered(record);
                 self.news.context_window = self.context_window(&record["modelUsage"]);
-                let error = (record["is_error"] == true || record["subtype"] != "success").then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
+                let stopped = std::mem::take(&mut self.interrupted) && ends_on_interrupt(record);
+                let error = (!stopped && (record["is_error"] == true || record["subtype"] != "success"))
+                    .then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
             }
             "control_request" if record["request"]["subtype"] == "can_use_tool" => {
@@ -1328,6 +1339,13 @@ fn message_id(uuid: &str) -> String {
     format!("{MESSAGE_ID}{uuid}")
 }
 
+/// Whether a `result` can be the end of a turn that was interrupted, which claude reports as an error without words. An older claude gives
+/// no `terminal_reason`.
+fn ends_on_interrupt(result: &Value) -> bool {
+    let aborted = result["terminal_reason"].as_str().is_none_or(|reason| reason.starts_with("aborted_"));
+    result["subtype"] == "error_during_execution" && result["result"].is_null() && aborted
+}
+
 /// The messages of the turn that a `result` ends: the one that began it and each one claude took into it. The single name counts too, for a
 /// claude that sends no list.
 fn answered(result: &Value) -> Vec<String> {
@@ -1662,7 +1680,7 @@ impl FoldApi for Fold {
     }
 
     fn interrupt(&mut self) -> Vec<Value> {
-        vec![interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
+        vec![interrupt(&format!("{INTERRUPT_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
     }
 
     fn stop_task(&mut self, task: &str) -> Vec<Value> {
@@ -2258,6 +2276,23 @@ mod tests {
     fn a_failed_turn_reports_its_error() {
         let (_, signals) = fold(&[json!({"type":"result","subtype":"error_during_execution","is_error":true})]);
         assert_eq!(signals[0], Signal::TurnDone { error: Some("error_during_execution".into()) });
+    }
+
+    /// claude 2.1.358 answers the interrupt before it ends the turn, with the same subtype as a turn that failed.
+    #[test]
+    fn a_turn_that_ktrlr_interrupted_ends_without_an_error() {
+        let taken = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "interrupt-4", "response": {"still_queued": []}}});
+        let ended = |reason: &str| json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "terminal_reason": reason});
+        let failed = Signal::TurnDone { error: Some("error_during_execution".into()) };
+        for reason in ["aborted_streaming", "aborted_tools"] {
+            let (_, signals) = fold(&[taken.clone(), ended(reason), ended(reason)]);
+            assert_eq!(signals[1..], [Signal::TurnDone { error: None }, Signal::TurnDone { error: Some("error_during_execution".into()) }], "{reason}: one interrupt ends one turn");
+        }
+        let older = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+        assert_eq!(fold(&[taken.clone(), older]).1[1], Signal::TurnDone { error: None }, "a claude that gives no reason");
+        assert_eq!(fold(&[taken.clone(), ended("model_error")]).1[1], failed, "the turn failed before the interrupt reached it");
+        let said = json!({"type": "result", "subtype": "success", "is_error": true, "result": "API Error: overloaded", "terminal_reason": "aborted_streaming"});
+        assert_eq!(fold(&[taken, said]).1[1], Signal::TurnDone { error: Some("API Error: overloaded".into()) }, "an error with words of its own");
     }
 
     #[test]

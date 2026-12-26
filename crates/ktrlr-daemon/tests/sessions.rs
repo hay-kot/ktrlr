@@ -19988,6 +19988,95 @@ fn a_stop_takes_back_the_message_that_waits_for_codex_to_open_its_thread() {
     }
 }
 
+/// claude 2.1.358 as far as a stop goes. A turn runs until it is interrupted, except for a message with "quick", which claude answers at once,
+/// and one with "crash", which ends in an error. The messages of a turn that runs wait. An interrupt with `cancel_queued` drops them, and its
+/// answer names them and comes before the end of the turn. While $0.asleep exists claude begins no turn, up to the first interrupt, and while
+/// $0.late exists it does not answer one. It writes each line it reads to $0.lines, and each message whose turn begins to $0.began.
+#[cfg(unix)]
+const STOPPED_CLAUDE: &str = r#"#!/bin/bash
+queue=()
+running=
+uuid_of() { [[ "$1" =~ \"uuid\":\"([^\"]+)\" ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+result() { printf '{"type":"result",%s,"user_message_uuid":"%s","user_message_uuids":["%s"]}\n' "$1" "$2" "$2"; }
+begin() {
+  local id=$(uuid_of "$1")
+  printf '%s\n' "$1" >> "$0.began"
+  printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+  printf '{"type":"assistant","message":{"id":"m-%s","content":[{"type":"text","text":"turn of %s"}]}}\n' "$id" "$id"
+  case "$1" in
+    *quick*) result '"subtype":"success","is_error":false,"terminal_reason":"completed","result":"done"' "$id" ;;
+    *crash*) result '"subtype":"error_during_execution","is_error":true,"terminal_reason":"model_error"' "$id" ;;
+    *) running=$id ;;
+  esac
+}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  request=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"subtype":"initialize"'*) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$request" ;;
+    *'"subtype":"interrupt"'*)
+      while [ -e "$0.late" ]; do sleep 0.05; done
+      dropped=
+      case "$line" in *'"cancel_queued":true'*)
+        for waiting in "${queue[@]}"; do dropped="$dropped${dropped:+,}\"$(uuid_of "$waiting")\""; done
+        queue=() ;;
+      esac
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"still_queued":[],"cancelled":[%s]}}}\n' "$request" "$dropped"
+      if [ -n "$running" ]; then
+        printf '{"type":"user","uuid":"cut-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$running"
+        result '"subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":["[ede_diagnostic]"]' "$running"
+      fi
+      running=
+      rm -f "$0.asleep" ;;
+    *'"type":"user"'*) queue+=("$line") ;;
+  esac
+  while [ -z "$running" ] && [ "${#queue[@]}" -gt 0 ] && [ ! -e "$0.asleep" ]; do
+    next=${queue[0]}
+    queue=("${queue[@]:1}")
+    begin "$next"
+  done
+done
+"#;
+
+#[cfg(unix)]
+fn stopped_claude(h: &Harness, flags: &[&str]) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), STOPPED_CLAUDE);
+    flags.iter().for_each(|name| flag(&claude, name));
+    let id = create_id(&mut conn, json!({"name": "stopped", "path": h.folder("stopped"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    (id, claude)
+}
+
+/// The texts of the messages that claude began a turn for.
+#[cfg(unix)]
+fn began(claude: &Path) -> Vec<String> {
+    beside(claude, "began").lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["message"]["content"].as_str().unwrap().to_owned()).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_turn_that_a_person_stopped_shows_no_error_and_one_that_failed_does() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let (id, claude) = stopped_claude(&h, &[]);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_until("the turn", || began(&claude) == ["one"]);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(view["error"].is_null(), "{view}");
+    assert!(view["items"].as_array().unwrap().iter().any(|i| i["event"]["kind"] == "interrupted"), "the turn says it was cut off: {view}");
+    h.restart();
+    replay_ends(&mut h.conn(), &id);
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(view["error"].is_null(), "after a restart: {view}");
+    conn.call("conversation.send", json!({"session": id, "text": "crash"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| !v["error"].is_null());
+    assert_eq!(view["error"], "error_during_execution", "{view}");
+}
+
 /// codex has the first message and names its turn late. The stop is for that turn, and the message behind it goes back.
 #[cfg(unix)]
 #[test]

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A Claude turn that you stop no longer ends with the error **error_during_execution**. A turn that fails still shows its error.
+
 ## [0.1.342] - 2026-12-26
 
 ### Chats
