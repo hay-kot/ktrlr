@@ -59,6 +59,7 @@
 - A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.
 - Codex and other agents that Ktrlr starts in a conversation no longer hang when Ktrlr restarts in the second they start. Before, the conversation took messages and the agent never answered.
 - A message that did not reach codex stays below the conversation's history when codex starts again, for example after Ktrlr restarts. Before, it moved above all of the history.
+- The `/` and `$` lists of a Codex conversation show Codex's skills, on the iPhone too, and a `$skill` in your message reaches Codex as a skill. Before, the skills never showed, and the name went out as plain text. A Codex that already runs when you update gets them the next time it starts.
 - The same goes for a message that did not reach an ACP agent, such as Gemini, when the agent loads its conversation again.
 - When you send several messages while Codex loads its conversation and Ktrlr restarts at that moment, only the ones Codex did not get show as not sent. Before, the first one could show as not sent too, although Codex answered it.
 - A Claude subagent that runs in the background keeps how long it ran when Ktrlr restarts. Before, it could read as too short, or as no time at all.

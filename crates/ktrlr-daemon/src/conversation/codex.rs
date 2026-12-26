@@ -255,8 +255,9 @@ pub(crate) fn answer_questions(request: &Value, answers: Option<&std::collection
 /// The id of the `model/list` request. It sits outside the counter that numbers the rest, so the ids of the thread and
 /// its turns do not depend on it.
 const MODELS_REQUEST: u64 = 0;
-/// The id of the `skills/list` request, outside the counter for the same reason.
-const SKILLS_REQUEST: u64 = u64::MAX;
+/// The id of the `skills/list` request, outside the counter for the same reason. codex reads ids as `i64` and answers
+/// nothing to a larger one, not even an error.
+const SKILLS_REQUEST: u64 = i64::MAX as u64;
 
 /// What a reply of ours answers.
 enum Pending {
@@ -694,8 +695,9 @@ impl FoldApi for Fold {
             "turn/start" => Pending::Turn,
             _ => Pending::Other,
         };
+        let counted = !matches!(pending, Pending::Models | Pending::Skills);
         self.pending.insert(id, pending);
-        if id != MODELS_REQUEST && id != SKILLS_REQUEST {
+        if counted {
             self.next = self.next.max(id + 1);
         }
         None
@@ -1359,6 +1361,17 @@ mod tests {
         let input = fold.send("run $review, then $review again and $nope", &Attachments::default())[0]["params"]["input"].clone();
         assert_eq!(input.as_array().unwrap().len(), 2, "{input}");
         assert_eq!(input[1], json!({"type": "skill", "name": "review", "path": "/s/review/SKILL.md"}));
+    }
+
+    #[test]
+    fn a_replayed_skills_request_leaves_the_ids_of_the_next_requests_alone() {
+        // Daemons up to v0.1.339 asked with the first of these.
+        for asked in [u64::MAX, SKILLS_REQUEST] {
+            let mut fold = Fold::new(None, "/w", "codex");
+            fold.next = 7;
+            fold.replay_sent(&json!({"id": asked, "method": "skills/list", "params": {}}));
+            assert_eq!(fold.request("turn/start", json!({}), Pending::Turn)["id"], 7, "after {asked}");
+        }
     }
 
     #[test]

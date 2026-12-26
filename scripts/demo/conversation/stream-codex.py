@@ -55,6 +55,9 @@ for line in sys.stdin:
     method, rid = record.get("method"), record.get("id")
     if method is None or rid is None:
         continue
+    # A real codex reads an id as an i64, and answers nothing to a larger one, not even an error.
+    if isinstance(rid, int) and rid > 2**63 - 1:
+        continue
     params = record.get("params") or {}
     out({"id": rid, "result": result(method, params)})
     if method == "turn/start":

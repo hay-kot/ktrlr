@@ -13376,7 +13376,10 @@ fn a_message_not_sent_to_an_acp_agent_stays_after_the_history_its_next_process_r
 const STUB_CODEX_ECHO: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  # A real codex reads an id as an i64, and answers nothing to a larger one, not even an error.
+  [ -z "$id" ] || [ "$id" -le 9223372036854775807 ] 2>/dev/null || continue
   case "$line" in
+    *'"method":"skills/list"'*) printf '{"id":%s,"result":{"data":[{"cwd":"/","errors":[],"skills":[{"name":"deploy","description":"Ship it","path":"/skills/deploy/SKILL.md","enabled":true}]}]}}\n' "$id" ;;
     *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n' "$id" ;;
     *'"method":"thread/resume"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"hello"}]},{"type":"agentMessage","id":"m-0","text":"seen hello"}]}]}}}\n' "$id" ;;
@@ -13431,6 +13434,29 @@ fn a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_threa
     let lines = std::fs::read_to_string(beside("lines")).unwrap();
     assert!(!lines.contains("thread/resume"), "{lines}");
     assert_eq!(lines.matches(r#""method":"thread/start""#).count(), 1, "{lines}");
+}
+
+/// A name in the text alone tells codex nothing: a skill goes as an item of its own, with the path from codex's list.
+#[cfg(unix)]
+#[test]
+fn a_codex_conversation_lists_its_skills_and_a_message_that_names_one_sends_it() {
+    let h = Harness::start();
+    let logged = STUB_CODEX_ECHO.replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n");
+    let codex = executable(&h.dir.path().join("bin/codex"), &logged);
+    let folder = h.folder("skills-codex");
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "skills-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    let skill = |v: &Value| v["commands"].as_array().into_iter().flatten().find(|c| c["kind"] == "skill").cloned();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && skill(v).is_some());
+    assert_eq!(skill(&view).unwrap()["insert"], "$deploy", "{view}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "run $deploy now"})).unwrap();
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: seen run $deploy now".to_owned()));
+    let sent = std::fs::read_to_string(format!("{}.lines", codex.display())).unwrap();
+    let turns: Vec<Value> = sent.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(turns.last().unwrap()["params"]["input"][1], json!({"type": "skill", "name": "deploy", "path": "/skills/deploy/SKILL.md"}), "{sent}");
 }
 
 /// The daemon can go after a request went in and before it noted that. The next one cannot know, so codex gets it twice. codex refuses the
