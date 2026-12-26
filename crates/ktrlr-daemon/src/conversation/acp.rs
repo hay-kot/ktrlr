@@ -26,6 +26,8 @@ const PROTOCOL_VERSION: u64 = 1;
 
 /// ACP's `auth_required` error code: the agent needs a login before it opens a session or answers a prompt.
 const AUTH_REQUIRED: i64 = -32000;
+/// The spec's own message for it, which tells the person nothing more.
+const AUTH_REQUIRED_MESSAGE: &str = "authentication required";
 
 /// One ACP agent program: how its CLI enters ACP mode and how its terminal resumes a conversation.
 #[derive(Debug, PartialEq, Eq)]
@@ -148,7 +150,7 @@ impl AgentAdapter for Program {
     /// The agent picks the session id in its `session/new` answer, and a session holds no other: ktrlr gives an ACP
     /// agent no id up front and finds none on disk. So the id it holds is the agent's own, and its terminal and its
     /// `session/load` resume it. An agent that lost it answers `session/load` with an error, and the fold opens a new
-    /// conversation.
+    /// conversation. Without its login an agent cannot tell, so `auth_required` opens none.
     fn names_own_thread(&self) -> bool {
         false
     }
@@ -261,7 +263,8 @@ pub(crate) struct Fold {
     /// Messages sent before the session exists, or while its history still replays.
     queued: Vec<(String, Attachments)>,
     loading: bool,
-    /// What the view held before `session/load`, whose replay replaces it. It comes back when the agent opens no session.
+    /// What the view held before `session/load`, whose replay replaces it. It comes back when the process
+    /// ends before a session is open (`take_unloaded`).
     before_load: Option<Transcript>,
     /// Numbers the text items. v1 chunks need carry no message id, so a run of chunks of one kind is one item, unless
     /// the agent names the message (opencode does) and the name changes.
@@ -359,13 +362,6 @@ impl Fold {
         (Signal::SessionId(session), out)
     }
 
-    fn not_opened(&mut self, items: &mut Transcript, error: String) -> (Vec<String>, Signal, Vec<Value>) {
-        if let Some(before) = self.before_load.take() {
-            *items = Transcript { restarted: true, ..before };
-        }
-        (Vec::new(), Signal::NotOpened { error }, Vec::new())
-    }
-
     /// ACP's `modes` (`currentModeId`, `availableModes`), as `session/new` answers them.
     fn read_modes(&mut self, modes: &Value) {
         if let Some(available) = modes["availableModes"].as_array() {
@@ -426,9 +422,9 @@ impl Fold {
         let result = &record["result"];
         let error = record.get("error").map(|e| self.refusal(e));
         match (pending, error) {
-            (Pending::Initialize | Pending::New, Some(error)) => self.not_opened(items, error),
+            (Pending::Initialize | Pending::New, Some(error)) => (Vec::new(), Signal::NotOpened { error }, Vec::new()),
             // Without its login the agent cannot say whether it still has the session, so a new one must not take its place.
-            (Pending::Load, Some(error)) if record["error"]["code"] == AUTH_REQUIRED => self.not_opened(items, error),
+            (Pending::Load, Some(error)) if record["error"]["code"] == AUTH_REQUIRED => (Vec::new(), Signal::NotOpened { error }, Vec::new()),
             (Pending::Initialize, None) => {
                 self.login = result["authMethods"].as_array().into_iter().flatten().find_map(|m| m["description"].as_str()).map(str::to_owned);
                 let can_load = result["agentCapabilities"]["loadSession"] == true;
@@ -455,7 +451,7 @@ impl Fold {
             }
             (Pending::New, None) => {
                 let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
-                    return self.not_opened(items, "the agent answered session/new without a session id".into());
+                    return (Vec::new(), Signal::NotOpened { error: "the agent answered session/new without a session id".into() }, Vec::new());
                 };
                 let (signal, sends) = self.opened(items, session, result);
                 (Vec::new(), signal, sends)
@@ -510,7 +506,9 @@ impl Fold {
             return message.to_owned();
         }
         let how = self.login.as_deref().map(|how| format!(" ({})", how.trim_end_matches('.'))).unwrap_or_default();
-        format!("{} needs a login: switch to its terminal and log in there{how}, then send again.", self.agent)
+        // gemini gives this code for every failure of its login, also one that no new login repairs.
+        let said = if message.to_ascii_lowercase().starts_with(AUTH_REQUIRED_MESSAGE) { String::new() } else { format!(" It said: {message}") };
+        format!("{} needs a login: switch to its terminal and log in there{how}, then send again.{said}", self.agent)
     }
 
     /// The one line a resumed conversation shows when the agent cannot replay it.
@@ -821,6 +819,10 @@ impl FoldApi for Fold {
 
     fn loads_history(&self) -> bool {
         self.loading || self.before_load.is_some() || (self.resume.is_some() && self.session.is_none())
+    }
+
+    fn take_unloaded(&mut self) -> Option<Transcript> {
+        self.before_load.take()
     }
 
     fn held_messages(&self) -> usize {
@@ -1236,5 +1238,31 @@ mod tests {
         assert_eq!(gemini.tool_kind("Execute"), Some(ToolKind::Shell));
         assert_eq!(gemini.tool_kind("think"), None);
         assert!(named("claude").is_none(), "claude keeps its native adapter");
+    }
+
+    #[test]
+    fn only_a_login_error_on_a_load_opens_no_new_session_and_waiting_messages_stay_out_of_sight_until_one_opens() {
+        for code in [AUTH_REQUIRED, -32603] {
+            let mut fold = Fold::new("gemini", Some("s-old".into()), "/w");
+            let mut items = Transcript::default();
+            fold.start();
+            run(&mut fold, &mut items, json!({ "id": 1, "result": { "agentCapabilities": { "loadSession": true } } }));
+            let (_, signal, out) = run(&mut fold, &mut items, json!({ "id": 2, "error": { "code": code, "message": "no" } }));
+            assert!(fold.loads_history(), "{code}");
+            if code == AUTH_REQUIRED {
+                assert!(matches!(signal, Signal::NotOpened { .. }) && out.is_empty(), "{signal:?} {out:?}");
+                continue;
+            }
+            assert_eq!((signal, out[0]["method"].as_str()), (Signal::None, Some("session/new")));
+            run(&mut fold, &mut items, json!({ "id": 3, "result": { "sessionId": "s-new" } }));
+            assert!(!fold.loads_history(), "an open session has nothing more to load");
+        }
+    }
+
+    #[test]
+    fn an_auth_error_keeps_what_the_agent_said_when_that_is_more_than_the_codes_own_name() {
+        let error = |message: &str| Fold::new("gemini", None, "/w").refusal(&json!({ "code": AUTH_REQUIRED, "message": message }));
+        assert_eq!(error("Authentication required"), "gemini needs a login: switch to its terminal and log in there, then send again.");
+        assert_eq!(error("cannot reach the login server"), "gemini needs a login: switch to its terminal and log in there, then send again. It said: cannot reach the login server");
     }
 }

@@ -18149,6 +18149,7 @@ fn an_acp_agent_that_refuses_to_load_its_conversation_keeps_it_and_loads_it_at_t
         let view = conversation_until(&mut conn, &id, |v| refused(v) && !unsent(v).is_empty());
         assert_eq!(texts(&view)[..2], ["user: one", "assistant: seen one"], "{name}: {view}");
         assert_eq!((unsent(&view).len(), unsent(&view)[0].1.as_str()), (1, "too early"), "{name}: {view}");
+        assert!(sent_as(&view, "too early").1.is_some(), "{name}: it keeps its time, which gives it its place: {view}");
 
         acp_refuses(&gemini, &[]);
         conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
@@ -18183,6 +18184,114 @@ fn a_summary_for_an_acp_agent_that_refuses_a_session_comes_back_as_not_sent_and_
     wait_until("the agent to have the summary", || !read_prompts(&gemini).is_empty());
     let prompts = beside(&gemini, "prompts");
     assert_eq!(prompts.matches("SUMMARY-FOR-ACP").count(), 1, "{prompts}");
+}
+
+/// `REFUSING_ACP` whose `session/load` replays one line and then waits while $0.holds exists: until $0.go, when it refuses, or until $0.dies, when
+/// it ends.
+#[cfg(unix)]
+fn acp_that_holds_its_load(h: &Harness) -> PathBuf {
+    let load = "    session/load)\n";
+    let held = REFUSING_ACP.replace(
+        load,
+        r#"    session/load)
+      if [ -e "$0.holds" ]; then
+        chunk user_message_chunk one
+        while [ ! -e "$0.go" ]; do [ -e "$0.dies" ] && exit 1; sleep 0.05; done
+        send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"not signed in\"}}"
+        : > "$0.refused"
+        continue
+      fi
+"#,
+    );
+    assert_ne!(held, REFUSING_ACP);
+    executable(&h.dir.path().join("bin/gemini"), &held)
+}
+
+/// A session whose agent holds the load of a conversation with one turn, and that got a message, a `!` command and a queued prompt meanwhile.
+#[cfg(unix)]
+fn acp_session_in_a_held_load(h: &Harness, name: &str) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let gemini = acp_that_holds_its_load(h);
+    let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: one", "assistant: seen one"]);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    flag(&gemini, "holds");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "starting" && texts(v) == ["user: one"]);
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    // An unsent message has its place by its time, in milliseconds.
+    let sent = sent_as(&conversation_until(&mut conn, &id, |v| sent_as(v, "two").1.is_some()), "two").1.unwrap();
+    wait_until("the next millisecond", || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 > sent);
+    conn.call("conversation.shell", json!({"session": id, "command": "echo meanwhile"})).unwrap();
+    shell_row(&mut conn, &id, "done");
+    conn.call("conversation.queue", json!({"session": id, "id": "q-a", "text": "queued"})).unwrap();
+    (id, gemini)
+}
+
+/// Nobody answers the load: the person stops the session, or the agent ends by itself.
+#[cfg(unix)]
+#[test]
+fn an_acp_load_that_is_cut_off_keeps_the_earlier_messages_and_the_next_start_loads_them() {
+    for (name, dies) in [("stopped", false), ("died", true)] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let (id, gemini) = acp_session_in_a_held_load(&h, name);
+        if dies {
+            flag(&gemini, "dies");
+        } else {
+            conn.call("session.stop", json!({"session": id})).unwrap();
+        }
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && !unsent(v).is_empty());
+        assert_eq!(asked_rows(&view), ["one", "two", "!echo meanwhile"], "{name}: {view}");
+        assert!(texts(&view).contains(&"assistant: seen one".to_owned()), "{name}: {view}");
+        assert_eq!((unsent(&view).len(), queued_texts(&view)), (1, vec!["queued".to_owned()]), "{name}: {view}");
+
+        std::fs::remove_file(format!("{}.holds", gemini.display())).unwrap();
+        if dies {
+            conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+        } else {
+            conn.call("session.start", json!({"session": id})).unwrap();
+        }
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v).is_empty() && user_rows(v).contains(&"queued".to_owned()));
+        assert_eq!(user_rows(&view).iter().filter(|text| *text == "one").count(), 1, "{name}: {view}");
+        assert_eq!((acp_asked(&gemini, "session/new"), acp_asked(&gemini, "session/load")), (1, 2), "{name}");
+    }
+}
+
+/// The refusal comes to this daemon, or to the next one, which reads it in the log of the agent. That one has the earlier turns only from the agent.
+#[cfg(unix)]
+#[test]
+fn what_was_sent_during_an_acp_load_that_is_refused_shows_once_and_starts_no_agent() {
+    for (name, away) in [("here", false), ("away", true)] {
+        let mut h = Harness::start();
+        let (id, gemini) = acp_session_in_a_held_load(&h, name);
+        let refuse = || {
+            flag(&gemini, "go");
+            wait_until("the agent to refuse", || flagged(&gemini, "refused"));
+        };
+        if away {
+            h.restart_after(|_| refuse());
+        } else {
+            refuse();
+        }
+        let mut conn = h.conn();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && v["error"].as_str().is_some_and(|e| e.contains("needs a login")) && !unsent(v).is_empty());
+        let rows = asked_rows(&view);
+        assert_eq!(rows[rows.len() - 2..], ["two", "!echo meanwhile"], "{name}: {view}");
+        assert_eq!(rows.len(), if away { 2 } else { 3 }, "{name}: {view}");
+        assert_eq!((unsent(&view).len(), queued_texts(&view)), (1, vec!["queued".to_owned()]), "{name}: {view}");
+        wait_until("the agent to end", || conversation_hosts(&h, bare(&id)).is_empty());
+        conn.call("conversation.show", json!({"session": id})).unwrap();
+        assert_eq!(acp_asked(&gemini, "initialize"), 2, "{name}: neither the queue nor a look starts it again");
+
+        std::fs::remove_file(format!("{}.holds", gemini.display())).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v).is_empty() && user_rows(v).contains(&"three".to_owned()));
+        assert_eq!(user_rows(&view).iter().filter(|text| *text == "one").count(), 1, "{name}: {view}");
+        assert_eq!((acp_asked(&gemini, "initialize"), acp_asked(&gemini, "session/new"), acp_asked(&gemini, "session/prompt")), (3, 1, 3), "{name}: one, queued and three");
+    }
 }
 
 /// The agent replays the whole conversation when it starts again, and what the person sent meanwhile is not in it.

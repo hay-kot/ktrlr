@@ -813,8 +813,25 @@ impl Conversation {
         hosted.unwrap_or_else(sessions::new_uuid)
     }
 
-    /// Takes the process, which ends or is replaced. A replay of what it said ends with it.
+    /// The rows that wait for the agent, which its own record of the conversation does not have: the messages and the `!command` runs.
+    ///
+    /// Each of them, also one a replay has as arrived: the notes have a reply at the offset before the record it answers, so a message
+    /// that the last page released counts as arrived before that page.
+    fn take_waiting_rows(&mut self) -> (Vec<Item>, bool) {
+        let runs = self.pending_shell.iter().chain(self.pending.iter().flat_map(|p| &p.runs)).map(|run| &run.row);
+        let ids: HashSet<&String> = self.pending.iter().map(|p| &p.id).chain(runs).chain(self.shell.as_ref().map(|running| &running.row)).collect();
+        // A replay has no runs, only the rows its notes put back, and before the agent has loaded they are all of this process.
+        self.transcript.take_waiting(|item| ids.contains(&item.id) || self.replaying && item.id.starts_with(shell::ROW))
+    }
+
+    /// Takes the process, which ends or is replaced, with its driver. A replay of what it said ends with it, and what the view held
+    /// before a history that did not come in whole is back.
     fn take_process(&mut self) -> Option<Process> {
+        if let Some(before) = self.driver.take().and_then(|mut driver| driver.take_unloaded()) {
+            let (waiting, _) = self.take_waiting_rows();
+            self.transcript = Transcript { restarted: true, ..before };
+            self.transcript.put_last(waiting);
+        }
         self.replaying = false;
         self.replay_requests.clear();
         self.statuses.clear();
@@ -826,7 +843,6 @@ impl Conversation {
     /// whether the items changed too.
     fn take_process_between_turns(&mut self) -> (Option<Process>, bool) {
         let Some(process) = self.take_process() else { return (None, false) };
-        self.driver = None;
         self.asking.clear();
         let (_, changed) = self.end_with_process();
         (Some(process), changed)
@@ -907,7 +923,8 @@ impl Conversation {
         self.unread.clear();
         self.turn_may_leave = false;
         self.held_from_guests.clear();
-        (was, back || cut)
+        let restored = std::mem::take(&mut self.transcript.restarted);
+        (was, back || cut || restored)
     }
 
     /// Takes the pending messages `which` picks out of the transcript and keeps them as not sent. Answers whether any were.
@@ -1501,7 +1518,6 @@ impl Conversations {
             conversation.loaded = false;
             let Some(process) = conversation.take_process() else { continue };
             stop_process(Some(process));
-            conversation.driver = None;
             conversation.asking.clear();
             let (_, changed) = conversation.end_with_process();
             stopped.push((key, changed));
@@ -2521,7 +2537,6 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starti
             stop_hook_conflict(conversation, &session.id, "the terminal view", "switch after the hook answers, or pass force to end it")?;
         }
         let process = conversation.take_process();
-        conversation.driver = None;
         conversation.status = ConversationStatus::Stopped;
         conversation.asking.clear();
         conversation.end_turn();
@@ -3245,7 +3260,6 @@ fn end_agent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, error: &str) {
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     tracing::warn!(conversation = %key.address(), "ending an agent process that cannot go on: {error}");
     let process = conversation.take_process();
-    conversation.driver = None;
     conversation.asking.clear();
     let earlier: HashSet<String> = conversation.not_sent.iter().map(|item| item.id.clone()).collect();
     conversation.end_with_process();
@@ -4276,7 +4290,6 @@ fn process_ended(inner: &Arc<Inner>, key: &ConvKey, generation: u64, failed: boo
         // A send can still hold the input, and a FIFO does not notice that its reader is gone.
         process.stdin.close();
     }
-    conversation.driver = None;
     conversation.asking.clear();
     // A client holds the cut-off rows as they were and may hold one this drops: it takes the whole list again.
     let (was, changed) = conversation.end_with_process();
@@ -4469,23 +4482,14 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         committed();
         return;
     };
-    let Some(driver) = conversation.driver.as_mut() else {
+    let Some(loads_history) = conversation.driver.as_ref().map(|driver| driver.loads_history()) else {
         committed();
         return;
     };
     // The agent's record of the conversation has neither the messages nor the `!command` runs that wait for it. They are out of the driver's
     // sight while it applies that record, which would drop or settle them, and they stay behind what it adds.
-    let (waiting, were_last) = if driver.loads_history() {
-        // Each of them, also one a replay has as arrived: the notes have a reply at the offset before the record it answers, so a message
-        // that the last page released counts as arrived before that page.
-        let pending = conversation.pending.iter();
-        let runs = conversation.pending_shell.iter().chain(pending.clone().flat_map(|p| &p.runs)).map(|run| &run.row);
-        let ids: HashSet<&String> = pending.map(|p| &p.id).chain(runs).chain(conversation.shell.as_ref().map(|running| &running.row)).collect();
-        // A replay has no runs, only the rows its notes put back, and before the agent has loaded they are all of this process.
-        conversation.transcript.take_waiting(|item| ids.contains(&item.id) || conversation.replaying && item.id.starts_with(shell::ROW))
-    } else {
-        (Vec::new(), true)
-    };
+    let (waiting, were_last) = if loads_history { conversation.take_waiting_rows() } else { (Vec::new(), true) };
+    let driver = conversation.driver.as_mut().expect("it was there above");
     let others = conversation.transcript.items.len();
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
     if !waiting.is_empty() {

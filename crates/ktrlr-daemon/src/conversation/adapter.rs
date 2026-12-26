@@ -333,6 +333,12 @@ pub(crate) trait Fold: Send {
         false
     }
 
+    /// What the view held before the agent's own record of the conversation began to replace it, when that record did not come in whole.
+    /// Asked once the process ends.
+    fn take_unloaded(&mut self) -> Option<Transcript> {
+        None
+    }
+
     /// Whether the agent's first record, whatever it is, shows it is up. codex is ready only once it names its thread.
     fn ready_on_record(&self) -> bool {
         true

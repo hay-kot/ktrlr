@@ -2064,10 +2064,11 @@ resumes it with `session/load`, whose replay replaces the items shown before.
 not `complete`, since only the agent's process replays its earlier turns. `agent_wiring.<agent>.mcp`
 in `daemon.json` gives an ACP agent ktrl's MCP server in the conversation view
 only: their CLIs take no server from flags. Only one of the two runs at
-a time. An ACP agent that wants a login ends with
-an error that says to switch to its terminal and log in there; ktrlr sends
-no credentials. The message shows as not sent and the conversation stays: send
-the message again, which starts the agent once more.
+a time. An ACP agent that wants a login says so in an
+error: switch to its terminal and log in there (ktrlr sends no credentials),
+then send the message again. One that wants it before it opens or loads the
+conversation ends, the message shows as not sent, the conversation keeps its
+id, and the next message starts the agent once more.
 
 Each machine sets, per agent program, the view a newly started agent opens in:
 Settings > Agents ("Open new claude agents in"), `ktrl agent view <agent>
