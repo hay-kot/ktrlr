@@ -422,7 +422,6 @@ mod tests {
         json!({ "image": "x".repeat(4 * 1024 * 1024) })
     }
 
-    /// The lines the agent reads until its input closes.
     /// Waits until the agent's end can read the start of a record. A record given up before its first piece went out leaves no
     /// torn line, so a test of the torn line waits here first: under load the writer may start only after the short limit.
     fn first_piece_out(agents: &UnixStream) {
@@ -433,6 +432,7 @@ mod tests {
         assert_eq!(ready, 1, "the first piece of the record never went out");
     }
 
+    /// The lines the agent reads until its input closes.
     fn lines(mut agents: UnixStream) -> Vec<String> {
         let mut text = String::new();
         agents.read_to_string(&mut text).unwrap();
@@ -453,8 +453,9 @@ mod tests {
 
     #[test]
     fn an_agent_that_reads_nothing_fails_the_record_and_everything_behind_it() {
-        let (input, _agents) = input(SHORT);
+        let (input, agents) = input(SHORT);
         let (first, second) = (input.push(&big(), None), input.push(&json!({ "n": 2 }), None));
+        first_piece_out(&agents);
         assert_eq!(first.wait(input.limits()), Err(Undelivered::Stalled));
         assert!(!first.written());
         let _ = second.wait(input.limits());
