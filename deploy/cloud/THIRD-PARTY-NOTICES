@@ -3,7 +3,7 @@ Ktrlr Cloud image third-party notices
 Regenerate with mise run notices. See licenses/README.md.
 
 Input-SHA256: 257e42b2eae6af9e140529ce32f56668845ae9c12708bc0d1e6a378333394d40 Cargo.lock
-Input-SHA256: 808a27f0c6f2259501667f7af354654de47191a590d201a01949aa5cbcb2020e Cargo.toml
+Input-SHA256: b0e98786c2462a3c5cd0314bc18a872f34347585b8b575326420649587fa2cfb Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: e084d0f9f28a946e19852828c5983fb67034311c11759468e4ecd709ac340324 crates/cloud-proto/Cargo.toml
@@ -3831,9 +3831,9 @@ limitations under the License.
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
   ktrlr-cloud-proto 0.1.0
-  ktrlr-cloud-server 0.1.342
+  ktrlr-cloud-server 0.1.343
   ktrlr-config-watch 0.1.0
-  ktrlr-share-mailbox 0.1.342
+  ktrlr-share-mailbox 0.1.343
   anyhow 1.0.104 — https://github.com/dtolnay/anyhow
   async-trait 0.1.92 — https://github.com/dtolnay/async-trait
   aws-lc-sys 0.47.0 — https://github.com/aws/aws-lc-rs
