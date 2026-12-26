@@ -19805,6 +19805,138 @@ fn a_stop_while_codex_starts_a_turn_stops_it_and_takes_back_the_message_that_wai
     }
 }
 
+/// The view is idle when the person stops and writes on, and only the rest of the replay shows the turn that nobody asked for.
+#[cfg(unix)]
+#[test]
+fn a_stop_in_a_claude_replay_stops_a_turn_claude_began_itself_when_a_message_follows() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    // After the turn of "one", claude wakes by itself (a background task ended) and runs a turn until it is interrupted or go_wake.
+    let wakes = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+      if [ -e "$0.wake" ] && [ "$n" = 1 ]; then
+        printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+        printf '%s\n' '{"type":"assistant","message":{"id":"woke","content":[{"type":"text","text":"woke"}]}}'
+        while [ ! -e "$0.go_wake" ]; do
+          if IFS= read -r -t 1 more; then
+            printf '%s\n' "$more" >> "$0.lines"
+            case "$more" in
+              *'"subtype":"interrupt"'*) break ;;
+              *'"type":"user"'*) printf '%s\n' "$more" >> "$0.backlog" ;;
+            esac
+          fi
+        done
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+      fi ;;"#;
+    let plain = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;"#;
+    let stub = TURNS_CLAUDE.replacen(plain, wakes, 1);
+    assert_ne!(stub, TURNS_CLAUDE);
+    let claude = executable(&h.dir.path().join("bin/claude"), &stub);
+    flag(&claude, "wake");
+    let id = create_id(&mut conn, json!({"name": "wakes", "path": h.folder("wakes"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    let host = only_host(&h, &id);
+    wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains(r#""wrote":true,"message":"#));
+    wait_until("the turn", || std::fs::read_to_string(host.join("out")).unwrap().contains("turn 1"));
+    let out = host.join("out");
+    let held = restart_into_a_held_replay(
+        &mut h,
+        |r| r["type"] == "result",
+        || {
+            flag(&claude, "go1");
+            wait_until("the turn claude began", || std::fs::read_to_string(&out).is_ok_and(|log| log.contains("woke")));
+        },
+    );
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    wait_until("the message", || beside(&claude, "lines").contains("three"));
+    let lines = beside(&claude, "lines");
+    let interrupts: Vec<usize> = lines.match_indices(r#""subtype":"interrupt""#).map(|(at, _)| at).collect();
+    assert!(interrupts.len() == 1 && interrupts[0] < lines.find("three").unwrap(), "the stop is not for the message after it: {lines}");
+}
+
+/// The stop took "zero" back first, and nothing sent after it goes in front of it.
+#[cfg(unix)]
+#[test]
+fn messages_after_a_stop_in_an_acp_replay_go_back_behind_the_one_the_stop_took() {
+    let mut h = Harness::start();
+    let (id, _) = acp_asks_in_its_first_turn(&h);
+    h.conn().call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+    let first = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "zero"})).unwrap();
+    let view = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    assert_eq!(queued_texts(&view), ["zero"], "{view}");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let ((held, reached), (second, waiting)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|r| r["result"]["stopReason"].is_string()), held, release: waiting });
+    first.send(()).unwrap();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the end of the turn");
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    second.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(queued_texts(&view), ["zero", "three"], "{view}");
+}
+
+/// claude names in its result the messages a turn took in, by the ids it got them with.
+#[cfg(unix)]
+#[test]
+fn claude_gets_a_message_from_a_replay_with_the_id_of_its_row() {
+    let mut h = Harness::start();
+    let agent = Turns::start(&h, "claude");
+    let held = agent.restart(&mut h, || {});
+    h.conn().call("conversation.send", json!({"session": agent.id, "text": "two"})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut h.conn(), &agent.id);
+    wait_until("claude to read it", || agent.messages() == ["one", "two"]);
+    let view = h.conn().call("conversation.show", json!({"session": agent.id})).unwrap();
+    let named: Vec<String> = agent.records().iter().filter(|r| r["type"] == "user").map(|r| format!("local-{}", r["uuid"].as_str().unwrap())).collect();
+    let shown: Vec<&str> = view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "user").map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(named, shown, "{view}");
+}
+
+/// The dialog belongs to no turn, and the message after the stop starts one, which the stop is not for.
+#[cfg(unix)]
+#[test]
+fn a_stop_in_a_pi_replay_closes_a_dialog_no_turn_asked_when_a_message_follows() {
+    const AGENT: &str = r#"#!/bin/sh
+printf '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"run","statusText":"on"}\n'
+printf '{"type":"extension_ui_request","id":"d0","method":"confirm","title":"Trust?"}\n'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  printf '{"id":"prompt-1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n{"type":"agent_settled","aborted":false}\n'
+done
+"#;
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), AGENT);
+    let id = create_id(&mut conn, json!({"name": "asks", "path": h.folder("asks"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let held = restart_into_a_held_replay(&mut h, |r| r["id"] == "s1", || {});
+    let mut conn = h.conn();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    let lines = || std::fs::read_to_string(format!("{}.lines", pi.display())).unwrap();
+    wait_until("pi to read the message", || lines().contains("two"));
+    let read = lines();
+    let cancel = read.lines().position(|line| line.contains("extension_ui_response") && line.contains(r#""cancelled":true"#));
+    assert!(cancel.is_some_and(|at| at < read.lines().position(|line| line.contains("two")).unwrap()), "{read}");
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(view["items"].as_array().unwrap().iter().all(|i| i["tool"]["status"] != "asking"), "{view}");
+    assert!(!read.contains(r#""type":"abort""#), "no turn ran: {read}");
+}
+
 /// codex refuses the steer of "two" only after the queued "later" has started the next turn. The stop is for that turn, and "two"
 /// must not start another one behind it.
 #[cfg(unix)]

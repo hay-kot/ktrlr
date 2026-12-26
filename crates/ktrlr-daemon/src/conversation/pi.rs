@@ -1000,9 +1000,9 @@ impl FoldApi for Fold {
     fn caught_up(&mut self) -> Vec<Value> {
         self.catching_up = false;
         let mut out = vec![list_commands()];
-        // Each one after the first finds the run of the one before it.
-        for (n, (text, attachments)) in std::mem::take(&mut self.held).iter().enumerate() {
-            out.push(self.prompt(text, attachments, self.running || n > 0));
+        for (text, attachments) in std::mem::take(&mut self.held) {
+            // pi can have begun the run of a prompt it has not answered, and refuses one that does not steer it.
+            out.push(self.prompt(&text, &attachments, self.running || !self.unanswered.is_empty()));
         }
         out
     }
@@ -1444,6 +1444,28 @@ fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<
 mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::SubagentStatus;
+
+    /// pi refuses a prompt without `streamingBehavior` once a run has begun, and it can have begun one it has not announced.
+    #[test]
+    fn a_message_held_behind_an_unanswered_prompt_steers_its_run() {
+        let mut fold = Fold { catching_up: true, ..Fold::default() };
+        fold.replay_sent(&json!({"id": "prompt-1", "type": "prompt", "message": "one"}));
+        assert!(fold.send("two", &Attachments::default()).is_empty());
+        let out = fold.caught_up();
+        let two = out.iter().find(|r| r["message"] == "two").unwrap();
+        assert_eq!(two["streamingBehavior"], "steer", "{out:?}");
+    }
+
+    #[test]
+    fn of_the_messages_held_in_a_replay_the_first_starts_a_run_and_the_next_one_steers_it() {
+        let mut fold = Fold { catching_up: true, ..Fold::default() };
+        let with_file = Attachments { files: vec!["/w/notes.md".into()], ..Attachments::default() };
+        assert!(fold.send("one", &with_file).is_empty() && fold.send("two", &Attachments::default()).is_empty());
+        let out = fold.caught_up();
+        let prompts: Vec<&Value> = out.iter().filter(|r| r["type"] == "prompt").collect();
+        assert_eq!(prompts.iter().map(|r| r["streamingBehavior"].as_str()).collect::<Vec<_>>(), [None, Some("steer")]);
+        assert!(prompts[0]["message"].as_str().unwrap().contains("/w/notes.md"), "{out:?}");
+    }
 
     /// Words a person typed that look like a `!command` run, without the mark the daemon puts before its runs, stay the person's.
     #[test]

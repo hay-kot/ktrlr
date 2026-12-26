@@ -573,7 +573,7 @@ struct HandedBack {
 }
 
 enum Way {
-    /// The fold holds it until the agent is ready for messages (codex, ACP).
+    /// The fold holds it until the agent is ready for messages (codex, ACP), or until a replay ends.
     Held,
     Sent(Ticket),
     /// An earlier daemon sent it, and the replay has not shown yet that it went whole.
@@ -900,6 +900,24 @@ impl Conversation {
             };
         }
         moved
+    }
+
+    /// Tells the fold of `record`, which goes to the agent past it. An approval it answers is no longer open.
+    fn follow_sent(&mut self, record: &Value) {
+        let Some(answered) = self.driver.as_mut().and_then(|driver| driver.replay_sent(record)) else { return };
+        if self.asking.remove(&answered).is_none() {
+            return;
+        }
+        let refused = self.driver.as_ref().is_some_and(|driver| driver.refused(record));
+        if let Some(tool) = self.transcript.items.iter_mut().filter_map(|i| i.tool.as_mut()).find(|t| t.request.as_deref() == Some(answered.as_str())) {
+            tool.request = None;
+            if tool.status == ToolStatus::Asking {
+                tool.status = if refused { ToolStatus::Denied } else { allowed(tool) };
+            }
+        }
+        if self.asking.is_empty() && self.status == ConversationStatus::Blocked {
+            self.status = self.unblocked();
+        }
     }
 
     /// Whether it waits for an answer that no turn asked for, such as an extension's dialog at the start.
@@ -3198,8 +3216,8 @@ fn until_taken(inner: &Inner, key: &ConvKey, id: &str, stdin: &Input, tickets: &
     if tickets.is_empty() { until_released(inner, key, id, limits.starts) } else { Ok(()) }
 }
 
-/// Waits until the fold lets go of message `id`, which it holds until the agent's thread is open. From there `apply`
-/// watches it.
+/// Waits until the fold lets go of message `id`, which it holds until the agent's thread is open or a replay ends. From there
+/// `push_released` watches it.
 fn until_released(inner: &Inner, key: &ConvKey, id: &str, within: Duration) -> Result<(), Undelivered> {
     let deadline = Instant::now() + within;
     let held = || inner.state().conversations.by_key.get(key).is_some_and(|c| c.pending.iter().any(|p| p.id == id && matches!(p.way, Way::Held)));
@@ -4479,20 +4497,7 @@ fn opened_new(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
 fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    let Some(answered) = conversation.driver.as_mut().and_then(|driver| driver.replay_sent(record)) else { return };
-    if conversation.asking.remove(&answered).is_none() {
-        return;
-    }
-    let refused = conversation.driver.as_ref().is_some_and(|driver| driver.refused(record));
-    if let Some(tool) = conversation.transcript.items.iter_mut().filter_map(|i| i.tool.as_mut()).find(|t| t.request.as_deref() == Some(answered.as_str())) {
-        tool.request = None;
-        if tool.status == ToolStatus::Asking {
-            tool.status = if refused { ToolStatus::Denied } else { allowed(tool) };
-        }
-    }
-    if conversation.asking.is_empty() && conversation.status == ConversationStatus::Blocked {
-        conversation.status = conversation.unblocked();
-    }
+    conversation.follow_sent(record);
 }
 
 /// A reattached conversation replayed what its agent said while no daemon read it: the view gets all of it at once. When a
@@ -4548,11 +4553,21 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     if !turn_runs && let Some(driver) = conversation.driver.as_mut().filter(|driver| driver.steer() == ktrlr_ops::agent::conversation::Steer::AfterTurn) {
         driver.keep_first_held();
         let later = conversation.take_held_after(1);
-        let queued = queue::put_back_first(inner, &mut state, key, later);
+        let queued = if was_stopped { queue::put_back(inner, &mut state, key, later) } else { queue::put_back_first(inner, &mut state, key, later) };
         note_gone(&state, key, &queued);
     }
     let conversation = state.conversations.by_key.get_mut(key).expect("it was there above");
     let mut began_at = None;
+    // The stop is not for the turn that a held message begins, only for what the agent asked outside of one.
+    if was_stopped && begins_one && !sent.loads_again() {
+        for (request, asked) in conversation.asking.clone() {
+            let Some(refusal) = conversation.driver.as_ref().map(|driver| driver.answer(&request, &asked, false, None, None, None)) else { break };
+            if let Some(process) = &conversation.process {
+                process.stdin.push(&refusal, None);
+            }
+            conversation.follow_sent(&refusal);
+        }
+    }
     if let (true, Some(driver), false) = (conversation.process.is_some(), &mut conversation.driver, sent.loads_again()) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
@@ -4835,6 +4850,14 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             conversation.turn_started_at = Some(wall);
             time_moved = true;
             conversation.error = None;
+            status_moved = true;
+        }
+        // A message sent during the replay made the conversation read as working, but this turn began before it and is not its own.
+        Signal::TurnBegan if conversation.replaying && conversation.pending.iter().any(|p| matches!(p.way, Way::Held) && p.began) => {
+            conversation.pending.iter_mut().filter(|p| matches!(p.way, Way::Held)).for_each(|p| p.began = false);
+            conversation.turn_started_at = Some(wall);
+            time_moved = true;
+            conversation.status = ConversationStatus::Working;
             status_moved = true;
         }
         // A turn nobody sent: the view shows it working until its result, as a terminal does.
