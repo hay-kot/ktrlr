@@ -209,14 +209,14 @@ pub(crate) fn cap(text: &str, max: usize) -> String {
     format!("{head}{note}{tail}")
 }
 
-/// The line before the runs in pi's words. Words a person typed can look like a run, so only what follows this line reads back as
-/// runs (`read_back_words`).
+/// The line before the runs in pi's words to pi. Words a person typed can look like a run, so only what follows this line reads back as
+/// runs (`read_back_words`). Only pi's history is read back that way, so other agents get the words without it.
 const WORDS_MARK: &str = "<!-- ktrlr !command runs -->\n";
 
 /// The finished runs as the start of the next message to `agent`: claude's own bash-mode tags, which its history
-/// reader turns back into command rows; for any other agent, pi's own words for a run, after `WORDS_MARK`.
+/// reader turns back into command rows; for any other agent, pi's own words for a run, after `WORDS_MARK` for pi itself.
 pub(crate) fn for_agent(agent: Agent, runs: &[Run]) -> String {
-    let mark = if matches!(agent, Agent::Claude) || runs.is_empty() { "" } else { WORDS_MARK };
+    let mark = if matches!(agent, Agent::Pi) && !runs.is_empty() { WORDS_MARK } else { "" };
     let runs: String = runs
         .iter()
         .map(|run| {
@@ -365,7 +365,7 @@ mod tests {
             "<bash-input>git status</bash-input>\n<bash-stdout>clean\n</bash-stdout><bash-stderr></bash-stderr>\n\n<bash-input>false</bash-input>\n<bash-stdout></bash-stdout><bash-stderr>(exit code 1)</bash-stderr>\n\n"
         );
         assert_eq!(for_agent(Agent::Pi, &runs[..1]), "<!-- ktrlr !command runs -->\nRan `git status`\n```\nclean\n```\n\n");
-        assert_eq!(for_agent(Agent::Codex, &runs[1..]), "<!-- ktrlr !command runs -->\nRan `false`\n```\n\n```\n(exit code 1)\n\n");
+        assert_eq!(for_agent(Agent::Codex, &runs[1..]), "Ran `false`\n```\n\n```\n(exit code 1)\n\n", "no other agent reads runs back, so only pi gets the mark");
         assert_eq!(for_agent(Agent::Pi, &[]), "");
         let long = run("yes", &"y\n".repeat(TO_AGENT), "", Some(0));
         assert!(for_agent(Agent::Claude, &[long]).contains("characters cut"), "the agent gets at most TO_AGENT characters of a run");
