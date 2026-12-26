@@ -19779,6 +19779,32 @@ impl Turns {
     }
 }
 
+/// The notes have the message where it was sent, in the middle of the replay, and claude does not echo it.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_in_a_claude_replay_stays_below_the_earlier_answer_after_the_next_restart() {
+    let mut h = Harness::start();
+    let agent = Turns::start(&h, "claude");
+    let held = agent.restart(&mut h, || {});
+    h.conn().call("conversation.send", json!({"session": agent.id, "text": "two"})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut h.conn(), &agent.id);
+    let host = only_host(&h, &agent.id);
+    wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().matches(r#""wrote":true,"message":"#).count() == 2);
+    let rows =
+        |view: &Value| -> Vec<String> { view["items"].as_array().unwrap().iter().filter_map(|i| i["text"].as_str()).filter(|t| ["one", "two", "turn 1"].contains(t)).map(str::to_owned).collect() };
+    let view = h.conn().call("conversation.show", json!({"session": agent.id})).unwrap();
+    assert_eq!(rows(&view), ["one", "turn 1", "two"], "{view}");
+    wait_until("claude to read it", || agent.messages() == ["one", "two"]);
+    let named: Vec<String> = agent.records().iter().filter(|r| r["type"] == "user").map(|r| format!("local-{}", r["uuid"].as_str().unwrap())).collect();
+    let shown: Vec<&str> = view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "user").map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(named, shown, "claude knows each message by its own id");
+    h.restart();
+    replay_ends(&mut h.conn(), &agent.id);
+    let view = h.conn().call("conversation.show", json!({"session": agent.id})).unwrap();
+    assert_eq!(rows(&view), ["one", "turn 1", "two"], "{view}");
+}
+
 /// pi refuses a prompt in a turn that does not say how to queue it, and only the end of the replay tells whether a turn runs.
 #[cfg(unix)]
 #[test]

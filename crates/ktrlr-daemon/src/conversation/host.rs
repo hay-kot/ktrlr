@@ -133,6 +133,9 @@ struct Noted {
     /// The item of a message that was given back as not sent, so it is no part of what a replay brings back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gone: Option<String>,
+    /// The row that moved to the end of the conversation: one of a message sent during a replay, which went out only at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<String>,
     /// When the daemon applied the record that starts at `at` (ms since the epoch), kept when an item or a subagent started or
     /// ended with it: pi's and codex's records carry no time of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +190,11 @@ impl Link {
     /// Keeps the person's message `item` with what it takes to send it again.
     pub(super) fn note_message(&self, item: &Item, draft: &Draft) {
         self.keep(&Noted { at: self.applied(), item: Some(item.clone()), draft: Some(draft.clone()), ..Noted::default() });
+    }
+
+    /// Keeps that the row `id` moved to the end.
+    pub(super) fn note_last(&self, id: &str) {
+        self.keep(&Noted { at: self.applied(), last: Some(id.to_owned()), ..Noted::default() });
     }
 
     /// Keeps that the message `id` was given back to the person.
@@ -595,6 +603,9 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
         while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
             if let Some(item) = &next.item {
                 super::restore_item(inner, key, generation, item, next.draft.as_ref());
+            }
+            if let Some(id) = &next.last {
+                super::row_last(inner, key, generation, id);
             }
             if let Some(id) = &next.message {
                 super::message_arrived(inner, key, generation, id, sent.as_ref());

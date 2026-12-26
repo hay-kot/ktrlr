@@ -4487,6 +4487,14 @@ fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str,
     }
 }
 
+/// Replays that the row `id` moved to the end.
+fn row_last(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let (row, _) = conversation.transcript.take_waiting(|item| item.id == id);
+    conversation.transcript.put_last(row);
+}
+
 /// Replays that message `id` was given back as not sent: it is the person's again, and began no turn.
 fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let mut state = inner.state();
@@ -4635,6 +4643,9 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         let held = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held));
         let rows: HashSet<String> = held.flat_map(|p| p.runs.iter().map(|run| run.row.clone()).chain([p.id.clone()])).collect();
         let (waiting, _) = conversation.transcript.take_waiting(|item| rows.contains(&item.id));
+        if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
+            waiting.iter().for_each(|item| link.note_last(&item.id));
+        }
         conversation.transcript.put_last(waiting);
         push_released(inner, key, conversation, records);
     }
