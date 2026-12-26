@@ -14929,13 +14929,8 @@ fn in_front_as(h: &Harness, address: &str, argv: &[&str], pid: u32) {
     h.changes.send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Other { kind: "foreground".into(), data: foreground } })]).unwrap();
 }
 
-/// A pid that no process has any more.
-#[cfg(unix)]
-fn ended_pid() -> u32 {
-    let mut child = spawn::spawn(&mut std::process::Command::new("true")).unwrap();
-    child.wait().unwrap();
-    child.id()
-}
+/// A pid above what macOS and Linux hand out, so no process has it.
+const NO_PROCESS: u32 = 2_000_000_000;
 
 /// t-zpppudn7: a killed claude left its launch line's shell in its terminal, and its row said Running over it. A stopped agent (ctrl+z)
 /// lives on behind the shell, so it does not count as ended, nor does a launch line that still loads.
@@ -14992,7 +14987,7 @@ fn a_chat_whose_agent_ends_inside_its_terminal_ends_that_terminal_and_closes_the
     let id = create_chat(&mut conn);
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     let agent = chat_terminals(&h)[0].clone();
-    in_front_as(&h, &agent.address, &["claude"], ended_pid());
+    in_front_as(&h, &agent.address, &["claude"], NO_PROCESS);
     in_front_as(&h, &agent.address, &["/bin/zsh", "-l"], 4243);
     wait_until("the shell's terminal to end", || h.fake.core.lock().unwrap().killed.iter().any(|(t, _)| *t == agent.address));
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();

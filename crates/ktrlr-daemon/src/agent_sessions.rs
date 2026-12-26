@@ -2084,8 +2084,6 @@ pub(crate) fn session_at(sessions: &[Session], folder: &Path) -> Option<Session>
         .map(|(_, s)| s.clone())
 }
 
-/// The session and the address of its named terminal (its agent by default),
-/// from a fresh core listing.
 /// Refuses text that names no terminal when it would go to a shell of a session whose agents all ended: it was meant for the agent, and
 /// the shell would run it as a command. A session started with no agent still sends it to its shell.
 pub(crate) fn refuse_shell_for_agent(inner: &Arc<Inner>, session: &str, role: Role) -> Result<(), RpcError> {
@@ -2098,6 +2096,8 @@ pub(crate) fn refuse_shell_for_agent(inner: &Arc<Inner>, session: &str, role: Ro
         .hint(format!("ktrl session open {session} agent brings it back; name a terminal (--terminal shell) to type into a shell")))
 }
 
+/// The session and the address of its named terminal (its agent by default),
+/// from a fresh core listing.
 pub(crate) fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let terminals = session_terminals(inner, &session.id, false)?;

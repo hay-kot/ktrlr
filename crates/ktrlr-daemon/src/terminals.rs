@@ -299,8 +299,9 @@ pub(crate) fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name.strip_prefix('-').unwrap_or(name))
 }
 
-/// The name of the shell core shows in front of terminal `t` at its prompt: a known shell with no command to run. A
-/// launch line that still loads runs as `zsh -lic <line>`, so it does not count. None when core reports no foreground.
+/// The name of the shell core shows in front of terminal `t` at its prompt: a known shell given only flags. A launch line that still
+/// loads runs as `zsh -lic <line>`, and an agent that is a shell script as `bash <script>`, so neither counts. None when core reports no
+/// foreground.
 pub(crate) fn shell_in_front(t: &Terminal) -> Option<String> {
     let foreground = t.extra.get("foreground")?;
     let name = foreground.get("name")?.as_str()?;
@@ -309,9 +310,15 @@ pub(crate) fn shell_in_front(t: &Terminal) -> Option<String> {
         return None;
     }
     let argv = foreground.get("argv").and_then(serde_json::Value::as_array);
-    let runs_a_command =
-        argv.is_some_and(|argv| argv.iter().skip(1).filter_map(serde_json::Value::as_str).any(|word| word == "--command" || (word.starts_with('-') && !word.starts_with("--") && word.contains('c'))));
-    (!runs_a_command).then(|| name.to_owned())
+    let words = argv.into_iter().flatten().skip(1).filter_map(serde_json::Value::as_str);
+    let at_prompt = words.into_iter().all(|word| word.starts_with('-') && !runs_a_command(word));
+    at_prompt.then(|| name.to_owned())
+}
+
+/// A shell flag that gives the shell a command line: `-c` alone or in a group (`-lic`), and the long forms of fish, nu and PowerShell.
+fn runs_a_command(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    matches!(lower.as_str(), "--command" | "--commands" | "-command" | "-encodedcommand") || (!lower.starts_with("--") && lower.len() <= 5 && lower.contains('c'))
 }
 
 /// Refuses to type a message for the agent of agent terminal `t` when a shell prompt stands in its place: the shell
@@ -434,6 +441,9 @@ mod tests {
         assert_eq!(front(&["fish", "--command", "x"]), None);
         assert_eq!(front(&["claude", "--resume", "x"]), None);
         assert_eq!(front(&["vim", "a.txt"]), None);
+        assert_eq!(front(&["bash", "/home/me/bin/claude"]), None, "an agent that is a shell script");
+        assert_eq!(front(&["pwsh", "-NoExit", "-Command", "claude"]), None);
+        assert_eq!(front(&["pwsh", "-NoLogo"]).as_deref(), Some("pwsh"));
         assert_eq!(shell_in_front(&Terminal::default()), None, "no foreground: a terminal that starts, or an older core");
     }
 
