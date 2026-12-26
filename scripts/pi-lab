@@ -49,15 +49,9 @@ lab() {
     KTRLR_APP_HOME="$root/ktrlr" KTRLR_HC="$(cat "$root/hc" 2>/dev/null || echo /usr/bin/false)" KTRLR_HC_SESSION="pi-lab-$id" PI_CODING_AGENT_DIR="$agent" "$@"
 }
 
-# The pids of everything that runs with the lab's agent dir: the daemon, its pis and what they started.
-pids() {
-  if [[ -r /proc/self/environ ]]; then
-    grep -lsF "PI_CODING_AGENT_DIR=$agent" /proc/[0-9]*/environ | cut -d/ -f3 || true
-  else
-    # The key is split, or awk would find itself.
-    ps -E -ww -axo pid=,command= | awk -v key="I_CODING_AGENT_DIR=$agent" 'index($0 " ", "P" key " ") { print $1 }'
-  fi
-}
+# The pids of everything of the lab: what runs with its agent dir (the daemon and its pis), its core, and what they
+# started. Fails, printing why, when the list would take pid 1, this script or one of its ancestors.
+pids() { bun "$here/pi-lab-pids.ts" "$root" "$agent"; }
 
 check_login() {
   local provider=${model%%/*} left
@@ -117,7 +111,9 @@ up() {
     esac
     shift
   done
-  [[ -z $(pids) ]] || fail "it is up already: scripts/pi-lab down first"
+  local running
+  running=$(pids) || fail "cannot tell what runs of the lab"
+  [[ -z $running ]] || fail "it is up already: scripts/pi-lab down first"
   [[ -z $login ]] || check_login
   "$here/cargo" build --locked -q -p ktrl
   rm -rf "$root"
@@ -177,7 +173,7 @@ down() {
   # After the daemon, which would start it again.
   if [[ -f $root/hc ]]; then lab env HC_SESSION="pi-lab-$id" "$(cat "$root/hc")" server stop >/dev/null 2>&1 || true; fi
   for _ in $(seq 50); do
-    left=$(pids)
+    left=$(pids) || fail "killed nothing, and kept the lab at $root"
     [[ -n $left ]] || break
     sleep 0.1
   done
@@ -185,7 +181,7 @@ down() {
     say "still running, ending: $(echo $left)"
     kill $left 2>/dev/null || true
     sleep 2
-    left=$(pids)
+    left=$(pids) || fail "killed nothing more, and kept the lab at $root"
     [[ -z $left ]] || kill -9 $left 2>/dev/null || true
   fi
   rm -rf "$root"
