@@ -282,6 +282,8 @@ enum Pending {
     Steer {
         text: String,
         attachments: Attachments,
+        /// The person pressed Stop since, so it must not start a turn any more.
+        stopped: bool,
     },
     Other,
 }
@@ -299,11 +301,13 @@ pub(crate) struct Fold {
     /// Whether this process had a thread to resume. A new thread in its place is news at once: the agent left the one its row holds.
     resumes: bool,
     turn: Option<String>,
+    /// The turn that ended last. codex answers `turn/start` apart from what the turn says, so its end can come first.
+    ended: Option<String>,
     /// Messages sent before the thread was known, while its history still pages in, or during a replay.
     queued: Vec<(String, Attachments)>,
     /// Messages sent after `turn/start` and before its reply names the turn: `turn/steer` needs the turn's id.
     steers: Vec<(String, Attachments)>,
-    /// Steers codex refused because their turn had ended, until they can start a turn. codex had them, so a stop does not take them back.
+    /// Steers codex refused because their turn had ended, until they can start a turn. The daemon counts them as sent.
     refused: Vec<(String, Attachments)>,
     /// The person stopped the turn that `turn/start` asked for, and only its reply names the turn to interrupt.
     stop_starting: bool,
@@ -335,6 +339,7 @@ impl Fold {
             thread: None,
             unwritten: None,
             turn: None,
+            ended: None,
             queued: Vec::new(),
             steers: Vec::new(),
             refused: Vec::new(),
@@ -399,7 +404,11 @@ impl Fold {
     /// Adds to the turn `turn`, which runs: codex reads it at the turn's next safe step.
     fn turn_steer(&mut self, thread: &str, turn: &str, text: &str, attachments: &Attachments) -> Value {
         let params = json!({ "threadId": thread, "expectedTurnId": turn, "input": self.user_input(text, attachments) });
-        self.request("turn/steer", params, Pending::Steer { text: text.to_owned(), attachments: attachments.clone() })
+        self.request("turn/steer", params, Pending::Steer { text: text.to_owned(), attachments: attachments.clone(), stopped: false })
+    }
+
+    fn turn_interrupt(&mut self, thread: &str, turn: &str) -> Value {
+        self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)
     }
 
     /// Starts a turn with the first held message when no turn runs or starts, and keeps the rest held to steer it.
@@ -408,11 +417,15 @@ impl Fold {
             return Vec::new();
         }
         let Some(thread) = self.thread.clone() else { return Vec::new() };
-        let waiting = if self.refused.is_empty() { &mut self.steers } else { &mut self.refused };
-        if waiting.is_empty() {
+        let (text, attachments) = if !self.refused.is_empty() {
+            let (text, attachments) = self.refused.remove(0);
+            self.news.taken.push(handed_text(&input_items(&text, &attachments)));
+            (text, attachments)
+        } else if !self.steers.is_empty() {
+            self.steers.remove(0)
+        } else {
             return Vec::new();
-        }
-        let (text, attachments) = waiting.remove(0);
+        };
         vec![self.turn_start(&thread, &text, &attachments)]
     }
 
@@ -465,8 +478,12 @@ impl Fold {
                 Pending::Other | Pending::Models | Pending::Skills => (Vec::new(), Signal::None, Vec::new()),
                 // The turn it meant to steer ended first: the message starts the next turn. When another turn runs by now (or one
                 // is starting), a second `turn/start` would fail, so the message waits with the held steers instead.
-                Pending::Steer { text, attachments } => {
-                    self.refused.push((text, attachments));
+                Pending::Steer { text, attachments, stopped } => {
+                    if stopped {
+                        self.news.handed_back.push(handed_text(&input_items(&text, &attachments)));
+                    } else {
+                        self.refused.push((text, attachments));
+                    }
                     (Vec::new(), Signal::None, self.start_held())
                 }
                 // The turn never began: the messages that waited for its id start one of their own.
@@ -540,20 +557,28 @@ impl Fold {
                 (changed, Signal::None, out)
             }
             Pending::Turn => {
+                let stops = std::mem::take(&mut self.stop_starting);
                 if let Some(turn) = result["turn"]["id"].as_str() {
+                    if self.ended.as_deref() == Some(turn) {
+                        return (Vec::new(), Signal::None, self.start_held());
+                    }
                     self.turn = Some(turn.to_owned());
                 }
                 let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return (Vec::new(), Signal::None, Vec::new()) };
-                if std::mem::take(&mut self.stop_starting) {
-                    // What waits was sent after the stop, so it starts the next turn.
-                    return (Vec::new(), Signal::None, self.interrupt());
+                if stops {
+                    // What waits or steers by now was sent after the stop, so it starts the next turn.
+                    return (Vec::new(), Signal::None, vec![self.turn_interrupt(&thread, &turn)]);
                 }
                 let mut held = std::mem::take(&mut self.refused);
                 held.append(&mut self.steers);
                 let steers = held.iter().map(|(text, attachments)| self.turn_steer(&thread, &turn, text, attachments)).collect();
                 (Vec::new(), Signal::None, steers)
             }
-            Pending::Steer { .. } | Pending::Other => (Vec::new(), Signal::None, Vec::new()),
+            Pending::Steer { text, attachments, .. } => {
+                self.news.taken.push(handed_text(&input_items(&text, &attachments)));
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            Pending::Other => (Vec::new(), Signal::None, Vec::new()),
         }
     }
 
@@ -616,6 +641,7 @@ impl Fold {
             "turn/completed" => {
                 self.turn = None;
                 let turn = &params["turn"];
+                self.ended = turn["id"].as_str().map(str::to_owned);
                 let error = (turn["status"] == "failed").then(|| turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
             }
@@ -688,10 +714,23 @@ impl FoldApi for Fold {
         held
     }
 
+    fn message_text(&self, record: &Value) -> Option<String> {
+        (record["method"] == "turn/steer").then(|| record["params"]["input"].as_array().map(|input| handed_text(input))).flatten()
+    }
+
+    fn take_refused(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused).iter().map(|(text, attachments)| handed_text(&input_items(text, attachments))).collect()
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
+        for pending in self.pending.values_mut() {
+            if let Pending::Steer { stopped, .. } = pending {
+                *stopped = true;
+            }
+        }
         self.stop_starting = self.turn.is_none() && self.turn_starting();
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
-        vec![self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)]
+        vec![self.turn_interrupt(&thread, &turn)]
     }
 
     /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
@@ -1086,6 +1125,12 @@ fn skill_items(text: &str, skills: &HashMap<String, String>) -> Vec<Value> {
         .collect()
 }
 
+/// A message as `ModelNews::handed_back` names it: its input as JSON, since one of only images has no text. Without its skills, which codex
+/// can list anew between two sends.
+fn handed_text(input: &[Value]) -> String {
+    Value::from(input.iter().filter(|part| part["type"] != "skill").cloned().collect::<Vec<Value>>()).to_string()
+}
+
 fn input_items(text: &str, attachments: &Attachments) -> Vec<Value> {
     let words = attachments.files_in_text(text);
     let mut items: Vec<Value> = if words.trim().is_empty() { Vec::new() } else { vec![json!({ "type": "text", "text": words })] };
@@ -1324,11 +1369,80 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
         run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
         let (_, signal, out) = run(&mut fold, &mut items, json!({"id": steer[0]["id"], "error": {"code": -32600, "message": "expected turn id does not match"}}));
-        assert_eq!((signal, out.is_empty(), fold.held_messages()), (Signal::None, true, 0), "a turn/start now would fail, and a stop must not take back what codex had");
-        assert!(!fold.drop_held());
+        assert_eq!((signal, out.is_empty(), fold.held_messages()), (Signal::None, true, 0), "a turn/start now would fail: the message waits, and the daemon counts it as sent");
         let (_, signal, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "completed"}}}));
         assert_eq!(signal, Signal::TurnDone { error: None });
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("late")));
+    }
+
+    #[test]
+    fn a_turn_that_ends_before_its_own_reply_is_over_and_the_next_message_starts_one() {
+        for stops in [false, true] {
+            let (mut fold, mut items) = running_turn();
+            run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+            let start = fold.send("one", &Attachments::default());
+            if stops {
+                assert!(fold.interrupt().is_empty());
+            }
+            fold.send("two", &Attachments::default());
+            run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
+            run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "completed"}}}));
+            let (_, _, out) = run(&mut fold, &mut items, json!({"id": start[0]["id"], "result": {"turn": {"id": "tu-2"}}}));
+            assert_eq!((out.len(), out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (1, Some("turn/start"), Some("two")), "{stops}");
+            let (_, _, out) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "result": {"turn": {"id": "tu-3"}}}));
+            assert!(out.is_empty(), "the stop was for the turn before: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_for_a_turn_codex_refuses_does_not_stop_the_next_one() {
+        let (mut fold, mut items) = running_turn();
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+        let start = fold.send("one", &Attachments::default());
+        assert!(fold.interrupt().is_empty());
+        run(&mut fold, &mut items, json!({"id": start[0]["id"], "error": {"code": -32600, "message": "no"}}));
+        let next = fold.send("two", &Attachments::default());
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": next[0]["id"], "result": {"turn": {"id": "tu-2"}}}));
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_steer_codex_refuses_after_a_stop_comes_back_and_starts_no_turn() {
+        let (mut fold, mut items) = running_turn();
+        let steer = fold.send("late", &Attachments::default());
+        fold.interrupt();
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "interrupted"}}}));
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": steer[0]["id"], "error": {"code": -32600, "message": "no active turn to steer"}}));
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(Some(fold.take_news().handed_back), fold.message_text(&steer[0]).map(|text| vec![text]));
+    }
+
+    #[test]
+    fn a_stop_ends_with_the_reply_to_its_turn_also_when_that_names_none() {
+        let (mut fold, mut items) = running_turn();
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+        let start = fold.send("one", &Attachments::default());
+        assert!(fold.interrupt().is_empty());
+        run(&mut fold, &mut items, json!({"id": start[0]["id"], "result": {}}));
+        let next = fold.send("two", &Attachments::default());
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": next[0]["id"], "result": {"turn": {"id": "tu-3"}}}));
+        assert!(out.is_empty(), "the stop was for the turn before: {out:?}");
+    }
+
+    #[test]
+    fn a_message_after_a_stop_starts_a_turn_when_codex_refuses_it_as_a_steer() {
+        let (mut fold, mut items) = running_turn();
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+        let start = fold.send("one", &Attachments::default());
+        assert!(fold.interrupt().is_empty());
+        run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
+        let after = fold.send("two", &Attachments::default());
+        assert_eq!(after[0]["method"], "turn/steer");
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": start[0]["id"], "result": {"turn": {"id": "tu-2"}}}));
+        assert_eq!(out[0]["method"], "turn/interrupt");
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "interrupted"}}}));
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": after[0]["id"], "error": {"code": -32600, "message": "no active turn to steer"}}));
+        assert_eq!((out.len(), out[0]["method"].as_str()), (1, Some("turn/start")), "{out:?}");
     }
 
     #[test]

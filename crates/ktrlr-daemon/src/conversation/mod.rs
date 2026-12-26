@@ -3654,7 +3654,11 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
         conversation.stop_waits = Some(generation);
     }
     // They would go out after the stop, once the agent is ready. They wait in the stopped queue instead.
-    let held = if conversation.driver.as_mut().is_some_and(|d| d.drop_held()) { conversation.take_held() } else { Vec::new() };
+    let refused = conversation.driver.as_mut().map(|d| d.take_refused()).unwrap_or_default();
+    let mut held = conversation.take_handed_back(&refused);
+    if conversation.driver.as_mut().is_some_and(|d| d.drop_held()) {
+        held.append(&mut conversation.take_held());
+    }
     let stops_queue = stops || waits || !held.is_empty();
     if !held.is_empty() {
         requeue_held(inner, &mut state, &slot.key, held);

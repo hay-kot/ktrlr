@@ -19805,6 +19805,54 @@ fn a_stop_while_codex_starts_a_turn_stops_it_and_takes_back_the_message_that_wai
     }
 }
 
+/// codex refuses the steer of "two" only after the queued "later" has started the next turn. The stop is for that turn, and "two"
+/// must not start another one behind it.
+#[cfg(unix)]
+#[test]
+fn a_stop_takes_back_a_steer_codex_refused_and_starts_no_turn_with_it() {
+    const REFUSING_CODEX: &str = r#"#!/bin/sh
+turns=0
+refused=
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-r","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      turns=$((turns + 1))
+      printf '{"id":%s,"result":{"turn":{"id":"tu-%s"}}}\n{"method":"turn/started","params":{"turn":{"id":"tu-%s"}}}\n' "$id" "$turns" "$turns"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a%s","text":"turn %s runs"}}}\n' "$turns" "$turns"
+      if [ -n "$refused" ]; then
+        printf '{"id":%s,"error":{"code":-32600,"message":"expected turn id does not match"}}\n' "$refused"
+        printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"r","text":"the refusal is in"}}}\n'
+        refused=
+      fi ;;
+    *'"method":"turn/steer"'*)
+      refused=$id
+      printf '{"method":"turn/completed","params":{"turn":{"id":"tu-%s","status":"completed"}}}\n' "$turns" ;;
+    *'"method":"turn/interrupt"'*)
+      printf '{"id":%s,"result":{}}\n{"method":"turn/completed","params":{"turn":{"id":"tu-%s","status":"interrupted"}}}\n' "$id" "$turns" ;;
+  esac
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), REFUSING_CODEX);
+    let id = create_id(&mut conn, json!({"name": "refuses", "path": h.folder("refuses"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].to_string().contains("turn 1 runs"));
+    queue_up(&mut conn, &id, "q-later", "later");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["items"].to_string().contains("the refusal is in"));
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    // Either codex gets a third turn, or "two" is back in the queue of an idle conversation.
+    let view = conversation_until(&mut conn, &id, |v| codex_got(&codex, "turn/start").len() == 3 || (v["status"] == "idle" && queued_texts(v) == ["two"]));
+    assert_eq!((codex_got(&codex, "turn/start"), queued_texts(&view)), (vec!["one".to_owned(), "later".to_owned()], vec!["two".to_owned()]), "{view}");
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh

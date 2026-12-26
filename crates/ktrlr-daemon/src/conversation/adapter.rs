@@ -211,7 +211,7 @@ pub(crate) trait Fold: Send {
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>);
 
     /// How many messages wait in the fold because the agent is not ready for them: `send` answered no records for them,
-    /// and a later `apply` does.
+    /// and a later `apply` or `caught_up` does.
     fn held_messages(&self) -> usize {
         0
     }
@@ -221,7 +221,12 @@ pub(crate) trait Fold: Send {
         false
     }
 
-    /// Forgets all but the first of them, for an agent that takes one prompt at a time.
+    /// Forgets the messages the agent had and refused, which wait for another turn, for a stop. Answers them as `message_text` does.
+    fn take_refused(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Forgets all but the first of the ones it holds, for an agent that takes one prompt at a time.
     fn keep_first_held(&mut self) {}
 
     /// Whether `record` answers one of ours, which shows that the agent reads its input. What it says unasked while it
