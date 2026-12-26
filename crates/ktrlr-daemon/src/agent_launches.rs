@@ -256,7 +256,7 @@ fn has_ended(inner: &Inner, session: &str, name: &str) -> bool {
     let created = |t: &&Terminal| t.extra.get("created_ms").and_then(serde_json::Value::as_u64);
     let is_final = |t: &Terminal| {
         let ended = !t.is_live() && t.extra.get("reason").and_then(serde_json::Value::as_str).is_some_and(|reason| matches!(reason, "exited" | "killed"));
-        ended || (t.is_live() && crate::terminals::shell_in_front(t).is_some())
+        ended || (t.is_live() && crate::terminals::own_shell_in_front(t).is_some())
     };
     all.iter().filter(own).max_by_key(created).is_none_or(is_final)
 }
@@ -308,7 +308,7 @@ fn place_of<'a>(inner: &Inner, state: &State, terminal: &Terminal, all: &'a [Ter
         let is_old = |t: &&Terminal| {
             t.labels.get(SESSION_LABEL).is_some_and(|session| session == id)
                 && crate::agent_sessions::agent_terminal(std::slice::from_ref(t), &replaces.agent).is_some()
-                && crate::terminals::shell_in_front(t).is_none()
+                && crate::terminals::own_shell_in_front(t).is_none()
         };
         let rows = crate::agent_rows::rows(state, id);
         let old: Vec<&Terminal> = all.iter().filter(is_old).collect();

@@ -13,7 +13,7 @@ use sessions::Kind;
 use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 
 use crate::Inner;
-use crate::terminals::{is_shell, shell_in_front};
+use crate::terminals::{is_shell, own_shell_in_front};
 
 /// The labels that make a terminal an agent's. A plain terminal keeps the session's and the tab's.
 const AGENT_LABELS: &[&str] = &[AGENT_SESSION_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_ADAPTER_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL];
@@ -44,23 +44,27 @@ impl AgentsInFront {
                 if self.programs.get(&t.address).is_none_or(|(known, _)| *known != pid) {
                     self.programs.insert(t.address.clone(), (pid, crate::platform::started_at(pid)));
                 }
-            } else if shell_in_front(t).is_some() && !self.handed.contains(&t.address) && !self.suspended(&t.address) {
+            } else if own_shell_in_front(t).is_some() && !self.handed.contains(&t.address) && !self.suspended(&t.address) {
                 ended.push(t.clone());
             }
         }
         for t in ended {
             let first = !self.refused.contains(&t.address);
-            if hand_over(inner, &t, first) {
-                self.handed.insert(t.address.clone());
-            } else {
-                self.refused.insert(t.address.clone());
+            match hand_over(inner, &t, first) {
+                HandOver::Done => {
+                    self.handed.insert(t.address.clone());
+                }
+                HandOver::Refused => {
+                    self.refused.insert(t.address.clone());
+                }
+                HandOver::AgentRuns => {}
             }
         }
     }
 
     /// A program stopped by ctrl+z lives on behind the shell, so the agent did not end. A program that ended is gone. With none known (the
-    /// daemon started after the agent was in front last) the agent counts as ended: in a code session that only makes its terminal a plain
-    /// one, and a chat's agent is its terminal's own process, which a suspend leaves in front.
+    /// daemon started after the agent was in front last) the agent counts as ended, as the shell in front is the terminal's own: in a code
+    /// session a suspend only makes its terminal a plain one, and a chat's agent is its terminal's own process, which a suspend leaves in front.
     fn suspended(&self, address: &str) -> bool {
         self.programs.get(address).is_some_and(|(pid, started)| crate::platform::alive(*pid) && (started.is_none() || crate::platform::started_at(*pid) == *started))
     }
@@ -73,15 +77,26 @@ fn foreground(t: &Terminal) -> Option<(String, u32)> {
     Some((name, pid))
 }
 
-/// Makes agent terminal `t` a plain terminal of its code session, or ends it in a chat. Answers whether core took it; `warn` says a refusal.
-fn hand_over(inner: &Arc<Inner>, t: &Terminal, warn: bool) -> bool {
-    let (Some(session), Some(agent)) = (t.labels.get(SESSION_LABEL), t.labels.get(TERMINAL_LABEL)) else { return false };
+enum HandOver {
+    Done,
+    Refused,
+    /// Core's record of now shows the agent's terminal as it was before its agent ended, or core gave no record.
+    AgentRuns,
+}
+
+/// Makes agent terminal `t` a plain terminal of its code session, or ends it in a chat; `warn` says a refusal.
+fn hand_over(inner: &Arc<Inner>, t: &Terminal, warn: bool) -> HandOver {
+    let (Some(session), Some(agent)) = (t.labels.get(SESSION_LABEL), t.labels.get(TERMINAL_LABEL)) else { return HandOver::AgentRuns };
     let (kind, rows, live) = {
         let state = inner.state();
-        let Ok(record) = state.sessions.get(session) else { return false };
+        let Ok(record) = state.sessions.get(session) else { return HandOver::AgentRuns };
         let live = state.live.terminals.get(&record.id).cloned().unwrap_or_default();
         (record.kind, crate::agent_rows::rows(&state, &record.id), live)
     };
+    // The watcher's record can be older than core's: an agent that came back in front since must not lose its terminal.
+    if !still_ended(inner, t) {
+        return HandOver::AgentRuns;
+    }
     let done = match kind {
         Kind::Code => {
             let name = crate::agent_rows::free_name(&rows, &live, crate::agent_sessions::DEFAULT_SHELL);
@@ -95,15 +110,28 @@ fn hand_over(inner: &Arc<Inner>, t: &Terminal, warn: bool) -> bool {
     match done {
         Ok(()) => {
             tracing::info!(session, agent, terminal = %t.address, "an agent ended inside its terminal, which shows a shell prompt now: its agent closes");
-            true
+            HandOver::Done
         }
         Err(e) if warn => {
             tracing::warn!(session, agent, terminal = %t.address, "cannot hand over the terminal of an agent that ended inside it: {}", e.message);
-            false
+            HandOver::Refused
         }
         Err(e) => {
             tracing::debug!(session, agent, terminal = %t.address, "still cannot hand over the terminal of an agent that ended inside it: {}", e.message);
-            false
+            HandOver::Refused
         }
     }
+}
+
+/// Whether core's record of now still shows `seen` as the same agent's terminal with its own shell in front.
+fn still_ended(inner: &Inner, seen: &Terminal) -> bool {
+    let now = match inner.terminals.get(&seen.address) {
+        Ok(now) => now,
+        Err(e) => {
+            tracing::debug!(terminal = %seen.address, "cannot read the terminal again before its agent closes: {}", e.message);
+            return false;
+        }
+    };
+    let same = |key: &str| now.labels.get(key).is_some_and(|value| Some(value) == seen.labels.get(key));
+    now.is_live() && same(SESSION_LABEL) && same(TERMINAL_LABEL) && same(ROLE_LABEL) && own_shell_in_front(&now).is_some()
 }

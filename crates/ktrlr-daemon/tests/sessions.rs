@@ -14926,8 +14926,29 @@ fn foreground_record(h: &Harness, address: &str, argv: &[&str], pid: u32) -> Val
 /// Puts `argv` in front of terminal `address` and sends core's `foreground` event for it.
 fn in_front_as(h: &Harness, address: &str, argv: &[&str], pid: u32) {
     let foreground = foreground_record(h, address, argv, pid);
+    foreground_event(h, address, foreground);
+}
+
+/// Sends core's `foreground` event for `argv` in front of terminal `address`, and leaves core's record as it is.
+fn seen_in_front(h: &Harness, address: &str, argv: &[&str], pid: u32) {
+    let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap().trim_start_matches('-').to_owned();
+    foreground_event(h, address, json!({"pid": pid, "name": name, "argv": argv, "cwd": "/"}));
+}
+
+fn foreground_event(h: &Harness, address: &str, foreground: Value) {
     h.changes.send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Other { kind: "foreground".into(), data: foreground } })]).unwrap();
 }
+
+/// The pid of the process core started for terminal `address`. The shell the launch line execs to, and the shell core starts in place of
+/// a lost program, have it too; a shell that the agent starts does not.
+fn own_pid(core: &mut Core, address: &str, pid: u32) {
+    core.terminals.get_mut(address).unwrap().extra.insert("pid".into(), json!(pid));
+}
+
+/// The terminal's own shell in these tests.
+const OWN_SHELL: u32 = 4243;
+/// A shell that the agent, or an rc file, starts in front of it.
+const CHILD_SHELL: u32 = 5151;
 
 /// A pid above what macOS and Linux hand out, so no process has it.
 const NO_PROCESS: u32 = 2_000_000_000;
@@ -14942,14 +14963,15 @@ fn an_agent_that_ends_inside_its_terminal_leaves_a_plain_shell_and_opens_again_o
     watch_from_the_start(&mut conn);
     let (id, _) = claude_terminal_in_own_checkout(&h, &mut conn, "ends-inside");
     let conversation = held_conversation(&mut conn, &id);
-    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     let agent = agent_terminals(&h, &id)[0].clone();
+    own_pid(&mut h.fake.core.lock().unwrap(), &agent.address, OWN_SHELL);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     let handed = |h: &Harness| h.fake.core.lock().unwrap().label_writes.iter().any(|(t, labels)| *t == agent.address && labels.get("ktrlr.role").is_some_and(|r| r == "shell"));
 
-    in_front_as(&h, &agent.address, &["/bin/zsh", "-lic", "claude; exec \"$0\" -li", "/bin/zsh"], 4243);
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-lic", "claude; exec \"$0\" -li", "/bin/zsh"], OWN_SHELL);
     let mut stopped = spawn::spawn(std::process::Command::new("sleep").arg("60")).unwrap();
     in_front_as(&h, &agent.address, &["claude"], stopped.id());
-    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], 4243);
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], OWN_SHELL);
     agent_status(&h, 1, "idle");
     wait_for_status(&mut conn, &id, "idle");
     assert!(!handed(&h), "a launch line that loads and a stopped agent leave the terminal to the agent");
@@ -14957,7 +14979,7 @@ fn an_agent_that_ends_inside_its_terminal_leaves_a_plain_shell_and_opens_again_o
 
     stopped.kill().unwrap();
     stopped.wait().unwrap();
-    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], 4243);
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], OWN_SHELL);
     wait_until("the agent's terminal to become a plain terminal", || handed(&h));
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     wait_until("the agent to close", || agent_rows(&mut h.conn(), &id) == [row("claude", "closed", "terminal")]);
@@ -14985,13 +15007,89 @@ fn a_chat_whose_agent_ends_inside_its_terminal_ends_that_terminal_and_closes_the
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let id = create_chat(&mut conn);
-    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     let agent = chat_terminals(&h)[0].clone();
+    own_pid(&mut h.fake.core.lock().unwrap(), &agent.address, OWN_SHELL);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     in_front_as(&h, &agent.address, &["claude"], NO_PROCESS);
-    in_front_as(&h, &agent.address, &["/bin/zsh", "-l"], 4243);
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-l"], OWN_SHELL);
     wait_until("the shell's terminal to end", || h.fake.core.lock().unwrap().killed.iter().any(|(t, _)| *t == agent.address));
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     wait_until("the agent to close", || agent_rows(&mut h.conn(), &id).iter().all(|(_, state, _)| state != "running"));
+}
+
+/// Restarts the daemon with a shell that the agent of terminal `address` started in front of it. The new daemon knows no program that was in
+/// front before, and the agent's status in a later batch shows that the watcher looked at that shell.
+fn restart_with_a_child_shell_in_front(h: &mut Harness, id: &str, address: &str) {
+    let fake = Arc::clone(&h.fake);
+    let address_now = address.to_owned();
+    h.restart_after(move |_| {
+        let mut core = fake.core.lock().unwrap();
+        own_pid(&mut core, &address_now, OWN_SHELL);
+        let child = json!({"pid": CHILD_SHELL, "name": "zsh", "argv": ["zsh", "-i"], "cwd": "/"});
+        core.terminals.get_mut(&address_now).unwrap().extra.insert("foreground".into(), child);
+    });
+    let mut conn = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(h, 9, "idle");
+    wait_for_status(&mut conn, id, "idle");
+}
+
+/// An agent can run an interactive shell, or an rc file can start one, in front of it. That shell is not the terminal's own process, so
+/// the agent lives on behind it, also for a daemon that did not see the agent in front.
+#[cfg(unix)]
+#[test]
+fn a_child_shell_in_front_of_a_live_agent_after_a_daemon_restart_keeps_the_agent() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("child-shell");
+    let id = create_id(&mut conn, json!({"name": "child-shell", "path": folder, "agent": "claude"}));
+    let agent = agent_terminals(&h, &id).pop().unwrap();
+    restart_with_a_child_shell_in_front(&mut h, &id, &agent.address);
+    let core = h.fake.core.lock().unwrap();
+    assert!(core.label_writes.iter().all(|(t, labels)| *t != agent.address || !labels.contains_key("ktrlr.role")), "{:?}", core.label_writes);
+    assert!(core.killed.is_empty(), "{:?}", core.killed);
+    drop(core);
+    assert_eq!(agent_rows(&mut h.conn(), &id), [row("claude", "running", "terminal")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_with_a_child_shell_in_front_of_its_live_agent_after_a_daemon_restart_keeps_the_agent() {
+    let mut h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    let agent = chat_terminals(&h)[0].clone();
+    restart_with_a_child_shell_in_front(&mut h, &id, &agent.address);
+    assert!(h.fake.core.lock().unwrap().killed.is_empty(), "the chat's terminal goes on");
+    assert!(agent_rows(&mut h.conn(), &id).iter().all(|(_, state, _)| state == "running"), "{:?}", agent_rows(&mut h.conn(), &id));
+}
+
+/// The watcher's record of a terminal can be older than core's. The agent closes only on what core shows at the hand-over.
+#[cfg(unix)]
+#[test]
+fn an_agent_whose_terminal_core_shows_with_the_agent_in_front_again_is_not_handed_over() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("old-record");
+    let id = create_id(&mut conn, json!({"name": "old-record", "path": folder, "agent": "claude"}));
+    let agent = agent_terminals(&h, &id).pop().unwrap();
+    own_pid(&mut h.fake.core.lock().unwrap(), &agent.address, OWN_SHELL);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let handed = |h: &Harness| h.fake.core.lock().unwrap().label_writes.iter().any(|(t, labels)| *t == agent.address && labels.get("ktrlr.role").is_some_and(|r| r == "shell"));
+
+    foreground_record(&h, &agent.address, &["claude"], NO_PROCESS);
+    seen_in_front(&h, &agent.address, &["/bin/zsh", "-li"], OWN_SHELL);
+    agent_status(&h, 1, "idle");
+    wait_for_status(&mut conn, &id, "idle");
+    assert!(!handed(&h), "core shows the agent in front");
+    assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "terminal")]);
+
+    in_front_as(&h, &agent.address, &["/bin/zsh", "-li"], OWN_SHELL);
+    wait_until("the agent's terminal to become a plain terminal once core shows its shell", || handed(&h));
 }
 
 /// t-zpppudn7: an agent that exits or is killed leaves its launch line's shell, or core's own, in its terminal, and that shell runs
@@ -25011,8 +25109,10 @@ fn a_cut_off_switch_whose_old_agent_exited_to_its_shell_keeps_the_new_agent() {
     let fake = Arc::clone(&h.fake);
     let _silent = std::mem::take(&mut h.fake.feed.lock().unwrap().watchers);
     h.restart_after(|_| {
-        let shell = json!({"pid": 4243, "name": "zsh", "argv": ["/bin/zsh", "-li"], "cwd": "/"});
-        fake.core.lock().unwrap().terminals.get_mut(&old).unwrap().extra.insert("foreground".into(), shell);
+        let shell = json!({"pid": OWN_SHELL, "name": "zsh", "argv": ["/bin/zsh", "-li"], "cwd": "/"});
+        let mut core = fake.core.lock().unwrap();
+        own_pid(&mut core, &old, OWN_SHELL);
+        core.terminals.get_mut(&old).unwrap().extra.insert("foreground".into(), shell);
     });
     h.conn().call("session.list", json!({})).unwrap();
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();

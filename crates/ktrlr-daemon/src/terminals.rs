@@ -315,6 +315,18 @@ pub(crate) fn shell_in_front(t: &Terminal) -> Option<String> {
     at_prompt.then(|| name.to_owned())
 }
 
+/// [`shell_in_front`] when that shell is the terminal's own process: the launch line's `exec "$0" -li` or the shell core starts in place
+/// of a lost program (both seen on core 0.1.23). Only then did the agent end. A shell the agent or an rc file starts runs in front as a
+/// child, and the agent lives on behind it. None when core gives no pid for either.
+pub(crate) fn own_shell_in_front(t: &Terminal) -> Option<String> {
+    let own = t.extra.get("pid").and_then(serde_json::Value::as_u64)?;
+    let front = t.extra.get("foreground")?.get("pid").and_then(serde_json::Value::as_u64)?;
+    if own != front {
+        return None;
+    }
+    shell_in_front(t)
+}
+
 /// A shell flag that gives the shell a command line: `-c` alone or in a group (`-lic`), and the long forms of fish, nu and PowerShell.
 fn runs_a_command(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
@@ -445,6 +457,17 @@ mod tests {
         assert_eq!(front(&["pwsh", "-NoExit", "-Command", "claude"]), None);
         assert_eq!(front(&["pwsh", "-NoLogo"]).as_deref(), Some("pwsh"));
         assert_eq!(shell_in_front(&Terminal::default()), None, "no foreground: a terminal that starts, or an older core");
+    }
+
+    #[test]
+    fn a_shell_in_front_is_the_terminals_own_only_with_its_pid() {
+        let mut t = with_foreground(&["/bin/zsh", "-li"]);
+        assert_eq!(own_shell_in_front(&t), None, "a record with no pid of its own");
+        t.extra.insert("pid".into(), json!(1));
+        assert_eq!(own_shell_in_front(&t).as_deref(), Some("zsh"));
+        t.extra.insert("pid".into(), json!(2));
+        assert_eq!(own_shell_in_front(&t), None, "a child shell of the agent");
+        assert_eq!(shell_in_front(&t).as_deref(), Some("zsh"), "which still takes no message");
     }
 
     #[test]
