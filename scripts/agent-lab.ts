@@ -2,9 +2,10 @@
 // herdr-core: for what the stub agents in the tests cannot show.
 //
 //   mise run cargo build --locked -p ktrl
-//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks but handover by default
+//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks but handover and oldexited by default
 //   bun scripts/agent-lab.ts claude --folder <git repo> [check]...
 //   bun scripts/agent-lab.ts claude --folder <git repo> handover         needs both logins: one agent hands over to the other
+//   bun scripts/agent-lab.ts claude --folder <git repo> oldexited        needs both logins: the old agent exits while no daemon runs
 //   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
 //
 // By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about twelve short ones for all
@@ -57,8 +58,9 @@ const commands = {
   codex: `CODEX_HOME=${codexHome} codex --ask-for-approval never --sandbox read-only`,
 };
 const command = commands[agent];
-/** `handover` runs codex too, in the lab of claude. */
-const usesCodex = agent === "codex" || args.includes("handover");
+/** These run codex too, in the lab of claude. */
+const needsBoth = ["handover", "oldexited"];
+const usesCodex = agent === "codex" || args.some((name) => needsBoth.includes(name));
 
 const env: Record<string, string> = {
   HOME: home,
@@ -613,6 +615,46 @@ const checks: Record<string, () => Promise<string>> = {
     return seen.join("\n         ");
   },
 
+  /** A crash cuts off a handover, and claude exits by itself before the next daemon: with its terminal, as in a chat, and with the shell of its terminal left open. */
+  async oldexited() {
+    if (agent !== "claude") throw new NotRun("run it with claude: it needs the folder that claude trusts, and runs codex too");
+    const seen: string[] = [];
+    await openIn("terminal");
+    for (const shellStays of [false, true]) {
+      const s = create("oldexited");
+      await inTerminal(s);
+      terminalTurn(s, "Reply with only the word ready. Use no tools.");
+      const address = show(s).terminals[0]!.address.replace(/^local\//, "");
+      const cut = await crashInHandover(s, "terminal", "codex", "before");
+      if (cut.oldClosed) throw new NotRun("the crash came after the close, not before it");
+      const type = (text: string) => { const sent = Bun.spawnSync([hc, "send", address, text], { env, cwd: lab, stderr: "pipe" }); assert(sent.exitCode === 0, `hc send: ${sent.stderr}`); };
+      const live = () => JSON.parse(Bun.spawnSync([hc, "ls", "--json"], { env, cwd: lab }).stdout.toString());
+      type("/exit");
+      await until("exit of claude", () => agents(["claude"]).length === 0, 30);
+      if (!shellStays) {
+        if (JSON.stringify(live()).includes(`"${address}"`)) type("exit");
+        await until("end of the old terminal", () => !JSON.stringify(live()).includes(`"${address}"`), 30);
+      }
+      assert(agents(["codex"]).length === 1, `codex does not run before the restart: ${JSON.stringify(processes())}`);
+      await startDaemon();
+      const stays = shellStays ? cut.old : cut.next;
+      const one = () => {
+        const { agents: rows, terminals } = show(s);
+        const running = rows.filter((a) => a.state === "running");
+        return running.length === 1 && running[0]!.name === stays && terminals.length === 1 && agents(["codex"]).length === (shellStays ? 0 : 1);
+      };
+      await until("one agent", one, 30).catch(() => { throw new Error(`shell ${shellStays ? "stays" : "gone"}, ${JSON.stringify(cut)}: ${state(s)}; processes ${JSON.stringify(processes())}`); });
+      // A late end of the one that stays would show here.
+      await Bun.sleep(3000);
+      assert(one(), `a moment later: ${state(s)}; processes ${JSON.stringify(processes())}`);
+      if (!shellStays) terminalTurn(s, "Reply with only the word ready. Use no tools.");
+      seen.push(`the old terminal ${shellStays ? "is a shell" : "ended"}: ${stays} stays, ${agents(["codex"]).length} codex runs`);
+      ktrl("session", "delete", s, "--force");
+      assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
+    }
+    return seen.join("; ");
+  },
+
   /** The daemon stops and starts with one agent in a terminal and one in the conversation. Both keep their process and answer. */
   async restart() {
     await openIn("conversation");
@@ -641,7 +683,7 @@ const checks: Record<string, () => Promise<string>> = {
   },
 };
 
-const picked = cleans ? [] : args.length ? args : Object.keys(checks).filter((name) => name !== "handover");
+const picked = cleans ? [] : args.length ? args : Object.keys(checks).filter((name) => !needsBoth.includes(name));
 const unknown = picked.filter((name) => !(name in checks));
 if (unknown.length) stop(`no check ${unknown.join(", ")}; there are: ${Object.keys(checks).join(", ")}`);
 if (!existsSync(ktrlPath)) stop("no target/debug/ktrl: mise run cargo build --locked -p ktrl");
