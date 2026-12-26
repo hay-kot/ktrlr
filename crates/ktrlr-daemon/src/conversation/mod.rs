@@ -4455,7 +4455,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         }
     }
     conversation.mark_subagents(conversation.calls_with_subagents());
-    if let (Some(process), Some(driver)) = (&conversation.process, &mut conversation.driver) {
+    if let (Some(process), Some(driver), false) = (&conversation.process, &mut conversation.driver, sent.loads_again()) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
         opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).for_each(|record| drop(process.stdin.push(&record, None)));
@@ -4475,7 +4475,34 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         watch_expiries(inner, key, generation);
     }
     watch_background_runs(inner, key);
+    if sent.loads_again() {
+        return start_over(inner, key, generation);
+    }
     queue::deliver_next(inner, key);
+}
+
+/// Replaces the process of generation `generation`, which may or may not have the `session/load` an earlier daemon was sending. An agent
+/// that gets a second one can mix both replays of its history, and nothing in them tells which is which. It had no message yet, so a new
+/// process loses nothing.
+fn start_over(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+    let starting = hold_start(inner, key);
+    let taken = {
+        let mut state = inner.state();
+        let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+        let (taken, _) = conversation.take_process_between_turns();
+        unsent::keep(inner, &state, key);
+        taken
+    };
+    tracing::info!(conversation = %key.address(), "the last daemon stopped while it asked the agent for its conversation; starting the agent again");
+    stop_process(taken);
+    let started = start_process(inner, key, &starting);
+    end_unless_ready(inner, key);
+    let mut state = inner.state();
+    if let Err(e) = started {
+        note_failed_start(&mut state, key, e);
+    }
+    publish_restarted(&mut state, key);
+    publish_changed(&mut state, key);
 }
 
 fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, committed: impl FnOnce()) {

@@ -267,7 +267,8 @@ const OPENING: [&str; 6] = ["initialize", "initialized", "thread/start", "thread
 
 /// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history. The second is the last record, when the
 /// agent never got it and needs it to open its conversation. It goes out again as it was, with its id: when the agent
-/// had it after all, the first answer counts and the second names no request. Any other lost request is left out.
+/// had it after all, the first answer counts and the second names no request. An ACP load goes to a new process instead
+/// (`SentBefore::loads_again`). Any other lost request is left out.
 fn read_noted(dir: &Path, from: u64) -> (std::collections::VecDeque<Noted>, Option<serde_json::Value>) {
     let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
     let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str::<Noted>(line).ok()).filter(|n| n.at >= from).collect();
@@ -530,6 +531,11 @@ impl SentBefore {
             again,
             nothing: from == 0 && replay_to == 0 && sent().next().is_none(),
         }
+    }
+
+    /// The request that goes out again is an ACP load, whose history an agent that had it after all would replay a second time.
+    pub(super) fn loads_again(&self) -> bool {
+        self.again.as_ref().is_some_and(|request| request["method"] == "session/load")
     }
 
     fn opened_new(&self) -> bool {

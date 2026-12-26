@@ -18627,6 +18627,57 @@ fn a_mode_and_model_picked_while_an_acp_session_opens_are_the_ones_the_agent_get
     }
 }
 
+/// t-7xzspr79: the daemon can go after a load went in and before it noted that, so the next one must ask again. The agent may have
+/// replayed its history already, or never got the request.
+#[cfg(unix)]
+#[test]
+fn an_acp_conversation_shows_once_when_its_load_goes_out_twice() {
+    for (name, drops) in [("had-it", false), ("lost-it", true)] {
+        let mut h = Harness::start();
+        let load = "    session/load)\n";
+        let held = REFUSING_ACP.replacen(
+            load,
+            r#"    session/load)
+      if [ -e "$0.drops" ]; then rm "$0.drops"; continue; fi
+"#,
+            1,
+        );
+        let answer = "done < \"$0.prompts\"\n";
+        let held = held.replacen(answer, "done < \"$0.prompts\"\n      : > \"$0.replayed\"; while [ -e \"$0.hold\" ]; do sleep 0.05; done\n", 1);
+        assert!(held.contains("$0.drops") && held.contains("$0.replayed"), "the stub drops and waits");
+        let gemini = executable(&h.dir.path().join("bin/gemini"), &held);
+        let mut conn = h.conn();
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: one", "assistant: seen one"]);
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+
+        flag(&gemini, "hold");
+        if drops {
+            flag(&gemini, "drops");
+        }
+        conn.call("session.start", json!({"session": id})).unwrap();
+        wait_until("the first load", || if drops { acp_asked(&gemini, "session/load") == 1 && !flagged(&gemini, "drops") } else { flagged(&gemini, "replayed") });
+        let (dir, _) = conversation_hosts(&h, bare(&id)).remove(0);
+        h.restart_after(|_| {
+            let noted = dir.join("noted");
+            let notes = std::fs::read_to_string(&noted).unwrap();
+            let upto = notes.find(r#""method":"session/load""#).and_then(|at| Some(at + notes[at..].find('\n')? + 1)).unwrap();
+            std::fs::write(&noted, &notes[..upto]).unwrap();
+        });
+        std::fs::remove_file(format!("{}.hold", gemini.display())).unwrap();
+        let mut conn = h.conn();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen two".to_owned()));
+        assert_eq!(texts(&view), ["user: one", "assistant: seen one", "user: two", "assistant: seen two"], "{name}: {view}");
+        assert_eq!(read_prompts(&gemini), ["one", "two"], "{name}");
+        assert_eq!(acp_asked(&gemini, "session/load"), 2, "{name}: each process loads once");
+    }
+}
+
 /// The refusal comes to this daemon, or to the next one, which reads it in the log of the agent. That one has the earlier turns only from the agent.
 #[cfg(unix)]
 #[test]
