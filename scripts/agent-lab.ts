@@ -358,6 +358,31 @@ async function arrived(s: string, where: "terminal" | "conversation", from: Prog
 const endCall = (end: string, s: string) => (end === "close" ? ["conversation", "close", s, "--agent", agent] : ["session", end, s, ...(end === "delete" ? ["--force"] : [])]);
 
 const checks: Record<string, () => Promise<string>> = {
+  /** A `!command` before a message: the agent knows its output, the view keeps one row and no mark line over a restart, and the terminal shows what the agent was sent. */
+  async shell() {
+    await openIn("conversation");
+    const s = create("shell");
+    await turn(s, "Reply with only the word ready. Use no tools.");
+    ktrl("conversation", "shell", s, "echo shell-marker-6214; printf 'a\\n```\\nb\\n'");
+    const rows = (v: View) => v.items.filter((i) => (i as any).tool?.name === "!");
+    const marked = (v: View) => v.items.filter((i) => (i.text ?? "").includes("<!-- ktrlr"));
+    await until("end of the run", () => rows(view(s)).some((i) => (i as any).tool.status !== "running"), 30);
+    const answered = await turn(s, "Without running anything: what was the first line my last shell command printed? Reply with only that line.");
+    assert(said(answered, "assistant").at(-1)!.includes("shell-marker-6214"), `the agent said ${JSON.stringify(said(answered, "assistant").at(-1))}`);
+    for (const [when, v] of [["live", answered]] as const) assert(rows(v).length === 1 && !marked(v).length, `${when}: ${JSON.stringify(v.items.map((i) => [i.kind, i.text]))}`);
+    await stopDaemon("stop");
+    await startDaemon();
+    const after = await until("the conversation after the restart", () => { const now = view(s); return now.status === "idle" && said(now, "assistant").length >= 2 && now; }, 30);
+    assert(rows(after).length === 1 && !marked(after).length, `after the restart: ${JSON.stringify(after.items.map((i) => [i.kind, i.text ?? (i as any).tool?.status]))}`);
+    ktrl("conversation", "switch", s, "terminal");
+    await inTerminal(s);
+    const screen: string = await until("the conversation in the terminal", () => { const { text } = ktrl("session", "read", s, "--lines", "400"); return text.includes("shell-marker") && text; }, 30).catch(() => ktrl("session", "read", s, "--lines", "400").text);
+    const lines = screen.split("\n").filter((line: string) => /ktrlr|Ran `|shell-marker/.test(line)).map((line: string) => line.trim());
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return `known, one row and no mark line live and after a restart; the terminal shows: ${JSON.stringify(lines)}`;
+  },
+
   /** No turn: what a terminal of the lab's core gets of the lab's environment. CODEX_HOME does not get there, so it is in codex's command, and codex must not work in your own ~/.codex. */
   async env() {
     const bare = ktrl("session", "create", "--path", folder, "--no-agent", "--terminal", "shell", "--wait", "probe");
