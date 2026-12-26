@@ -1960,8 +1960,8 @@ fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
     state.hub.publish(Topic::Sessions, "conversation.item", data);
 }
 
-/// Reads the conversation's earlier turns into the session's conversation, once: claude's from its transcript file;
-/// codex's come with `thread/resume`, so its process starts now.
+/// Reads the conversation's earlier turns into the session's conversation, once, and starts its agent: claude's turns come from
+/// its transcript file, codex's with `thread/resume`, so there the view fails when the process does not start.
 fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
     let (key, session) = (&slot.key, &slot.session);
     if inner.state().conversations.by_key.get(key).is_some_and(|c| c.loaded) {
@@ -1973,11 +1973,10 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
         entry(&mut inner.state(), key, agent).loaded = true;
         if slot.conversation().is_some_and(|id| has_transcript(inner, session, agent, id)) {
             ensure_process(inner, slot)?;
+            return Ok(());
         }
-        return Ok(());
-    }
-    read_history(inner, slot, agent);
-    {
+    } else {
+        read_history(inner, slot, agent);
         let mut state = inner.state();
         let conversation = entry(&mut state, key, agent);
         if conversation.loaded {
@@ -1985,8 +1984,8 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
         }
         conversation.loaded = true;
     }
-    // claude and pi list their models only over their own protocol, so the process starts with the view: the
-    // composer's model chip works before the first message (Hayden, t-hc0fz5hb). It waits idle until a send.
+    // The agents list their models only over their own protocol, so the process starts with the view: the composer's
+    // model chip works before the first message (Hayden, t-hc0fz5hb). It waits idle until a send.
     if let Err(e) = ensure_process(inner, slot) {
         note_failed_start(&mut inner.state(), key, e);
     }

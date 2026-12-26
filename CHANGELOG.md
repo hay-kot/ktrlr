@@ -20,6 +20,7 @@
 - The live line says which try it is while pi tries a failed model call again, such as "Retrying 2 of 5".
 - A pi conversation shows a divider where pi compacted it, as Claude's does. Click it to read the summary.
 - pi's `find` and `ls` count as searches in a run's line, and `ls` shows the folder it listed.
+- A new Codex conversation lists Codex's models and skills before your first message, on the iPhone too, as Claude's and pi's do. When Codex cannot start, the conversation says why as soon as you open it.
 
 #### Fixes
 

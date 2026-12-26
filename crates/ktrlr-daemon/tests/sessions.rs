@@ -12661,7 +12661,7 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
     let id = view["id"].as_str().unwrap().to_owned();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    assert_eq!((switched["agent"].as_str(), switched["status"].as_str()), (Some("codex"), Some("stopped")), "no thread yet: nothing to load");
+    assert_eq!(switched["agent"], "codex", "{switched}");
 
     conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
     let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
@@ -13379,6 +13379,7 @@ while IFS= read -r line; do
   # A real codex reads an id as an i64, and answers nothing to a larger one, not even an error.
   [ -z "$id" ] || [ "$id" -le 9223372036854775807 ] 2>/dev/null || continue
   case "$line" in
+    *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[{"id":"gpt-9","model":"gpt-9","displayName":"GPT-9","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]}}\n' "$id" ;;
     *'"method":"skills/list"'*) printf '{"id":%s,"result":{"data":[{"cwd":"/","errors":[],"skills":[{"name":"deploy","description":"Ship it","path":"/skills/deploy/SKILL.md","enabled":true}]}]}}\n' "$id" ;;
     *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n' "$id" ;;
@@ -13436,13 +13437,124 @@ fn a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_threa
     assert_eq!(lines.matches(r#""method":"thread/start""#).count(), 1, "{lines}");
 }
 
+/// `STUB_CODEX_ECHO` that keeps each record it reads in `$0.lines`.
+#[cfg(unix)]
+fn echo_codex_that_logs() -> String {
+    STUB_CODEX_ECHO.replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n")
+}
+
+/// Whether the view has what codex lists: its models and its skills.
+#[cfg(unix)]
+fn lists_what_codex_offers(v: &Value) -> bool {
+    v["status"] == "idle" && v["models"][0]["value"] == "gpt-9" && v["commands"].as_array().is_some_and(|commands| commands.iter().any(|c| c["insert"] == "$deploy"))
+}
+
+/// The thread codex named has no transcript before the first message, so nothing may ask codex to resume it.
+#[cfg(unix)]
+#[test]
+fn a_new_codex_conversation_lists_models_and_skills_before_its_first_message_also_after_a_restart() {
+    let mut h = Harness::start();
+    let codex = executable(&h.dir.path().join("bin/codex"), &echo_codex_that_logs());
+    let folder = h.folder("early-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "early-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let view = conversation_until(&mut h.conn(), &id, lists_what_codex_offers);
+    assert!(view["items"].as_array().unwrap().is_empty() && view["error"].is_null(), "{view}");
+    let hosts = conversation_hosts(&h, bare(&id));
+    assert_eq!(hosts.len(), 1);
+
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, lists_what_codex_offers);
+    assert!(view["items"].as_array().unwrap().is_empty() && view["error"].is_null(), "{view}");
+    assert_eq!(conversation_hosts(&h, bare(&id)), hosts, "the same process goes on");
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: hello", "assistant: seen hello"]);
+    let sent = std::fs::read_to_string(format!("{}.lines", codex.display())).unwrap();
+    assert_eq!((sent.matches(r#""method":"thread/start""#).count(), sent.matches(r#""method":"thread/resume""#).count()), (1, 0), "{sent}");
+}
+
+/// As `a_codex_that_answered_its_handshake_while_no_daemon_ran_still_opens_its_thread`, with no message that would start or wake codex.
+#[cfg(unix)]
+#[test]
+fn a_restart_during_the_handshake_of_a_codex_that_starts_with_the_view_opens_one_thread() {
+    let mut h = Harness::start();
+    let codex = h.dir.path().join("bin/codex");
+    let held = echo_codex_that_logs().replace(
+        r#"*'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;"#,
+        r#"*'"method":"initialize"'*)
+      while [ ! -e "$0.answer" ]; do sleep 0.02; done
+      printf '{"id":%s,"result":{}}\n' "$id"
+      : > "$0.answered" ;;"#,
+    );
+    assert!(held.contains("$0.answered"), "the stub waits with its answer");
+    executable(&codex, &held);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
+    let folder = h.folder("early-handshake");
+    let id = create_id(&mut h.conn(), json!({"name": "early-handshake", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    wait_until("codex to have the first request", || beside("lines").exists());
+    h.restart_after(|_| {
+        std::fs::write(beside("answer"), "").unwrap();
+        wait_until("codex to answer", || beside("answered").exists());
+    });
+    conversation_until(&mut h.conn(), &id, lists_what_codex_offers);
+    h.restart();
+    conversation_until(&mut h.conn(), &id, lists_what_codex_offers);
+    let sent = std::fs::read_to_string(beside("lines")).unwrap();
+    assert_eq!((sent.matches(r#""method":"thread/start""#).count(), sent.matches(r#""method":"thread/resume""#).count()), (1, 0), "{sent}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_that_got_no_message_goes_to_its_terminal_and_back_and_closes_with_no_process_left() {
+    let h = Harness::start();
+    let codex = executable(&h.dir.path().join("bin/codex"), &echo_codex_that_logs());
+    let folder = h.folder("unused-codex");
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "unused-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, lists_what_codex_offers);
+    let (_, first) = conversation_hosts(&h, bare(&id)).remove(0);
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    wait_until("the process of the conversation to end", || !process_runs(first));
+    let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(!terminal.argv.iter().any(|a| a.contains("resume")), "codex has no thread to resume: {:?}", terminal.argv);
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, lists_what_codex_offers);
+    let second = conversation_hosts(&h, bare(&id)).into_iter().map(|(_, pid)| pid).find(|pid| *pid != first).unwrap();
+    conn.call("conversation.close", json!({"session": id})).unwrap();
+    wait_until("the process to end with its agent", || !process_runs(second) && conversation_hosts(&h, bare(&id)).is_empty());
+    let sent = std::fs::read_to_string(format!("{}.lines", codex.display())).unwrap();
+    assert!(!sent.contains(r#""method":"thread/resume""#), "{sent}");
+}
+
+/// The view opens and says why there is no agent.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_cannot_start_or_open_a_thread_shows_why_before_the_first_message() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let missing = h.dir.path().join("nowhere/codex");
+    let refusing = STUB_CODEX_ECHO.replace(r#"'{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n'"#, r#"'{"id":%s,"error":{"code":-32600,"message":"not signed in"}}\n'"#);
+    assert_ne!(refusing, STUB_CODEX_ECHO);
+    let refusing = executable(&h.dir.path().join("bin/codex"), &refusing);
+    for (name, program, status, why) in [("missing-codex", missing, "stopped", "nowhere/codex"), ("refusing-codex", refusing, "idle", "not signed in")] {
+        let folder = h.folder(name);
+        let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": program.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == status && v["error"].as_str().is_some_and(|e| e.contains(why)));
+    }
+}
+
 /// A name in the text alone tells codex nothing: a skill goes as an item of its own, with the path from codex's list.
 #[cfg(unix)]
 #[test]
 fn a_codex_conversation_lists_its_skills_and_a_message_that_names_one_sends_it() {
     let h = Harness::start();
-    let logged = STUB_CODEX_ECHO.replace("while IFS= read -r line; do\n", "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.lines\"\n");
-    let codex = executable(&h.dir.path().join("bin/codex"), &logged);
+    let codex = executable(&h.dir.path().join("bin/codex"), &echo_codex_that_logs());
     let folder = h.folder("skills-codex");
     let mut conn = h.conn();
     let id = create_id(&mut conn, json!({"name": "skills-codex", "path": folder, "agent": codex.to_string_lossy()}));
@@ -24096,6 +24208,28 @@ fn a_switch_cut_off_before_the_new_process_was_noted_leaves_the_old_agent() {
     });
     let running: Vec<String> = agent_rows(&mut h.conn(), &id).into_iter().filter(|(_, state, _)| state == "running").map(|(name, ..)| name).collect();
     assert_eq!(running, ["claude"]);
+}
+
+/// A switch with a summary gives codex no thread to resume, so it starts with the view and has the mark before it has a message.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_switch_to_a_codex_with_no_thread_yet_ends_it_and_leaves_the_old_agent() {
+    let mut h = Harness::start();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-CODEX");
+    let codex = executable(&bin.join("codex"), &echo_codex_that_logs());
+    let (id, ..) = claude_session_with_a_conversation(&h, &mut h.conn(), "cut-codex", &claude);
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": codex.to_string_lossy(), "how": "handoff", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let lines = PathBuf::from(format!("{}.lines", codex.display()));
+    wait_until("codex to start before the summary", || lines.exists());
+    let before = conversation_hosts(&h, bare(&id));
+    assert_eq!(before.len(), 2, "both run until the switch is over");
+    h.restart();
+    assert_eq!(hosted_agents(&h, &id), ["claude"]);
+    wait_until("codex to end", || before.iter().filter(|(_, pid)| process_runs(*pid)).count() == 1);
+    assert!(!std::fs::read_to_string(&lines).unwrap().contains("SUMMARY-FOR-CODEX"));
 }
 
 /// A daemon can go again while it settles a cut-off switch: it closed the new agent's row and did not end its process. The mark is still there,

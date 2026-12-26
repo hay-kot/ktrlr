@@ -27,7 +27,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { basename, join, resolve } from "node:path";
 
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown };
-type View = { status: string; error?: string; items: Item[]; agent_session_id?: string };
+type View = { status: string; error?: string; items: Item[]; agent_session_id?: string; models?: { value: string }[]; commands?: { insert: string }[] };
 type Agent = { name: string; state: string; view: string };
 type Shown = { agents: Agent[]; terminals: { address: string }[] };
 type Answer = { ok: boolean; out: any; text: string };
@@ -307,7 +307,7 @@ async function crashInHandover(s: string, where: "terminal" | "conversation", to
   const hosts = join(lab, "ktrlr/data/conversation-hosts");
   const started = () => logged(STARTED) + (existsSync(hosts) ? readdirSync(hosts).filter((dir) => existsSync(join(hosts, dir, "meta.json"))).length : 0);
   const before = started();
-  // In the conversation the new agent has only its row before the close, and its process starts with the first message. The close comes right after that row, too fast for a poll. A trigger that counts for seconds holds that write, and the kill rolls it back.
+  // In the conversation the close comes right after the new agent's row and process, too fast for a poll. A trigger that counts for seconds holds that write, and the kill rolls it back.
   const slow = side === "before" && where === "conversation";
   if (slow) onSessions("CREATE TRIGGER lab_slow_close BEFORE UPDATE ON session_agents WHEN OLD.state = 'running' AND NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'no count') WHERE (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000000) SELECT count(*) FROM n) = 0; END");
   const call = background("session", "switch", s, "--to", commands[to], "--how", "handoff");
@@ -679,6 +679,52 @@ const checks: Record<string, () => Promise<string>> = {
     ktrl("session", "stop", s);
     assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
     return seen.join("; ");
+  },
+
+  /** codex lists its models and skills before the first message: also after a restart, and after a look at the terminal. A chat that got no message leaves nothing behind. A skill that a message names reaches codex as one. */
+  async early() {
+    if (agent !== "codex") throw new NotRun("it is about codex");
+    const word = "marzipan";
+    const skill = join(codexHome, "skills/lab-word");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), `---\nname: lab-word\ndescription: Says the word of the lab.\n---\n\nThe word of the lab is ${word}. Reply with only that word. Use no tools.\n`);
+    const threads = () => [...new Bun.Glob("sessions/**/*.jsonl").scanSync(codexHome)].length;
+    const lists = async (s: string) => {
+      const ready = (now: View) => now.status === "idle" && !!now.models?.length && !!now.commands?.some((c) => c.insert === "$lab-word");
+      await until("models and skills", () => ready(view(s)), 30).catch(() => {});
+      const now = view(s);
+      assert(ready(now), `before the first message: ${now.status}, ${now.models?.length ?? 0} models, ${now.commands?.length ?? 0} commands, error ${now.error}`);
+      return now;
+    };
+    await openIn("conversation");
+    const before = threads();
+    const s = create("early");
+    const { models, commands, items, error } = await lists(s);
+    assert(!items.length && !error, `before the first message: ${JSON.stringify({ items, error })}`);
+    const [first] = agents();
+    await stopDaemon("stop");
+    await startDaemon();
+    await lists(s);
+    assert(agents().length === 1 && agents()[0] === first, `after the restart: ${state(s)}`);
+    ktrl("conversation", "switch", s, "terminal");
+    await inTerminal(s);
+    assert(agents().length === 1 && agents()[0] !== first, `in the terminal: ${state(s)}`);
+    ktrl("conversation", "switch", s, "conversation");
+    await lists(s);
+    assert(agents().length === 1, `back in the view: ${state(s)}`);
+    ktrl("conversation", "close", s, "--agent", agent);
+    assert(await nothingRuns(), `after the close: ${JSON.stringify(processes())}`);
+    assert(threads() === before, `an unused chat left ${threads() - before} threads in codex's history`);
+    await toView(s);
+    await lists(s);
+    const end = await turn(s, "$lab-word");
+    assert(said(end, "assistant").at(-1)!.toLowerCase().includes(word), `codex answered ${JSON.stringify(said(end, "assistant"))}`);
+    const notes = [...new Bun.Glob("ktrlr/data/conversation-hosts/*/noted").scanSync(lab)].map((path) => readFileSync(join(lab, path), "utf8")).join("");
+    const sent = notes.split("\n").filter(Boolean).map((line) => JSON.parse(line).sent).filter((record) => record?.method === "turn/start");
+    assert(sent.at(-1)?.params.input.some((i: { type: string; name?: string }) => i.type === "skill" && i.name === "lab-word"), `the message went out as ${JSON.stringify(sent.at(-1)?.params.input)}`);
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return `${models!.length} models (${models!.map((m) => m.value).join(", ")}) and ${commands!.length} commands before the first message, and a skill arrived as one`;
   },
 
   /** The daemon stops and starts with one agent in a terminal and one in the conversation. Both keep their process and answer. */

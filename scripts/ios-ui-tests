@@ -138,8 +138,6 @@ chat() {
 CommandMenu() {
   chat with-claude claude
   chat with-codex codex
-  # A new codex chat has no process, and so no skills to list, until its first message.
-  clean "$ktrl" conversation send with-codex "Say hello" >/dev/null
   bridge
   TEST_RUNNER_POKE_CLAUDE_SESSION=with-claude TEST_RUNNER_POKE_CODEX_SESSION=with-codex run CommandMenu CommandMenuUITests
 }
