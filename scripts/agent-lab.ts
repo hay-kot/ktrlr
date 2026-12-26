@@ -699,6 +699,31 @@ const checks: Record<string, () => Promise<string>> = {
     return seen.join("; ");
   },
 
+  /** An agent in its terminal hands over with a summary it wrote itself, while it still has its conversation open (t-4enqyp7r). The new agent is a stub, so this needs one login. */
+  async summary() {
+    await openIn("conversation");
+    const s = create("summary");
+    await turn(s, "Remember the number 4127. Reply with only the word ready. Use no tools.");
+    ktrl("conversation", "switch", s, "terminal");
+    await inTerminal(s);
+    terminalTurn(s, "Remember the word birch too. Reply with only the word noted. Use no tools.");
+    const stub = join(lab, "pi");
+    writeFileSync(stub, "#!/bin/sh\nexec cat\n", { mode: 0o755 });
+    const rollouts = () => new Map((usesCodex ? [...new Bun.Glob("sessions/**/*.jsonl").scanSync(codexHome)] : []).map((path) => [path, readFileSync(join(codexHome, path), "utf8")]));
+    const before = rollouts();
+    const answer = ktrl("session", "switch", s, "--to", stub, "--how", "handoff");
+    assert(answer.summary === "agent", `the new agent got the ${answer.summary}: ${answer.fallback}`);
+    const after = rollouts();
+    assert(after.size === before.size && [...before].every(([path, text]) => after.get(path)?.startsWith(text)), `the summary changed codex's threads: ${[...after.keys()].join(", ")}`);
+    // The stub never shows as ready, so the daemon still keeps the message for it.
+    const kept = join(lab, "ktrlr/data/handoffs", s.replace(/^local\//, ""));
+    const message: string = JSON.parse(readFileSync(join(kept, readdirSync(kept)[0]!), "utf8")).text;
+    assert(message.includes(`${agent}'s own summary`) && message.includes("4127") && /birch/i.test(message), `the handoff is ${JSON.stringify(message)}`);
+    ktrl("session", "delete", s, "--force");
+    assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
+    return `${agent} wrote the summary, with the turn of the view and the one of the terminal`;
+  },
+
   /** An agent closed in the conversation view and opened again runs there, on the same conversation, also when the daemon restarted in between (t-olfcvdqj). */
   async reopen() {
     await openIn("conversation");

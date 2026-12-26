@@ -828,12 +828,11 @@ impl AgentAdapter for Adapter {
         command_mode(command)
     }
 
-    /// `exec resume` prints the answer on stdout. `--ephemeral` keeps the thread's rollout file as it is, and the
-    /// read-only sandbox keeps a prompt that wanders from changing files.
-    /// codex 0.174 has no one-shot fork, and `exec resume` appends the run to the rollout even with `--ephemeral`
-    /// (tested live), so the daemon cuts the rollout back after it.
+    /// A fork, because codex refuses to resume a thread that another process has open, as the codex in the session's
+    /// terminal does ("already has an active writer"). `--ephemeral` saves no thread for it, and the read-only sandbox
+    /// keeps a prompt that wanders from changing files.
     fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&std::path::Path>, _scratch: &std::path::Path) -> Option<String> {
-        let run = ["exec", "resume", id, "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", prompt].map(str::to_owned);
+        let run = ["exec", "fork", id, "--ephemeral", "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", prompt].map(str::to_owned);
         Some(super::built_line(driver(), line, Conversation::Fresh, &run))
     }
 

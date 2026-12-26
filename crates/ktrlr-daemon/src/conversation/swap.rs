@@ -254,12 +254,8 @@ fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path);
     cmd.envs(super::agent_env(inner, session, Some(source.agent_name())));
-    let kept = file.as_deref().map(handoff::KeptLength::of);
-    let said = handoff::run_bounded(&mut cmd, handoff::SUMMARY_TIMEOUT);
-    if let Some(kept) = kept {
-        kept.restore();
-    }
-    handoff::clean_summary(&said?).map(Some).ok_or_else(|| "it printed nothing".to_owned())
+    let said = handoff::run_bounded(&mut cmd, handoff::SUMMARY_TIMEOUT)?;
+    handoff::clean_summary(&said).map(Some).ok_or_else(|| "it printed nothing".to_owned())
 }
 
 fn refuse_while_working(inner: &Arc<Inner>, session: &Session, slot: &Slot, view: AgentView) -> Result<(), RpcError> {
@@ -384,7 +380,7 @@ mod tests {
         let (file, scratch) = (std::path::Path::new("/s/a b.jsonl"), std::path::Path::new("/tmp/x"));
         let asked = |name: &str, line: &str| agent(name).adapter().summary_line(line, "id-1", "say hi", Some(file), scratch);
         assert_eq!(asked("claude", "claude --model m --continue").as_deref(), Some("claude --model m --resume id-1 --fork-session --no-session-persistence -p 'say hi' --tools ''"));
-        assert_eq!(asked("codex", "codex --model m").as_deref(), Some("codex --model m exec resume id-1 --skip-git-repo-check -c 'sandbox_mode=\"read-only\"' 'say hi'"));
+        assert_eq!(asked("codex", "codex --model m").as_deref(), Some("codex --model m exec fork id-1 --ephemeral --skip-git-repo-check -c 'sandbox_mode=\"read-only\"' 'say hi'"));
         assert_eq!(asked("pi", "pi --session old --model m").as_deref(), Some("pi --model m --fork '/s/a b.jsonl' --session-dir /tmp/x --no-tools -p 'say hi'"));
         assert_eq!(agent("pi").adapter().summary_line("pi", "id-1", "say hi", None, scratch), None, "pi forks from the file, so without one the handoff takes a digest");
         for acp in ["gemini", "copilot", "opencode"] {

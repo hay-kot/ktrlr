@@ -167,28 +167,6 @@ impl Drop for Scratch {
     }
 }
 
-/// A transcript's length before a summary run. The agents only append to their transcripts, so cutting a grown file
-/// back to this length leaves it byte for byte as it was.
-pub(super) struct KeptLength {
-    file: std::path::PathBuf,
-    len: Option<u64>,
-}
-
-impl KeptLength {
-    pub(super) fn of(file: &Path) -> Self {
-        Self { file: file.to_owned(), len: std::fs::metadata(file).ok().map(|m| m.len()) }
-    }
-
-    pub(super) fn restore(self) {
-        let Some(len) = self.len else { return };
-        if std::fs::metadata(&self.file).is_ok_and(|m| m.len() > len)
-            && let Err(e) = std::fs::OpenOptions::new().write(true).open(&self.file).and_then(|f| f.set_len(len))
-        {
-            tracing::warn!(file = %self.file.display(), "cannot cut the transcript back after the summary run: {e}");
-        }
-    }
-}
-
 /// Runs `command` with no stdin, and answers what it printed. A run that ends with a failure or outlasts `timeout`
 /// is an error, and its process group ends.
 pub(super) fn run_bounded(command: &mut Command, timeout: Duration) -> Result<String, String> {
@@ -225,21 +203,6 @@ pub(super) fn run_bounded(command: &mut Command, timeout: Duration) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_transcript_grown_by_the_summary_run_is_cut_back_to_its_old_bytes_and_the_scratch_folder_goes() {
-        let dir = Scratch::new().unwrap();
-        let file = dir.path().join("t.jsonl");
-        std::fs::write(&file, "one\ntwo\n").unwrap();
-        let kept = KeptLength::of(&file);
-        std::fs::OpenOptions::new().append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, b"summary run\n")).unwrap();
-        kept.restore();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\n");
-        KeptLength::of(&dir.path().join("missing")).restore();
-        let path = dir.path().to_owned();
-        drop(dir);
-        assert!(!path.exists());
-    }
     use crate::conversation::adapter::item;
     use ktrlr_ops::agent::conversation::{ToolCall, ToolStatus};
     use serde_json::json;
@@ -333,6 +296,15 @@ mod tests {
     fn a_conversation_with_no_words_digests_to_nothing_and_one_ask_digests_to_that_ask() {
         assert_eq!(digest(&[], "/work", DIGEST_LIMIT), "");
         assert_eq!(digest(&[said(ItemKind::User, "u", "hello")], "/work", DIGEST_LIMIT), "What the person asked, in order:\n1. hello\n\nThe last turns before it:\nPerson: hello");
+    }
+
+    #[test]
+    fn the_scratch_folder_of_a_summary_run_goes_with_what_the_run_wrote() {
+        let dir = Scratch::new().unwrap();
+        let path = dir.path().to_owned();
+        std::fs::write(path.join("fork.jsonl"), "one\n").unwrap();
+        drop(dir);
+        assert!(!path.exists());
     }
 
     #[test]

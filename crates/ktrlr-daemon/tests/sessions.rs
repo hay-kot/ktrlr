@@ -14581,6 +14581,55 @@ fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server
     assert!(std::fs::read_to_string(bin.join("codex.args")).is_err(), "the switch read the rollout and did not start codex");
 }
 
+/// codex locks a thread to the process that has it open, so while it runs in a terminal a second process cannot resume
+/// the thread, only fork it. The refusal is codex-cli 0.174.0's own (t-4enqyp7r). The fork also adds a line to the
+/// rollout, as the codex in the terminal can at any moment: that line is its own, and a switch must not take it away.
+#[test]
+fn a_codex_in_a_terminal_writes_its_own_summary_from_a_fork_and_its_rollout_stays_its_own() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("handoff-from-codex");
+    let bin = h.dir.path().join("bin");
+    let thread = "019e0000-0000-7000-8000-000000000002";
+    let day = h.paths.data_home.join("codex/sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = day.join(format!("rollout-2026-12-25T10-00-00-{thread}.jsonl"));
+    let codex = executable(
+        &bin.join("codex"),
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"exec resume {thread} "*)
+    echo 'Error: thread/resume: thread/resume failed: thread {thread} already has an active writer (code -32600)' >&2
+    exit 1 ;;
+  *"exec fork {thread} --ephemeral "*)
+    cat > /dev/null
+    printf '%s\n' '{{"type":"event_msg","payload":{{"type":"written_by_the_terminal"}}}}' >> '{}'
+    echo 'SUMMARY-FROM-CODEX the codeword is in notes.txt'
+    exit 0 ;;
+esac
+exit 9
+"#,
+            rollout.display()
+        ),
+    );
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "handoff-from-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    let records = [
+        json!({"type": "session_meta", "payload": {"id": thread, "cwd": folder}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "write the codeword FIG-9 to notes.txt"}]}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Wrote it."}]}}),
+    ];
+    let before: String = records.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(&rollout, &before).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy(), "how": "handoff"})).unwrap();
+    assert_eq!((switched["summary"].as_str(), switched["fallback"].as_str()), (Some("agent"), None), "codex wrote it, not the daemon: {switched}");
+    assert_eq!(first_agent(&switched)["view"], "terminal", "codex was in its terminal: {switched}");
+    let after = std::fs::read_to_string(&rollout).unwrap();
+    assert!(after.starts_with(&before) && after.ends_with("\"written_by_the_terminal\"}}\n"), "the line codex wrote meanwhile is still there: {after}");
+}
+
 /// A `claude` for a handoff test. A one-shot summary run (`--fork-session`, the old agent asked to write its note) logs
 /// its arguments to `$0.summary`, reads its stdin to the end (it hangs if stdin is open) and answers `summary` or fails
 /// with `no login` when `summary` is empty. Any other run is the stream-json agent: it logs its pid, its arguments and each
