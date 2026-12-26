@@ -18868,6 +18868,148 @@ fn start_acp_again_and_send(h: &Harness, id: &str, gemini: &Path) {
     wait_until("the prompt", || acp_asked(gemini, "session/prompt") == 1);
 }
 
+/// `ACP_THAT_REFUSES` as an opencode, which sends no `modes` and offers build, plan and review only as a config option. A prompt "switch" moves it to
+/// review, and while $0.changes exists it moves there right after it opened its session. $0.opened says that it has.
+#[cfg(unix)]
+fn acp_with_a_mode_option(h: &Harness) -> PathBuf {
+    let option = r#",{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"%s","options":[{"value":"build","name":"build","description":"Edits files"},{"value":"plan","name":"plan"},{"value":"review","name":"review"}]}]' "$model" "$effort" "$mode"; }
+moves() { mode=review; send '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-s1","update":{"sessionUpdate":"config_option_update","configOptions":'"$(opts)"'}}}'; }"#;
+    let mut stub = ACP_THAT_REFUSES.to_owned();
+    for (from, to) in [
+        (r#"]' "$model" "$effort"; }"#, option),
+        ("effort=low\n", "effort=low\nmode=build\n"),
+        (r#""modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]},"#, ""),
+        (r#"'"$(opts)"'}}' ;;"#, "'\"$(opts)\"'}}'\n      if [ -e \"$0.changes\" ]; then moves; fi\n      : > \"$0.opened\" ;;"),
+        (r#"model=$value; else"#, r#"model=$value; elif [ "$config" = mode ]; then mode=$value; else"#),
+        ("    session/prompt) ", "    session/prompt)\n      case \"$line\" in *'\"text\":\"switch\"'*) moves ;; esac\n      "),
+    ] {
+        assert_eq!(stub.matches(from).count(), 1, "{from}");
+        stub = stub.replacen(from, to, 1);
+    }
+    executable(&h.dir.path().join("bin/opencode"), &stub)
+}
+
+/// How often the agent was asked for its config option `option`.
+#[cfg(unix)]
+fn acp_asked_option(agent: &Path, option: &str) -> usize {
+    beside(agent, "lines").matches(&format!(r#""configId":"{option}""#)).count()
+}
+
+#[cfg(unix)]
+fn acp_session_with_a_mode_option(h: &Harness) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let opencode = acp_with_a_mode_option(h);
+    let id = create_id(&mut conn, json!({"name": "optioned", "path": h.folder("optioned"), "agent": opencode.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    (id, opencode)
+}
+
+/// The same in plan, whose agent starts again and holds its answer to `session/load`.
+#[cfg(unix)]
+fn acp_mode_option_in_a_held_opening(h: &Harness) -> (String, PathBuf) {
+    let (id, opencode) = acp_session_with_a_mode_option(h);
+    let mut conn = h.conn();
+    conn.call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap();
+    wait_until("the agent to be in plan", || beside(&opencode, "taken").contains("plan"));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(h, bare(&id)).is_empty());
+    for name in ["lines", "opened"] {
+        std::fs::remove_file(format!("{}.{name}", opencode.display())).unwrap();
+    }
+    flag(&opencode, "hold");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to be asked for its session", || acp_asked(&opencode, "session/load") + acp_asked(&opencode, "session/new") == 1);
+    (id, opencode)
+}
+
+/// t-g0kkrlvx: OpenCode sends no `modes`, so the view had none and the mode could not be set.
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_with_its_modes_in_a_config_option_offers_them_takes_a_pick_and_moves_by_itself() {
+    let h = Harness::start();
+    let (id, opencode) = acp_session_with_a_mode_option(&h);
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["mode"] == "build");
+    assert_eq!((view["modes"].clone(), view["mode_info"][0]["hint"].as_str()), (json!(["build", "plan", "review"]), Some("Edits files")), "{view}");
+    let unknown = conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap_err();
+    assert!(unknown.to_string().contains("one of: build, plan, review"), "{unknown}");
+
+    conn.call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap();
+    wait_until("the agent to be in plan", || beside(&opencode, "taken").contains("plan"));
+    conn.call("conversation.model", json!({"session": id, "model": "smart"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["mode"] == "plan" && v["model"] == "smart" && v["error"].is_null());
+    assert_eq!((acp_asked_option(&opencode, "mode"), acp_asked(&opencode, "session/set_mode")), (1, 0));
+
+    conn.call("conversation.send", json!({"session": id, "text": "switch"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "review" && v["model"] == "smart");
+
+    std::fs::write(format!("{}.refuses", opencode.display()), "mode\n").unwrap();
+    conn.call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap();
+    let refused = conversation_until(&mut conn, &id, |v| !v["error"].is_null() && v["mode"] == "review");
+    assert!(refused["error"].as_str().unwrap().contains("no such mode plan") && refused["model"] == "smart", "{refused}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_gets_the_mode_of_its_config_option_once_when_the_daemon_restarts_before_the_session_opens() {
+    for away in [true, false] {
+        let mut h = Harness::start();
+        let (id, opencode) = acp_mode_option_in_a_held_opening(&h);
+        if away {
+            h.restart_after(|_| acp_opens(&opencode));
+        } else {
+            h.restart();
+            acp_opens(&opencode);
+        }
+        wait_until("the agent to get the mode", || acp_asked_option(&opencode, "mode") > 0);
+        h.restart();
+        let mut conn = h.conn();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "plan" && v["error"].is_null());
+        conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+        wait_until("the prompt", || acp_asked(&opencode, "session/prompt") == 1);
+        let lines = beside(&opencode, "lines");
+        assert_eq!((acp_asked_option(&opencode, "mode"), acp_asked(&opencode, "session/set_mode")), (1, 0), "{away}: {lines}");
+        assert!(lines.find(r#""configId":"mode""#) < lines.find("session/prompt"), "{away}: {lines}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_does_not_put_back_a_mode_that_the_acp_agent_moved_in_its_config_option() {
+    let mut h = Harness::start();
+    let (id, opencode) = acp_mode_option_in_a_held_opening(&h);
+    flag(&opencode, "changes");
+    h.restart_after(|_| acp_opens(&opencode));
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "review");
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    wait_until("the prompt", || acp_asked(&opencode, "session/prompt") == 1);
+    assert_eq!(acp_asked_option(&opencode, "mode"), 0, "{}", beside(&opencode, "lines"));
+}
+
+/// An ACP answer cannot carry the mode, so it goes as its own request once the answer is out.
+#[cfg(unix)]
+#[test]
+fn an_answer_with_a_mode_goes_through_to_an_acp_agent_and_then_sets_the_mode() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let gemini = executable(&h.dir.path().join("bin/gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "answered", "path": h.folder("answered"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    let asks = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let request = asks["items"].as_array().unwrap().iter().find_map(|i| i["tool"]["request"].as_str()).unwrap().to_owned();
+    let unknown = conn.call("conversation.answer", json!({"session": id, "request": request, "allow": true, "mode": "acceptEdits"})).unwrap_err();
+    assert!(unknown.to_string().contains("one of: default, yolo"), "{unknown}");
+    conn.call("conversation.answer", json!({"session": id, "request": request, "allow": true, "mode": "yolo"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "yolo" && v["error"].is_null());
+    wait_until("the agent to get the mode", || acp_asked(&gemini, "session/set_mode") == 1);
+    let lines = beside(&gemini, "lines");
+    assert!(lines.find(r#""optionId":"ok""#).unwrap() < lines.find("session/set_mode").unwrap(), "{lines}");
+}
+
 /// The refusal shows, the agent's own mode and model take the place of the refused ones, and no later start asks for them again.
 #[cfg(unix)]
 #[test]

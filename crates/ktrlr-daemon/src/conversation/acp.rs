@@ -142,9 +142,14 @@ impl AgentAdapter for Program {
         }
     }
 
-    /// `session/set_mode` switches a running agent.
+    /// `session/set_mode` or the agent's config option switches a running agent.
     fn sets_mode_live(&self) -> bool {
         true
+    }
+
+    /// ACP's answers have no place for a mode, so the daemon sets it right after the answer.
+    fn takes_mode_with_answer(&self) -> bool {
+        false
     }
 
     /// The agent picks the session id in its `session/new` answer, and a session holds no other: ktrlr gives an ACP
@@ -219,7 +224,7 @@ enum Pending {
     New,
     Load,
     Prompt,
-    /// `session/set_mode` to this mode.
+    /// `session/set_mode` to this mode, or the same through the config option that holds the modes.
     Mode(String),
     /// `session/set_config_option` of this option to this value.
     Option {
@@ -236,9 +241,11 @@ struct Wanted {
     effort: Option<String>,
 }
 
-/// The agent's config options that ktrlr shows: the model and the effort (ACP's `thought_level`), by option id.
+/// The agent's config options that ktrlr shows: the mode, the model and the effort (ACP's `thought_level`), by option id.
 #[derive(Default)]
 struct Options {
+    /// The option that holds the agent's modes, for an agent that sends no `modes` (OpenCode).
+    mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     current_model: Option<String>,
@@ -365,12 +372,11 @@ impl Fold {
         }
         self.session = Some(session.clone());
         self.read_modes(&result["modes"]);
+        self.read_options(&result["configOptions"]);
         // The daemon keeps the mode it hears of. The agent's own one would replace the mode it is about to ask for, which a restart
         // before that request then loses.
-        if self.mode_to_ask().is_some() {
-            self.news.mode = None;
-        }
-        self.read_options(&result["configOptions"]);
+        let asks = self.mode_to_ask().is_some();
+        self.news.mode = self.current_mode.clone().filter(|_| !asks);
         for (id, current, wanted) in [(&self.options.model, &self.options.current_model, &self.wanted.model), (&self.options.effort, &self.options.current_effort, &self.wanted.effort)] {
             if wanted.is_some() && current == wanted {
                 self.options.taken.extend(id.clone());
@@ -389,7 +395,8 @@ impl Fold {
     }
 
     fn mode_to_ask(&self) -> Option<String> {
-        self.picked.mode.clone().or_else(|| self.wanted.mode.clone()).filter(|m| self.modes.contains(m) && self.current_mode.as_ref() != Some(m))
+        let is_asked = self.options.mode.as_ref().is_some_and(|id| self.asked_options.contains(id));
+        self.picked.mode.clone().or_else(|| self.wanted.mode.clone().filter(|_| !is_asked)).filter(|m| self.modes.contains(m) && self.current_mode.as_ref() != Some(m))
     }
 
     /// Asks the agent for each picked or `wanted` setting that it does not have now.
@@ -416,30 +423,69 @@ impl Fold {
                     Some(ModeInfo { value, label, hint: m["description"].as_str().unwrap_or_default().to_owned(), cycles: true, risky: false })
                 })
                 .collect();
-            self.modes = modes.iter().map(|m| m.value.clone()).collect();
-            self.news.modes = Some(modes);
+            if !modes.is_empty() {
+                self.options.mode = None;
+            }
+            self.offers_modes(modes);
         }
         if let Some(current) = modes["currentModeId"].as_str() {
             self.mode_is(current);
         }
     }
 
-    fn mode_is(&mut self, mode: &str) {
-        self.current_mode = Some(mode.to_owned());
-        self.news.mode = Some(mode.to_owned());
+    fn offers_modes(&mut self, modes: Vec<ModeInfo>) {
+        self.modes = modes.iter().map(|m| m.value.clone()).collect();
+        self.news.modes = Some(modes);
     }
 
-    /// The model and effort among the agent's config options: each a select with its choices, flat or in groups.
+    /// The modes of an agent that offers them only as a config option. `modes` count when an agent sends both: ACP tells it to keep the two in
+    /// step, and prefers the option, but what ktrlr knows of the agents that send `modes` was seen with `session/set_mode`.
+    fn read_mode_option(&mut self, option: &Value, entries: &[Value]) {
+        if self.options.mode.is_none() && !self.modes.is_empty() {
+            return;
+        }
+        let modes: Vec<ModeInfo> = entries
+            .iter()
+            .filter_map(|m| {
+                let value = m["value"].as_str()?.to_owned();
+                let label = m["name"].as_str().unwrap_or(&value).to_owned();
+                Some(ModeInfo { value, label, hint: m["description"].as_str().unwrap_or_default().to_owned(), cycles: true, risky: false })
+            })
+            .collect();
+        let Some(id) = option["id"].as_str().filter(|_| !modes.is_empty()) else { return };
+        self.options.mode = Some(id.to_owned());
+        self.offers_modes(modes);
+        // Each change of any option repeats them all. A mode that did not move is no news: it would replace one the person just picked.
+        if let Some(current) = option["currentValue"].as_str().filter(|now| self.current_mode.as_deref() != Some(*now)) {
+            self.mode_is(current);
+        }
+    }
+
+    fn mode_is(&mut self, mode: &str) {
+        self.current_mode = Some(mode.to_owned());
+        // `opened` tells the mode the session opens in. One heard before that could replace the mode it still has to ask for.
+        if self.session.is_some() {
+            self.news.mode = Some(mode.to_owned());
+        }
+    }
+
+    /// The mode, model and effort among the agent's config options: each a select with its choices, flat or in groups.
     fn read_options(&mut self, options: &Value) {
         let Some(options) = options.as_array() else { return };
-        let choices = |option: &Value| -> Vec<(String, String)> {
+        let entries = |option: &Value| -> Vec<Value> {
             let flat = option["options"].as_array().into_iter().flatten();
-            let entries = flat.flat_map(|o| match o["options"].as_array() {
+            flat.flat_map(|o| match o["options"].as_array() {
                 Some(group) => group.clone(),
                 None => vec![o.clone()],
-            });
-            entries.filter_map(|o| Some((o["value"].as_str()?.to_owned(), o["name"].as_str().or(o["value"].as_str())?.to_owned()))).collect()
+            })
+            .collect()
         };
+        let choices = |option: &Value| -> Vec<(String, String)> {
+            entries(option).iter().filter_map(|o| Some((o["value"].as_str()?.to_owned(), o["name"].as_str().or(o["value"].as_str())?.to_owned()))).collect()
+        };
+        if let Some(mode) = options.iter().find(|o| o["category"] == "mode") {
+            self.read_mode_option(mode, &entries(mode));
+        }
         let model = options.iter().find(|o| o["category"] == "model");
         let effort = options.iter().find(|o| o["category"] == "thought_level");
         let efforts: Vec<String> = effort.map(|e| choices(e).into_iter().map(|(value, _)| value).collect()).unwrap_or_default();
@@ -466,6 +512,11 @@ impl Fold {
         let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return (Vec::new(), Signal::None, Vec::new()) };
         let result = &record["result"];
         let error = record.get("error").map(|e| self.refusal(e));
+        // A replayed request names only the option. By its answer the fold knows which one holds the modes.
+        let pending = match pending {
+            Pending::Option { id, value } if self.options.mode.as_ref() == Some(&id) => Pending::Mode(value),
+            pending => pending,
+        };
         match (pending, error) {
             (Pending::Initialize | Pending::New, Some(error)) => (Vec::new(), Signal::NotOpened { error }, Vec::new()),
             // Without its login the agent cannot say whether it still has the session, so a new one must not take its place.
@@ -509,6 +560,7 @@ impl Fold {
             }
             (Pending::Mode(mode), None) => {
                 self.mode_is(&mode);
+                self.read_options(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
             (Pending::Mode(_), Some(error)) => {
@@ -627,11 +679,12 @@ impl Fold {
                 Vec::new()
             }
             Some("config_option_update") => {
-                let before = (self.options.current_model.clone(), self.options.current_effort.clone());
+                let before = (self.options.current_model.clone(), self.options.current_effort.clone(), self.current_mode.clone());
                 self.read_options(&update["configOptions"]);
                 if self.session.is_some() {
                     self.wanted.model.take_if(|_| before.0 != self.options.current_model);
                     self.wanted.effort.take_if(|_| before.1 != self.options.current_effort);
+                    self.wanted.mode.take_if(|_| before.2 != self.current_mode);
                 }
                 Vec::new()
             }
@@ -703,6 +756,10 @@ impl Fold {
     /// joins whatever its kind has open.
     fn grow(&mut self, items: &mut Transcript, kind: ItemKind, update: &Value) -> Vec<String> {
         let content = &update["content"];
+        // OpenCode adds a reminder of its plan mode to the person's message and marks it as not for them.
+        if content["annotations"]["audience"].as_array().is_some_and(|audience| !audience.is_empty() && !audience.iter().any(|who| who == "user")) {
+            return Vec::new();
+        }
         let Some(text) = content["text"].as_str().filter(|_| content["type"] == "text") else { return Vec::new() };
         let message = update["messageId"].as_str();
         let id = match &self.open {
@@ -961,6 +1018,9 @@ impl FoldApi for Fold {
     fn set_mode(&mut self, mode: &str) -> Vec<Value> {
         self.wanted.mode = None;
         self.picked.mode = self.session.is_none().then(|| mode.to_owned());
+        if self.options.mode.is_some() {
+            return self.set_option(self.options.mode.clone(), mode).into_iter().collect();
+        }
         let Some(session) = self.session.clone() else { return Vec::new() };
         vec![self.request("session/set_mode", json!({ "sessionId": session, "modeId": mode }), Pending::Mode(mode.to_owned()))]
     }
@@ -1130,6 +1190,23 @@ mod tests {
         }
         let shown: Vec<&str> = items.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(shown, ["One.", "Two!"]);
+    }
+
+    #[test]
+    fn a_chunk_that_is_not_for_the_person_stays_out_of_their_message() {
+        let (mut fold, mut items) = opened();
+        let part =
+            |text: &str, annotations: Value| update(json!({ "sessionUpdate": "user_message_chunk", "messageId": "m1", "content": { "type": "text", "text": text, "annotations": annotations } }));
+        for record in [
+            part("fix it", Value::Null),
+            part("Plan mode is active", json!({ "audience": ["assistant"] })),
+            part(" now", json!({ "audience": ["user", "assistant"] })),
+            part("!", json!({ "priority": 1 })),
+            part("!", json!({ "audience": [] })),
+        ] {
+            run(&mut fold, &mut items, record);
+        }
+        assert_eq!(items.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["fix it now!!"]);
     }
 
     #[test]
@@ -1361,6 +1438,7 @@ mod tests {
             for record in [&mode_moved, &moved] {
                 run(&mut fold, &mut items, record.clone());
             }
+            assert_eq!(fold.take_news().mode, None, "{name}: a restart now would lose the mode to ask for");
             let (_, _, out) = run(&mut fold, &mut items, opened.clone());
             assert!(out.is_empty(), "{name}: {out:?}");
             fold.take_news();
@@ -1401,6 +1479,105 @@ mod tests {
             run(&mut fold, &mut items, json!({ "id": out[0]["id"], "error": { "message": "no such mode" } }));
             let news = fold.take_news();
             assert_eq!((news.mode.as_deref(), news.refused), (Some("default"), Some((Refused::Mode, "no such mode".into()))), "the mode it has");
+        }
+    }
+
+    /// The options of an agent that offers its modes only there, as OpenCode does.
+    fn with_mode(mode: &str, model: &str) -> Value {
+        json!([
+            { "id": "m", "category": "model", "currentValue": model, "options": [{ "value": "fast" }, { "value": "smart" }] },
+            { "id": "agent", "category": "mode", "currentValue": mode, "options": [{ "value": "build", "name": "Build", "description": "Edits files" }, { "group": "g", "name": "G", "options": [{ "value": "plan" }] }] },
+        ])
+    }
+
+    fn opened_with(result: Value, wanted: Wanted) -> (Fold, Transcript, Vec<Value>) {
+        let mut fold = Fold::new("opencode", None, "/w");
+        fold.wanted = wanted;
+        let mut items = Transcript::default();
+        fold.start();
+        run(&mut fold, &mut items, json!({ "id": 1, "result": { "agentCapabilities": {} } }));
+        let (_, _, out) = run(&mut fold, &mut items, json!({ "id": 2, "result": result }));
+        (fold, items, out)
+    }
+
+    #[test]
+    fn modes_that_are_only_a_config_option_are_offered_and_set_through_it() {
+        let wanted = Wanted { mode: Some("plan".into()), model: Some("smart".into()), effort: None };
+        let (mut fold, mut items, out) = opened_with(json!({ "sessionId": "s-1", "configOptions": with_mode("build", "fast") }), wanted);
+        let news = fold.take_news();
+        let modes: Vec<(String, String, String)> = news.modes.unwrap().into_iter().map(|m| (m.value, m.label, m.hint)).collect();
+        assert_eq!(modes, [("build".into(), "Build".into(), "Edits files".into()), ("plan".into(), "plan".into(), String::new())]);
+        assert_eq!(news.mode, None, "the mode the agent is about to leave is no news");
+        let asked: Vec<&Value> = out.iter().map(|r| &r["params"]).collect();
+        assert!(out.iter().all(|r| r["method"] == "session/set_config_option"), "{out:?}");
+        assert_eq!(asked, [&json!({ "sessionId": "s-1", "configId": "agent", "value": "plan" }), &json!({ "sessionId": "s-1", "configId": "m", "value": "smart" })]);
+
+        run(&mut fold, &mut items, json!({ "id": out[0]["id"], "result": { "configOptions": with_mode("plan", "fast") } }));
+        assert_eq!(fold.take_news().mode.as_deref(), Some("plan"));
+        run(&mut fold, &mut items, json!({ "id": out[1]["id"], "result": { "configOptions": with_mode("plan", "smart") } }));
+        let news = fold.take_news();
+        assert_eq!((news.mode, news.model.as_deref()), (None, Some("smart")), "a mode that did not move is no news");
+
+        let pick = fold.set_mode("build");
+        assert_eq!((pick.len(), pick[0]["params"]["configId"].as_str(), pick[0]["params"]["value"].as_str()), (1, Some("agent"), Some("build")));
+        run(&mut fold, &mut items, json!({ "id": pick[0]["id"], "error": { "message": "no such mode" } }));
+        let news = fold.take_news();
+        assert_eq!((news.mode.as_deref(), news.refused, news.refused_pick.is_none()), (Some("plan"), Some((Refused::Mode, "no such mode".into())), true), "the mode it has, and nothing of the model");
+    }
+
+    #[test]
+    fn a_config_option_update_moves_the_mode_only_when_the_option_holds_the_modes() {
+        let moved = |mode: &str| update(json!({ "sessionUpdate": "config_option_update", "configOptions": with_mode(mode, "fast") }));
+        let (mut fold, mut items, _) = opened_with(json!({ "sessionId": "s-1", "configOptions": with_mode("build", "fast") }), Wanted::default());
+        assert_eq!(fold.take_news().mode.as_deref(), Some("build"));
+        run(&mut fold, &mut items, moved("build"));
+        assert_eq!(fold.take_news().mode, None);
+        run(&mut fold, &mut items, moved("plan"));
+        assert_eq!(fold.take_news().mode.as_deref(), Some("plan"));
+
+        let modes = json!({ "currentModeId": "build", "availableModes": [{ "id": "build" }, { "id": "plan" }] });
+        let (mut fold, mut items, _) = opened_with(json!({ "sessionId": "s-1", "modes": modes, "configOptions": with_mode("build", "fast") }), Wanted::default());
+        assert_eq!(fold.take_news().modes.map(|m| m.len()), Some(2));
+        run(&mut fold, &mut items, moved("plan"));
+        let news = fold.take_news();
+        assert!(news.mode.is_none() && news.modes.is_none(), "`modes` count when the agent sends both");
+        assert_eq!(fold.set_mode("plan")[0]["method"], "session/set_mode");
+    }
+
+    #[test]
+    fn a_replay_asks_for_a_mode_of_a_config_option_unless_a_daemon_asked_or_the_agent_changed_it() {
+        let sent = |config: &str, value: &str| json!({ "id": 3, "method": "session/set_config_option", "params": { "configId": config, "value": value } });
+        let says = |mode: &str| update(json!({ "sessionUpdate": "config_option_update", "configOptions": with_mode(mode, "fast") }));
+        for (name, before, after, later, asks) in [
+            ("nothing else", None, None, None, &["plan", "smart"][..]),
+            ("told the same again", None, Some(says("build")), None, &["plan", "smart"]),
+            ("the agent moved its mode", None, Some(says("own")), None, &["smart"]),
+            ("a daemon asked for the mode at the answer", Some(sent("agent", "plan")), None, None, &["smart"]),
+            ("a daemon asked for the model at the answer", Some(sent("m", "smart")), None, None, &["plan"]),
+            ("a daemon asked for the mode later", None, None, Some(sent("agent", "plan")), &["smart"]),
+        ] {
+            let mut fold = Fold::new("opencode", Some("s-1".into()), "/w");
+            fold.catching_up = true;
+            fold.wanted = Wanted { mode: Some("plan".into()), model: Some("smart".into()), effort: None };
+            let mut items = Transcript::default();
+            fold.replay_sent(&json!({ "id": 2, "method": "session/load", "params": { "sessionId": "s-1" } }));
+            before.iter().for_each(|record| drop(fold.replay_sent(record)));
+            // What the agent says while it still loads is part of the opening.
+            run(&mut fold, &mut items, says("own"));
+            assert_eq!(fold.take_news().mode, None, "{name}: a restart now would lose the mode to ask for");
+            let (_, _, out) = run(&mut fold, &mut items, json!({ "id": 2, "result": { "configOptions": with_mode("build", "fast") } }));
+            assert!(out.is_empty(), "{name}: {out:?}");
+            fold.take_news();
+            after.into_iter().for_each(|record| drop(run(&mut fold, &mut items, record)));
+            later.iter().for_each(|record| drop(fold.replay_sent(record)));
+            let asked = fold.caught_up();
+            let asked: Vec<&str> = asked.iter().filter_map(|r| r["params"]["value"].as_str()).collect();
+            assert_eq!(asked, asks, "{name}");
+            if before.is_some() || later.is_some() {
+                run(&mut fold, &mut items, json!({ "id": 3, "error": { "message": "no" } }));
+                let refused = fold.take_news().refused.map(|(what, _)| what);
+                assert_eq!(refused, Some(if asks == ["plan"] { Refused::Model } else { Refused::Mode }), "{name}: the answer to a replayed request");
+            }
         }
     }
 

@@ -3548,6 +3548,9 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         queue::deliver_next(inner, &slot.key);
     }
     if let Some(mode) = input.mode {
+        if !agent.adapter().takes_mode_with_answer() {
+            return set_mode(inner, ConversationModeIn { session: slot.key.session.clone(), agent: None, terminal: Some(slot.key.agent.clone()), mode });
+        }
         agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.mode = Some(mode))?;
         let mut state = inner.state();
         publish_changed(&mut state, &slot.key);

@@ -2277,8 +2277,10 @@ doesn't show.
   (claude default, accept edits, plan; codex read only, auto), never into a
   risky one. claude changes mode at once, also mid-turn; codex takes the new
   preset when its process starts again, so an idle one restarts on the next
-  message, or at once when queued messages wait, and a working one refuses. pi
-  has no modes and no chip.
+  message, or at once when queued messages wait, and a working one refuses.
+  gemini, copilot and opencode name their own modes (opencode: `build`,
+  `plan` and your own primary agents) and change at once. pi has no modes and
+  no chip.
   `conversation.show` answers `mode`, `modes` and `mode_info` (per mode its
   `value`, `label`, `hint`, whether Shift+Tab `cycles` through it and
   whether it is `risky`); `conversation.mode
@@ -2417,7 +2419,8 @@ doesn't show.
   in Markdown, a note field, Keep planning (declines with the note), Approve,
   accept edits, and Approve. From a script: `conversation.answer {session,
   request, allow: true, mode: "acceptEdits"}` approves and sets the mode in
-  one step.
+  one step. gemini, copilot and opencode take one of their own modes there,
+  and get it right after the answer.
 - A claude subagent (Task or Agent tool) is one card in its run; its own
   records carry `parent` (the call's id) and show under that card when it is
   open. While subagents work, the run line reads "Waiting on N subagents".

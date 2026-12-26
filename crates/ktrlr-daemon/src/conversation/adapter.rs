@@ -113,6 +113,12 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether the answer to a permission request can carry a new mode to the agent. When it cannot and the agent `sets_mode_live`, the
+    /// mode goes to it as its own request after the answer.
+    fn takes_mode_with_answer(&self) -> bool {
+        self.sets_mode_live()
+    }
+
     /// Whether a running process takes a new effort only at launch.
     fn effort_needs_restart(&self) -> bool {
         false
@@ -252,7 +258,7 @@ pub(crate) trait Fold: Send {
     }
 
     /// The record that answers the approval `request`. `held` is what `held_for` kept for it. `mode` is a permission mode
-    /// the agent takes with the allow; only an agent that `sets_mode_live` is given one.
+    /// the agent takes with the allow; only an agent that `takes_mode_with_answer` is given one.
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
 
     /// The records that interrupt the running turn; none when there is nothing to interrupt. Not asked for during a replay, whose end
