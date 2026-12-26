@@ -299,9 +299,12 @@ type Cut = { old: string; next: string; oldClosed: boolean; running: number };
 /** Has the session's agent hand over to `to` and kills the daemon once the new agent was started ("before") or the old one's row is closed ("after"). The rows then say on which side of the close it really was. */
 async function crashInHandover(s: string, where: "terminal" | "conversation", to: Program, side: "before" | "after"): Promise<Cut> {
   const rows = new Database(join(lab, "ktrlr/data/sessions.db"), { readonly: true });
-  const read = rows.query<{ name: string; state: string }, [string]>("SELECT name, state FROM session_agents WHERE session = ?");
   const bare = s.replace(/^local\//, "");
-  const running = () => read.all(bare).filter((row) => row.state === "running").map((row) => row.name);
+  const runningIn = (db: Database) => {
+    const read = db.query<{ name: string; state: string }, [string]>("SELECT name, state FROM session_agents WHERE session = ?");
+    return () => read.all(bare).filter((row) => row.state === "running").map((row) => row.name);
+  };
+  const running = runningIn(rows);
   const [old] = running();
   assert(old, "no agent to hand over");
   const hosts = join(lab, "ktrlr/data/conversation-hosts");
@@ -323,7 +326,12 @@ async function crashInHandover(s: string, where: "terminal" | "conversation", to
       if (!next) await Bun.sleep(1);
     }
     await stopDaemon("crash");
-    return { old, next: next!, oldClosed: !running().includes(old), running: tops().length };
+    // A kill in the middle of a commit leaves it in the WAL and not in the index that open connections go by. The next daemon opens the database anew and finds it, so this has to as well.
+    rows.close();
+    const anew = new Database(join(lab, "ktrlr/data/sessions.db"), { readwrite: true });
+    const oldClosed = !runningIn(anew)().includes(old);
+    anew.close();
+    return { old, next: next!, oldClosed, running: tops().length };
   } finally {
     rows.close();
     if (slow) onSessions("DROP TRIGGER lab_slow_close");
