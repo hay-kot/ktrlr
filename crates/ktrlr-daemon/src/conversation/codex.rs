@@ -303,6 +303,10 @@ pub(crate) struct Fold {
     queued: Vec<(String, Attachments)>,
     /// Messages sent after `turn/start` and before its reply names the turn: `turn/steer` needs the turn's id.
     steers: Vec<(String, Attachments)>,
+    /// Steers codex refused because their turn had ended, until they can start a turn. codex had them, so a stop does not take them back.
+    refused: Vec<(String, Attachments)>,
+    /// The person stopped the turn that `turn/start` asked for, and only its reply names the turn to interrupt.
+    stop_starting: bool,
     /// The resumed thread's history still arrives: a turn started now would land among it.
     paging: bool,
     /// A replay is under way: what it asks for goes out only when no earlier daemon did, and a new message must not count as one of theirs.
@@ -333,6 +337,8 @@ impl Fold {
             turn: None,
             queued: Vec::new(),
             steers: Vec::new(),
+            refused: Vec::new(),
+            stop_starting: false,
             paging: false,
             catching_up: false,
             settings,
@@ -398,14 +404,16 @@ impl Fold {
 
     /// Starts a turn with the first held message when no turn runs or starts, and keeps the rest held to steer it.
     fn start_held(&mut self) -> Vec<Value> {
-        if self.turn.is_some() || self.turn_starting() || self.steers.is_empty() {
+        if self.turn.is_some() || self.turn_starting() {
             return Vec::new();
         }
         let Some(thread) = self.thread.clone() else { return Vec::new() };
-        let mut held = std::mem::take(&mut self.steers).into_iter();
-        let start = held.next().map(|(text, attachments)| self.turn_start(&thread, &text, &attachments));
-        self.steers.extend(held);
-        start.into_iter().collect()
+        let waiting = if self.refused.is_empty() { &mut self.steers } else { &mut self.refused };
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        let (text, attachments) = waiting.remove(0);
+        vec![self.turn_start(&thread, &text, &attachments)]
     }
 
     fn thread_gets_written(&mut self) {
@@ -458,12 +466,14 @@ impl Fold {
                 // The turn it meant to steer ended first: the message starts the next turn. When another turn runs by now (or one
                 // is starting), a second `turn/start` would fail, so the message waits with the held steers instead.
                 Pending::Steer { text, attachments } => {
-                    self.steers.push((text, attachments));
+                    self.refused.push((text, attachments));
                     (Vec::new(), Signal::None, self.start_held())
                 }
                 // The turn never began: the messages that waited for its id start one of their own.
-                Pending::Turn if !self.steers.is_empty() => (Vec::new(), Signal::TurnDone { error: Some(message) }, self.start_held()),
-                Pending::Turn => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
+                Pending::Turn => {
+                    self.stop_starting = false;
+                    (Vec::new(), Signal::TurnDone { error: Some(message) }, self.start_held())
+                }
                 Pending::Initialize | Pending::Thread { resumed: false, .. } => (Vec::new(), Signal::NotOpened { error: message }, Vec::new()),
             };
         }
@@ -534,7 +544,12 @@ impl Fold {
                     self.turn = Some(turn.to_owned());
                 }
                 let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return (Vec::new(), Signal::None, Vec::new()) };
-                let held = std::mem::take(&mut self.steers);
+                if std::mem::take(&mut self.stop_starting) {
+                    // What waits was sent after the stop, so it starts the next turn.
+                    return (Vec::new(), Signal::None, self.interrupt());
+                }
+                let mut held = std::mem::take(&mut self.refused);
+                held.append(&mut self.steers);
                 let steers = held.iter().map(|(text, attachments)| self.turn_steer(&thread, &turn, text, attachments)).collect();
                 (Vec::new(), Signal::None, steers)
             }
@@ -667,10 +682,14 @@ impl FoldApi for Fold {
     }
 
     fn drop_held(&mut self) -> bool {
-        self.catching_up && !std::mem::take(&mut self.queued).is_empty()
+        let held = self.held_messages() > 0;
+        self.queued.clear();
+        self.steers.clear();
+        held
     }
 
     fn interrupt(&mut self) -> Vec<Value> {
+        self.stop_starting = self.turn.is_none() && self.turn_starting();
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
         vec![self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)]
     }
@@ -1305,11 +1324,25 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
         run(&mut fold, &mut items, json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}}));
         let (_, signal, out) = run(&mut fold, &mut items, json!({"id": steer[0]["id"], "error": {"code": -32600, "message": "expected turn id does not match"}}));
-        assert_eq!((signal, out.is_empty(), fold.held_messages()), (Signal::None, true, 1), "a turn/start now would fail: the message waits");
+        assert_eq!((signal, out.is_empty(), fold.held_messages()), (Signal::None, true, 0), "a turn/start now would fail, and a stop must not take back what codex had");
+        assert!(!fold.drop_held());
         let (_, signal, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "completed"}}}));
         assert_eq!(signal, Signal::TurnDone { error: None });
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("late")));
-        assert_eq!(fold.held_messages(), 0);
+    }
+
+    #[test]
+    fn a_stop_before_codex_names_the_turn_interrupts_it_and_a_message_after_the_stop_starts_the_next_one() {
+        let (mut fold, mut items) = running_turn();
+        run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+        let start = fold.send("one", &Attachments::default());
+        fold.send("two", &Attachments::default());
+        assert!(fold.drop_held() && fold.interrupt().is_empty());
+        assert!(fold.send("three", &Attachments::default()).is_empty());
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": start[0]["id"], "result": {"turn": {"id": "tu-2"}}}));
+        assert_eq!((out.len(), out[0]["method"].as_str(), out[0]["params"]["turnId"].as_str()), (1, Some("turn/interrupt"), Some("tu-2")));
+        let (_, _, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-2", "status": "interrupted"}}}));
+        assert_eq!((out.len(), out[0]["method"].as_str(), out[0]["params"]["input"][0]["text"].as_str()), (1, Some("turn/start"), Some("three")));
     }
 
     #[test]

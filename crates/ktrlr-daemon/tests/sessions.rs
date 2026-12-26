@@ -19708,6 +19708,103 @@ fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
     }
 }
 
+/// A codex that holds its answer to thread/start while $0.thread exists, and to turn/start while $0.turn does. A turn ends when it is
+/// interrupted. It writes each line it reads to $0.lines.
+#[cfg(unix)]
+const SLOW_CODEX: &str = r#"#!/bin/sh
+turn=
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*)
+      while [ -e "$0.thread" ]; do sleep 0.05; done
+      printf '{"id":%s,"result":{"thread":{"id":"th-r","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      while [ -e "$0.turn" ]; do sleep 0.05; done
+      turn="tu-$id"
+      printf '{"id":%s,"result":{"turn":{"id":"%s"}}}\n{"method":"turn/started","params":{"turn":{"id":"%s"}}}\n' "$id" "$turn" "$turn" ;;
+    *'"method":"turn/interrupt"'*)
+      printf '{"id":%s,"result":{}}\n{"method":"turn/completed","params":{"turn":{"id":"%s","status":"interrupted"}}}\n' "$id" "$turn"
+      turn= ;;
+    *'"method":"turn/steer"'*)
+      if [ -n "$turn" ]; then printf '{"id":%s,"result":{}}\n' "$id"; else printf '{"id":%s,"error":{"code":-32600,"message":"no active turn to steer"}}\n' "$id"; fi ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn slow_codex(h: &Harness, holds: &str) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), SLOW_CODEX);
+    flag(&codex, holds);
+    let id = create_id(&mut conn, json!({"name": "slow", "path": h.folder("slow"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    (id, codex)
+}
+
+#[cfg(unix)]
+fn codex_goes_on(codex: &Path, holds: &str) {
+    std::fs::remove_file(format!("{}.{holds}", codex.display())).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_takes_back_the_message_that_waits_for_codex_to_open_its_thread() {
+    for restarts in [false, true] {
+        let mut h = Harness::start();
+        let (id, codex) = slow_codex(&h, "thread");
+        wait_until("the thread request", || beside(&codex, "lines").contains("thread/start"));
+        if restarts {
+            let host = only_host(&h, &id);
+            wait_until("the requests to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains("skills/list"));
+            h.restart();
+            replay_ends(&mut h.conn(), &id);
+        }
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        let view = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        assert_eq!(queued_texts(&view), ["two"], "{restarts}: {view}");
+        codex_goes_on(&codex, "thread");
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        // Only what the person sends after the stop reaches codex.
+        conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+        wait_until("the next turn", || !codex_got(&codex, "turn/start").is_empty());
+        assert_eq!((codex_got(&codex, "turn/start"), codex_got(&codex, "turn/steer").len()), (vec!["three".to_owned()], 0), "{restarts}");
+    }
+}
+
+/// codex has the first message and names its turn late. The stop is for that turn, and the message behind it goes back.
+#[cfg(unix)]
+#[test]
+fn a_stop_while_codex_starts_a_turn_stops_it_and_takes_back_the_message_that_waits_for_it() {
+    for restarts in [false, true] {
+        for sends in [false, true] {
+            let mut h = Harness::start();
+            let (id, codex) = slow_codex(&h, "turn");
+            conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+            h.conn().call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+            let host = only_host(&h, &id);
+            wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains(r#""wrote":true,"message":"#));
+            if restarts {
+                h.restart();
+                replay_ends(&mut h.conn(), &id);
+            }
+            let mut conn = h.conn();
+            if sends {
+                conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+            }
+            let view = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+            assert_eq!(queued_texts(&view).len(), usize::from(sends), "{restarts}: {view}");
+            codex_goes_on(&codex, "turn");
+            let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+            assert_eq!((user_rows(&view), codex_got(&codex, "turn/start"), codex_got(&codex, "turn/steer").len()), (vec!["one".to_owned()], vec!["one".to_owned()], 0), "{restarts}, {sends}: {view}");
+            assert_eq!(beside(&codex, "lines").matches("turn/interrupt").count(), 1, "{restarts}, {sends}");
+        }
+    }
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh
