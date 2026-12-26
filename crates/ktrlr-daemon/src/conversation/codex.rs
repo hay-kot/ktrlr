@@ -671,9 +671,6 @@ impl FoldApi for Fold {
     }
 
     fn interrupt(&mut self) -> Vec<Value> {
-        if self.catching_up {
-            return Vec::new();
-        }
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
         vec![self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)]
     }

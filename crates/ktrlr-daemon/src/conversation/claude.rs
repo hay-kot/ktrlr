@@ -554,6 +554,10 @@ pub(crate) struct Fold {
     main_model: Option<String>,
     /// The conversation the last `init` named.
     running: Option<String>,
+    /// A replay is under way, and only its end tells whether a turn runs that a message would join.
+    catching_up: bool,
+    /// Messages sent during the replay.
+    held: Vec<(String, Attachments)>,
 }
 
 impl Fold {
@@ -1499,7 +1503,7 @@ impl AgentAdapter for Adapter {
     }
 
     fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        Ok(Box::new(Fold::default()))
+        Ok(Box::new(Fold { catching_up: true, ..Fold::default() }))
     }
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
@@ -1602,7 +1606,24 @@ impl FoldApi for Fold {
     }
 
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
+        if self.catching_up {
+            self.held.push((text.to_owned(), attachments.clone()));
+            return Vec::new();
+        }
         vec![user_message(text, attachments)]
+    }
+
+    fn held_messages(&self) -> usize {
+        self.held.len()
+    }
+
+    fn drop_held(&mut self) -> bool {
+        !std::mem::take(&mut self.held).is_empty()
+    }
+
+    fn caught_up(&mut self) -> Vec<Value> {
+        self.catching_up = false;
+        std::mem::take(&mut self.held).iter().map(|(text, attachments)| user_message(text, attachments)).collect()
     }
 
     /// claude skips a message whose `uuid` it already had, so this is safe only because each send makes a new item id, also one that sends

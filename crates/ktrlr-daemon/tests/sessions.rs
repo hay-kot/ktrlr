@@ -19494,6 +19494,182 @@ fn two_messages_around_a_turn_end_in_an_acp_replay_go_to_the_agent_one_per_turn(
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
 }
 
+/// A claude whose turn lasts until the file $0.go<n> exists (n counts its turns) or it is interrupted. While $0.stubborn exists it
+/// does not react to an interrupt. It writes each line it reads to $0.lines, and runs a message that comes in a turn next. It is bash for
+/// its read with a timeout.
+#[cfg(unix)]
+const TURNS_CLAUDE: &str = r#"#!/bin/bash
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+: > "$0.backlog"
+n=0
+while true; do
+  if [ -s "$0.backlog" ]; then
+    line=$(head -n 1 "$0.backlog")
+    tail -n +2 "$0.backlog" > "$0.backlog.next"
+    mv "$0.backlog.next" "$0.backlog"
+  else
+    IFS= read -r line || break
+    printf '%s\n' "$line" >> "$0.lines"
+  fi
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+      printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"text","text":"turn %s"}]}}\n' "$n" "$n"
+      while [ ! -e "$0.go$n" ]; do
+        if IFS= read -r -t 1 more; then
+          printf '%s\n' "$more" >> "$0.lines"
+          case "$more" in
+            *'"subtype":"interrupt"'*) [ -e "$0.stubborn" ] || break ;;
+            *'"type":"user"'*) printf '%s\n' "$more" >> "$0.backlog" ;;
+          esac
+        fi
+      done
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// What a claude or pi that takes messages in a turn got from the daemon.
+#[cfg(unix)]
+struct Turns {
+    id: String,
+    agent: PathBuf,
+    /// The end of the name of the file with each line it read, and what a stop has in it.
+    lines: &'static str,
+    stop: &'static str,
+}
+
+#[cfg(unix)]
+impl Turns {
+    /// A conversation whose first message, "one", runs. "later" waits in the queue for its end.
+    fn start(h: &Harness, name: &str) -> Turns {
+        let mut conn = h.conn();
+        let (stub, lines, stop) = if name == "claude" { (TURNS_CLAUDE, "lines", r#""subtype":"interrupt""#) } else { (QUEUE_PI, "raw", r#""type":"abort""#) };
+        let agent = executable(&h.dir.path().join("bin").join(name), stub);
+        let id = create_id(&mut conn, json!({"name": "turns", "path": h.folder("turns"), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        let turns = Turns { id, agent, lines, stop };
+        let host = only_host(h, &turns.id);
+        wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains(r#""wrote":true,"message":"#));
+        wait_until("the turn", || std::fs::read_to_string(host.join("out")).unwrap().contains(if name == "claude" { "turn 1" } else { "agent_start" }));
+        queue_up(&mut conn, &turns.id, "q-later", "later");
+        turns
+    }
+
+    /// Restarts the daemon, and holds the replay at its first record. `change` runs while no daemon does.
+    fn restart(&self, h: &mut Harness, change: impl FnOnce()) -> Sender<()> {
+        restart_into_a_held_replay(h, |r| r["subtype"] == "init" || r["id"] == "state-1", change)
+    }
+
+    fn records(&self) -> Vec<Value> {
+        beside(&self.agent, self.lines).lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+
+    fn messages(&self) -> Vec<String> {
+        let text = |r: &Value| r["message"]["content"].as_str().or(r["message"].as_str()).map(str::to_owned);
+        self.records().iter().filter(|r| r["type"] == "user" || r["type"] == "prompt").filter_map(text).collect()
+    }
+}
+
+/// pi refuses a prompt in a turn that does not say how to queue it, and only the end of the replay tells whether a turn runs.
+#[cfg(unix)]
+#[test]
+fn messages_sent_before_a_pi_replay_reached_the_turn_that_runs_steer_it() {
+    let mut h = Harness::start();
+    let pi = Turns::start(&h, "pi");
+    let held = pi.restart(&mut h, || {});
+    let mut conn = h.conn();
+    ["two", "three"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": pi.id, "text": text})).unwrap()));
+    held.send(()).unwrap();
+    wait_until("the messages", || pi.messages() == ["one", "two", "three"]);
+    let behaviors: Vec<Value> = pi.records().iter().map(|r| r["streamingBehavior"].clone()).collect();
+    assert_eq!(behaviors, [Value::Null, json!("steer"), json!("steer")]);
+    // pi hands back what it has not read, and each text finds its message again.
+    conn.call("conversation.interrupt", json!({"session": pi.id})).unwrap();
+    let view = conversation_until(&mut conn, &pi.id, |v| v["status"] == "idle");
+    assert_eq!((queued_texts(&view), user_rows(&view), unsent(&view).len()), (["two", "three", "later"].map(str::to_owned).to_vec(), vec!["one".to_owned()], 0), "{view}");
+}
+
+/// The earlier turn ended while no daemon ran. Its end in the replay is not the end of the turn that the new message begins.
+#[cfg(unix)]
+#[test]
+fn the_queue_waits_for_a_message_sent_before_the_replay_reached_the_end_of_an_earlier_turn() {
+    for name in ["claude", "pi"] {
+        let mut h = Harness::start();
+        let agent = Turns::start(&h, name);
+        let out = only_host(&h, &agent.id).join("out");
+        let held = agent.restart(&mut h, || {
+            flag(&agent.agent, "go1");
+            wait_until("the end of the turn", || std::fs::read_to_string(&out).is_ok_and(|log| log.contains(r#""type":"result""#) || log.contains("agent_settled")));
+        });
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": agent.id, "text": "two"})).unwrap();
+        held.send(()).unwrap();
+        replay_ends(&mut conn, &agent.id);
+        wait_until("the message", || agent.messages().contains(&"two".to_owned()));
+        let view = conn.call("conversation.show", json!({"session": agent.id})).unwrap();
+        assert_eq!((view["status"].as_str(), queued_texts(&view), agent.messages()), (Some("working"), vec!["later".to_owned()], ["one", "two"].map(str::to_owned).to_vec()), "{name}: {view}");
+        assert_eq!(user_rows(&view), ["one", "two"], "{name}: the message shows below what the replay brought back");
+        flag(&agent.agent, "go2");
+        wait_until("the queue to go on", || agent.messages() == ["one", "two", "later"]);
+        if name == "claude" {
+            let ids: Vec<String> = agent.records().iter().filter(|r| r["type"] == "user").map(|r| r["uuid"].as_str().unwrap_or_default().to_owned()).collect();
+            assert!(ids.iter().all(|id| !id.is_empty()), "claude says by it which messages a turn took in: {ids:?}");
+        }
+        flag(&agent.agent, "go3");
+        conversation_until(&mut conn, &agent.id, |v| v["status"] == "idle");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_before_a_claude_or_pi_replay_showed_the_turn_stops_it_and_the_queue() {
+    for name in ["claude", "pi"] {
+        for sends in [false, true] {
+            let mut h = Harness::start();
+            let agent = Turns::start(&h, name);
+            let held = agent.restart(&mut h, || {});
+            let mut conn = h.conn();
+            if sends {
+                conn.call("conversation.send", json!({"session": agent.id, "text": "two"})).unwrap();
+            }
+            conn.call("conversation.interrupt", json!({"session": agent.id})).unwrap();
+            held.send(()).unwrap();
+            replay_ends(&mut conn, &agent.id);
+            let view = conversation_until(&mut conn, &agent.id, |v| v["status"] == "idle");
+            let queued: Vec<String> = ["two", "later"].iter().filter(|text| sends || **text != "two").map(|t| (*t).to_owned()).collect();
+            assert_eq!((queued_texts(&view), user_rows(&view), agent.messages()), (queued, vec!["one".to_owned()], vec!["one".to_owned()]), "{name}, {sends}: {view}");
+            if name == "claude" {
+                assert_eq!(beside(&agent.agent, agent.lines).matches(agent.stop).count(), 1, "{sends}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_or_pi_that_ignores_a_stop_from_before_the_replay_showed_the_turn_is_ended() {
+    // While these flags exist, the one ignores an interrupt and the other reads nothing.
+    for (name, ignores) in [("claude", "stubborn"), ("pi", "holds")] {
+        let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, 1_000, 1_000));
+        let agent = Turns::start(&h, name);
+        flag(&agent.agent, ignores);
+        // pi can still be in a read that began before the flag, and would take the stop.
+        if name == "pi" {
+            wait_until("pi to read nothing", || agent.agent.with_file_name("pi.held").exists());
+        }
+        let held = agent.restart(&mut h, || {});
+        let mut conn = h.conn();
+        conn.call("conversation.interrupt", json!({"session": agent.id})).unwrap();
+        held.send(()).unwrap();
+        let view = conversation_until(&mut conn, &agent.id, |v| v["status"] == "stopped");
+        assert_eq!((queued_texts(&view), agent.messages()), (vec!["later".to_owned()], vec!["one".to_owned()]), "{name}: {view}");
+    }
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh

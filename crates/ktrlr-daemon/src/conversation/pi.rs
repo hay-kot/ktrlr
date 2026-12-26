@@ -555,6 +555,10 @@ pub(crate) struct Fold {
     extension_commands: Option<BTreeSet<String>>,
     /// The stops of subagents that are not over: pi has not answered, or the subagent still shows as open.
     subagent_stops: Vec<SubagentStop>,
+    /// A replay is under way, and only its end tells whether a run goes that a message would have to steer.
+    catching_up: bool,
+    /// Messages sent during the replay.
+    held: Vec<(String, Attachments)>,
 }
 
 struct SubagentStop {
@@ -651,6 +655,23 @@ impl Fold {
         if let (Some(id), Some(text)) = (record["id"].as_str(), self.message_text(record)) {
             self.unanswered.insert(id.to_owned(), (text, record["streamingBehavior"] == "steer"));
         }
+    }
+
+    fn prompt(&mut self, text: &str, attachments: &Attachments, steers: bool) -> Value {
+        self.requests += 1;
+        let (images, unread) = prompt_images(attachments);
+        let rest = Attachments { images: unread, files: attachments.files.clone(), ..Attachments::default() };
+        let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": rest.in_text(text) });
+        if !images.is_empty() {
+            prompt["images"] = Value::Array(images);
+        }
+        if steers {
+            prompt["streamingBehavior"] = json!("steer");
+        } else {
+            self.stop_waits = false;
+        }
+        self.note_prompt(&prompt);
+        prompt
     }
 
     fn waits_for_steers(&self) -> bool {
@@ -930,20 +951,11 @@ impl FoldApi for Fold {
     /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a steer,
     /// pi delivers it after the current assistant turn finishes its tool calls, before its next model call.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        self.requests += 1;
-        let (images, unread) = prompt_images(attachments);
-        let rest = Attachments { images: unread, files: attachments.files.clone(), ..Attachments::default() };
-        let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": rest.in_text(text) });
-        if !images.is_empty() {
-            prompt["images"] = Value::Array(images);
+        if self.catching_up {
+            self.held.push((text.to_owned(), attachments.clone()));
+            return Vec::new();
         }
-        if self.running {
-            prompt["streamingBehavior"] = json!("steer");
-        } else {
-            self.stop_waits = false;
-        }
-        self.note_prompt(&prompt);
-        vec![prompt]
+        vec![self.prompt(text, attachments, self.running)]
     }
 
     fn message_text(&self, record: &Value) -> Option<String> {
@@ -977,8 +989,22 @@ impl FoldApi for Fold {
         Ok(out)
     }
 
+    fn held_messages(&self) -> usize {
+        self.held.len()
+    }
+
+    fn drop_held(&mut self) -> bool {
+        !std::mem::take(&mut self.held).is_empty()
+    }
+
     fn caught_up(&mut self) -> Vec<Value> {
-        vec![list_commands()]
+        self.catching_up = false;
+        let mut out = vec![list_commands()];
+        // Each one after the first finds the run of the one before it.
+        for (n, (text, attachments)) in std::mem::take(&mut self.held).iter().enumerate() {
+            out.push(self.prompt(text, attachments, self.running || n > 0));
+        }
+        out
     }
 
     /// The queue first, or pi still gives the model a message that waits in it: some in the run that stops, the rest with
@@ -1301,7 +1327,7 @@ impl AgentAdapter for Adapter {
     /// request) is not sent again: a replay sends nothing. A fresh fold counts its request ids on from the
     /// replayed prompts, since it matches pi's answers to them by id. The other responses it matches by command.
     fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        Ok(Box::new(Fold::default()))
+        Ok(Box::new(Fold { catching_up: true, ..Fold::default() }))
     }
 
     fn runs_hosted(&self) -> bool {

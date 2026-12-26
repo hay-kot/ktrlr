@@ -250,7 +250,8 @@ pub(crate) trait Fold: Send {
     /// the agent takes with the allow; only an agent that `sets_mode_live` is given one.
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
 
-    /// The records that interrupt the running turn; none when there is nothing to interrupt, or when only the end of a replay tells.
+    /// The records that interrupt the running turn; none when there is nothing to interrupt. Not asked for during a replay, whose end
+    /// tells what runs: then before `caught_up`.
     fn interrupt(&mut self) -> Vec<Value>;
 
     /// The records of an interrupt the fold still holds back, for when what it waits for does not come.

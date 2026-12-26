@@ -7,6 +7,9 @@
 #### Fixes
 
 - Gemini, Copilot and OpenCode get two messages one after the other when you send both while Ktrlr catches up with the agent after a restart. Before, the agent could get the second one while it worked on the first.
+- A message you send to pi while Ktrlr catches up with it after a restart now joins the turn that still runs. Before, pi could refuse it.
+- Queued messages wait for a message you send to Claude or pi while Ktrlr catches up with the agent after a restart. Before, a queued message could go out right behind it. The message also shows below the earlier ones, where it could show above them.
+- Stop also works when you press it while Ktrlr catches up with Claude or pi after a restart: the turn that still runs stops, and the queue waits. An agent that does not react is ended, as with any other stop.
 
 ## [0.1.341] - 2026-12-26
 

@@ -916,7 +916,7 @@ impl FoldApi for Fold {
     /// `session/cancel`, then `cancelled` for each permission request and `cancel` for each elicitation still open, as
     /// the spec asks of the client. The agent answers the prompt with `cancelled`.
     fn interrupt(&mut self) -> Vec<Value> {
-        let Some(session) = self.session.clone().filter(|_| !self.catching_up) else { return Vec::new() };
+        let Some(session) = self.session.clone() else { return Vec::new() };
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
         std::iter::once(cancel).chain(self.asking.drain().map(|(_, reply)| reply)).collect()
     }

@@ -3648,10 +3648,10 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     }
     let Some(process) = &conversation.process else { return view_of(&state, &slot.key, agent.as_str(), false) };
     let (stdin, generation) = (Arc::clone(&process.stdin), process.generation);
-    let records = conversation.driver.as_mut().map(|d| d.interrupt()).unwrap_or_default();
+    let waits = conversation.replaying;
+    let records = conversation.driver.as_mut().filter(|_| !waits).map(|d| d.interrupt()).unwrap_or_default();
     let taken = records.iter().map(|record| stdin.push(record, None)).last();
     let stops = in_turn(conversation.status) || conversation.status == ConversationStatus::Starting;
-    let waits = conversation.replaying && records.is_empty();
     if waits {
         conversation.stop_waits = Some(generation);
     }
@@ -4531,7 +4531,10 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     conversation.mark_subagents(conversation.calls_with_subagents());
     let was_stopped = conversation.stop_waits.take() == Some(generation);
     let begins = |p: &Pending| matches!(p.way, Way::Held) && p.began;
-    let turn_runs = conversation.turn_runs() && !conversation.pending.iter().any(begins);
+    let begins_one = conversation.pending.iter().any(begins);
+    let turn_runs = conversation.turn_runs() && !begins_one;
+    // Also a question that no turn asked, which a stop closes.
+    let stops = was_stopped && in_turn(conversation.status) && !begins_one;
     let cannot_steer = |driver: &mut Box<dyn adapter::Fold>| driver.steer() == ktrlr_ops::agent::conversation::Steer::AfterTurn && driver.drop_held();
     if turn_runs && conversation.driver.as_mut().is_some_and(cannot_steer) {
         let held = conversation.take_held();
@@ -4552,9 +4555,10 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     if let (true, Some(driver), false) = (conversation.process.is_some(), &mut conversation.driver, sent.loads_again()) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
+        // Before the messages from after the stop, which it must not take along.
+        let interrupt = if stops { driver.interrupt() } else { Vec::new() };
         let records: Vec<Value> = opening.into_iter().chain(sent.again.clone()).chain(owed).chain(driver.caught_up()).collect();
-        if was_stopped && turn_runs {
-            let interrupt = driver.interrupt();
+        if stops {
             let taken = conversation.process.as_ref().and_then(|process| interrupt.iter().map(|record| process.stdin.push(record, None)).last());
             if let Err(e) = watch_stop(inner, key, conversation, generation, taken) {
                 tracing::warn!(conversation = %key.address(), "cannot see the stop through: {e}");
@@ -4570,7 +4574,12 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
             conversation.status = ConversationStatus::Working;
         }
         began_at = conversation.turn_started_at.filter(|_| conversation.pending.iter().any(begins));
-        push_released(inner, key, conversation, &records);
+        // They go out now, after all that the replay brought back.
+        let held = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held));
+        let rows: HashSet<String> = held.flat_map(|p| p.runs.iter().map(|run| run.row.clone()).chain([p.id.clone()])).collect();
+        let (waiting, _) = conversation.transcript.take_waiting(|item| rows.contains(&item.id));
+        conversation.transcript.put_last(waiting);
+        push_released(inner, key, conversation, records);
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
@@ -4638,20 +4647,29 @@ fn requeue_held(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, held: Vec<
     note_gone(state, key, &queued);
 }
 
-/// Writes what the fold sends by itself to the agent. The messages it held until the agent was ready are the last of these records, and from
-/// here on they count as sent.
-fn push_released(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversation, records: &[Value]) {
+/// Writes what the fold sends by itself to the agent. The messages it held until the agent was ready are the last of these records, one
+/// each, and from here on they count as sent.
+fn push_released(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversation, mut records: Vec<Value>) {
     let Some(process) = conversation.process.as_ref().filter(|_| !records.is_empty()) else { return };
     // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
     let mut held: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect();
     held.truncate(held.len().saturating_sub(conversation.driver.as_ref().map_or(held.len(), |driver| driver.held_messages())));
-    let last = records.len() - 1;
-    let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| process.stdin.push(record, held.last().filter(|_| n == last).map(String::as_str))).collect();
+    let first = records.len().saturating_sub(held.len());
+    if let Some(driver) = &conversation.driver {
+        records[first..].iter_mut().zip(&held).for_each(|(record, id)| driver.name_message(record, id));
+    }
+    let message = |n: usize| n.checked_sub(first).and_then(|at| held.get(at));
+    let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| process.stdin.push(record, message(n).map(String::as_str))).collect();
     if held.is_empty() {
         return;
     }
-    for pending in conversation.pending.iter_mut().filter(|p| held.contains(&p.id)) {
-        pending.way = Way::Sent(tickets[last].clone());
+    let released = conversation.pending.iter_mut().filter(|p| held.contains(&p.id));
+    for (pending, (record, ticket)) in released.zip(records[first..].iter().zip(&tickets[first..])) {
+        pending.way = Way::Sent(ticket.clone());
+        if let Some(text) = conversation.driver.as_ref().and_then(|driver| driver.message_text(record)) {
+            let verbatim = conversation.approved_items.contains(&pending.id);
+            conversation.unread.push(Unread { id: pending.id.clone(), draft: pending.draft.clone(), runs: pending.runs.clone(), verbatim, text });
+        }
     }
     let (inner, key, stdin) = (Arc::clone(inner), key.clone(), Arc::clone(&process.stdin));
     let session = key.session.clone();
@@ -4842,7 +4860,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     let watch_runs = !replaying && !conversation.background_watched && conversation.transcript.runs.to_watch();
     if !replaying {
-        push_released(inner, key, conversation, &replies);
+        push_released(inner, key, conversation, replies);
     }
     // History keeps no time, as one read from a file does: the time it came would put it after the messages that were not sent.
     for id in changed.iter().filter(|_| !history) {
