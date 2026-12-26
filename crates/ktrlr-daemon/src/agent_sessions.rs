@@ -1799,11 +1799,13 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
     let assign = resume
         .filter(|id| back.as_ref().is_none_or(|row| row.conversation.as_deref() != Some(*id)))
         .filter(|_| in_view || input.resume.as_deref().is_some_and(|id| crate::conversation::resume_line(inner, &session, identity.as_ref(), &command, id).is_some()));
+    let view = if in_view { AgentView::Conversation } else { AgentView::Terminal };
     let mut row = match &back {
-        Some(row) => AgentRecord { command: command.clone(), identity: identity.clone().or_else(|| row.identity.clone()), state: AgentState::Running, ..row.clone() },
+        // A closed row reads as the terminal (`agent_rows::close`), whatever view this open chose.
+        Some(row) => AgentRecord { command: command.clone(), identity: identity.clone().or_else(|| row.identity.clone()), state: AgentState::Running, view: view.as_str().to_owned(), ..row.clone() },
         None => {
             let name = agent_rows::free_name(&rows, live, &crate::conversation::terminal_name(identity.as_ref(), &command));
-            agent_rows::new_row(&session.id, &name, &command, identity.as_ref(), if in_view { AgentView::Conversation } else { AgentView::Terminal })
+            agent_rows::new_row(&session.id, &name, &command, identity.as_ref(), view)
         }
     };
     if let Some(id) = assign {

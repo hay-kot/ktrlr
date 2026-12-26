@@ -17351,6 +17351,39 @@ fn opening_the_agent_of_a_conversation_view_session_whose_agent_does_not_run_reo
 }
 
 #[test]
+fn an_agent_closed_and_opened_again_runs_in_the_view_the_open_chose_also_after_a_restart() {
+    let mut h = Harness::start();
+    let bin = h.dir.path().join("bin");
+    let programs = [("claude", STUB_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI)].map(|(name, stub)| (name, executable(&bin.join(name), stub)));
+    open_in_live(&h, json!({"claude": "conversation", "codex": "conversation", "pi": "conversation"}));
+    let mut conn = h.conn();
+    let ids: Vec<(&str, String)> =
+        programs.iter().map(|(name, path)| (*name, create_id(&mut conn, json!({"name": format!("re{name}"), "path": h.folder(&format!("re{name}")), "agent": path.to_string_lossy()})))).collect();
+
+    // A close marks the row as shown in no view, which reads as the terminal (t-olfcvdqj).
+    for restart in [false, true] {
+        for (name, id) in &ids {
+            conn.call("conversation.close", json!({"session": id, "agent": name})).unwrap();
+            assert_eq!(agent_rows(&mut conn, id), [row(name, "closed", "terminal")]);
+        }
+        if restart {
+            h.restart();
+            conn = h.conn();
+        }
+        for (name, id) in &ids {
+            let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+            assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, Some(*name)), "restart {restart}: {opened}");
+            assert_eq!(agent_rows(&mut conn, id), [row(name, "running", "conversation")], "restart {restart}: the row says the view it runs in");
+            assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "conversation", "restart {restart}, {name}");
+            let starts = || std::fs::read_to_string(bin.join(format!("{name}.args"))).unwrap_or_default().lines().count();
+            let before = starts();
+            conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+            wait_until(&format!("{name} to start in the view, restart {restart}"), || starts() > before);
+        }
+    }
+}
+
+#[test]
 fn a_daemon_json_with_agents_views_moves_them_to_agents_open_in_at_start() {
     let h = Harness::start_seeded(|paths, _| {
         std::fs::create_dir_all(&paths.config_home).unwrap();
