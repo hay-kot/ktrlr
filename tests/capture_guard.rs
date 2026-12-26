@@ -4,7 +4,7 @@
 
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output};
 
 struct Stand(Child);
@@ -44,38 +44,37 @@ fn check(stand: &Stand) -> Output {
     Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture")).arg("check").arg(stand.0.id().to_string()).output().expect("capture runs")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ktrlr-capture-guard-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(dir.join(".config")).unwrap();
+fn scratch(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".config")).unwrap();
     dir
 }
 
 #[test]
 fn capture_refuses_an_app_off_the_demo_home_or_with_session_variables() {
-    let demo = scratch("demo");
+    let demo_dir = scratch("demo");
+    let demo = demo_dir.path();
     std::fs::write(demo.join(".ktrlr-demo-home"), "").unwrap();
-    write_prompts(&demo);
-    let real = scratch("real");
+    write_prompts(demo);
+    let real_dir = scratch("real");
+    let real = real_dir.path();
     let config = demo.join(".config");
 
-    let ok = check(&stand_in(&[("HOME", &demo), ("XDG_CONFIG_HOME", &config)], &[]));
+    let ok = check(&stand_in(&[("HOME", demo), ("XDG_CONFIG_HOME", &config)], &[]));
     assert!(ok.status.success(), "a demo home passes: {}", String::from_utf8_lossy(&ok.stderr));
 
-    let off = check(&stand_in(&[("HOME", &real)], &[]));
+    let off = check(&stand_in(&[("HOME", real)], &[]));
     assert!(!off.status.success(), "a HOME without the demo marker is refused");
     assert!(String::from_utf8_lossy(&off.stderr).contains("not a demo home"));
 
-    let outside = check(&stand_in(&[("HOME", &demo), ("XDG_CONFIG_HOME", &real)], &[]));
+    let outside = check(&stand_in(&[("HOME", demo), ("XDG_CONFIG_HOME", real)], &[]));
     assert!(!outside.status.success(), "a config home outside the demo home is refused");
 
     for var in ["KTRLR_TOKEN", "KTRLR_SESSION", "HC_TERMINAL_SOCKET", "HC_TERMINAL_ID", "HC_SCOPE"] {
-        let leaky = check(&stand_in(&[("HOME", &demo)], &[(var, "x")]));
+        let leaky = check(&stand_in(&[("HOME", demo)], &[(var, "x")]));
         assert!(!leaky.status.success(), "{var} from a terminal session is refused");
         assert!(String::from_utf8_lossy(&leaky.stderr).contains(var));
     }
-
-    let _ = std::fs::remove_dir_all(&demo);
-    let _ = std::fs::remove_dir_all(&real);
 }
 
 /// The made-up prompts scripts/demo-home writes.
@@ -92,30 +91,29 @@ fn command_text(program: &str, args: &[&str]) -> String {
 // t-cyy0uzae: a terminal in the scratch app showed this Mac's real host and user in its prompt.
 #[test]
 fn capture_refuses_a_demo_home_whose_prompt_or_environment_names_the_real_user_or_host() {
-    let demo = scratch("prompt");
+    let demo_dir = scratch("prompt");
+    let demo = demo_dir.path();
     std::fs::write(demo.join(".ktrlr-demo-home"), "").unwrap();
-    write_prompts(&demo);
-    let ok = check(&stand_in(&[("HOME", &demo)], &[("USER", "demo"), ("LOGNAME", "demo"), ("HOSTNAME", "demo-mac")]));
+    write_prompts(demo);
+    let ok = check(&stand_in(&[("HOME", demo)], &[("USER", "demo"), ("LOGNAME", "demo"), ("HOSTNAME", "demo-mac")]));
     assert!(ok.status.success(), "made-up names pass: {}", String::from_utf8_lossy(&ok.stderr));
 
     let user = command_text("id", &["-un"]);
     let host = command_text("hostname", &["-s"]);
     for (var, value) in [("USER", user.as_str()), ("LOGNAME", user.as_str()), ("HOSTNAME", host.as_str())] {
-        let real = check(&stand_in(&[("HOME", &demo)], &[(var, value)]));
+        let real = check(&stand_in(&[("HOME", demo)], &[(var, value)]));
         assert!(!real.status.success(), "{var} with the real name is refused");
         assert!(String::from_utf8_lossy(&real.stderr).contains(&format!("{var} is this machine's real user or host name")));
     }
 
     std::fs::write(demo.join(".bashrc"), "PS1='\\h:\\W \\u\\$ '\n").unwrap();
-    let leaky = check(&stand_in(&[("HOME", &demo)], &[]));
+    let leaky = check(&stand_in(&[("HOME", demo)], &[]));
     assert!(!leaky.status.success(), "a prompt with \\u or \\h is refused");
     assert!(String::from_utf8_lossy(&leaky.stderr).contains(".bashrc's prompt shows the real user or host"));
 
-    write_prompts(&demo);
+    write_prompts(demo);
     std::fs::remove_file(demo.join(".profile")).unwrap();
-    let missing = check(&stand_in(&[("HOME", &demo)], &[]));
+    let missing = check(&stand_in(&[("HOME", demo)], &[]));
     assert!(!missing.status.success(), "a login shell without a prompt of its own shows the system's");
     assert!(String::from_utf8_lossy(&missing.stderr).contains(".profile sets no prompt"));
-
-    let _ = std::fs::remove_dir_all(&demo);
 }

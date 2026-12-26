@@ -915,8 +915,7 @@ mod tests {
 
     #[gpui::test]
     fn a_wait_ends_with_an_error_when_its_watcher_stops(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("ktrlr-watch-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("watch-stop");
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
         let path = dir.to_string_lossy().into_owned();
@@ -936,7 +935,6 @@ mod tests {
         remove_folder(&root, &generation);
         cx.run_until_parked();
         assert_eq!(*result.lock().unwrap(), Some(Err("stopped watching".to_owned())));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -963,8 +961,7 @@ mod tests {
     /// platform, also a loaded Mac whose FSEvents come minutes late.
     #[gpui::test]
     fn the_look_alone_delivers_settings_theme_and_mod_edits(cx: &mut gpui::TestAppContext) {
-        let home = std::env::temp_dir().join(format!("ktrlr-home-look-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_scratch("home-look");
         std::fs::create_dir_all(home.join("mods/probe")).unwrap();
         std::fs::create_dir_all(home.join("themes")).unwrap();
         std::fs::write(home.join("settings.json"), "{}").unwrap();
@@ -986,7 +983,6 @@ mod tests {
         }
         assert!(revision(&probe).unwrap() > before, "a mod edit seen by the look reloads the mod");
         drop(events);
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     fn wait_for_home_change(cx: &mut gpui::TestAppContext, events: &FileEvents, relative: &Path) {
@@ -1006,8 +1002,7 @@ mod tests {
 
     #[test]
     fn home_stamps_skip_what_does_not_count() {
-        let home = std::env::temp_dir().join(format!("ktrlr-home-stamps-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_scratch("home-stamps");
         std::fs::create_dir_all(home.join("mods/probe/node_modules/x")).unwrap();
         std::fs::create_dir_all(home.join("data")).unwrap();
         std::fs::write(home.join("mods/probe/main.js"), "").unwrap();
@@ -1020,7 +1015,6 @@ mod tests {
         let paths: Vec<_> = stamps.keys().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(paths, ["keys.json", "mods/probe", "mods/probe/main.js"]);
         assert_eq!(stamps[Path::new("mods/probe")], None, "a folder counts by being there");
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -1063,12 +1057,10 @@ mod tests {
         assert_eq!(pending, HashSet::from(["/project".to_owned()]));
     }
 
-    fn test_repo(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ktrlr-watch-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
-        root.canonicalize().unwrap()
+    fn test_repo(name: &str) -> crate::TestScratch {
+        let root = crate::test_scratch(&format!("watch-{name}")).canonical();
+        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(root.as_path()).status().unwrap().success());
+        root
     }
 
     // Backends may invalidate a parent rather than name every changed child.
@@ -1127,7 +1119,6 @@ mod tests {
         assert!(paths.contains(&root.join(".git/info")));
         // Starting directly in an ignored folder still watches what was requested.
         assert!(watch_directories(&root.join("target")).unwrap().contains(&root.join("target/deep")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1145,29 +1136,28 @@ mod tests {
         std::fs::write(root.join("fresh/nested/file"), "one").unwrap();
         let deadline = Instant::now() + DELIVERY;
         loop {
-            if folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("nested/file")) {
+            if folders().get(root.as_path()).unwrap().pending.iter().any(|p| p.ends_with("nested/file")) {
                 break;
             }
             assert!(Instant::now() < deadline, "new directory was not watched");
             std::thread::sleep(BATCH);
         }
-        folders().get_mut(&root).unwrap().pending.clear();
+        folders().get_mut(root.as_path()).unwrap().pending.clear();
         std::fs::write(root.join("target/deep/ignored"), "ignored").unwrap();
         std::thread::sleep(BATCH * 3);
-        assert!(folders().get(&root).unwrap().pending.is_empty());
+        assert!(folders().get(root.as_path()).unwrap().pending.is_empty());
         std::fs::write(root.join(".gitignore"), "").unwrap();
         wait_for_change(&root, &root.join(".gitignore"));
         std::fs::write(root.join("target/deep/now-visible"), "yes").unwrap();
         let deadline = Instant::now() + DELIVERY;
         loop {
-            if folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("now-visible")) {
+            if folders().get(root.as_path()).unwrap().pending.iter().any(|p| p.ends_with("now-visible")) {
                 break;
             }
             assert!(Instant::now() < deadline, "ignore change did not update watches");
             std::thread::sleep(BATCH);
         }
-        folders().remove(&root);
-        std::fs::remove_dir_all(root).unwrap();
+        folders().remove(root.as_path());
     }
 
     #[test]
@@ -1181,24 +1171,22 @@ mod tests {
         assert!(first.as_mut().poll(&mut context).is_pending());
         assert!(second.as_mut().poll(&mut context).is_pending());
         drop(first);
-        assert_eq!(folders().get(&root).unwrap().waiters.len(), 1);
-        let generation = folders().get(&root).unwrap().generation.clone();
+        assert_eq!(folders().get(root.as_path()).unwrap().waiters.len(), 1);
+        let generation = folders().get(root.as_path()).unwrap().generation.clone();
         assert!(deliver_pending(&root, &generation, HashSet::from([root.join("changed").to_string_lossy().into_owned()])));
         // A late batch from git init, which ran before the watch, can reach the waiter first.
         if !invalidates(&block_on(second).unwrap(), &root.join("changed")) {
             wait_for_change(&root, &root.join("changed"));
         }
-        folders().remove(&root);
-        std::fs::remove_dir_all(root).unwrap();
+        folders().remove(root.as_path());
         let root = test_repo("cancel-quiet");
         let path = root.to_string_lossy().into_owned();
         for _ in 0..75 {
             let mut wait = Box::pin(next_change(path.clone()));
             assert!(wait.as_mut().poll(&mut context).is_pending());
             drop(wait);
-            assert!(!folders().contains_key(&root));
+            assert!(!folders().contains_key(root.as_path()));
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1250,8 +1238,7 @@ mod tests {
         assert!(deliver_pending(&root, &generation, HashSet::from(["fresh".into()])));
         assert_eq!(rx.try_recv().unwrap(), Ok(vec!["fresh".to_owned()]));
         remove_folder(&root, &generation);
-        assert!(!folders().contains_key(&root));
-        std::fs::remove_dir_all(root).unwrap();
+        assert!(!folders().contains_key(root.as_path()));
     }
 
     #[test]
@@ -1260,47 +1247,42 @@ mod tests {
         install_watch(&root, true);
         // Inject worker batches: native backends may coalesce real writes, so a
         // filesystem flood cannot deterministically exercise queue overflow.
-        let generation = folders().get(&root).unwrap().generation.clone();
+        let generation = folders().get(root.as_path()).unwrap().generation.clone();
         for i in 0..6000 {
             assert!(deliver_pending(&root, &generation, HashSet::from([root.join(format!("file-{i}")).to_string_lossy().into_owned()])));
         }
         let (pending, waiters) = {
             let all = folders();
-            let folder = all.get(&root).unwrap();
+            let folder = all.get(root.as_path()).unwrap();
             (folder.pending.clone(), folder.waiters.len())
         };
         assert_eq!(pending, HashSet::from([root.to_string_lossy().into_owned()]));
         assert_eq!(waiters, 0, "closed waiters must be removed on delivery");
         assert!(invalidates(&block_on(next_change(root.to_string_lossy().into_owned())).unwrap(), &root));
-        folders().remove(&root);
-        std::fs::remove_dir_all(root).unwrap();
+        folders().remove(root.as_path());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn separate_git_metadata_is_watched_without_its_object_tree() {
         let root = test_repo("separate");
-        let git = root.with_extension("metadata");
-        let _ = std::fs::remove_dir_all(&git);
+        let outside = crate::test_scratch("watch-separate-metadata").canonical();
+        let git = outside.join("git");
         assert!(std::process::Command::new("git").arg("init").arg("-q").arg("--separate-git-dir").arg(&git).arg(&root).status().unwrap().success());
         let paths = watch_directories(&root).unwrap();
         assert!(paths.contains(&git));
         assert!(paths.contains(&git.join("refs/heads")));
         assert!(!paths.contains(&git.join("objects")));
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(git).unwrap();
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn oversized_trees_reject_instead_of_silently_missing_nested_changes() {
-        let root = std::env::temp_dir().join(format!("ktrlr-watch-limit-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("watch-limit");
         for i in 0..MAX_DIRECTORIES {
             std::fs::create_dir_all(root.join(i.to_string())).unwrap();
         }
         assert!(watch_directories(&root).unwrap_err().contains("live folder updates unavailable"));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -1311,7 +1293,6 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
         assert_eq!(folder_watch_mode(), RecursiveMode::Recursive);
         assert_eq!(watch_directories(&root).unwrap(), HashSet::from([root.clone()]));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1335,7 +1316,6 @@ mod tests {
             std::fs::create_dir(root.join(format!("dir-{i}"))).unwrap();
         }
         assert_eq!(watch_directories(&root).unwrap().len(), MAX_DIRECTORIES);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The rename and replace cases below with injected events, so every platform runs the logic that keeps a renamed or replaced
@@ -1400,8 +1380,7 @@ mod tests {
             std::fs::write(root.join("moved/deep/after"), "yes").unwrap();
             wait_for_change(&root, &root.join("moved/deep/after"));
         }
-        folders().remove(&root);
-        std::fs::remove_dir_all(root).unwrap();
+        folders().remove(root.as_path());
     }
 
     /// Drives a future to its end on this thread (the tests have no executor).
@@ -1437,7 +1416,7 @@ mod tests {
         let path = dir.to_string_lossy().into_owned();
         let mut first = Box::pin(next_change(path.clone()));
         assert!(first.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
-        let generation = folders().get(&dir).unwrap().generation.clone();
+        let generation = folders().get(dir.as_path()).unwrap().generation.clone();
         let inject = |name: &str| assert!(deliver_pending(&dir, &generation, HashSet::from([dir.join(name).to_string_lossy().into_owned()])));
         inject("a.md");
         // A late batch from git init, which ran before the watch, can reach the waiter first.
@@ -1445,10 +1424,9 @@ mod tests {
             wait_for_change(&dir, &dir.join("a.md"));
         }
         inject("b.md");
-        assert!(folders().get(&dir).unwrap().waiters.is_empty(), "b.md landed while nobody waited");
+        assert!(folders().get(dir.as_path()).unwrap().waiters.is_empty(), "b.md landed while nobody waited");
         wait_for_change(&dir, &dir.join("b.md"));
-        folders().remove(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
+        folders().remove(dir.as_path());
     }
 
     /// Real delivery end to end. Linux only: under heavy disk load fseventsd delivered events minutes late, past any bound a
@@ -1469,8 +1447,7 @@ mod tests {
         // not a fixed sleep or an unrelated leftover batch from the first save.
         std::fs::write(dir.join("b.md"), "two").unwrap();
         wait_for_change(&dir, &dir.join("b.md"));
-        folders().remove(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
+        folders().remove(dir.as_path());
     }
 
     /// Real edits on disk with the OS events off: only the look can deliver them, so this runs on every platform, also a
@@ -1486,15 +1463,14 @@ mod tests {
         // Nobody waits during this write; the look keeps it for the next call.
         std::fs::write(root.join("sub/b.md"), "two").unwrap();
         let deadline = std::time::Instant::now() + DELIVERY;
-        while !folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("b.md")) {
+        while !folders().get(root.as_path()).unwrap().pending.iter().any(|p| p.ends_with("b.md")) {
             assert!(std::time::Instant::now() < deadline, "a file in a new folder was not seen");
             std::thread::sleep(BATCH);
         }
         wait_for_change(&root, &root.join("sub/b.md"));
         std::fs::write(root.join("a.md"), "one, edited").unwrap();
         wait_for_change(&root, &root.join("a.md"));
-        folders().remove(&root);
-        std::fs::remove_dir_all(root).unwrap();
+        folders().remove(root.as_path());
     }
 
     /// A status read and a commit write these; a view that asked for the status again on them would run git for nothing.
@@ -1521,7 +1497,6 @@ mod tests {
         }
         let plain = GitNoise::of(&root);
         assert!(!plain.covers(&root.join("objects/a.md")) && !plain.covers(&root.join("src/.github/objects")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1535,6 +1510,5 @@ mod tests {
         std::fs::write(root.join("sub/file"), "xy").unwrap();
         let after = folder_stamps(&HashSet::from([root.clone(), root.join("sub")])).unwrap();
         assert_eq!(differing(&before, &after), vec![root.join("sub/file")]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

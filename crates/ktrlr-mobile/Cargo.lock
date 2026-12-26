@@ -1127,6 +1127,7 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "unicode-width",

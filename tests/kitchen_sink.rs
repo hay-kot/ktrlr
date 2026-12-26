@@ -377,24 +377,6 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     module
 }
 
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(tag: &str) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("ktrlr-kitchen-sink-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn parse_events(tree: &str) -> BTreeSet<String> {
     for line in tree.lines() {
         if let Some((_, rest)) = line.split_once("\"events:") {
@@ -429,11 +411,11 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
 
     let stub_state = Rc::new(RefCell::new(StubState::default()));
-    let scratch = ScratchDir::new("main");
+    let scratch = tempfile::Builder::new().prefix("main").tempdir().unwrap();
     let policy = Policy::new()
         .with_application("kitchen-sink")
         .with_capabilities(Capabilities::new().storage(true).clipboard_read(true).clipboard_write(true))
-        .with_shared_storage_path(scratch.0.join("store.json"))
+        .with_shared_storage_path(scratch.path().join("store.json"))
         .with_host_module(build_ktrlr_stub(stub_state.clone()))
         .expect("ktrlr stub matches defaults/ktrlr.d.ts");
     ktrlr_shell::policy::set_default(policy);
@@ -441,7 +423,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     let fixture_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kitchen-sink");
     // Stage into a scratch directory so ShellRuntime::try_load does not write
     // gpui-kit.d.ts / jsconfig.json into the checked-in fixture folder.
-    let fixture_dir = scratch.0.join("mod");
+    let fixture_dir = scratch.path().join("mod");
     std::fs::create_dir_all(&fixture_dir).unwrap();
     for entry in std::fs::read_dir(&fixture_src).unwrap() {
         let entry = entry.unwrap();
@@ -631,9 +613,9 @@ fn close_js_error_is_captured_by_harness(cx: &mut TestAppContext) {
     let policy = Policy::new().with_application("kitchen-sink-close-err").with_host_module(build_ktrlr_stub(stub_state.clone())).expect("ktrlr stub valid");
     ktrlr_shell::policy::set_default(policy);
 
-    let scratch = ScratchDir::new("close-err");
+    let scratch = tempfile::Builder::new().prefix("close-err").tempdir().unwrap();
     std::fs::write(
-        scratch.0.join("main.js"),
+        scratch.path().join("main.js"),
         r#"
 import { View, div } from "gpui-kit";
 import { setShared } from "ktrlr";
@@ -649,7 +631,7 @@ export default class BrokenClose extends View {
     .unwrap();
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
-    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |window, cx| runtime.try_load(&scratch.0, window, cx).expect("load"))).expect("open window");
+    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |window, cx| runtime.try_load(scratch.path(), window, cx).expect("load"))).expect("open window");
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let root: Entity<ShellRoot> = window.root(&mut context).unwrap();
 

@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn finds_ffmpeg_only_where_it_is() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-record-ffmpeg-{}", std::process::id()));
+        let dir = crate::test_scratch("record-ffmpeg");
         let empty = dir.join("empty");
         let full = dir.join("full");
         std::fs::create_dir_all(&empty).unwrap();
@@ -202,7 +202,6 @@ mod tests {
         std::fs::write(full.join(name), "").unwrap();
         assert_eq!(find_ffmpeg([empty.clone()]), None);
         assert_eq!(find_ffmpeg([empty, full.clone()]), Some(full.join(name)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1112,8 +1112,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_image_that_never_reads_does_not_hold_up_rows_or_the_last_frame() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let fifo = dir.join("pipe.png");
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let rt = ShareRuntime::start().unwrap();
@@ -1133,7 +1133,6 @@ mod tests {
         while !matches!(seen.last(), Some(HostMsg::Ended { .. })) {
             seen.push(next(&mut wired));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

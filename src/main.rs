@@ -144,10 +144,10 @@ use test_dirs::{TestScratch, test_scratch, test_tmp};
 
 #[cfg(test)]
 mod test_dirs {
-    /// The folder tests put their scratch data in: `KTRLR_TEST_TMPDIR` if set, else /var/tmp, or the system temp folder
-    /// on Windows, which has no /var/tmp.
+    /// The folder tests put their scratch data in: `KTRLR_TEST_TMPDIR` if set, else the system temp folder, which macOS
+    /// clears by itself. On Linux /var/tmp, because /tmp is often in memory there.
     pub(crate) fn test_tmp() -> std::path::PathBuf {
-        std::env::var_os("KTRLR_TEST_TMPDIR").map_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { "/var/tmp".into() }, Into::into)
+        std::env::var_os("KTRLR_TEST_TMPDIR").map_or_else(|| if cfg!(target_os = "linux") { "/var/tmp".into() } else { std::env::temp_dir() }, Into::into)
     }
 
     /// A scratch folder, removed when dropped.
@@ -158,6 +158,26 @@ mod test_dirs {
 
         fn deref(&self) -> &Self::Target {
             &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for TestScratch {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::ffi::OsStr> for TestScratch {
+        fn as_ref(&self) -> &std::ffi::OsStr {
+            self.0.as_os_str()
+        }
+    }
+
+    impl TestScratch {
+        /// The same folder under the name the system reports for it: the temp folder is behind a link on macOS.
+        pub(crate) fn canonical(mut self) -> Self {
+            self.0 = self.0.canonicalize().unwrap();
+            self
         }
     }
 

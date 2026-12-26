@@ -535,37 +535,20 @@ pub(crate) fn reload(runtime: &Rc<ShellRuntime>, view: &Entity<ScriptView>, dire
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// A unique directory under the system temp directory, removed on drop.
-    ///
-    /// The crate has no `tempfile` dependency and this is the only place that
-    /// wants one, which is not enough reason to add it.
-    struct TempTree(PathBuf);
+    struct TempTree(tempfile::TempDir);
 
     impl TempTree {
         fn new(label: &str) -> Self {
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-            let unique = format!("gpui-shell-watch-{label}-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-            let path = std::env::temp_dir().join(unique);
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("creating the temporary tree");
-            Self(path)
+            Self(tempfile::Builder::new().prefix(label).tempdir().expect("creating the temporary tree"))
         }
 
         fn path(&self) -> &Path {
-            &self.0
+            self.0.path()
         }
 
         fn write(&self, name: &str, contents: &str) {
-            std::fs::write(self.0.join(name), contents).expect("writing a source file");
-        }
-    }
-
-    impl Drop for TempTree {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            std::fs::write(self.0.path().join(name), contents).expect("writing a source file");
         }
     }
 

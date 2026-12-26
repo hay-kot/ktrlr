@@ -232,9 +232,7 @@ mod tests {
 
     #[test]
     fn only_a_file_within_the_limit_can_be_attached() {
-        let dir = crate::test_tmp().join(format!("ktrlr-attach-check-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("attach-check");
         let file = dir.join("a.txt");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(check(&file), Ok(()));
@@ -242,7 +240,6 @@ mod tests {
         assert!(check(&dir.join("gone.txt")).is_err());
         std::fs::File::create(dir.join("big.bin")).unwrap().set_len(MAX_FILE + 1).unwrap();
         assert!(check(&dir.join("big.bin")).unwrap_err().contains("up to 1024 MB"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

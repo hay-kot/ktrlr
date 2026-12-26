@@ -364,7 +364,8 @@ mod tests {
 
     #[gpui::test]
     fn an_inline_svg_does_not_read_a_local_file(cx: &mut TestAppContext) {
-        let path = std::env::temp_dir().join(format!("ktrlr-inline-svg-{}.svg", std::process::id()));
+        let dir = crate::test_scratch("inline-svg");
+        let path = dir.join("local.svg");
         let red = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#ff0000"/></svg>"##;
         std::fs::write(&path, red).unwrap();
         let paints = |href: String, cx: &mut TestAppContext| {

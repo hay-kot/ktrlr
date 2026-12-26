@@ -76,12 +76,11 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
 }
 
-struct Staged(PathBuf);
+struct Staged(crate::TestScratch);
 impl Staged {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = crate::test_tmp().join(format!("ktrlr-render-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&path).unwrap();
+        let path = crate::test_scratch(&format!("render-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         let staged = Self(path);
         for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
             for (name, bytes) in files {
@@ -113,11 +112,6 @@ impl Staged {
         std::fs::write(dir.join("main.js"), format!("import Real from './{entry}/main.js'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"))
             .unwrap();
         dir
-    }
-}
-impl Drop for Staged {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

@@ -37,6 +37,7 @@ unicode-width = "0.2"
 uniffi = { version = "0.33", features = ["cli", "tokio"] }
 
 [dev-dependencies]
+tempfile = "3"
 ktrlr-core-client = { path = "../core-client", features = ["test-support"] }
 # The poke bridge example spawns children and waits for ctrl-c; the iOS library needs neither. test-util pauses the clock in the hub tests.
 tokio = { version = "1", features = ["process", "signal", "test-util"] }

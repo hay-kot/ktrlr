@@ -60,9 +60,7 @@ mod tests {
 
     #[test]
     fn repairs_only_our_cli_link() {
-        let home = std::env::temp_dir().join(format!("ktrlr-cli-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::test_scratch("cli-link");
         let exe = home.join("Applications/Ktrlr.app/Contents/MacOS/Ktrlr");
         let link = home.join(".local/bin/ktrlr");
         ensure(&home, &exe).unwrap();
@@ -112,13 +110,11 @@ mod tests {
             ensure(&home, Path::new(skipped)).unwrap();
             assert!(link.symlink_metadata().is_err(), "{skipped}");
         }
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn links_the_bundled_ktrl_when_the_bundle_has_one() {
-        let home = std::env::temp_dir().join(format!("ktrlr-ktrl-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_scratch("ktrl-link");
         let exe = home.join("Applications/Ktrlr.app/Contents/MacOS/Ktrlr");
         let link = home.join(".local/bin/ktrl");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -139,6 +135,5 @@ mod tests {
         symlink(home.join("src/target/release/ktrl"), &link).unwrap();
         ensure(&home, &exe).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), home.join("src/target/release/ktrl"), "a build from source stays");
-        std::fs::remove_dir_all(home).unwrap();
     }
 }

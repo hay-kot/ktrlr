@@ -123,8 +123,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_terminal_editor_gets_the_line_in_its_own_form_and_the_file() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-editor-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("editor");
         let out = dir.join("args");
         let stub = dir.join("stub-editor");
         std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display())).unwrap();
@@ -154,6 +153,5 @@ mod tests {
             std::fs::read_to_string(&out).unwrap()
         };
         assert_eq!(visual, "./a.rs:4\n", "VISUAL wins over EDITOR");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

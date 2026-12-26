@@ -1298,7 +1298,6 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use std::ops::Deref as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A complete manifest, requiring the runtime this test binary is. The
     /// crate version moves with every release and a `0.x` line accepts only
@@ -1335,35 +1334,22 @@ mod tests {
     }"#
     );
 
-    /// A directory that removes itself. `tempfile` is not a dependency of this
-    /// crate and one test module is not a reason to add one.
-    struct TempTree(PathBuf);
+    struct TempTree(tempfile::TempDir);
 
     impl TempTree {
         fn new(label: &str) -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("gpui-shell-plugin-{label}-{}-{unique}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("cannot create a temporary directory");
-            Self(path)
+            Self(tempfile::Builder::new().prefix(label).tempdir().expect("cannot create a temporary directory"))
         }
 
         fn plugin(&self, directory: &str, manifest: &str) -> PathBuf {
-            let root = self.0.join(directory);
+            let root = self.0.path().join(directory);
             std::fs::create_dir_all(&root).expect("cannot create a plugin directory");
             std::fs::write(root.join(MANIFEST_FILE), manifest).expect("cannot write a manifest");
             root
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTree {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            self.0.path()
         }
     }
 
@@ -1954,8 +1940,8 @@ mod tests {
         let manifest = PluginManifest::parse(VALID).expect("the manifest should parse");
         // Real directories, because a grant is an open handle now: the
         // placeholders still resolve to paths, but a path is only half of one.
-        let base = std::env::temp_dir().join(format!("gpui-shell-grant-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
         let plugin_dir = base.join("plugins/inbox");
         let data_dir = base.join("data/inbox");
         std::fs::create_dir_all(&plugin_dir).expect("a plugin directory");
@@ -1976,8 +1962,6 @@ mod tests {
         assert_eq!(capabilities.open(Path::new("main.js"), crate::capability::Access::Read).expect("the plugin directory should be readable").path(), Path::new("main.js"));
         assert_eq!(capabilities.open(&data_dir.join("items.json"), crate::capability::Access::Write).expect("the data directory should be writable").path(), Path::new("items.json"));
         assert!(capabilities.open(Path::new("/etc/passwd"), crate::capability::Access::Read).is_err());
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Everything that reaches outside the application is denied; its own

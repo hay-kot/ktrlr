@@ -3477,14 +3477,13 @@ mod tests {
     /// Runs one test of this module alone: the daemon's threads and the app home belong to the whole process, which the other tests share.
     #[cfg(unix)]
     fn run_alone(test: &str) {
-        let home = crate::test_tmp().join(format!("ktrlr-{test}-{}", std::process::id()));
+        let home = crate::test_scratch(test);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("daemon::tests::{test}"), "--nocapture"])
             .env(crate::mods::TEST_APP_HOME, &home)
             .env(OWN_PROCESS, "1")
             .output()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&home);
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
     }

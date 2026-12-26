@@ -3947,7 +3947,7 @@ mod tests {
         use crate::{links, mods};
         use gpui::*;
 
-        let cwd = std::env::temp_dir().join(format!("ktrlr-terminal-link-scan-{}", std::process::id()));
+        let cwd = crate::test_scratch("terminal-link-scan");
         let joined = cwd.join("./abc/defg/x.png");
         std::fs::create_dir_all(joined.parent().unwrap()).unwrap();
         std::fs::write(&joined, "").unwrap();
@@ -3980,7 +3980,6 @@ mod tests {
             assert_eq!(file.handlers[0].1["raw"], "./abc/defg/x.png");
             assert_eq!(file.native, Some(links::Target::File(joined)));
         });
-        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     /// The file check under the pointer runs only once the test lets background work run: until then a draw answers
@@ -3991,8 +3990,7 @@ mod tests {
         use crate::links;
         use gpui::*;
 
-        let cwd = std::env::temp_dir().join(format!("ktrlr-terminal-link-hover-{}", std::process::id()));
-        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = crate::test_scratch("terminal-link-hover");
         std::fs::write(cwd.join("here.txt"), "").unwrap();
         let at = |col: f32, row: f32| point(px(9.0 * col + 1.0), px(18.0 * row + 1.0));
         for address in ["t1", "box/t1"] {
@@ -4032,7 +4030,6 @@ mod tests {
             let native = (address == "t1").then_some(file);
             assert_eq!(opened.read_with(cx, |opened, _| opened.clone()), [native], "{address}");
         }
-        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     /// A terminal attached before the window opened shows its replay as soon as its view exists, before any task runs
@@ -6257,7 +6254,7 @@ mod tests {
     #[cfg(not(windows))]
     fn a_screenshot_thumbnail_is_staged_where_a_pane_can_read_it() {
         use super::{is_temporary_screenshot, stage_temporary_screenshot};
-        let root = std::env::temp_dir().join(format!("ktrlr-drop-test-{}", std::process::id()));
+        let root = crate::test_scratch("drop-test");
         let thumbnail = root.join("T/TemporaryItems/NSIRD_screencaptureui_vKTdfp/Screenshot 2026-10-16 at 2.09.54 PM.png");
         std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
         std::fs::write(&thumbnail, b"\x89PNG\r\n\x1a\nrest").unwrap();
@@ -6267,7 +6264,6 @@ mod tests {
         assert!(staged[0].starts_with(std::env::temp_dir().join("ktrlr-drops")));
         assert_ne!(staged[0], thumbnail);
         assert_eq!(std::fs::read(&staged[0]).unwrap(), b"\x89PNG\r\n\x1a\nrest");
-        std::fs::remove_dir_all(&root).ok();
         std::fs::remove_file(&staged[0]).ok();
     }
 
@@ -6287,12 +6283,11 @@ mod tests {
         // A file that is not an image is not staged either.
         // A root of its own: a shared $TMPDIR/T left by another run can be
         // unreadable to this process (macOS answered EPERM there).
-        let root = std::env::temp_dir().join(format!("ktrlr-other-drops-test-{}", std::process::id()));
+        let root = crate::test_scratch("other-drops-test");
         let notes = root.join("T/TemporaryItems/NSIRD_x/notes.txt");
         std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
         std::fs::write(&notes, b"hello").unwrap();
         assert!(stage_temporary_screenshot(std::slice::from_ref(&notes)).is_none());
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

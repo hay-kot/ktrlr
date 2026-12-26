@@ -643,11 +643,9 @@ mod tests {
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         assert_eq!(view_icon(Some(("icon-test", &dir)), ""), format!("{home}/icon.svg"), "no name: the folder's icon.svg");
         assert_eq!(view_icon(None, "feed"), "mods/page-bar/page.svg", "a built-in kind has no folder");
-        let plugin = crate::test_tmp().join(format!("icon-plugin-{}", std::process::id()));
-        std::fs::create_dir_all(&plugin).unwrap();
+        let plugin = crate::test_scratch("icon-plugin");
         std::fs::write(plugin.join("feed.svg"), "<svg/>").unwrap();
         assert_eq!(view_icon(Some(("lab:feed", &plugin)), "feed"), "mods/lab:feed/feed.svg", "a plugin mod's own file, by its full name");
-        let _ = std::fs::remove_dir_all(&plugin);
         std::fs::write(dir.parent().unwrap().join("outside.svg"), "<svg/>").unwrap();
         assert_eq!(view_icon(Some(("icon-test", &dir)), "../outside"), "mods/page-bar/page.svg", "no name reaches outside the mod's folder");
         assert!(view_icon_resolves(&dir, "feed") && view_icon_resolves(&dir, "panel-right"));
@@ -658,8 +656,7 @@ mod tests {
 
     #[test]
     fn ktrlr_check_warns_about_a_view_icon_that_resolves_nowhere() {
-        let dir = crate::test_tmp().join(format!("ktrlr-check-icons-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("check-icons");
         std::fs::write(dir.join("feed.svg"), "<svg/>").unwrap();
         let views = r#"{ "place": "none", "views": [
             { "kind": "feed", "title": "Feed", "icon": "feed" },
@@ -670,7 +667,6 @@ mod tests {
         let warnings = crate::mods::view_icon_warnings(&dir);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("\"lost\"") && warnings[1].contains("\"bare\""), "{warnings:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -833,16 +829,13 @@ mod tests {
     fn features_json_reloads_and_keeps_the_last_good_choices() {
         // The home folder comes from the environment: keep it to a child process.
         if std::env::var_os("KTRLR_FEATURES_CHILD").is_none() {
-            let home = std::env::temp_dir().join(format!("ktrlr-features-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&home);
-            std::fs::create_dir_all(&home).unwrap();
+            let home = crate::test_scratch("features");
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "features::tests::features_json_reloads_and_keeps_the_last_good_choices", "--nocapture"])
                 .env("KTRLR_FEATURES_CHILD", "1")
                 .env(crate::mods::TEST_APP_HOME, &home)
                 .output()
                 .unwrap();
-            let _ = std::fs::remove_dir_all(&home);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }

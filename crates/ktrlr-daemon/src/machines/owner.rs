@@ -57,9 +57,9 @@ mod tests {
 
     #[test]
     fn an_installed_apps_hello_makes_the_daemon_its_own_and_survives_a_restart() {
-        let home = std::env::temp_dir().join(format!("ktrlr-owner-{}-{:?}", std::process::id(), std::thread::current().id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let record = OwnerRecord::open(&home);
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let record = OwnerRecord::open(home);
         assert_eq!(record.owner(), (Owner::Ktrl, None));
         for (client, channel) in [(Some("ktrl 0.1.211"), Some("stable")), (Some("ktrlr 0.1.211"), None), (Some("ktrlr 0.1.211"), Some("beta")), (None, Some("dev"))] {
             record.hello(client, channel);
@@ -68,9 +68,8 @@ mod tests {
         record.hello(Some("ktrlr 0.1.211"), Some("stable"));
         assert_eq!(record.owner(), (Owner::App, Some("stable".into())));
         record.hello(Some("ktrlr 0.1.212"), None);
-        assert_eq!(OwnerRecord::open(&home).owner(), (Owner::App, Some("stable".into())), "a source build or ktrl leaves it, and a restart reads it");
+        assert_eq!(OwnerRecord::open(home).owner(), (Owner::App, Some("stable".into())), "a source build or ktrl leaves it, and a restart reads it");
         record.hello(Some("ktrlr 0.1.212"), Some("dev"));
-        assert_eq!(OwnerRecord::open(&home).owner(), (Owner::App, Some("dev".into())));
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(OwnerRecord::open(home).owner(), (Owner::App, Some("dev".into())));
     }
 }

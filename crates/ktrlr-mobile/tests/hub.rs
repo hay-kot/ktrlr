@@ -190,6 +190,8 @@ struct Rig {
     heard: Listened,
     pipes: mpsc::UnboundedSender<io::Result<DuplexTransport>>,
     unresponsive: Arc<AtomicUsize>,
+    /// The folder of the cache file, kept as long as the hub that writes it.
+    cache_dir: Option<tempfile::TempDir>,
 }
 
 impl Rig {
@@ -200,7 +202,7 @@ impl Rig {
         let unresponsive = Arc::new(AtomicUsize::new(0));
         let links = Links { next: tokio::sync::Mutex::new(rx), unresponsive: unresponsive.clone() };
         let hub = Hub::new_with(Arc::new(links), None, listener, cache, options);
-        Rig { hub, heard, pipes: tx, unresponsive }
+        Rig { hub, heard, pipes: tx, unresponsive, cache_dir: None }
     }
 
     fn connection(&self) -> Daemon {
@@ -216,11 +218,8 @@ impl Rig {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ktrlr-mobile-hub-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 #[tokio::test]
@@ -516,7 +515,7 @@ async fn a_heartbeat_keeps_a_quiet_link_and_stop_ends_it() {
 #[tokio::test]
 async fn the_snapshot_persists_and_a_new_hub_starts_from_it() {
     let dir = scratch("cache");
-    let path = dir.join("snapshot.json");
+    let path = dir.path().join("snapshot.json");
     let mut rig = Rig::new(Some(path.clone()));
     assert_eq!(rig.hub.snapshot().as_of_ms, 0, "no cache yet");
     let mut daemon = rig.pipe();
@@ -530,13 +529,14 @@ async fn the_snapshot_persists_and_a_new_hub_starts_from_it() {
     let reborn = Rig::new(Some(path.clone()));
     assert_eq!(reborn.hub.snapshot(), cached, "a new hub shows the last snapshot, as of its time, before it connects");
     assert!(matches!(reborn.hub.link(), LinkState::Offline { .. }));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A connected hub with a cache and one session, `local/s-1`, whose first snapshot was heard and saved.
 async fn cached_rig(name: &str) -> (Rig, Pipes, PathBuf) {
-    let path = scratch(name).join("snapshot.json");
+    let dir = scratch(name);
+    let path = dir.path().join("snapshot.json");
     let mut rig = Rig::new(Some(path.clone()));
+    rig.cache_dir = Some(dir);
     let mut daemon = rig.pipe();
     rig.hub.start().await;
     daemon.handshake(&replies(vec![session("local/s-1", "first", "working")])).await;
@@ -664,14 +664,13 @@ async fn a_notification_and_a_full_read_say_that_the_unread_may_have_changed_wit
 #[tokio::test]
 async fn an_unreadable_or_foreign_cache_is_ignored() {
     let dir = scratch("bad-cache");
-    let path = dir.join("snapshot.json");
+    let path = dir.path().join("snapshot.json");
     std::fs::write(&path, "{ not json").unwrap();
     assert!(read_cache(&path).is_none());
     std::fs::write(&path, r#"{"version": 999, "snapshot": {"as_of_ms": 5, "sessions": [], "machines": [], "loose_terminals": []}}"#).unwrap();
     assert!(read_cache(&path).is_none());
     assert_eq!(Rig::new(Some(path)).hub.snapshot(), Snapshot::default());
-    assert!(read_cache(&dir.join("missing.json")).is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(read_cache(&dir.path().join("missing.json")).is_none());
 }
 
 #[tokio::test]
@@ -1876,7 +1875,8 @@ async fn an_answered_menu_does_not_hide_the_error_of_its_session() {
 #[tokio::test]
 async fn a_cache_with_an_item_of_an_older_app_keeps_its_sessions() {
     let (rig, _daemon, _) = asked(&recorded("one")).await;
-    let path = scratch("older-item").join("cache.json");
+    let dir = scratch("older-item");
+    let path = dir.path().join("cache.json");
     ktrlr_mobile::hub::write_cache(&path, &rig.hub.snapshot());
     let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     file["snapshot"]["needs_you"][0]["options"][0]["answer"] = json!({"TerminalDigit": {"terminal": "box/t7", "digit": 1}});

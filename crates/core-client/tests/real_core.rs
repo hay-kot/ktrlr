@@ -75,16 +75,16 @@ fn sh(program: &str) -> RunSpec {
     RunSpec::new(vec!["sh".into(), "-c".into(), program.into()])
 }
 
-fn scratch_dir(session: &Session) -> PathBuf {
-    let dir = std::env::temp_dir().join(&session.name);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+fn scratch_dir(session: &Session) -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::Builder::new().prefix(&session.name).tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    (temp, dir)
 }
 
 #[test]
 fn run_lists_by_label_and_read_sees_the_output() {
     let Some(session) = session() else { return };
-    let dir = scratch_dir(&session);
+    let (_temp, dir) = scratch_dir(&session);
     let mut spec = sh("echo printed-by-run; sleep 30");
     spec.cwd = Some(dir.to_string_lossy().into_owned());
     spec.labels = labelled(SESSION_KEY, "s1");
@@ -98,7 +98,6 @@ fn run_lists_by_label_and_read_sees_the_output() {
 
     wait_for_some("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("printed-by-run")));
     session.core.kill(&address).unwrap();
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

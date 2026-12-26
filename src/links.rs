@@ -873,7 +873,7 @@ mod loopback_tests {
 mod tests {
     #[test]
     fn open_path_shows_programs_in_their_folder_instead_of_running_them() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-open-path-{}", std::process::id()));
+        let dir = crate::test_scratch("open-path");
         std::fs::create_dir_all(dir.join("Thing.app")).unwrap();
         let meta = |name: &str| std::fs::metadata(dir.join(name)).unwrap();
         for name in ["notes.md", "run.SH", "script", "installer.pkg", "page.webloc"] {
@@ -893,14 +893,14 @@ mod tests {
         }
         assert!(super::open_path(std::path::Path::new("relative/notes.md")).is_err());
         assert!(super::open_path(&dir.join("missing.md")).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use super::*;
 
     #[test]
     fn guest_file_urls_convert_decoded_paths_before_opening() {
-        let file = std::env::temp_dir().join(format!("ktrlr-guest-url-{}", std::process::id()));
+        let dir = crate::test_scratch("guest-url");
+        let file = dir.join("guest-url");
         std::fs::write(&file, "").unwrap();
         let active = vec![("viewer".into(), rules(json!([{"kind":"file", "pattern":r"\.txt$"}])))];
         let raw = "FiLe://LOCALHOST/home/test/sub/../a%20b%23.txt";
@@ -980,8 +980,7 @@ mod tests {
     fn handlers_use_the_native_match_and_opener_destination() {
         use Kind::{File, Url};
 
-        let tmp = if cfg!(windows) { std::env::temp_dir() } else { crate::test_tmp() };
-        let cwd = tmp.join(format!("ktrlr-link-targets-{}", std::process::id()));
+        let cwd = crate::test_scratch("link-targets");
         for name in ["src/main.rs", "plot.png", "test folder/file.txt", "folder/file.txt", "peer/t7"] {
             let path = cwd.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1084,7 +1083,6 @@ mod tests {
         }
         let at = "peer/t7".len() - 1;
         assert_eq!(terminal_address(&"peer/t7"[word("peer/t7", at).unwrap()], "t1", ["peer/t7"]).as_deref(), Some("peer/t7"));
-        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]
@@ -1111,7 +1109,7 @@ mod tests {
 
     #[test]
     fn line_ranges_and_anchors_after_a_path_are_not_part_of_it() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-link-ranges-{}", std::process::id()));
+        let dir = crate::test_scratch("link-ranges");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
         let file = Some(Target::File(dir.join("src/main.rs")));
@@ -1134,13 +1132,11 @@ mod tests {
             assert_eq!(native_target(&uri, None), file, "{suffix}");
             assert_eq!(resolve(&uri, None, true).native, Some(Target::Url(uri.clone())), "{suffix}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn file_uris_offer_both_views_and_keep_the_local_opener() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-file-uri-handlers-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("file-uri-handlers");
         std::fs::write(dir.join("plot.png"), "").unwrap();
         let slashed = dir.to_string_lossy().replace('\\', "/");
         let root = if cfg!(windows) { "/" } else { "" };
@@ -1193,7 +1189,6 @@ mod tests {
                 }
             }
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1201,7 +1196,7 @@ mod tests {
     fn a_non_utf8_path_is_null_in_the_payload_and_exact_for_a_pass() {
         use std::os::unix::ffi::OsStringExt;
 
-        let dir = crate::test_tmp().join(format!("ktrlr-link-non-utf8-{}", std::process::id()));
+        let dir = crate::test_scratch("link-non-utf8");
         let cwd = dir.join(std::ffi::OsString::from_vec(b"assets-\xff".to_vec()));
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("plot.png"), "").unwrap();
@@ -1215,7 +1210,6 @@ mod tests {
         let hit = resolve(&uri, None, false).click(&active).unwrap();
         assert_eq!(hit.handlers[0].1, json!({"kind":"file", "raw":uri, "path":null}));
         assert_eq!(hit.native, Some(Target::Url(uri)));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1309,7 +1303,7 @@ mod tests {
 
     #[test]
     fn files_resolve_only_when_they_exist() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-links-{}", std::process::id()));
+        let dir = crate::test_scratch("links");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
         let file = Target::File(dir.join("src/main.rs"));
@@ -1329,13 +1323,11 @@ mod tests {
             std::fs::write(&dotted, "").unwrap();
             assert_eq!(native_target("src/main.rs.", Some(&dir)), Some(Target::File(dotted)));
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn file_urls_open_as_the_file_they_name() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-file-urls-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("file-urls");
         let path = dir.join("测试 #1.txt");
         std::fs::write(&path, "").unwrap();
         // As programs write them: every byte outside the unreserved set encoded.
@@ -1356,6 +1348,5 @@ mod tests {
         ] {
             assert_eq!(native_target(&url, None), Some(Target::Url(url.clone())), "{url}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -456,28 +456,25 @@ mod tests {
     fn persisted_store_is_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let directory = std::env::temp_dir().join(format!("gpui-shell-private-store-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("test directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let path = directory.join("store.json");
         persist(&path, br#"{"token":"secret"}"#.to_vec()).expect("persist private store");
 
         let mode = std::fs::metadata(&path).expect("store metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "store files may contain OAuth tokens");
-
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn persist_replaces_an_existing_store() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-replace-store-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("test directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let path = directory.join("store.json");
 
         persist(&path, br#"{"revision":1}"#.to_vec()).expect("first persist");
         persist(&path, br#"{"revision":2}"#.to_vec()).expect("replacement persist");
 
         assert_eq!(std::fs::read(&path).expect("persisted store"), br#"{"revision":2}"#);
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -591,23 +588,20 @@ mod tests {
 
     #[test]
     fn warm_load_refuses_an_oversized_store() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-oversized-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let path = directory.join("store.json");
         let file = std::fs::File::create(&path).expect("store");
         file.set_len(MAX_STORE_BYTES + 1).expect("sparse store");
 
         let error = Storage::new(path).load().expect_err("oversized store must fail");
         assert!(error.contains("store") && error.contains("limit"), "{error}");
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn warm_load_validates_key_count_and_value_size() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-invalid-store-shape-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let path = directory.join("store.json");
 
         let too_many: serde_json::Map<String, Json> = (0..=MAX_STORE_KEYS).map(|index| (index.to_string(), Json::Bool(true))).collect();
@@ -621,7 +615,6 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&oversized).expect("encode fixture")).expect("write fixture");
         let error = Storage::new(path).load().expect_err("value limit");
         assert!(error.contains("per-value limit"), "{error}");
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

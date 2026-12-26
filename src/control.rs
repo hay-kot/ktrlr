@@ -302,29 +302,25 @@ mod tests {
 
     #[test]
     fn a_shot_finds_a_free_temporary_beside_a_dead_apps_leftover_and_beside_another_shot() {
-        let dir = crate::test_tmp().join(format!("ktrlr-shot-temporary-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("shot-temporary");
         let out = dir.join("shot.png");
         std::fs::write(dir.join(format!(".ktrlr-shot-{}.png", std::process::id())), "left by a killed app").unwrap();
         let (first, _a) = shot_temporary(&out).unwrap();
         let (second, _b) = shot_temporary(&out).unwrap();
         assert_ne!(first, second);
         assert_eq!(first.parent(), out.parent(), "beside the shot, so publishing it is a rename");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_control_socket_is_private_whatever_the_umask_left() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ktrlr-ctl-mode-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("ctl-mode");
         let path = dir.join("ktrlr.sock");
         let _ = std::fs::remove_file(&path);
         let _listener = UnixListener::bind(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
         make_private(&path).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -352,8 +348,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_raises_the_running_window() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-raise-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("raise");
         let path = dir.join("ktrlr.sock");
         // Nothing running: this launch opens its own window.
         assert!(!raise_running_at(&path, None));
@@ -368,13 +363,11 @@ mod tests {
         });
         assert!(raise_running_at(&path, None));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_launch_with_a_link_hands_it_to_the_running_window() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-raise-link-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("raise-link");
         let path = dir.join("ktrlr.sock");
         let link = "ktrlr://file/box/srv/notes/plan.md";
         assert!(!raise_running_at(&path, Some(link)), "nothing running: this launch opens the link itself");
@@ -388,6 +381,5 @@ mod tests {
         });
         assert!(raise_running_at(&path, Some(link)));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true, "link": link }));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

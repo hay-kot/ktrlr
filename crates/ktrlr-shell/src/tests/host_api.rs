@@ -147,9 +147,8 @@ fn javascript_imports_a_host_source_module_that_a_same_named_file_cannot_shadow(
             .with_source_module("helpers", SOURCE_MODULE, SOURCE_MODULE_DECLARATIONS)
             .expect("`helpers` is not a reserved name"),
     );
-    let directory = std::env::temp_dir().join(format!("gpui-shell-source-module-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("application directory");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
     std::fs::write(directory.join("main.js"), SOURCE_MODULE_PROBE).expect("main.js");
     std::fs::write(directory.join("helpers.js"), "export function shout() { return \"shadowed\"; }").expect("helpers.js");
 
@@ -157,7 +156,7 @@ fn javascript_imports_a_host_source_module_that_a_same_named_file_cannot_shadow(
     cx.update(|cx| runtime.set_global(cx));
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let view_type = runtime.load_app(directory, "main.js").expect("load");
     let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate script view");
 
     draw(&mut context, &view);
@@ -165,7 +164,6 @@ fn javascript_imports_a_host_source_module_that_a_same_named_file_cannot_shadow(
     assert!(rendered.contains("says:HI!2"), "the source module did not answer: {rendered}");
 
     crate::policy::set_default(crate::policy::Policy::new());
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[test]

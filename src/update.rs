@@ -853,7 +853,8 @@ mod tests {
                 }
             }
         });
-        let home = std::env::temp_dir().join(format!("ktrlr-offline-check-{}", std::process::id()));
+        let dir = crate::test_scratch("offline-check");
+        let home = dir.join("app");
         let mut checked = checked_at(true, 100);
         assert_eq!(checked, Some(100));
         let failed = check_from(&home, &url, UpdateChannel::Stable);
@@ -920,7 +921,8 @@ mod tests {
     #[test]
     fn stable_with_no_release_yet_stays_put_and_never_falls_back_to_dev() {
         let (url, server) = serve(vec![("/latest/download/latest.json", 200, r#"{"version":"99.0.0"}"#.into())], 1);
-        let home = std::env::temp_dir().join(format!("ktrlr-no-stable-{}", std::process::id()));
+        let dir = crate::test_scratch("no-stable");
+        let home = dir.join("app");
         assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
         assert_eq!(server.join().unwrap(), ["/download/channels/stable.json"], "no request for dev's latest.json");
         let (url, server) = serve(vec![], 1);
@@ -953,7 +955,8 @@ mod tests {
     fn a_channel_behind_this_build_downloads_nothing() {
         let behind = format!(r#"{{"version":"0.0.1","targets":{{"{}":{{"url":"http://127.0.0.1:9/never","sha256":"00"}}}}}}"#, target());
         let (url, server) = serve(vec![("/download/channels/stable.json", 200, behind)], 2);
-        let home = std::env::temp_dir().join(format!("ktrlr-behind-{}", std::process::id()));
+        let dir = crate::test_scratch("behind");
+        let home = dir.join("app");
         assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
         assert_eq!(
             server.join().unwrap(),
@@ -991,7 +994,7 @@ mod tests {
     #[test]
     fn stages_need_a_receipt_and_a_matching_executable() {
         use std::os::unix::fs::PermissionsExt;
-        let work = std::env::temp_dir().join(format!("ktrlr-update-{}", std::process::id()));
+        let work = crate::test_scratch("update");
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let receipt = beside(&root, ".new.json");
@@ -1012,14 +1015,13 @@ mod tests {
         std::fs::write(&receipt, r#"{"version":"0.1.8"}"#).unwrap();
         assert_eq!(staged_version(&root), None);
         assert!(!staged.exists());
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     // Windows' remove_dir_all deletes the file blocker, so the swap goes through there.
     #[cfg(unix)]
     #[test]
     fn failed_swap_keeps_the_download_and_reports_the_os_error() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-blocked-{}", std::process::id()));
+        let work = crate::test_scratch("update-blocked");
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let receipt = beside(&root, ".new.json");
@@ -1035,12 +1037,11 @@ mod tests {
         assert!(staged.is_dir());
         assert!(receipt.is_file());
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "blocker");
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
     fn failed_install_restores_the_previous_version() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-rollback-{}", std::process::id()));
+        let work = crate::test_scratch("update-rollback");
         let root = work.join(PACKED);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("previous"), "keep me").unwrap();
@@ -1049,13 +1050,12 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert_eq!(std::fs::read_to_string(root.join("previous")).unwrap(), "keep me");
         assert!(!beside(&root, ".old").exists());
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
     fn a_folder_holding_daemon_data_or_a_core_is_never_swapped_or_deleted() {
         for kept in ["machine_id", "sessions.db", "core", "bin"] {
-            let work = std::env::temp_dir().join(format!("ktrlr-update-data-{kept}-{}", std::process::id()));
+            let work = crate::test_scratch(&format!("update-data-{kept}"));
             let root = work.join(PACKED);
             let staged = beside(&root, ".new");
             std::fs::create_dir_all(&root).unwrap();
@@ -1081,13 +1081,12 @@ mod tests {
             assert!(swap(&root).is_err());
             assert!(remove_old(&old).is_err());
             assert!(old.join("machine_id").is_file(), "{kept}: data in .old is never deleted");
-            std::fs::remove_dir_all(work).unwrap();
         }
     }
 
     #[test]
     fn an_app_only_folder_still_swaps_and_drops_the_old_one() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-app-only-{}", std::process::id()));
+        let work = crate::test_scratch("update-app-only");
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let old = beside(&root, ".old");
@@ -1103,7 +1102,6 @@ mod tests {
         remove_old(&old).unwrap();
         assert!(!old.exists());
         remove_old(&old).unwrap();
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
@@ -1123,7 +1121,7 @@ mod tests {
     #[test]
     fn unknown_signature_does_not_modify_the_bundle() {
         use std::os::unix::process::ExitStatusExt;
-        let work = std::env::temp_dir().join(format!("ktrlr-unknown-signature-{}", std::process::id()));
+        let work = crate::test_scratch("unknown-signature");
         let plist = work.join("Contents/Info.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "unchanged plist").unwrap();
@@ -1131,7 +1129,6 @@ mod tests {
         assert_eq!(prepare_macos_bundle(&work, &signature), Err("cannot determine app signature: codesign: internal error".into()));
         assert_eq!(std::fs::read_to_string(plist).unwrap(), "unchanged plist");
         assert_eq!(std::fs::read_dir(work.join("Contents")).unwrap().count(), 1);
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -1140,7 +1137,7 @@ mod tests {
     fn macos_unpack_preserves_release_signature_and_prepares_dev_builds() {
         let version = env!("CARGO_PKG_VERSION");
         let manifest: serde_json::Value = serde_json::from_str(&curl_text(&asset_url(&releases(), version, "latest.json")).unwrap()).unwrap();
-        let work = std::env::temp_dir().join(format!("ktrlr-signature-test-{}", std::process::id()));
+        let work = crate::test_scratch("signature-test");
         let signed = work.join("signed");
         let reference = work.join("reference");
         std::fs::create_dir_all(&signed).unwrap();
@@ -1179,7 +1176,6 @@ mod tests {
             assert!(path.status.success());
             assert!(String::from_utf8_lossy(&path.stdout).contains("/opt/homebrew/bin"));
         }
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]

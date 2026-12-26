@@ -415,8 +415,7 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
 
 #[test]
 fn shipped_theme_upgrades_preserve_personal_edits() {
-    let root = std::env::temp_dir().join(format!("ktrlr-theme-upgrades-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_scratch("theme-upgrades");
     for (name, previous) in PREVIOUS_THEMES {
         let path = root.join(format!("{name}.json"));
         let current = THEMES.iter().find(|(n, _)| n == name).unwrap().1;
@@ -431,7 +430,6 @@ fn shipped_theme_upgrades_preserve_personal_edits() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
         std::fs::remove_file(&path).unwrap();
     }
-    std::fs::remove_dir(root).unwrap();
 }
 
 #[test]
@@ -2312,8 +2310,7 @@ mod tests {
 
     #[test]
     fn retrying_a_settings_edit_preserves_an_intervening_change() {
-        let root = crate::test_tmp().join(format!("ktrlr-settings-cas-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("settings-cas");
         let path = root.join("settings.json");
         std::fs::write(&path, r#"{"zoom":1}"#).unwrap();
         let attempts = std::cell::Cell::new(0);
@@ -2329,7 +2326,6 @@ mod tests {
         assert_eq!(attempts.get(), 2);
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved, serde_json::json!({"zoom":1.5,"keep":"external edit"}));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// ktrlr dropped its usage report (t-udef0zre). A settings.json that still says `"telemetry": false` loads, and a write keeps

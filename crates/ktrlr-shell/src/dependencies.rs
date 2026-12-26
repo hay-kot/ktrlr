@@ -521,13 +521,8 @@ mod tests {
     use std::{
         ffi::OsString,
         path::{Path, PathBuf},
-        sync::{
-            Arc, Barrier,
-            atomic::{AtomicU64, Ordering},
-        },
+        sync::{Arc, Barrier},
     };
-
-    static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn absolute_test_path(parts: &[&str]) -> PathBuf {
         let mut path = if cfg!(windows) { PathBuf::from(r"C:\") } else { PathBuf::from("/") };
@@ -610,22 +605,22 @@ mod tests {
     }
 
     struct GitFixture {
-        root: PathBuf,
+        _dir: tempfile::TempDir,
         remote: PathBuf,
         cache: PathBuf,
     }
 
     impl GitFixture {
         fn new() -> Self {
-            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("gpui-shell-git-dependency-{}-{unique}", std::process::id()));
+            let dir = tempfile::tempdir().expect("fixture directory");
+            let root = dir.path();
             let remote = root.join("remote");
             let cache = root.join("cache");
             std::fs::create_dir_all(&remote).expect("fixture directory");
             git(&remote, &["init", "--initial-branch=main"]);
             git(&remote, &["config", "user.name", "gpui-shell test"]);
             git(&remote, &["config", "user.email", "gpui-shell@example.invalid"]);
-            Self { root, remote, cache }
+            Self { _dir: dir, remote, cache }
         }
 
         fn commit(&self, source: &str, message: &str) {
@@ -689,12 +684,6 @@ mod tests {
 
         fn head(&self) -> String {
             git_output(&self.remote, &["rev-parse", "HEAD"])
-        }
-    }
-
-    impl Drop for GitFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
@@ -859,7 +848,7 @@ mod tests {
     /// A store, an application, and checkouts under the store's own cache —
     /// everything linking needs, and nothing Git does.
     struct LinkFixture {
-        root: PathBuf,
+        _dir: tempfile::TempDir,
         store: GitDependencyStore,
         app: PathBuf,
         cache: PathBuf,
@@ -867,13 +856,13 @@ mod tests {
 
     impl LinkFixture {
         fn new() -> Self {
-            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("gpui-shell-dependency-link-{}-{unique}", std::process::id()));
+            let dir = tempfile::tempdir().expect("fixture directory");
+            let root = dir.path();
             let cache = root.join("cache");
             let app = root.join("app");
             std::fs::create_dir_all(&app).expect("application directory");
             std::fs::create_dir_all(&cache).expect("cache directory");
-            Self { store: GitDependencyStore::new(cache.clone()), root, app, cache }
+            Self { store: GitDependencyStore::new(cache.clone()), _dir: dir, app, cache }
         }
 
         /// A checkout of `name` at `commit`, holding one entry file.
@@ -892,12 +881,6 @@ mod tests {
         fn link_all(&self, dependencies: &[(&str, &MaterializedDependency)]) -> Vec<PathBuf> {
             let map = dependencies.iter().map(|(name, dependency)| ((*name).to_owned(), (*dependency).clone())).collect();
             self.store.link_for_editor(&self.app, &map).expect("linking is writable")
-        }
-    }
-
-    impl Drop for LinkFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

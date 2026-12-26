@@ -151,11 +151,10 @@ mod tests {
     use std::cell::Cell;
 
     /// A state file of its own per test, so parallel tests never share one.
-    fn state(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ktrlr-daily-count-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("daily-count.json")
+    fn state(name: &str) -> (crate::TestScratch, PathBuf) {
+        let dir = crate::test_scratch(&format!("daily-count-{name}"));
+        let file = dir.join("daily-count.json");
+        (dir, file)
     }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -212,7 +211,7 @@ mod tests {
 
     #[test]
     fn it_sends_once_a_day_across_restarts_and_again_the_next_day() {
-        let state = state("once");
+        let (_dir, state) = state("once");
         let sends = Cell::new(0);
         let send = |_: &Value| {
             sends.set(sends.get() + 1);
@@ -229,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_failed_send_tries_again_that_day_and_the_day_is_lost_after_midnight() {
-        let state = state("failed");
+        let (_dir, state) = state("failed");
         let sent = std::cell::RefCell::new(Vec::new());
         let fail = |_: &Value| Err("offline".to_owned());
         let succeed = |event: &Value| {
@@ -247,7 +246,7 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_while_off() {
-        let state = state("off");
+        let (_dir, state) = state("off");
         let never = |_: &Value| -> Result<(), String> { panic!("sent while off") };
 
         assert_eq!(tick(&state, "2026-12-10", Some("CI is set"), never, "dev"), Tick::Off);

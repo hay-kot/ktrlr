@@ -644,20 +644,17 @@ mod tests {
     }
     #[test]
     fn cached_media_reads_dimensions_from_extensionless_files() {
-        let root = crate::test_tmp().join(format!("ktrlr-media-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("media-test");
         let file = root.join("hashed-image");
         image::RgbaImage::new(12, 7).save_with_format(&file, image::ImageFormat::Png).unwrap();
         let media = cached_media(&file, &root).unwrap();
         assert_eq!((media.path.as_str(), media.width, media.height), ("hashed-image", 12, 7));
         std::fs::write(&file, b"not an image").unwrap();
         assert!(cached_media(&file, &root).is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn media_cache_reads_once_and_retries_after_download() {
-        let root = crate::test_tmp().join(format!("ktrlr-media-cache-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("media-cache-test");
         let file = root.join("hashed-image");
         let mut cache = MediaCache::default();
         assert!(cache.get(&file, &root).is_none());
@@ -669,7 +666,6 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let cached = cache.get(&file, &root).unwrap();
         assert_eq!((cached.width, cached.height), (12, 7));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

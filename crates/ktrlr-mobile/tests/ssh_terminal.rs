@@ -47,6 +47,12 @@ fn ktrl() -> PathBuf {
     ktrl
 }
 
+/// A folder in /var/tmp, the home that the scripted daemon names. Make it before the test's [`StopScratchCore`], so that the
+/// core has stopped when the folder goes.
+fn scratch_home() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("ktrlr-ios4-").tempdir_in("/var/tmp").unwrap()
+}
+
 /// The daemon channel from a scripted daemon, the terminal channel from `ktrl core stdio`.
 struct HubBackend {
     ktrl: KtrlProcess,
@@ -140,13 +146,12 @@ async fn open(hub: &Hub, address: &str) -> (Arc<Terminal>, mpsc::Receiver<()>) {
 async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_last_terminal() {
     let hc = pinned_hc();
     let ktrl = ktrl();
+    let app_home = scratch_home();
     let _stop = StopScratchCore(SESSION);
-    let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-terminal");
-    std::fs::create_dir_all(&app_home).unwrap();
     let ended = Arc::new(AtomicUsize::new(0));
     let process = KtrlProcess {
         ktrl: ktrl.into_os_string(),
-        env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
+        env: vec![("KTRLR_APP_HOME", app_home.path().into()), ("KTRLR_HC_SESSION", SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
         ended: ended.clone(),
     };
 
@@ -207,13 +212,13 @@ async fn a_terminal_opens_over_ssh_takes_a_key_and_the_channel_closes_with_the_l
 async fn a_started_terminal_is_a_shell_in_its_folder_that_the_desktop_can_place() {
     let hc = pinned_hc();
     let ktrl = ktrl();
+    let app_home = scratch_home();
     let _stop = StopScratchCore(START_SESSION);
-    let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-start");
-    let code = app_home.join("code");
+    let code = app_home.path().join("code");
     std::fs::create_dir_all(&code).unwrap();
     let process = KtrlProcess {
         ktrl: ktrl.into_os_string(),
-        env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", START_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
+        env: vec![("KTRLR_APP_HOME", app_home.path().into()), ("KTRLR_HC_SESSION", START_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
         ended: Arc::new(AtomicUsize::new(0)),
     };
     let desk = Core::connect(hc_command(START_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
@@ -226,7 +231,7 @@ async fn a_started_terminal_is_a_shell_in_its_folder_that_the_desktop_can_place(
     let hub = connected_hub(server.addr.port(), signer).await;
 
     let at_home = hub.start_terminal("local".into(), None).await.expect("start a terminal at home");
-    let in_code = hub.start_terminal("local".into(), Some("~/ktrlr-ios4-ssh-start/code".into())).await.expect("start a terminal under home");
+    let in_code = hub.start_terminal("local".into(), Some(format!("~/{}/code", app_home.path().file_name().unwrap().to_str().unwrap()))).await.expect("start a terminal under home");
     let listed = desk.list(&[("ktrlr.space".to_owned(), "terminals".to_owned())].into(), false).expect("the desktop's client lists the terminals");
     let record = |address: &str| listed.iter().find(|t| t.address == address).unwrap_or_else(|| panic!("{address} is not labelled for the desktop: {listed:?}"));
     assert_eq!(record(&at_home.address).cwd, "/var/tmp", "the home the daemon named, not the core's own folder");
@@ -258,12 +263,11 @@ async fn a_started_terminal_is_a_shell_in_its_folder_that_the_desktop_can_place(
 async fn a_terminal_whose_channel_drops_hears_lost_and_opens_again_once_the_link_is_back() {
     let hc = pinned_hc();
     let ktrl = ktrl();
+    let app_home = scratch_home();
     let _stop = StopScratchCore(DROP_SESSION);
-    let app_home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-drop");
-    std::fs::create_dir_all(&app_home).unwrap();
     let process = KtrlProcess {
         ktrl: ktrl.into_os_string(),
-        env: vec![("KTRLR_APP_HOME", app_home.into_os_string()), ("KTRLR_HC_SESSION", DROP_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
+        env: vec![("KTRLR_APP_HOME", app_home.path().into()), ("KTRLR_HC_SESSION", DROP_SESSION.into()), ("KTRLR_HC", hc.clone().into_os_string())],
         ended: Arc::new(AtomicUsize::new(0)),
     };
     let desk = Core::connect(hc_command(DROP_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
@@ -315,9 +319,9 @@ async fn a_terminal_whose_channel_drops_hears_lost_and_opens_again_once_the_link
 
 /// A hub home whose ktrl rejects `core` as release 0.1.290 does, and whose pinned `hc` is the scratch run's (it restores the real
 /// HOME, because herdr-core finds its sockets under it and the test's own client uses the real one).
-fn old_ktrl_home(name: &str, hc: &std::path::Path) -> PathBuf {
-    let home = PathBuf::from("/var/tmp").join(name);
-    let bin = home.join(".local/share/ktrlr/bin");
+fn old_ktrl_home(hc: &std::path::Path) -> tempfile::TempDir {
+    let home = scratch_home();
+    let bin = home.path().join(".local/share/ktrlr/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let write_script = |file: &str, body: String| {
         let path = bin.join(file);
@@ -332,10 +336,10 @@ fn old_ktrl_home(name: &str, hc: &std::path::Path) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_opens_over_ssh_on_a_hub_whose_ktrl_has_no_core_stdio_through_hc_connect() {
     let hc = pinned_hc();
+    let home = old_ktrl_home(&hc);
     let _stop = StopScratchCore(FALLBACK_SESSION);
-    let home = old_ktrl_home("ktrlr-ios4-ssh-fallback-home", &hc);
     let ended = Arc::new(AtomicUsize::new(0));
-    let process = KtrlProcess { ktrl: "sh".into(), env: vec![("HOME", home.into_os_string()), ("KTRLR_HC_SESSION", FALLBACK_SESSION.into())], ended: ended.clone() };
+    let process = KtrlProcess { ktrl: "sh".into(), env: vec![("HOME", home.path().into()), ("KTRLR_HC_SESSION", FALLBACK_SESSION.into())], ended: ended.clone() };
 
     let desk = Core::connect(hc_command(FALLBACK_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("connect to the scratch core");
     let address = desk.run(&RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()])).expect("start the fixture terminal");
@@ -379,8 +383,8 @@ async fn a_terminal_opens_over_ssh_on_a_hub_whose_ktrl_has_no_core_stdio_through
 
 #[test]
 fn the_core_command_runs_ktrl_core_stdio_when_the_hub_has_it() {
-    let home = PathBuf::from("/var/tmp/ktrlr-ios4-ssh-probe-home");
-    let bin = home.join(".local/share/ktrlr/bin");
+    let home = scratch_home();
+    let bin = home.path().join(".local/share/ktrlr/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let write_script = |file: &str, body: &str| {
         let path = bin.join(file);
@@ -403,16 +407,16 @@ fn the_core_command_runs_ktrl_core_stdio_when_the_hub_has_it() {
             .unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_owned(), String::from_utf8_lossy(&out.stderr).trim().to_owned())
     };
-    assert_eq!(run(&home), (Some(0), "ktrl core stdio".into(), String::new()));
+    assert_eq!(run(home.path()), (Some(0), "ktrl core stdio".into(), String::new()));
 
     write_script("ktrl", "#!/bin/sh\nexit 2\n");
-    assert_eq!(run(&home), (Some(0), "hc connect in ktrlr".into(), String::new()), "an old ktrl falls back to hc connect in the ktrlr session");
+    assert_eq!(run(home.path()), (Some(0), "hc connect in ktrlr".into(), String::new()), "an old ktrl falls back to hc connect in the ktrlr session");
 
     let _ = std::fs::remove_file(bin.join("ktrl"));
-    assert_eq!(run(&home).1, "hc connect in ktrlr", "no ktrl at all still reaches hc");
+    assert_eq!(run(home.path()).1, "hc connect in ktrlr", "no ktrl at all still reaches hc");
 
     let _ = std::fs::remove_file(bin.join("hc"));
-    let (code, _, stderr) = run(&home);
+    let (code, _, stderr) = run(home.path());
     assert_eq!(code, Some(127));
     assert!(stderr.contains("start the ktrlr app"), "{stderr}");
 }

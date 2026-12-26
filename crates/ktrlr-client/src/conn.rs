@@ -370,14 +370,13 @@ mod tests {
 
     #[test]
     fn the_daemon_log_and_a_new_data_home_are_private_from_the_start() {
-        let root = std::env::temp_dir().join(format!("ktrlr-open-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let data_home = root.join("data");
         let paths = super::Paths { config_home: root.join("config"), data_home: data_home.clone(), run_dir: root.join("run"), socket: root.join("run/s.sock") };
         super::open_log(&paths).unwrap();
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&data_home), 0o700);
         assert_eq!(mode(&paths.log()), 0o600);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

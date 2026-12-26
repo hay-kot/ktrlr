@@ -435,8 +435,7 @@ mod tests {
 
     #[test]
     fn only_byte_identical_shipped_keys_are_upgraded() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-keys-migration-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("keys-migration");
         let path = dir.join("keys.json");
         for (defaults, originals) in [(include_str!("../defaults/keys.json"), super::SHIPPED_KEYS), (include_str!("../defaults/keys.macos.json"), super::SHIPPED_MACOS_KEYS)] {
             for original in originals {
@@ -457,7 +456,6 @@ mod tests {
             assert_eq!(super::load_text(&path, defaults, originals).unwrap(), defaults);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), defaults);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

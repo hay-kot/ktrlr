@@ -4412,8 +4412,7 @@ mod tests {
     #[gpui::test]
     fn files_dropped_from_outside_on_a_folder_are_copied_into_it(cx: &mut gpui::TestAppContext) {
         use gpui::{ExternalPaths, FileDropEvent, InputEvent as _};
-        let dir = crate::test_tmp().join(format!("ktrlr-drive-drop-view-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch("drive-drop-view");
         std::fs::create_dir_all(dir.join("shots")).unwrap();
         std::fs::write(dir.join("a.md"), b"# dropped").unwrap();
         std::fs::write(dir.join("shots/s.png"), b"png").unwrap();
@@ -4445,16 +4444,13 @@ mod tests {
         assert_eq!(said, Some(("Copied 2 files to plans".to_owned(), false)));
 
         assert_eq!(drop(cx, "drive-files", vec![dir.join("a.md")]), ["upload a.md 9"], "the Files heading is the project's top");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
     fn copied_files_paste_into_the_open_documents_folder(cx: &mut gpui::TestAppContext) {
         use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
         use ktrlr_shell::action::ShellAction;
-        let dir = crate::test_tmp().join(format!("ktrlr-drive-paste-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("drive-paste-files");
         std::fs::write(dir.join("b.md"), b"# b").unwrap();
         let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
         cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None)]));
@@ -4466,7 +4462,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["upload plans/b.md 3"]);
         assert_eq!(view.read_with(cx, |v, _| v.path.clone()).as_deref(), Some("plans/b.md"), "the pasted file opens");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
@@ -5361,8 +5356,7 @@ mod tests {
 
     #[gpui::test]
     fn save_as_markdown_writes_the_exact_bytes_where_the_chooser_says_and_a_cancel_is_silent(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("ktrlr-drive-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("drive-save");
         let target = dir.join("out.md");
         let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
         shelf.files.lock().unwrap().push(("plans/a.md".into(), FRONT_MATTER_DOC.to_vec()));
@@ -5390,7 +5384,6 @@ mod tests {
         view.update(cx, |v, _| v.save_chooser = Some(Rc::new(move |_, _| Some(missing.clone()))));
         pick(&view, super::Action::SaveMarkdown, cx);
         assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: true, .. } if title == "Could not export plans/a.md.")));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A key binding is dispatched before any key listener, so a parent that handles `tab.rename` would win over a

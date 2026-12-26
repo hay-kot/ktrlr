@@ -4508,64 +4508,56 @@ mod tests {
     /// read-only is not an error nobody can act on.
     #[test]
     fn refresh_writes_once_and_then_says_nothing() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-refresh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("a temporary directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
 
-        let written = refresh(&directory, &declarations()).expect("the first refresh");
+        let written = refresh(directory, &declarations()).expect("the first refresh");
         assert_eq!(written.as_deref(), Some(directory.join(FILE_NAME).as_path()));
         assert_eq!(std::fs::read_to_string(directory.join(FILE_NAME)).expect("the file"), declarations());
 
-        assert_eq!(refresh(&directory, &declarations()).expect("the second refresh"), None, "an up-to-date file must not be rewritten");
+        assert_eq!(refresh(directory, &declarations()).expect("the second refresh"), None, "an up-to-date file must not be rewritten");
 
         // A stale one is replaced, which is the case this exists for.
         std::fs::write(directory.join(FILE_NAME), "// from an older runtime\n").expect("overwriting");
-        assert!(refresh(&directory, &declarations()).expect("the third refresh").is_some());
-
-        let _ = std::fs::remove_dir_all(&directory);
+        assert!(refresh(directory, &declarations()).expect("the third refresh").is_some());
     }
 
     #[test]
     fn write_application_creates_the_file_beside_an_application() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-typings-{}", std::process::id()));
-        let written = write_application(&directory, &declarations()).expect("declarations are writable");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
+        let written = write_application(directory, &declarations()).expect("declarations are writable");
         let path = directory.join(FILE_NAME);
 
         assert_eq!(written, vec![directory.join(CONFIG_FILE_NAME), path.clone()]);
         assert_eq!(path.file_name().unwrap(), FILE_NAME);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), declarations());
-
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// A runtime builds the declarations once and writes the same file beside each application it loads.
     #[test]
     fn a_runtime_writes_the_same_declarations_beside_every_application() {
         let runtime = crate::ShellRuntime::new_isolated().expect("runtime");
-        let base = std::env::temp_dir().join(format!("gpui-shell-typings-runtime-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
         for name in ["first", "second"] {
             let directory = base.join(name);
             runtime.write_type_declarations(&directory).expect("declarations are writable");
             assert_eq!(std::fs::read_to_string(directory.join(FILE_NAME)).unwrap(), declarations(), "{name}");
         }
         assert_eq!(runtime.type_declarations(), declarations());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn an_existing_editor_configuration_is_never_replaced() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-typings-config-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("application root");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         std::fs::write(directory.join(TYPESCRIPT_CONFIG_FILE_NAME), "{}").expect("a tsconfig");
 
-        write_application(&directory, &declarations()).expect("declarations are writable");
+        write_application(directory, &declarations()).expect("declarations are writable");
 
         assert!(!directory.join(CONFIG_FILE_NAME).exists());
         assert_eq!(std::fs::read_to_string(directory.join(TYPESCRIPT_CONFIG_FILE_NAME)).unwrap(), "{}");
-
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[cfg(unix)]
@@ -4573,11 +4565,9 @@ mod tests {
     fn write_application_does_not_follow_directory_symlinks_outside_the_root() {
         use std::os::unix::fs::symlink;
 
-        let unique = format!("{}", std::process::id());
-        let root = std::env::temp_dir().join(format!("gpui-shell-typings-root-{unique}"));
-        let outside = std::env::temp_dir().join(format!("gpui-shell-typings-outside-{unique}"));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&outside);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let outside = temp.path().join("outside");
         std::fs::create_dir_all(&root).expect("application root");
         std::fs::create_dir_all(&outside).expect("outside directory");
         std::fs::write(outside.join("escape.js"), "import { View } from 'gpui-kit';").expect("outside script");
@@ -4597,11 +4587,9 @@ mod tests {
     fn refresh_does_not_follow_a_declaration_file_symlink() {
         use std::os::unix::fs::symlink;
 
-        let unique = format!("{}", std::process::id());
-        let root = std::env::temp_dir().join(format!("gpui-shell-typings-link-root-{unique}"));
-        let outside = std::env::temp_dir().join(format!("gpui-shell-typings-link-target-{unique}.txt"));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_file(&outside);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let outside = temp.path().join("target.txt");
         std::fs::create_dir_all(&root).expect("application root");
         std::fs::write(&outside, "do not replace").expect("outside target");
         symlink(&outside, root.join(FILE_NAME)).expect("declaration symlink");

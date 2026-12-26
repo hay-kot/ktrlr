@@ -232,13 +232,12 @@ fn delete_removes_every_part() {
 
 #[test]
 fn a_newer_database_is_refused() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let path = dir.join("memories.db");
     MemoryStore::open(&path).unwrap();
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     assert!(matches!(MemoryStore::open(&path), Err(MemoryError::Open(ktrlr_kernel::db::OpenError::TooNew { found: 99, .. }))));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -406,8 +405,8 @@ fn an_agent_approval_records_its_kind_and_taking_it_back_clears_it() {
 
 #[test]
 fn an_approval_from_before_approver_kinds_reads_back_as_a_person() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let path = dir.join("memories.db");
     let _ = std::fs::remove_file(&path);
     {
@@ -428,13 +427,12 @@ fn an_approval_from_before_approver_kinds_reads_back_as_a_person() {
     assert_eq!((approval.by.as_str(), approval.kind), ("sam", ApproverKind::Person));
     assert_eq!(store.get("mem-plain").unwrap().approved, None);
     drop(store);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn a_first_version_database_gains_approvals_and_keeps_its_memories() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v1-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let path = dir.join("memories.db");
     let _ = std::fs::remove_file(&path);
     {
@@ -447,7 +445,6 @@ fn a_first_version_database_gains_approvals_and_keeps_its_memories() {
     assert_eq!(store.get("mem-old").unwrap().approved, None);
     assert!(store.approve("mem-old", "hayden", ApproverKind::Person, true).unwrap().0.approved.is_some());
     drop(store);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -577,14 +574,13 @@ fn pruning_drops_old_rows_and_rows_past_the_cap_and_the_totals_stay() {
 
 #[test]
 fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-pragma-{}-{}", std::process::id(), Timestamp::now().0));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let store = MemoryStore::open(&dir.join("memories.db")).unwrap();
     let on: bool = store.conn_for_test().pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
     let mode: String = store.conn_for_test().pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
     assert_eq!((on, mode.as_str()), (true, "wal"));
     drop(store);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The memories schema that releases v0.1.113 to v0.1.118 wrote, from 3328cda5: `project` and `repo` where `scope` is now.
@@ -631,11 +627,9 @@ const PRE_SCOPE_VISIBILITY: &str = "ALTER TABLE memories ADD COLUMN visibility T
 
 /// A pre-scope memories.db with three memories (one per scope source), a tag and a feedback row, then `later` run on
 /// top at `version`.
-fn pre_scope_db(name: &str, later: &[&str], version: u32) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-pre-scope-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("memories.db");
+fn pre_scope_db(later: &[&str], version: u32) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memories.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(PRE_SCOPE_SCHEMA).unwrap();
     for sql in later {
@@ -674,25 +668,24 @@ fn assert_pre_scope_db_upgraded(dir: &std::path::Path, path: &std::path::Path) {
     let backups: Vec<String> = std::fs::read_dir(dir.join("backups")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(backups.iter().any(|b| b.ends_with("-pre-scope-memories.db")), "{backups:?}");
     MemoryStore::open(path).expect("a second open finds nothing to repair");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn a_pre_scope_database_from_v0_1_117_upgrades_with_its_memories() {
-    let (dir, path) = pre_scope_db("v2", &[PRE_SCOPE_VISIBILITY], 2);
-    assert_pre_scope_db_upgraded(&dir, &path);
+    let (dir, path) = pre_scope_db(&[PRE_SCOPE_VISIBILITY], 2);
+    assert_pre_scope_db_upgraded(dir.path(), &path);
 }
 
 #[test]
 fn a_pre_scope_database_from_v0_1_113_upgrades_without_a_visibility_column() {
-    let (dir, path) = pre_scope_db("v1", &[], 1);
-    assert_pre_scope_db_upgraded(&dir, &path);
+    let (dir, path) = pre_scope_db(&[], 1);
+    assert_pre_scope_db_upgraded(dir.path(), &path);
 }
 
 #[test]
 fn a_pre_scope_database_that_later_builds_half_migrated_upgrades() {
-    let (dir, path) = pre_scope_db("v3", &[PRE_SCOPE_VISIBILITY, crate::store::USES], 3);
-    assert_pre_scope_db_upgraded(&dir, &path);
+    let (dir, path) = pre_scope_db(&[PRE_SCOPE_VISIBILITY, crate::store::USES], 3);
+    assert_pre_scope_db_upgraded(dir.path(), &path);
 }
 
 #[test]
@@ -701,6 +694,6 @@ fn a_pre_scope_database_that_later_builds_fully_migrated_upgrades() {
     let rest = "ALTER TABLE memories ADD COLUMN approved_kind TEXT NOT NULL DEFAULT '';
                 ALTER TABLE memory_feedback ADD COLUMN use_id TEXT NOT NULL DEFAULT '';
                 CREATE INDEX memory_feedback_use ON memory_feedback(use_id) WHERE use_id != '';";
-    let (dir, path) = pre_scope_db("v5", &[approval, crate::store::USES, rest], 5);
-    assert_pre_scope_db_upgraded(&dir, &path);
+    let (dir, path) = pre_scope_db(&[approval, crate::store::USES, rest], 5);
+    assert_pre_scope_db_upgraded(dir.path(), &path);
 }

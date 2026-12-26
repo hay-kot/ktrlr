@@ -12,19 +12,13 @@ use std::{
     time::Instant,
 };
 
-struct Fixture(PathBuf);
+struct Fixture(crate::TestScratch);
 impl Fixture {
     fn new(source: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = crate::test_tmp().join(format!("ktrlr-lifecycle-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch(&format!("lifecycle-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(dir.join("main.js"), source).unwrap();
         Self(dir)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 struct Empty;

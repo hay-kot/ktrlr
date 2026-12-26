@@ -20,6 +20,7 @@ struct App {
     runtime: Rc<ShellRuntime>,
     context: VisualTestContext,
     directory: PathBuf,
+    _dir: tempfile::TempDir,
     revision: Rc<Cell<u64>>,
 }
 
@@ -31,13 +32,12 @@ impl App {
         let provider = revision.clone();
         runtime.set_source_revision_provider(move |_| Some(provider.get()));
         cx.update(|cx| runtime.set_global(cx));
-        let directory = std::env::temp_dir().join(format!("gpui-shell-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("application directory");
+        let dir = tempfile::Builder::new().prefix(name).tempdir().expect("application directory");
+        let directory = dir.path().to_path_buf();
         std::fs::write(directory.join("main.js"), source).expect("source");
         let window = cx.add_window(|_, _| Empty);
         let context = VisualTestContext::from_window(*window.deref(), cx);
-        Self { runtime, context, directory, revision }
+        Self { runtime, context, directory, _dir: dir, revision }
     }
 
     /// Copies of one loaded application, like one mod shown in several blocks.
@@ -73,12 +73,6 @@ impl App {
 
     fn dirty(&mut self, view: &Entity<ScriptView>) -> bool {
         view.read_with(&self.context, |view, _| view.is_dirty())
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 

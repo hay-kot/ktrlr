@@ -3,7 +3,8 @@ use std::process::Command;
 #[test]
 #[ignore = "requires a native desktop; run cargo test --test commands check_keeps_shared_state_transient -- --ignored"]
 fn check_keeps_shared_state_transient() {
-    let root = std::env::temp_dir().join(format!("ktrlr-check-shared-{}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
     let home = root.join("home");
     let module = root.join("mod");
     std::fs::create_dir_all(&home).unwrap();
@@ -49,7 +50,6 @@ export default class Probe extends View {
             std::fs::remove_file(&path).unwrap();
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
@@ -57,7 +57,8 @@ export default class Probe extends View {
 #[ignore = "requires a Windows desktop and KTRLR_TEST_WSL_DISTRO naming an installed distribution"]
 fn check_uses_the_selected_guest_home() {
     let distro = std::env::var("KTRLR_TEST_WSL_DISTRO").unwrap();
-    let root = std::env::temp_dir().join(format!("ktrlr-check-wsl-{}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
     let home = root.join("home");
     let module = root.join("mod");
     std::fs::create_dir_all(&home).unwrap();
@@ -79,22 +80,20 @@ export default class Probe extends View {
     .unwrap();
     let output =
         Command::new(env!("CARGO_BIN_EXE_ktrlr")).arg("check").arg(&module).env("KTRLR_APP_HOME", &home).env("KTRLR_HC_SESSION", format!("check-wsl-{}", std::process::id())).output().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
 
 #[cfg(windows)]
 fn check_rejects_wsl(distro: &str) -> String {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let home = std::env::temp_dir().join(format!("ktrlr-check-rejected-{}-{stamp}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
     let module = home.join("mod");
     std::fs::create_dir_all(&module).unwrap();
     std::fs::write(home.join("settings.json"), serde_json::json!({ "wsl": distro }).to_string()).unwrap();
     // This link-only mod would pass without a desktop if the checker ignored discovery failure.
     std::fs::write(module.join("link.js"), "export function handleLink() { return false; }").unwrap();
     let output =
-        Command::new(env!("CARGO_BIN_EXE_ktrlr")).arg("check").arg(module).env("KTRLR_APP_HOME", &home).env("KTRLR_HC_SESSION", format!("check-rejected-{}", std::process::id())).output().unwrap();
-    std::fs::remove_dir_all(home).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ktrlr")).arg("check").arg(module).env("KTRLR_APP_HOME", home).env("KTRLR_HC_SESSION", format!("check-rejected-{}", std::process::id())).output().unwrap();
     assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     String::from_utf8(output.stderr).unwrap()
 }
@@ -116,7 +115,8 @@ fn check_stops_before_loading_a_mod_if_no_guest_core_was_validated() {
 
 #[test]
 fn commands_need_no_window_or_app_home() {
-    let home = std::env::temp_dir().join(format!("ktrlr-commands-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),));
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
     let output = Command::new(env!("CARGO_BIN_EXE_ktrlr")).arg("commands").env("KTRLR_APP_HOME", &home).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let commands: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();

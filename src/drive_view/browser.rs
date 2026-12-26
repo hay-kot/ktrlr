@@ -37,10 +37,8 @@ mod tests {
     use super::*;
     use crate::drive_view::data::Kind;
 
-    fn root(test: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ktrlr-drive-browser-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        root
+    fn root(test: &str) -> crate::TestScratch {
+        crate::test_scratch(&format!("drive-browser-{test}"))
     }
 
     fn doc(path: &str) -> Document {

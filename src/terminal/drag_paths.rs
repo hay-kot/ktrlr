@@ -203,15 +203,8 @@ mod tests {
 
     #[test]
     fn a_folder_packs_under_its_own_name_and_unpacks_into_a_folder_of_the_landed_name() {
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = Scratch(std::env::temp_dir().join(format!("ktrlr-paths-{}-{stamp}", std::process::id())));
-        let folder = root.0.join("O'Brien 中文");
+        let root = crate::test_scratch("paths");
+        let folder = root.join("O'Brien 中文");
         std::fs::create_dir_all(folder.join("sub")).unwrap();
         std::fs::write(folder.join("sub/a.txt"), "test").unwrap();
         std::fs::write(folder.join(".hidden"), "h").unwrap();
@@ -239,7 +232,7 @@ mod tests {
         }
         want.sort();
         assert_eq!(names, want, "entries relative to the folder, names in UTF-8, a link kept as a link");
-        let landed = root.0.join("landed");
+        let landed = root.join("landed");
         std::fs::copy(&pack, &landed).unwrap();
         discard_pack(&pack);
         assert!(!pack.exists());
@@ -255,13 +248,13 @@ mod tests {
             assert_eq!(std::fs::read_to_string(landed.join(".hidden")).unwrap(), "h");
             assert_eq!(std::fs::read_to_string(landed.join("sub/Zoë 日本.txt")).unwrap(), "ü");
             assert_eq!(std::fs::read_link(landed.join("link")).unwrap(), PathBuf::from("sub/a.txt"));
-            assert!(!root.0.join("landed.tar").exists(), "the pack is gone once unpacked");
+            assert!(!root.join("landed.tar").exists(), "the pack is gone once unpacked");
 
-            let broken = root.0.join("broken");
+            let broken = root.join("broken");
             std::fs::write(&broken, "not a tar").unwrap();
             let args = unpack_args("box", &broken.to_string_lossy());
             assert!(!Command::new(&args[5]).args(&args[6..]).status().unwrap().success());
-            assert!(!broken.exists() && !root.0.join("broken.tar").exists(), "a failed unpack leaves nothing");
+            assert!(!broken.exists() && !root.join("broken.tar").exists(), "a failed unpack leaves nothing");
         }
         // Local and same-machine remote folder paths still paste as paths.
         assert!(quote_paths(vec![folder.to_string_lossy().into_owned()], "t1", cfg!(windows)).is_ok());

@@ -3,11 +3,11 @@ Ktrlr for iPhone third-party notices
 Regenerate with mise run notices. See licenses/README.md.
 
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
-Input-SHA256: 24f7662a09a271bf1b90c330d07b56fda53120c8882a2dcc035cdca7c15ba25a crates/core-client/Cargo.toml
+Input-SHA256: 2ddfc6b7513343b841b6a14d43d3d1b19c923cb037048017feb503b552133bf4 crates/core-client/Cargo.toml
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: a204b2bdb963e91ebedec29976a0d22fca49fa1431ea9d09b2e7c16c1b03d428 crates/ghostty-sys/build.rs
 Input-SHA256: 569b7e322afdfc24690f4dd62e90af28f0d6beae28b2fbbe9b8cb6820fc94efc crates/ktrlr-mobile/Cargo.lock
-Input-SHA256: 84b993a9d1b931a568151f1aa6434ad0a7372fe51570aa20166a2c056d2a3fea crates/ktrlr-mobile/Cargo.toml
+Input-SHA256: 8a9947dd19a081472b6d62fb1f5083a99d9847c32593e61f316aeebfa12b84dd crates/ktrlr-mobile/Cargo.toml
 Input-SHA256: e776545a8a35a524bcd996a5fd2606c6acbe90f40a457ac49dafad12bd52d3c3 crates/ktrlr-proto/Cargo.toml
 Input-SHA256: d0cf8446e625e957dd32b3043d800e851a6fc4947e1fc4b6b1a4eb9a3413825f crates/spawn/Cargo.toml
 Input-SHA256: 5fffe80b7957438e3cd2b246309c95b02524c87b7ed5b593d8a9fd15a829f76b crates/vt/Cargo.toml

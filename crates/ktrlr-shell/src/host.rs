@@ -824,9 +824,9 @@ mod tests {
 
     #[test]
     fn a_local_application_manifest_grants_its_declared_network_capabilities() {
-        let root = std::env::temp_dir().join(format!("gpui-shell-local-manifest-current-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let data = root.join("data");
-        std::fs::create_dir_all(&root).expect("temporary app directory");
         std::fs::write(
             root.join("gpui-shell.json"),
             r#"{
@@ -843,21 +843,19 @@ mod tests {
         )
         .expect("manifest");
 
-        let manifest = read_local_manifest(&root).expect("valid manifest").expect("present manifest");
-        let capabilities = local_capabilities(&root, &data, Some(&manifest));
+        let manifest = read_local_manifest(root).expect("valid manifest").expect("present manifest");
+        let capabilities = local_capabilities(root, &data, Some(&manifest));
         assert!(capabilities.may_reach("quotes.example.com"));
         assert!(capabilities.has_storage());
         assert!(capabilities.is_clipboard_writable());
         assert!(!capabilities.is_clipboard_readable());
         assert!(!capabilities.may_reach("trade.example.com"));
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn an_incompatible_local_manifest_is_refused_before_loading_script() {
-        let root = std::env::temp_dir().join(format!("gpui-shell-local-manifest-version-{}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("temporary app directory");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         std::fs::write(
             root.join("gpui-shell.json"),
             r#"{
@@ -870,9 +868,7 @@ mod tests {
         )
         .expect("manifest");
 
-        let error = read_local_manifest(&root).expect_err("future shells are incompatible");
+        let error = read_local_manifest(root).expect_err("future shells are incompatible");
         assert!(error.contains("requires gpui-shell 99.0.0"), "{error}");
-
-        let _ = std::fs::remove_dir_all(root);
     }
 }

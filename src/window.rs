@@ -15955,9 +15955,7 @@ mod tests {
     #[gpui::test]
     fn image_invalidation_drops_cached_atlas_tiles_without_loading_missing_assets(cx: &mut TestAppContext) {
         use gpui::{ImgResourceLoader, Resource};
-        let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("ktrlr-image-atlas-test-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::test_scratch("image-atlas-test");
         let file = home.join("image.gif");
         let mut encoder = image::codecs::gif::GifEncoder::new(std::fs::File::create(&file).unwrap());
         for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
@@ -15993,7 +15991,6 @@ mod tests {
             super::invalidate_image(&missing, window, cx);
             assert!(!cx.has_asset::<ImgResourceLoader>(&missing));
         });
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[gpui::test]
@@ -16058,9 +16055,7 @@ mod tests {
                 encoder.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba(color)))).unwrap();
             }
         }
-        let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = temp.join(format!("ktrlr-many-images-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("many-images");
         let sources: Vec<_> = (0..24)
             .map(|id| {
                 let path = dir.join(format!("{id}.gif"));
@@ -16081,7 +16076,6 @@ mod tests {
             window.remove_window();
         });
         assert!(weak.iter().all(|image| image.upgrade().is_none()), "one close must release every animation and its source regardless of hash order");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -16161,9 +16155,7 @@ mod tests {
                 element
             }
         }
-        let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("ktrlr-image-release-test-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::test_scratch("image-release-test");
         let gif = home.join("animated.gif");
         let png = home.join("still.png");
         let mut encoder = image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap());
@@ -16240,13 +16232,11 @@ mod tests {
             window.remove_window();
         });
         assert!(weak.iter().all(|image| image.upgrade().is_none()), "closing the last window must prune in dependency order without another draw");
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn directory_changes_include_nested_assets() {
-        let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("ktrlr-image-directory-test-{}", std::process::id()));
+        let home = crate::test_scratch("image-directory-test");
         std::fs::create_dir_all(home.join("mods/probe/nested")).unwrap();
         std::fs::write(home.join("mods/probe/nested/icon.svg"), "svg").unwrap();
         for ignored in ["node_modules/pkg", ".git"] {
@@ -16329,9 +16319,7 @@ mod tests {
     #[test]
     fn other_shells_run_the_command_on_the_app_path_then_return_to_the_shell() {
         use std::os::unix::fs::PermissionsExt;
-        let temp = if cfg!(target_os = "linux") { std::path::PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
-        let dir = temp.join(format!("ktrlr-other-shell-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("other-shell-test");
         // Stands in for nushell: it would fail on sh syntax, so it only records how it was started.
         let nu = dir.join("nu");
         std::fs::write(&nu, "#!/bin/sh\nprintf 'shell:%s\\n' \"$@\"\n").unwrap();
@@ -16344,7 +16332,6 @@ mod tests {
             let out = std::process::Command::new(&run[0]).args(&run[1..]).env("PATH", "/nonexistent").output().unwrap();
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("[{task}]\n[]\nshell:-i\n"));
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -16463,8 +16450,7 @@ mod tests {
         if let Ok(running) = std::env::var("KTRLR_TEST_WINDOW") {
             panic!("{running} already runs in its own process and starts no other: {name}");
         }
-        let home = crate::test_tmp().join(format!("ktrlr-window-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_scratch(&format!("window-test-{name}"));
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(crate::mods::TEST_APP_HOME, &home)
@@ -16472,7 +16458,6 @@ mod tests {
             .envs(env.iter().copied())
             .output()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&home);
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
     }
@@ -20069,11 +20054,11 @@ mod tests {
 
     #[test]
     fn drive_diagrams_out_writes_one_svg_per_ready_diagram() {
-        let out = std::env::temp_dir().join(format!("ktrlr-drive-diagrams-{}", std::process::id())).join("nested");
+        let dir = crate::test_scratch("drive-diagrams");
+        let out = dir.join("nested");
         super::write_diagram_files(&out, &[(0, "<svg>a</svg>".into()), (2, "<svg>c</svg>".into())]).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("diagram-2.svg")).unwrap(), "<svg>c</svg>");
         assert!(!out.join("diagram-1.svg").exists());
-        std::fs::remove_dir_all(out.parent().unwrap()).ok();
     }
 
     #[test]
@@ -25579,7 +25564,7 @@ export default class Probe extends View {
     #[test]
     fn cloning_copies_choices_or_keeps_a_broken_settings_file() {
         use serde_json::{Value, json};
-        let home = crate::test_tmp().join(format!("ktrlr-layout-option-clone-{}", std::process::id()));
+        let home = crate::test_scratch("layout-option-clone");
         let dir = home.join("layouts");
         let path = home.join("settings.json");
         std::fs::create_dir_all(dir.join(".state")).unwrap();
@@ -25630,7 +25615,6 @@ export default class Probe extends View {
         assert!(dir.join("default-options.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join(".state/default-options.json")).unwrap(), "{}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), too_large);
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -26225,10 +26209,8 @@ export default class TestSettings extends Settings {
     #[cfg(unix)]
     #[test]
     fn a_mod_that_imports_a_git_package_waits_for_it_in_the_background() {
-        let home = crate::test_tmp().join(format!("ktrlr-mod-packages-home-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::test_scratch("mod-packages-home");
         in_own_process_with("mod_packages", &[("HOME", home.to_str().unwrap())]);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Background work runs only at `run_until_parked`: what is true before it needed no Git.
@@ -30012,12 +29994,13 @@ export default class Probe extends View { render() { return div().child("probe")
         }
 
         // A file dropped on the session's row in the sidebar becomes a chip in its conversation composer.
-        let dropped = crate::test_tmp().join(format!("ktrlr-row-drop-{}.txt", std::process::id()));
+        let drops = crate::test_scratch("row-drop");
+        let dropped = drops.join("dropped.txt");
         std::fs::write(&dropped, b"x").unwrap();
         view.update_in(cx, |this, window, cx| this.drop_on_session("s-1", vec![dropped.clone()], window, cx));
         let held = view.update(cx, |this, cx| this.conversation_views.get("pa").map(|(v, _)| v.read(cx).holds_file(&dropped)));
         assert_eq!(held, Some(true), "the composer holds the dropped file before its disk answers");
-        let gone = crate::test_tmp().join("ktrlr-no-such-file.txt");
+        let gone = drops.join("no-such-file.txt");
         let checked = view.update(cx, |this, cx| this.add_conversation_files(&json!({ "pane": "pa", "paths": [gone, dropped] }), cx)).unwrap();
         let holds = |cx: &mut gpui::VisualTestContext, path: &std::path::Path| view.update(cx, |this, cx| this.conversation_views["pa"].0.read(cx).holds_file(path));
         assert!(holds(cx, &gone));
@@ -30027,7 +30010,6 @@ export default class Probe extends View { render() { return div().child("probe")
         let answer = answered.try_recv().unwrap();
         assert_eq!((&answer["attached"], answer["refused"].as_array().unwrap().len()), (&json!(0), 1), "{answer}");
         assert!(!holds(cx, &gone) && holds(cx, &dropped), "a file that cannot be attached loses its chip");
-        let _ = std::fs::remove_file(&dropped);
 
         // Cmd+F is terminal.search: with a conversation pane focused it opens that pane's find bar.
         view.update(cx, |this, _| this.model.focus_pane("pa"));

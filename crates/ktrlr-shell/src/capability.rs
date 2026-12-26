@@ -457,24 +457,19 @@ mod tests {
 
     /// A real directory, because a grant is now an open handle rather than a
     /// string: there is nothing to hold onto a path that does not exist.
-    struct Root(PathBuf);
+    struct Root {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
 
     impl Root {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("gpui-shell-grant-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("a root");
-            Self(path.canonicalize().expect("a canonical root"))
+            let dir = tempfile::Builder::new().prefix(name).tempdir().expect("a root");
+            Self { path: dir.path().canonicalize().expect("a canonical root"), _dir: dir }
         }
 
         fn granted(&self) -> Capabilities {
-            Capabilities::new().read_roots([self.0.clone()]).write_roots([self.0.clone()])
-        }
-    }
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            Capabilities::new().read_roots([self.path.clone()]).write_roots([self.path.clone()])
         }
     }
 
@@ -516,7 +511,7 @@ mod tests {
     #[test]
     fn an_absolute_path_inside_a_root_becomes_relative_to_it() {
         let root = Root::new("absolute");
-        let grant = root.granted().open(&root.0.join("nested/items.json"), Access::Write).expect("a path inside the root");
+        let grant = root.granted().open(&root.path.join("nested/items.json"), Access::Write).expect("a path inside the root");
         assert_eq!(grant.path(), Path::new("nested/items.json"));
     }
 
@@ -525,7 +520,7 @@ mod tests {
     #[test]
     fn a_write_grant_materializes_a_root_that_is_not_there_yet() {
         let root = Root::new("missing");
-        let inner = root.0.join("not-yet");
+        let inner = root.path.join("not-yet");
         let capabilities = Capabilities::new().write_roots([inner.clone()]);
 
         let grant = capabilities.open(Path::new("settings.json"), Access::Write).expect("a write grant should make its own root");
@@ -533,7 +528,7 @@ mod tests {
         assert!(inner.is_dir());
 
         // A read grant has nothing to offer a directory that is not there.
-        let reading = Capabilities::new().read_roots([root.0.join("still-not-there")]);
+        let reading = Capabilities::new().read_roots([root.path.join("still-not-there")]);
         assert!(reading.open(Path::new("x"), Access::Read).is_err());
     }
 
@@ -566,15 +561,16 @@ mod symlink_tests {
     /// does rather than what the string looks like.
     struct Sandbox {
         root: PathBuf,
+        _dir: tempfile::TempDir,
     }
 
     impl Sandbox {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("gpui-shell-escape-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let dir = tempfile::Builder::new().prefix(name).tempdir().expect("a sandbox");
+            let root = dir.path().canonicalize().expect("a canonical sandbox");
             std::fs::create_dir_all(root.join("inside")).expect("a sandbox");
             std::fs::write(root.join("inside/ours.txt"), "ours").expect("a file");
-            Self { root: root.canonicalize().expect("a canonical sandbox") }
+            Self { root, _dir: dir }
         }
 
         /// Somewhere outside the grant, standing in for `/etc`.
@@ -591,12 +587,6 @@ mod symlink_tests {
 
         fn link(&self, name: &str, target: &Path) {
             std::os::unix::fs::symlink(target, self.root.join("inside").join(name)).expect("a symlink");
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

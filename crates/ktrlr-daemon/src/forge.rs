@@ -152,14 +152,13 @@ mod tests {
 
     #[test]
     fn the_tea_login_is_the_one_whose_url_host_matches() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-tea-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let config = dir.join("config.yml");
         std::fs::write(&config, "logins:\n- name: a\n  url: https://other.example.com\n  token: t1\n  default: true\n- name: b\n  url: https://Code.Example.com:3000/gitea/\n  token: t2\n- name: c\n  url: https://empty.example.com\n  token: \"\"\npreferences:\n  editor: false\n").unwrap();
         assert_eq!(tea_login(&config, "code.example.com").map(|l| l.token).as_deref(), Some("t2"));
         assert!(tea_login(&config, "empty.example.com").is_none(), "a login without a token cannot call the API");
         assert!(tea_login(&config, "unknown.example.com").is_none());
         assert!(tea_login(&dir.join("missing.yml"), "code.example.com").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

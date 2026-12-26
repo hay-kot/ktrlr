@@ -162,8 +162,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_powershell_runs_a_script_under_a_restricted_policy() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-ps-policy-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let shim = dir.join("agent.ps1");
         std::fs::write(&shim, "Write-Output ran-the-shim").unwrap();
         let argv = command_argv("powershell.exe", &format!("& {}", quote(&shim.to_string_lossy())));
@@ -175,7 +175,6 @@ mod tests {
         let refused = restricted(&without_bypass);
         assert!(!String::from_utf8_lossy(&refused.stdout).contains("ran-the-shim"), "the policy must refuse the shim without Bypass, or this test checks nothing");
         let out = restricted(&argv);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ran-the-shim", "{}", String::from_utf8_lossy(&out.stderr));
     }
 

@@ -65,6 +65,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 ktrlr-shell = { path = "crates/ktrlr-shell", features = ["render-test-support"] }
 ktrlr-core-client = { path = "crates/core-client", features = ["test-support"] }
+tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu = { package = "gpui-pre-wgpu", path = "vendor/gpui-pre-wgpu", features = ["test-support"] }

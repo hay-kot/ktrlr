@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn atomic_write_preserves_symlink_chains_and_dangling_targets() {
-        let root = std::env::temp_dir().join(format!("ktrlr-persist-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = crate::test_scratch("persist");
         let links = root.join("links");
         std::fs::create_dir_all(&links).unwrap();
         let target = root.join("settings.json");
@@ -69,15 +69,12 @@ mod tests {
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
             assert!(std::fs::symlink_metadata(&intermediate).unwrap().is_symlink());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn atomic_write_keeps_the_files_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ktrlr-persist-mode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("persist-mode");
         let file = root.join("settings.json");
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         write_atomic(&file, "created").unwrap();
@@ -98,15 +95,14 @@ mod tests {
         let new = root.join("new.json");
         write_atomic(&new, "new").unwrap();
         assert_eq!(mode(&new), fresh);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn atomic_write_rejects_symlink_cycles() {
-        let link = std::env::temp_dir().join(format!("ktrlr-persist-cycle-{}", std::process::id()));
+        let dir = crate::test_scratch("persist-cycle");
+        let link = dir.join("link");
         symlink(&link, &link).unwrap();
         assert!(write_atomic(&link, "ignored").is_err());
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-        std::fs::remove_file(link).unwrap();
     }
 }

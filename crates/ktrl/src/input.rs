@@ -186,7 +186,8 @@ mod tests {
     #[test]
     fn a_review_is_checked_before_any_daemon_is_asked() {
         let put = |text: &str| {
-            let path = std::env::temp_dir().join(format!("ktrl-review-input-{}.json", std::process::id()));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("review.json");
             std::fs::write(&path, text).unwrap();
             let matches = add_review_input_flag(Command::new("put").args(REVIEW_FLAGS.map(|id| Arg::new(id).long(id)))).get_matches_from(["put", "--input", path.to_str().unwrap()]);
             review_put(&matches, path.to_str().unwrap())

@@ -2879,8 +2879,7 @@ mod tests {
         const CHILD: &str = "KTRLR_TEST_POISONED_HOME";
         let all_off = || serde_json::to_string(&crate::features::registry().iter().map(|f| (f.id.clone(), false)).collect::<BTreeMap<_, _>>()).unwrap();
         if std::env::var_os(CHILD).is_none() {
-            let poison = crate::test_tmp().join(format!("ktrlr-poisoned-home-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&poison);
+            let poison = crate::test_scratch("poisoned-home");
             for dir in [poison.clone(), poison.join("ktrlr"), poison.join("ktrlr-dev"), poison.join(".config/ktrlr"), poison.join(".config/ktrlr-dev")] {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("features.json"), all_off()).unwrap();
@@ -2913,7 +2912,6 @@ mod tests {
                 let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 assert!(out.status.success() && log.contains("1 passed"), "{test}:\n{log}");
             }
-            let _ = std::fs::remove_dir_all(&poison);
             return;
         }
         let poison = PathBuf::from(std::env::var_os(CHILD).unwrap());
@@ -2939,8 +2937,7 @@ mod tests {
 
     #[test]
     fn link_check_requires_the_named_export_without_running_the_module() {
-        let dir = crate::test_tmp().join(format!("ktrlr-link-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("link-export");
         let entry = dir.join("link.js");
         std::fs::write(&entry, "export default function handleLink() {}").unwrap();
         let error = check_link_mod(&dir).unwrap_err().to_string();
@@ -2963,13 +2960,11 @@ mod tests {
         )
         .unwrap();
         assert!(check_link_mod(&dir).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn plugin_mods_load_as_plugin_name_and_never_shadow_a_shipped_mod() {
-        let root = crate::test_tmp().join(format!("ktrlr-plugin-mods-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("plugin-mods");
         let make = |dir: &Path, body: &str| {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("main.js"), body).unwrap();
@@ -3003,15 +2998,13 @@ mod tests {
         assert_eq!(mod_dir_in("orchestration:board", &roots), orchestration.join("board"));
         assert_eq!(mod_dir_in("plain", &roots), mods_dir().join("plain"), "a bare name is the app's own mod");
         assert!(!mod_dir_in("off:board", &roots).is_dir(), "a plugin that is off has no mods");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// t-koak80oe: a plugin mod's `svg("mods/<name>/x.svg")` reads its own folder, by its full name or the bare one, and a mod in
     /// `~/.config/ktrlr/mods` still reads from there.
     #[test]
     fn a_plugin_mods_asset_paths_reach_its_own_folder() {
-        let root = crate::test_tmp().join(format!("ktrlr-plugin-assets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("plugin-assets");
         let mods = root.join("mods");
         let scratch = root.join("scratch/mods");
         let orchestration = root.join("orchestration/mods");
@@ -3030,13 +3023,11 @@ mod tests {
         for outside in ["icons/ui/x.svg", "mods/probe/../../secret", "mods/probe/", "mods/copy/x.svg", "mods/other:probe/x.svg", "mods/probe"] {
             assert_eq!(at(outside), None, "{outside}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn plugin_layouts_are_plugin_name_and_a_bare_name_is_the_apps() {
-        let root = crate::test_tmp().join(format!("ktrlr-plugin-layouts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("plugin-layouts");
         let (scratch, orchestration) = (root.join("scratch/layouts"), root.join("orchestration/layouts"));
         for (dir, name) in [(&scratch, "mine.json"), (&orchestration, "board.json")] {
             std::fs::create_dir_all(dir).unwrap();
@@ -3049,15 +3040,13 @@ mod tests {
         assert_eq!(plugin_layout_file_in("mine", &roots), None, "a bare name is the app's own");
         assert!(!plugin_layout_file_in("off:board", &roots).unwrap().exists(), "a plugin that is off has no layouts");
         assert!(valid_piece_name("orchestration:board") && valid_piece_name("code") && !valid_piece_name("a:b:c") && !valid_piece_name(":x"));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn a_link_into_an_enabled_plugin_gives_way_to_the_plugins_own_mod_and_layout() {
         use std::os::unix::fs::symlink;
-        let root = crate::test_tmp().join(format!("ktrlr-plugin-links-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("plugin-links");
         let home = root.join("home");
         let plugin = root.join("orchestrator");
         for dir in ["mods/board", "mods/approvals", "layouts"] {
@@ -3091,13 +3080,11 @@ mod tests {
         assert_eq!((main["children"][0]["content"]["mod"].as_str(), main["children"][1]["content"]["mod"].as_str()), (Some("orchestration:board"), Some("other")));
         assert_eq!(adopt_plugin_links(&home, &roots, &[]).mods, [], "a second pass changes nothing");
         assert_eq!(adopt_plugin_links(&home, &[], &[]), Adopted::default(), "without the plugin nothing is adopted");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn migration_renames_move_mod_data_layout_clicks_and_layout_mod_names_once() {
-        let home = std::env::temp_dir().join(format!("ktrlr-adopt-moves-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_scratch("adopt-moves");
         for dir in ["layouts/.state", "data/board", "data/notes"] {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
@@ -3121,7 +3108,6 @@ mod tests {
         std::fs::create_dir_all(home.join("data/core--notes")).unwrap();
         adopt_moves(&home, &[("notes".into(), "core:notes".into())], &[]);
         assert!(home.join("data/notes").is_dir() && home.join("data/core--notes").is_dir(), "data at the new name already: neither folder is touched");
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -3147,7 +3133,7 @@ mod tests {
 
     #[test]
     fn a_plugin_mod_that_still_says_the_status_slot_fills_the_bar_slot_and_names_the_file() {
-        let root = std::env::temp_dir().join(format!("ktrlr-slot-rename-{}", std::process::id()));
+        let root = crate::test_scratch("slot-rename");
         let dir = root.join("approvals");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
@@ -3164,12 +3150,11 @@ mod tests {
 
         std::fs::write(dir.join("mod.json"), text.replace("status", "bar")).unwrap();
         assert!(scan_dir(&root, "orc:", |_| true, &found)["orc:approvals"].renamed.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn scan_and_check_reject_a_broken_manifest_when_the_mod_handles_links() {
-        let root = std::env::temp_dir().join(format!("ktrlr-link-manifest-{}", std::process::id()));
+        let root = crate::test_scratch("link-manifest");
         let dir = root.join("example");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
@@ -3194,12 +3179,11 @@ mod tests {
         assert!(error.starts_with("mod.json:"), "{error}");
         let links = scan_dir(&root, "", |_| true, &views);
         assert_eq!(links["example"].manifest_error.as_deref(), Some(error.as_str()));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_nonobject_link_manifest_is_rejected_and_keeps_working_rules() {
-        let root = std::env::temp_dir().join(format!("ktrlr-link-manifest-object-{}", std::process::id()));
+        let root = crate::test_scratch("link-manifest-object");
         let dir = root.join("example");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
@@ -3222,7 +3206,6 @@ mod tests {
         let found = scan_dir(&root, "", |_| true, &original);
         assert!(found["example"].link_rules.is_empty());
         assert!(found["example"].manifest_error.is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3418,8 +3401,7 @@ mod tests {
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ktrlr-hc-is-the-core-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("hc-is-the-core");
         #[cfg(unix)]
         let core = {
             use std::os::unix::fs::PermissionsExt;
@@ -3437,7 +3419,6 @@ mod tests {
         crate::core_bin::use_core(core);
         let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
         assert_eq!((code, stdout.trim()), (0, "the chosen core: ls"), "{stderr}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -3745,9 +3726,7 @@ mod tests {
 
     #[test]
     fn shared_bursts_persist_only_complete_snapshots_and_finish_at_final_state() {
-        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = root.join(format!("ktrlr-shared-stress-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("shared-stress");
         let path = dir.join("shared.json");
         let reading = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let reader = {
@@ -3785,14 +3764,11 @@ mod tests {
         let actual: serde_json::Map<String, Value> = serde_json::from_slice(&std::fs::read(dir.join("shared.json")).unwrap()).unwrap();
         assert_eq!(actual, expected);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn corrupt_shared_file_is_kept_before_starting_empty() {
-        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = root.join(format!("ktrlr-shared-corrupt-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("shared-corrupt");
         let path = dir.join("shared.json");
         let corrupt = b"{\"kept\":true} old snapshot tail";
         std::fs::write(&path, corrupt).unwrap();
@@ -3805,7 +3781,6 @@ mod tests {
         assert_eq!(std::fs::read(&backup).unwrap(), corrupt);
         crate::persist::write_atomic(&path, "{}").unwrap();
         assert_eq!(std::fs::read(backup).unwrap(), corrupt);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3832,8 +3807,7 @@ mod tests {
 
     #[test]
     fn an_added_file_makes_a_shipped_mod_edited() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-shipped-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch("shipped");
         std::fs::create_dir_all(dir.join("icons")).unwrap();
         std::fs::write(dir.join("main.js"), "a").unwrap();
         std::fs::write(dir.join("icons/x.svg"), "b").unwrap();
@@ -3848,13 +3822,11 @@ mod tests {
         assert!(as_shipped(&dir, &files));
         std::fs::write(dir.join("mine.js"), "c").unwrap();
         assert!(!as_shipped(&dir, &files));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn cloned_mods_rewrite_assets_and_self_overlays_and_reject_nonobject_metadata() {
-        let root = std::env::temp_dir().join(format!("ktrlr-mod-clone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("mod-clone");
         std::fs::create_dir_all(root.join("original")).unwrap();
         std::fs::write(root.join("original/mod.json"), "{}").unwrap();
         std::fs::write(root.join("original/main.js"), r#"const ASSETS = "mods/original"; const icon = 'mods/original/icon.svg'; openOverlay({ mod: "original" });"#).unwrap();
@@ -3869,15 +3841,13 @@ mod tests {
             assert!(clone_mod_at(&root, &root.join("original"), "original", "bad").is_err());
             assert!(!root.join("bad").exists());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// `mod.clone` of a shipped mod copies its files out of the binary.
     #[test]
     fn a_shipped_mod_clones_from_the_binary() {
         static FILES: &[(&str, &[u8])] = &[("original/main.js", b"svg(\"mods/original/icon.svg\")"), ("original/icon.svg", b"<svg/>"), ("original/mod.json", b"{}"), ("other/main.js", b"o")];
-        let root = std::env::temp_dir().join(format!("ktrlr-clone-shipped-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("clone-shipped");
         let shipped = root.join(".shipped/mods");
         ktrlr_shell::embedded::register(shipped.clone(), FILES);
         clone_mod_at(&root.join("mods"), &shipped.join("original"), "original", "copy").unwrap();
@@ -3885,15 +3855,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("mods/copy/icon.svg")).unwrap(), "<svg/>");
         assert!(!root.join("mods/copy/other").exists() && !root.join("mods/other").exists(), "only that mod's files");
         assert!(!shipped.exists(), "nothing is written for the shipped mod itself");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn layout_formatting_is_not_an_edit_and_rescued_clicks_still_apply() {
         use crate::layout::{Node, Size};
         use crate::layout_sync::State;
-        let root = std::env::temp_dir().join(format!("ktrlr-layout-click-rescue-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("layout-click-rescue");
         let dir = root.join("layouts");
         std::fs::create_dir_all(dir.join(".state")).unwrap();
         std::fs::create_dir_all(dir.join(".base")).unwrap();
@@ -3929,12 +3897,11 @@ mod tests {
         assert!(dir.join("main-edited.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
-        let root = std::env::temp_dir().join(format!("ktrlr-preview-layout-{}", std::process::id()));
+        let root = crate::test_scratch("preview-layout");
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
@@ -3946,13 +3913,11 @@ mod tests {
         sync_layouts(&root, &[("main", shipped)]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert!(!dir.join("main-edited.json").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_0_1_x_layout_is_kept_aside_quietly_not_rescued() {
-        let root = std::env::temp_dir().join(format!("ktrlr-layout-0-1-x-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("layout-0-1-x");
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         // 0.1.x wrote no record of what it installed.
@@ -3964,13 +3929,11 @@ mod tests {
         assert!(std::fs::read_to_string(aside).unwrap().contains("old"));
         assert!(!dir.join("main-edited.json").exists());
         assert!(take_sync_notes().is_empty(), "no toast for a file nobody can say was edited");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn layouts_restore_preserve_edits_clicks_and_drop_only_untouched() {
-        let root = std::env::temp_dir().join(format!("ktrlr-layout-sync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("layout-sync");
         let dir = root.join("layouts");
         sync_layouts(&root, &[("a", "a1"), ("b", "b1"), ("c", "c1")]).unwrap();
         std::fs::create_dir_all(dir.join(".state")).unwrap();
@@ -3990,7 +3953,6 @@ mod tests {
         std::fs::remove_file(dir.join("a.json")).unwrap();
         sync_layouts(&root, &[("a", "a3")]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "a3");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The copies older builds installed in `mods/` (t-4k7mdgku): an untouched one goes, so it cannot shadow the mod that runs
@@ -3998,8 +3960,7 @@ mod tests {
     /// happens once: the records go, and the next start leaves the folder alone.
     #[test]
     fn old_copies_of_shipped_mods_go_and_edited_ones_become_the_persons() {
-        let root = std::env::temp_dir().join(format!("ktrlr-retire-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("retire");
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
         let write = |path: &str, text: &str| {
             let file = mods.join(path);
@@ -4012,7 +3973,6 @@ mod tests {
             installed.insert(name.into(), installed_as(text));
         }
         installed.insert("layout:main".into(), Files::from([("json".to_owned(), "abc".to_owned())]));
-        std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&record, serde_json::to_string(&installed).unwrap()).unwrap();
         write("old/main.js", "o1");
         write("old/gpui-kit.d.ts", "generated");
@@ -4046,15 +4006,13 @@ mod tests {
         write("edited/main.js", "made again on purpose");
         assert_eq!(retire_shipped_copies(&mods, &record, shipped), Vec::<String>::new());
         assert_eq!(read("edited/main.js").as_deref(), Some("made again on purpose"), "it happens once");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn an_old_copy_that_cannot_be_removed_keeps_its_record_for_the_next_start() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ktrlr-retire-fail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("retire-fail");
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
         std::fs::create_dir_all(mods.join("z/lib")).unwrap();
         std::fs::write(mods.join("z/lib/main.js"), "z1").unwrap();
@@ -4067,7 +4025,6 @@ mod tests {
         if std::fs::write(locked.join("probe"), "").is_ok() {
             // Running as root: a mode cannot stop the removal.
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::remove_dir_all(&root).unwrap();
             return;
         }
         let shipped: &[(&str, &[u8])] = &[("a/main.js", b"a2")];
@@ -4080,7 +4037,6 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(retire_shipped_copies(&mods, &record, shipped), Vec::<String>::new());
         assert!(!mods.join("z").exists());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

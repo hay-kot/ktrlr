@@ -15,3 +15,6 @@ tokio = ["dep:tokio"]
 [dependencies]
 ktrlr-spawn = { path = "../spawn" }
 tokio = { version = "1", features = ["time"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"

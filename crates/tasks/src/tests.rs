@@ -513,8 +513,8 @@ fn status_filter_maps_to_status() {
 
 #[test]
 fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-tasks-test-{}-{}", std::process::id(), Timestamp::now().0));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let path = dir.join("tasks.db");
 
     let id = {
@@ -530,20 +530,18 @@ fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
         Err(TaskError::Open(ktrlr_kernel::db::OpenError::TooNew { found: 99, known: 4 })) => {}
         other => panic!("expected TooNew, got {:?}", other.map(|_| ())),
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn open_sets_pragmas() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-tasks-pragma-{}-{}", std::process::id(), Timestamp::now().0));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let s = TaskStore::open(&dir.join("tasks.db")).unwrap();
     let mode: String = s.conn_for_test().pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
     let fk: bool = s.conn_for_test().pragma_query_value(None, "foreign_keys", |r| r.get(0)).unwrap();
     let busy: i64 = s.conn_for_test().pragma_query_value(None, "busy_timeout", |r| r.get(0)).unwrap();
     assert_eq!((mode.as_str(), fk, busy), ("wal", true, 5000));
     drop(s);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn props(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {

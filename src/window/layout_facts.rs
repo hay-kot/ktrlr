@@ -208,8 +208,7 @@ mod tests {
 
     #[test]
     fn a_layout_is_parsed_again_only_after_it_changes() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-layout-facts-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("layout-facts");
         let path = dir.join("mine.json");
         std::fs::write(&path, r#"{ "id": "root", "page": { "title": "Mine" }, "mod": "a" }"#).unwrap();
         let first = facts_at(&path).unwrap();
@@ -222,7 +221,6 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         assert!(facts_at(&path).is_none());
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
@@ -250,13 +248,11 @@ mod tests {
 
     #[test]
     fn a_folder_gives_its_json_files_with_a_usable_name() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-layout-folder-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("layout-folder");
         for name in ["board.json", "bad name.json", "notes.md"] {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
         assert_eq!(read_folder(&dir, "lab:", crate::mods::valid_name).into_keys().collect::<Vec<_>>(), ["lab:board"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

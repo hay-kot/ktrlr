@@ -213,8 +213,8 @@ impl Screen {
 fn selection_copies_text_scrollback_stays_put_and_a_resize_changes_the_grid() {
     let _stop = StopScratchCore(POLISH_SESSION);
     let core = Core::connect(hc_command(POLISH_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
-    let go_file = std::env::temp_dir().join(format!("ktrlr-poke-polish-go-{}", std::process::id()));
-    let _ = std::fs::remove_file(&go_file);
+    let temp = tempfile::tempdir().unwrap();
+    let go_file = temp.path().join("go");
     let mut spec = RunSpec::new(vec!["bash".into(), "-c".into(), POLISH_FIXTURE.into()]);
     spec.size = Some((60, 20));
     spec.env.insert("GO_FILE".into(), go_file.display().to_string());
@@ -267,7 +267,6 @@ fn selection_copies_text_scrollback_stays_put_and_a_resize_changes_the_grid() {
 
     phone.terminal.close();
     core.kill(&address).expect("end the fixture terminal");
-    let _ = std::fs::remove_file(&go_file);
 }
 
 fn terminal_size(core: &Core, address: &str) -> (u64, u64) {

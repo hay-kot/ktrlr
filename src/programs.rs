@@ -544,8 +544,7 @@ mod tests {
     #[test]
     fn the_check_runs_in_the_persons_shell_and_falls_back_to_sh_only_when_it_cannot() {
         use std::os::unix::fs::PermissionsExt;
-        let temp = if cfg!(target_os = "linux") { std::path::PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
-        let dir = temp.join(format!("ktrlr-other-shell-check-{}", std::process::id()));
+        let dir = crate::test_scratch("other-shell-check");
         std::fs::create_dir_all(dir.join("rc")).unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.join(name);
@@ -560,7 +559,6 @@ mod tests {
         let nu = script("nu", "echo \"Error: nu::parser::shell_outerr\" >&2\nexit 1");
         let commands = ["sh", "issue240-rc-agent", "issue240-missing-agent"].map(String::from);
         let (posix, nu) = (installed_here(&posix, &commands), installed_here(&nu, &commands));
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(posix.unwrap(), ["sh", "issue240-rc-agent"]);
         assert_eq!(nu.unwrap(), ["sh"]);
     }

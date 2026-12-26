@@ -414,8 +414,8 @@ mod tests {
 
     #[test]
     fn connection_wait_observes_a_client_and_bounds_a_missing_client() {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = PathBuf::from(format!("/tmp/ktrlr-connect-{stamp}"));
+        let dir = crate::test_scratch("connect");
+        let path = dir.join("s");
         let listener = UnixListener::bind(&path).unwrap();
         let start = Instant::now();
         let error = wait_for_connection(&listener, start + Duration::from_millis(30)).unwrap_err();
@@ -423,7 +423,6 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         let _client = UnixStream::connect(&path).unwrap();
         wait_for_connection(&listener, Instant::now() + Duration::from_secs(1)).unwrap();
-        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -593,8 +593,7 @@ mod tests {
             ffi::OsStrExt,
             fs::{PermissionsExt, symlink},
         };
-        let root = std::env::temp_dir().join(format!("ktrlr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("guest-save");
         let save = |path: &Path, text: &str, expected| write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected);
         for mode in [0o600, 0o755] {
             let path = root.join(format!("日本語 ' $x back\\slash {mode}. \n"));
@@ -621,7 +620,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
         }
         assert!(!std::fs::read_dir(&root).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".ktrlr-write")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -752,7 +750,7 @@ mod tests {
     #[test]
     fn core_probe_preserves_spaces_quotes_and_globs() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ktrlr-wsl-probe-{}", std::process::id()));
+        let root = crate::test_scratch("wsl-probe");
         let home = root.join("home O'Brien [literal]");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -804,7 +802,6 @@ mod tests {
         let out = Command::new("/bin/sh").args(["-c", find_core_script(), "sh", "", "installed"]).env("HC_INSTALL_DIR", &root).env("PATH", &bin).output().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), installed.to_str().unwrap());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

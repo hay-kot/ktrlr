@@ -284,11 +284,12 @@ async fn a_hub_that_is_not_trusted_yet_or_was_asked_once_is_not_tried_again() {
 #[test]
 fn the_remote_command_runs_ktrl_from_each_place_the_desktop_puts_it() {
     use std::os::unix::fs::PermissionsExt;
-    let home = std::env::temp_dir().join(format!("ktrlr-mobile-remote-command-{}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
     let run = || {
         let out = std::process::Command::new("sh")
             .args(["-c", REMOTE_DAEMON_COMMAND])
-            .env("HOME", &home)
+            .env("HOME", home)
             .env("PATH", format!("{}:/usr/bin:/bin", home.join("on-path").display()))
             .stdin(std::process::Stdio::null())
             .output()
@@ -303,7 +304,7 @@ fn the_remote_command_runs_ktrl_from_each_place_the_desktop_puts_it() {
         std::fs::set_permissions(&ktrl, PermissionsExt::from_mode(0o755)).unwrap();
         assert_eq!(run(), (Some(0), format!("{place} daemon stdio"), String::new()));
     }
-    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
     assert_eq!(run(), (Some(127), String::new(), "ktrl is not installed on this machine".into()));
     assert!(REMOTE_DAEMON_COMMAND.starts_with("sh -c '"), "a login shell that is not POSIX still runs it");
 }

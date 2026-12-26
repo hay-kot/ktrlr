@@ -5349,6 +5349,7 @@ dependencies = [
  "smallvec",
  "swash",
  "tar",
+ "tempfile",
  "tiny-skia",
  "tracing",
  "tracing-subscriber",
@@ -5368,6 +5369,7 @@ dependencies = [
  "ktrlr-spawn",
  "libc",
  "serde_json",
+ "tempfile",
  "uds_windows",
  "windows-sys 0.61.2",
 ]
@@ -5438,6 +5440,7 @@ dependencies = [
  "ktrlr-test-support",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5578,6 +5581,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -5780,6 +5784,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -5788,6 +5793,7 @@ name = "ktrlr-test-support"
 version = "0.1.0"
 dependencies = [
  "ktrlr-spawn",
+ "tempfile",
  "tokio",
 ]
 

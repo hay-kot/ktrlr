@@ -7159,9 +7159,8 @@ export default class Panel extends View { render() { return div(); } }
     #[test]
     fn an_older_same_root_class_keeps_its_import_generation() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!("gpui-shell-same-root-generation-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("application directory");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         std::fs::write(
             root.join("main.js"),
             "import './feature.js';\n\
@@ -7172,9 +7171,9 @@ export default class Panel extends View { render() { return div(); } }
         .expect("entry module");
         std::fs::write(root.join("feature.js"), "export const label = 'first';").expect("first feature");
 
-        let first = runtime.load_app(&root, "main.js").expect("first load");
+        let first = runtime.load_app(root, "main.js").expect("first load");
         std::fs::write(root.join("feature.js"), "export const label = 'second';").expect("second feature");
-        let second = runtime.load_app(&root, "main.js").expect("second load");
+        let second = runtime.load_app(root, "main.js").expect("second load");
 
         let label = |view_type: &super::ViewType| {
             runtime
@@ -7191,29 +7190,26 @@ export default class Panel extends View { render() { return div(); } }
         drop(first);
         drop(second);
         assert_eq!(runtime.app_modules.registration_count(), 2, "evaluated versions stay registered for reopened copies and dynamic imports");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_failed_load_releases_its_module_registration() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!("gpui-shell-failed-module-generation-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("application directory");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         std::fs::write(root.join("main.js"), "import './missing.js'; export default class Panel {}").expect("entry module");
 
-        runtime.load_app(&root, "main.js").expect_err("missing import must reject the load");
+        runtime.load_app(root, "main.js").expect_err("missing import must reject the load");
         assert_eq!(runtime.app_modules.registration_count(), 0);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_bare_dependency_import_loads_its_entry_and_relative_modules() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!("gpui-shell-third-party-module-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let application = root.join("application");
         let dependency = root.join("dependency");
-        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&dependency).expect("dependency directory");
         std::fs::write(dependency.join("index.js"), "export { label } from './theme.js';").expect("dependency entry");
@@ -7242,16 +7238,15 @@ export default class Panel extends View { render() { return div(); } }
             })
             .expect("dependency export");
         assert_eq!(label, "third party:dark");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_dependency_relative_import_cannot_escape_its_checkout() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!("gpui-shell-third-party-escape-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let application = root.join("application");
         let dependency = root.join("dependency");
-        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&dependency).expect("dependency directory");
         std::fs::write(root.join("secret.js"), "export const secret = true;").expect("outside module");
@@ -7268,16 +7263,15 @@ export default class Panel extends View { render() { return div(); } }
             .expect_err("dependency traversal must be refused");
 
         assert!(error.to_string().contains("outside"), "{error:#}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn loading_an_application_fetches_its_manifest_git_dependencies() {
-        let root = std::env::temp_dir().join(format!("gpui-shell-fetch-module-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let application = root.join("application");
         let remote = root.join("remote");
         let cache = root.join("cache");
-        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&remote).expect("remote directory");
         let git = |arguments: &[&str]| test_support::git(&remote, arguments);
@@ -7327,7 +7321,6 @@ export default class Panel extends View { render() { return div(); } }
         assert!(crate::needs_dependencies(&application), "a host fetches again before a new load");
         std::fs::rename(root.join("moved"), &remote).expect("put the remote back");
         assert!(runtime.load_app(&application, "main.js").is_err(), "a second view gets the same failure and runs no Git");
-        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -7733,9 +7726,8 @@ export default class BrokenChild extends View {
     #[gpui::test]
     fn nested_view_retains_the_real_loaded_application_lease(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!("gpui-shell-nested-view-lease-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("application directory");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         std::fs::write(
             root.join("main.js"),
             r#"
@@ -7746,7 +7738,7 @@ export default class Child extends View {
 "#,
         )
         .expect("application source");
-        let view_type = runtime.load_app(&root, "main.js").expect("loaded app");
+        let view_type = runtime.load_app(root, "main.js").expect("loaded app");
         let application = view_type.application.clone().expect("real application lease");
         assert_eq!(runtime.app_modules.registration_count(), 1);
         let window = cx.add_window(|_, _| gpui::Empty);
@@ -7766,7 +7758,6 @@ export default class Child extends View {
         drop(application);
         context.update(|_, _| {});
         assert_eq!(runtime.app_modules.registration_count(), 1, "the code cache retains the resolver, not the retired incarnation");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]

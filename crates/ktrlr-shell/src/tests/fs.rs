@@ -77,12 +77,11 @@ export default class Probe extends View {
 
 #[gpui::test]
 fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
-    let directory = std::env::temp_dir().join(format!("gpui-shell-fs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a granted root");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
 
     cx.update(|cx| crate::init(cx));
-    crate::set_capabilities(Capabilities::new().read_roots([directory.clone()]).write_roots([directory.clone()]));
+    crate::set_capabilities(Capabilities::new().read_roots([directory.to_path_buf()]).write_roots([directory.to_path_buf()]));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -103,17 +102,14 @@ fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
 
     let after = snapshot_text(&mut context, &view);
     assert!(after.contains("hello|true:0,255,42|bytes.bin,notes.txt|true|true|true|true"), "the round trip did not settle as expected: {after}");
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// A file over the ceiling is refused by name rather than by an out-of-memory
 /// somewhere inside the VM.
 #[gpui::test]
 fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
-    let directory = std::env::temp_dir().join(format!("gpui-shell-fs-big-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a granted root");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
 
     // Sparse where the filesystem allows it: the test is about the check, not
     // about moving sixty-five megabytes.
@@ -123,7 +119,7 @@ fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
     drop(file);
 
     cx.update(|cx| crate::init(cx));
-    crate::set_capabilities(Capabilities::new().read_roots([directory.clone()]));
+    crate::set_capabilities(Capabilities::new().read_roots([directory.to_path_buf()]));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -138,17 +134,14 @@ fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
 
     let rendered = snapshot_text(&mut context, &view);
     assert!(rendered.contains("big.bin") && rendered.contains("limit"), "an oversized read should name the file and the limit: {rendered}");
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[gpui::test]
 fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
-    let directory = std::env::temp_dir().join(format!("gpui-shell-fs-big-write-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a granted root");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
     cx.update(crate::init);
-    crate::set_capabilities(Capabilities::new().write_roots([directory.clone()]));
+    crate::set_capabilities(Capabilities::new().write_roots([directory.to_path_buf()]));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -163,7 +156,6 @@ fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
     let rendered = snapshot_text(&mut context, &view);
     assert!(rendered.contains("write") && rendered.contains("limit"), "{rendered}");
     assert!(!directory.join("notes.txt").exists());
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[gpui::test]
@@ -177,10 +169,10 @@ fn fs_is_denied_by_default_through_the_javascript_module(cx: &mut TestAppContext
 fn fs_module_cannot_follow_a_symlink_out_of_a_granted_root(cx: &mut TestAppContext) {
     use std::os::unix::fs::symlink;
 
-    let base = std::env::temp_dir().join(format!("gpui-shell-fs-link-{}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
     let root = base.join("root");
     let outside = base.join("outside");
-    let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&root).expect("granted root");
     std::fs::create_dir_all(&outside).expect("outside root");
     std::fs::write(outside.join("secret.txt"), "secret").expect("secret");
@@ -189,7 +181,6 @@ fn fs_module_cannot_follow_a_symlink_out_of_a_granted_root(cx: &mut TestAppConte
     let rendered = denial_probe(cx, Capabilities::new().read_roots([root]), "escape/secret.txt");
     assert!(rendered.contains("rejected:"), "{rendered}");
     assert!(!rendered.contains("unexpectedly allowed"), "{rendered}");
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 fn denial_probe(cx: &mut TestAppContext, capabilities: Capabilities, path: &str) -> String {
@@ -259,9 +250,8 @@ export default class Probe extends View {
 
 #[gpui::test]
 fn the_store_answers_from_memory_and_persists_off_thread(cx: &mut TestAppContext) {
-    let directory = std::env::temp_dir().join(format!("gpui-shell-store-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a directory for the store");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
     let file = directory.join("store.json");
 
     cx.update(|cx| crate::init(cx));
@@ -296,8 +286,6 @@ fn the_store_answers_from_memory_and_persists_off_thread(cx: &mut TestAppContext
     assert!(written.contains("\"theme\": \"dark\""), "{written}");
     assert!(!written.contains("scratch"), "the removed key must not land, and neither must the session one: {written}");
     assert!(!directory.join("store.json.tmp").exists(), "the temporary file should have been renamed away");
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 const STORE_RETRY_PROBE: &str = r#"
@@ -332,9 +320,8 @@ export default class Probe extends View {
 /// tight loop. A later explicit durability request is allowed to retry it.
 #[gpui::test]
 fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestAppContext) {
-    let directory = std::env::temp_dir().join(format!("gpui-shell-store-retry-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("a directory for the store test");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
     let file = directory.join("store.json");
 
     cx.update(crate::init);
@@ -365,8 +352,6 @@ fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestApp
     assert!(rendered.contains("flushed"), "flush did not retry: {rendered}");
     let written = std::fs::read_to_string(&file).expect("the retried storage write landed");
     assert!(written.contains("\"attempt\": \"1\""), "{written}");
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[gpui::test]
@@ -391,9 +376,8 @@ export default class CleanFlush extends View {
 }
 "#;
 
-    let directory = std::env::temp_dir().join(format!("gpui-shell-clean-flush-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("directory for clean store");
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
     let file = directory.join("store.json");
 
     cx.update(|cx| crate::init(cx));
@@ -414,8 +398,6 @@ export default class CleanFlush extends View {
 
     let settled = snapshot_text(&mut context, &view);
     assert!(settled.contains("flushed"), "localStorage.flush() on a clean store never resolved: {settled}");
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {

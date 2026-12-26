@@ -802,6 +802,83 @@ const TIMED_WAITS: &[(&str, usize, usize)] = &[
 /// Files the scan skips: the wait helpers sleep between looks, and this file holds the scan's own examples.
 const TIMED_WAIT_HELPERS: &[&str] = &["crates/test-support/src/lib.rs", "tests/architecture.rs"];
 
+/// Files that name the system temp folder, how often, and why. A test that makes a folder takes a guard that removes it, also
+/// when the test fails: `test_scratch` in the app, `tempfile::TempDir` in the crates and in `tests/`. A folder built by hand
+/// and removed on the test's last line stays behind after a failure (t-kq1nf4ds). Whole files count, app code too: a search
+/// for the test code in them missed helpers and folders bound to a variable first. The counts of test code may only shrink;
+/// app code that needs the temp folder gets an entry with its reason.
+const TEMP_FOLDER_USES: &[(&str, usize, &str)] = &[
+    ("crates/gitdiff/src/lib.rs", 1, "not a test: ScratchDir, which removes itself"),
+    ("crates/inbox/src/workflow.rs", 1, "an absolute path that is only parsed"),
+    ("crates/ktrl/tests/common/mod.rs", 1, "the parent of a TempDir, short for its socket"),
+    ("crates/ktrl/tests/lifecycle.rs", 1, "the parent of a TempDir, short for its socket"),
+    ("crates/ktrl/tests/start_race.rs", 1, "the parent of a TempDir, short for its socket"),
+    ("crates/ktrlr-client/src/sys.rs", 1, "a socket that must not exist"),
+    ("crates/ktrlr-daemon/src/conversation/handoff.rs", 1, "not a test: Scratch, which removes itself"),
+    ("crates/ktrlr-daemon/src/conversation/mod.rs", 1, "a folder that commands start in"),
+    ("crates/ktrlr-daemon/src/conversation/pi/subagents/background.rs", 1, "not a test: where pi's subagents keep their runs"),
+    ("crates/ktrlr-daemon/src/jobs.rs", 1, "a workspace path that is only compared"),
+    ("crates/ktrlr-daemon/src/platform/mod.rs", 2, "socket paths whose length is checked"),
+    ("crates/ktrlr-daemon/src/server.rs", 1, "the parent of a TempDir, short for its socket"),
+    ("crates/ktrlr-daemon/tests/common/mod.rs", 1, "the parent of a TempDir, short for its socket"),
+    ("crates/ktrlr-daemon/tests/plugins.rs", 2, "the parents of two TempDirs, short for their sockets"),
+    ("crates/ktrlr-mobile/examples/demo_hub.rs", 1, "not a test: the demo hub keeps its home"),
+    ("crates/ktrlr-mobile/tests/push.rs", 1, "ScratchHome, which removes itself"),
+    ("crates/ktrlr-mobile/tests/ssh_terminal.rs", 2, "a folder that must not exist"),
+    ("crates/ktrlr-shell/src/assets.rs", 2, "an app folder that must not exist, and one that is only read"),
+    ("crates/ktrlr-shell/src/engine/quickjs/code_cache.rs", 2, "the parent of a TempDir, per platform"),
+    ("crates/ktrlr-shell/src/engine/quickjs/mod.rs", 2, "module roots that are only registered"),
+    ("crates/ktrlr-shell/src/engine/quickjs/sandbox.rs", 1, "a read root"),
+    ("crates/ktrlr-shell/src/policy.rs", 2, "a read root, and a store that is never written"),
+    ("crates/ktrlr-shell/src/storage.rs", 1, "a store that is never written"),
+    ("crates/ktrlr-shell/src/watch.rs", 1, "a folder that must not exist"),
+    ("crates/test-support/src/lib.rs", 1, "the empty git config on Windows, in a static that never drops"),
+    ("src/drive_view/mod.rs", 1, "not a test: the copy that the browser opens"),
+    ("src/macos_check.rs", 2, "the folder of a Job, which removes it when it drops, in the app and in a test"),
+    ("src/main.rs", 3, "test_tmp and test_scratch themselves"),
+    ("src/mods.rs", 2, "the test process's home, which an exit hook removes, and the sweep of old ones"),
+    ("src/process_cwd.rs", 1, "a folder that a process starts in"),
+    ("src/record.rs", 1, "an output path that is only parsed"),
+    ("src/sound.rs", 1, "not a test: the bundled sound for the player"),
+    ("src/terminal.rs", 3, "not a test: staged screenshots and pasted images, and a test that looks for a staged one"),
+    ("src/terminal/drag_paths.rs", 1, "not a test: folders packed for an upload"),
+    ("src/update.rs", 1, "a folder that a refused download never writes to"),
+    ("src/window.rs", 2, "paths that are refused before anything is written"),
+    ("src/wsl.rs", 4, "not a test: WSL's output files, which remove themselves, and tests that only read the folder"),
+];
+
+/// Every way the repo names the temp folder in code. A made-up path such as `/tmp/a.png` is test data and does not count.
+fn temp_folder_uses(code: &str) -> usize {
+    let packed: String = code.lines().filter(|line| !line.trim_start().starts_with("//")).flat_map(str::chars).filter(|c| !c.is_whitespace()).collect();
+    ["temp_dir()", "test_tmp()", "\"/tmp/ktrlr", "\"/var/tmp/ktrlr", "from(\"/tmp\")", "from(\"/var/tmp\")"].iter().map(|name| packed.matches(name).count()).sum()
+}
+
+#[test]
+fn tests_make_scratch_folders_through_a_guard_that_removes_them() {
+    assert_eq!(temp_folder_uses("let a = std::env::temp_dir()\n    .join(name);\nlet b = crate::test_tmp();\n// temp_dir().join(name)"), 2);
+    assert_eq!(temp_folder_uses("let a = format!(\"/tmp/ktrlr-{pid}\");\nlet b = PathBuf::from(\"/var/tmp\").join(name);\nlet c = \"/tmp/a.png\";"), 2);
+    assert_eq!(temp_folder_uses("let dir = tempfile::tempdir().unwrap();\nlet file = dir.path().join(name);"), 0);
+
+    let mut sources = Vec::new();
+    for folder in ["src", "tests", "crates"] {
+        files(&root().join(folder), &["rs"], &mut sources);
+    }
+    let mut wrong = Vec::new();
+    for path in &sources {
+        let file = relative(path);
+        if file == "tests/architecture.rs" {
+            continue;
+        }
+        let found = temp_folder_uses(&read(path));
+        let listed = TEMP_FOLDER_USES.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, count, _)| *count);
+        if found != listed {
+            wrong.push(format!("{file}: names the temp folder {found} times, listed {listed}. A test takes crate::test_scratch or tempfile::TempDir; lower the entry when it shrinks"));
+        }
+    }
+    let gone: Vec<&str> = TEMP_FOLDER_USES.iter().map(|(file, _, _)| *file).filter(|file| !root().join(file).exists()).collect();
+    assert!(wrong.is_empty() && gone.is_empty(), "{wrong:#?}\nlisted, but gone: {gone:?}");
+}
+
 /// The part of a Rust file that is test code: all of a file under `tests/` or named `*_tests.rs` or `tests.rs`, and the
 /// `#[cfg(test)] mod tests` of any other.
 fn test_code(path: &Path) -> String {

@@ -95,8 +95,12 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// An empty file for `GIT_CONFIG_GLOBAL`. A real file, not `/dev/null`, which Windows does not have.
+/// An empty file for `GIT_CONFIG_GLOBAL`. Windows has no `/dev/null`, so there it is a real file, which stays behind: a
+/// static never drops.
 fn empty_git_config() -> &'static Path {
+    if cfg!(unix) {
+        return Path::new("/dev/null");
+    }
     static EMPTY: OnceLock<PathBuf> = OnceLock::new();
     EMPTY.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("ktrlr-test-support-{}", std::process::id()));
@@ -131,11 +135,10 @@ mod tests {
 
     #[test]
     fn git_reads_no_global_config() {
-        let dir = std::env::temp_dir().join(format!("ktrlr-test-support-git-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        repo_with_commit(&dir);
-        let global = git(&dir, &["config", "--global", "--list"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        repo_with_commit(dir);
+        let global = git(dir, &["config", "--global", "--list"]);
         assert_eq!(global, "", "the person's global git config reached a fixture");
     }
 

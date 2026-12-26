@@ -191,8 +191,7 @@ mod tests {
 
     #[test]
     fn a_dropped_folder_is_made_before_its_files_and_hidden_files_stay_behind() {
-        let dir = crate::test_tmp().join(format!("ktrlr-drive-drop-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch("drive-drop-test");
         let shots = dir.join("shots");
         std::fs::create_dir_all(shots.join("old")).unwrap();
         std::fs::write(shots.join("a.png"), b"png").unwrap();
@@ -205,6 +204,5 @@ mod tests {
         assert_eq!(made.dirs, ["plans/shots", "plans/shots/old"]);
         assert_eq!(made.files, [(shots.join("a.png"), "plans/shots/a.png".to_owned()), (shots.join("old/b.png"), "plans/shots/old/b.png".to_owned()), (note, "plans/a 2.md".to_owned())]);
         assert!(held.contains("plans/a 2.md"), "a second drop of the same file picks the next number");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

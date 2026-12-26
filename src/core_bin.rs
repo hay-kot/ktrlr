@@ -603,8 +603,7 @@ mod tests {
     #[test]
     fn a_shell_environment_capture_survives_chatty_slow_and_broken_shells() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ktrlr-login-env-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_scratch("login-env");
         let shell = |name: &str, body: &str| {
             let p = dir.join(name);
             std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -625,7 +624,6 @@ mod tests {
 
         assert!(capture_env(&shell("fails", "exit 1"), true, Duration::from_secs(5)).is_err());
         assert!(capture_env(&dir.join("missing"), true, Duration::from_secs(5)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -653,7 +651,7 @@ mod tests {
             hc
         };
         if std::env::var_os(CHILD).is_none() {
-            let root = std::env::temp_dir().join(format!("ktrlr-pinned-core-{}", std::process::id()));
+            let root = crate::test_scratch("pinned-core");
             let on_path = root.join("path");
             fake_hc(&on_path);
             let output = Command::new(std::env::current_exe().unwrap())
@@ -663,7 +661,6 @@ mod tests {
                 .env_remove("KTRLR_CORE_DIRS")
                 .output()
                 .unwrap();
-            std::fs::remove_dir_all(&root).unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -686,8 +683,7 @@ mod tests {
             return;
         }
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("herdr-core-reselect-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_scratch("core-reselect");
         let bad = root.join("bad-hc");
         std::fs::write(&bad, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo hc 0.1.18; exit; fi\nread hello\necho unusable >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -703,7 +699,6 @@ mod tests {
             assert_eq!(path(), good);
             assert_eq!(core.hello["selected"], replacement);
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -721,8 +716,7 @@ mod tests {
     #[test]
     fn pinned_core_unpacks_into_its_own_folder_and_links_hc() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ktrlr-pinned-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("pinned-install");
         let release = |version: &str, sha_override: Option<&str>| {
             let stage = root.join(format!("stage-{version}"));
             let part = if cfg!(target_os = "macos") { "Herdr Core.app/Contents/MacOS" } else { "." };
@@ -758,7 +752,6 @@ mod tests {
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
         assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"), "a failed install keeps the working core");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -778,8 +771,7 @@ mod tests {
 
     #[test]
     fn an_official_core_that_is_not_the_committed_one_is_refused() {
-        let root = std::env::temp_dir().join(format!("ktrlr-core-hash-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("core-hash");
         let release = root.join("releases/core/9.9.9");
         std::fs::create_dir_all(&release).unwrap();
         let slash = if cfg!(windows) { "/" } else { "" };
@@ -793,7 +785,6 @@ mod tests {
         let err = install_pinned_checked(&server, &home, "9.9.9", |_| None).unwrap_err();
         assert!(err.contains("not the herdr-core release"), "{err}");
         assert!(!home.join("core/9.9.9").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The pinned release from herdr's release server, installed the way the setup screen does and run. With
@@ -802,20 +793,17 @@ mod tests {
     #[ignore = "downloads the pinned herdr-core release"]
     fn the_pinned_core_release_installs_and_runs() {
         let kept = std::env::var_os("KTRLR_CORE_INSTALL_ROOT").map(PathBuf::from);
-        let root = kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("ktrlr-real-core-{}", std::process::id())));
+        let scratch = crate::test_scratch("real-core");
+        let root = kept.unwrap_or_else(|| scratch.clone());
         let hc = install_pinned(&Server::at(RELEASES), &root, pinned_version()).unwrap();
         let said = version(&hc).unwrap_or_else(|| panic!("{} does not answer --version", hc.display()));
         assert!(said.contains(pinned_version()), "{said}");
-        if kept.is_none() {
-            std::fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[cfg(windows)]
     #[test]
     fn pinned_core_unpacks_the_windows_zip_and_copies_hc_and_conpty_into_bin() {
-        let root = std::env::temp_dir().join(format!("ktrlr-pinned-zip-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_scratch("pinned-zip");
         let file_url = |path: &Path| format!("file:///{}", path.display().to_string().replace('\\', "/"));
         // The fake core is a text file: this checks the unpack and the copies, the CI smoke step runs the real core.
         let says = |bin: &Path| std::fs::read_to_string(bin).ok().filter(|text| text.starts_with("hc "));
@@ -860,7 +848,6 @@ mod tests {
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
         assert_eq!(says(&hc).as_deref(), Some("hc 9.9.10"), "a failed install keeps the working core");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     // Fakes the binary with a shell script.
@@ -876,9 +863,8 @@ mod tests {
     }
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.
-    fn bin_dirs(test: &str, dirs: &[(&str, &[&str])]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ktrlr-core-path-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn bin_dirs(test: &str, dirs: &[(&str, &[&str])]) -> crate::TestScratch {
+        let root = crate::test_scratch(&format!("core-path-{test}"));
         for (dir, programs) in dirs {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             for program in *programs {

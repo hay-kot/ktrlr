@@ -381,8 +381,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolves_a_bare_command_from_the_host_path_before_clearing_the_environment() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-command-path-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("test directory");
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let executable = directory.join("outside-default-path");
         std::fs::write(&executable, "#!/bin/sh\nprintf resolved").expect("test executable");
         use std::os::unix::fs::PermissionsExt as _;
@@ -390,8 +390,6 @@ mod tests {
 
         assert_eq!(resolve_executable("outside-default-path", Some(directory.as_os_str())).expect("command on PATH"), executable);
         assert!(resolve_executable("missing", Some(OsStr::new("/not/here"))).is_err());
-
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[cfg(unix)]
@@ -487,8 +485,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_timeout_kills_descendants() {
-        let directory = std::env::temp_dir().join(format!("gpui-shell-job-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
         let child_script = directory.join("child.cmd");
         let parent_script = directory.join("parent.cmd");
         let marker = directory.join("descendant-survived");
@@ -500,7 +498,5 @@ mod tests {
         assert!(error.contains("timed out"), "{error}");
         std::thread::sleep(Duration::from_secs(3));
         assert!(!marker.exists(), "a descendant escaped the Windows Job Object");
-
-        let _ = std::fs::remove_dir_all(directory);
     }
 }
