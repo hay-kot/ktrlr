@@ -488,11 +488,13 @@ pub struct AgentPatience {
     pub takes_stop: Duration,
     /// How long the agent gets to end its turn after a stop, before its process ends instead.
     pub stops: Duration,
+    /// How long ktrlr waits for an agent terminal it just started to take its first message.
+    pub terminal_ready: Duration,
 }
 
 impl Default for AgentPatience {
     fn default() -> Self {
-        AgentPatience { reads: Duration::from_secs(15), starts: Duration::from_secs(180), takes_stop: Duration::from_secs(3), stops: Duration::from_secs(10) }
+        AgentPatience { reads: Duration::from_secs(15), starts: Duration::from_secs(180), takes_stop: Duration::from_secs(3), stops: Duration::from_secs(10), terminal_ready: Duration::from_secs(30) }
     }
 }
 
@@ -2300,7 +2302,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
             let address = crate::agent_launches::finish(inner, starting, terminal)?;
             show_terminals(inner, &session, &key)?;
             if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
-                send_when_ready(inner, address, text, || {});
+                send_when_ready(inner, address, text, |_| {});
             }
         }
     }
@@ -2323,29 +2325,33 @@ fn go_on_with_queue(inner: &Arc<Inner>, session: &Session, key: &ConvKey) {
     publish_changed(&mut state, key);
 }
 
-/// How long a terminal-only command waits for the agent terminal it was switched to.
-const READY_LIMIT: Duration = Duration::from_secs(30);
 /// What core says when it refused a send before it typed anything, so that a second try cannot send the text twice.
 const CORE_TYPED_NOTHING: &str = "nothing was typed";
 const READY_POLL: Duration = Duration::from_millis(250);
 
-/// Sends `text` to the agent terminal at `address` once its program reports idle, in the background: the switch answers
-/// at once, and the TUI takes a few seconds to draw its prompt. A terminal that never gets there is left alone.
-fn send_when_ready(inner: &Arc<Inner>, address: String, text: String, then: impl FnOnce() + Send + 'static) {
-    let inner = inner.clone();
-    std::thread::spawn(move || {
-        if send_once_idle(&inner, &address, &text) {
-            then();
-        }
-    });
+/// What became of a message that ktrlr was to type in an agent terminal once it is ready.
+enum Typed {
+    Sent,
+    /// The daemon stops first, which leaves the message to the next one.
+    Stopping,
+    /// It did not go, for the reason the person reads. Not typed again: with no answer from core it may be there already.
+    Lost(String),
 }
 
-/// Answers false when the daemon stops first, which leaves the message to the next one.
-fn send_once_idle(inner: &Inner, address: &str, text: &str) -> bool {
-    let deadline = Instant::now() + READY_LIMIT;
+const TERMINAL_ENDED: &str = "The agent's terminal ended before it got this message.";
+
+/// Sends `text` to the agent terminal at `address` once its program reports idle, in the background: the switch answers
+/// at once, and the TUI takes a few seconds to draw its prompt. `then` gets what became of it.
+fn send_when_ready(inner: &Arc<Inner>, address: String, text: String, then: impl FnOnce(Typed) + Send + 'static) {
+    let inner = inner.clone();
+    std::thread::spawn(move || then(send_once_idle(&inner, &address, &text)));
+}
+
+fn send_once_idle(inner: &Inner, address: &str, text: &str) -> Typed {
+    let deadline = Instant::now() + inner.options.agent_patience.terminal_ready;
     while Instant::now() < deadline {
         if inner.stopping.load(Ordering::SeqCst) {
-            return false;
+            return Typed::Stopping;
         }
         match inner.terminals.get(address) {
             Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
@@ -2356,20 +2362,25 @@ fn send_once_idle(inner: &Inner, address: &str, text: &str) -> bool {
                     }
                     Err(e) => {
                         tracing::warn!(terminal = %address, "cannot send the first message to the agent terminal: {}", e.message);
-                        return true;
+                        return Typed::Lost(match e.kind() {
+                            ErrorKind::NotFound => TERMINAL_ENDED.to_owned(),
+                            // No answer, or the link to core broke: core may have typed it.
+                            ErrorKind::Unavailable => "Core did not answer, so this message may be in its terminal already. Look there before you send it.".to_owned(),
+                            _ => format!("Core would not type this message ({}).", e.message),
+                        });
                     }
-                    Ok(_) => return true,
+                    Ok(_) => return Typed::Sent,
                 }
             }
-            Ok(t) if !t.is_live() => return true,
-            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Ok(t) if !t.is_live() => return Typed::Lost(TERMINAL_ENDED.to_owned()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Typed::Lost(TERMINAL_ENDED.to_owned()),
             _ => {}
         }
         // A poll, not a watch: a watch's next change may never come, and this thread must end at the deadline.
         std::thread::sleep(READY_POLL);
     }
     tracing::warn!(terminal = %address, "the agent terminal did not get ready to take its first message");
-    true
+    Typed::Lost("The agent's terminal was not ready for this message in time.".to_owned())
 }
 
 pub(crate) fn created(session: &Session) -> std::time::SystemTime {

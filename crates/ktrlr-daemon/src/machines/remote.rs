@@ -215,13 +215,15 @@ fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
     }
 }
 
-/// A pull request reaction on the machine raised a notification there. This hub keeps its own row, as for an inbox's notify node.
+/// A pull request reaction, or a switch summary that did not reach its agent, raised a notification on the machine. This hub keeps its own
+/// row, as for an inbox's notify node. An older machine sends no source: its rows are all pull request ones.
 fn append_ship_row(state: &mut State, machine: &str, data: &Value) {
     let (Some(title), Some(session)) = (data["title"].as_str(), data["session"].as_str()) else { return };
     let level = data["level"].as_str().and_then(NotificationLevel::parse).unwrap_or(NotificationLevel::Info);
-    let new =
-        NewNotification::raised(machine, NotificationKind::Agent, level, title, data["body"].as_str().map(str::to_owned), Some(crate::ship::SOURCE.to_owned()), NotificationTarget::session(session))
-            .opening(data["target_url"].as_str().and_then(::inbox::notify::http_url));
+    let source = data["source"].as_str().unwrap_or(crate::ship::SOURCE).to_owned();
+    let target = NotificationTarget { agent: data["agent"].as_str().map(str::to_owned), ..NotificationTarget::session(session) };
+    let new = NewNotification::raised(machine, NotificationKind::Agent, level, title, data["body"].as_str().map(str::to_owned), Some(source), target)
+        .opening(data["target_url"].as_str().and_then(::inbox::notify::http_url));
     if let Err(error) = crate::notifications::append(state, &new) {
         tracing::warn!(%machine, error = %error.message, "cannot keep a pull request notification of a machine");
     }
@@ -528,6 +530,17 @@ mod tests {
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")]}));
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")]}));
         assert_eq!(rows(), after, "a row one list left out is not new in the next");
+    }
+
+    #[test]
+    fn a_machines_summary_notification_keeps_its_source_and_agent_and_an_older_ones_is_a_pull_requests() {
+        let (_dir, daemon) = hub_of_box();
+        let event = |data: Value| apply_line(&daemon.inner, "box", &notification("event", json!({"seq": 1, "machine": "local", "type": "ship.notify", "data": data})).to_string());
+        event(json!({"machine": "local", "session": "s-1", "agent": "gemini", "source": "switch", "title": "The summary did not reach gemini", "level": "needs", "notification": 1}));
+        event(json!({"machine": "local", "session": "s-1", "title": "Checks failed on #4", "level": "error", "notification": 2}));
+        let rows = daemon.inner.state().sessions.notifications(None, 100, false, None, Some("box")).unwrap();
+        let rows: Vec<_> = rows.into_iter().rev().map(|row| (row.title, row.source, row.target.agent)).collect();
+        assert_eq!(rows, [("The summary did not reach gemini".to_owned(), Some("switch".to_owned()), Some("gemini".to_owned())), ("Checks failed on #4".to_owned(), Some("ship".to_owned()), None)]);
     }
 
     fn hub_of_box() -> (tempfile::TempDir, crate::Daemon) {

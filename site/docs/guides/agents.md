@@ -210,6 +210,8 @@ The move depends on the two agents:
 - Between Claude, Codex and pi, the conversation carries over: your messages, its answers, and every tool call and result. Thinking, images and a subagent's own steps do not. The notice says "Thinking did not carry over."
 - To or from Gemini, Copilot or OpenCode, the new agent starts a new conversation. Its first message is a summary of the old one, with the path of the old transcript. The old agent writes the summary when it can (Claude, Codex and pi, in up to about 40 seconds). Otherwise ktrlr builds a digest. The notice says "With a summary by Claude." or "With a digest of the conversation."
 
+In a terminal, ktrlr types the summary once the new agent is ready for it. If the summary cannot go, it is not lost. This happens when the terminal is not ready within 30 seconds, ends first, or refuses the text, or when ktrlr was off for more than an hour. The summary then waits in the agent's Conversation View as a message that was not sent, and a notification says why. Read or copy it there, or click **Send**. If core did not answer, the summary may already be in the terminal, so look there before you send it again.
+
 A chat can switch too. A stopped session cannot: the menu item is faded for it. A session whose agent has not started a conversation is refused with the reason.
 
 `/new` or `/resume` in a Codex terminal moves it to another conversation, and ktrlr does not see that. The same holds for a pi terminal that started before you updated to a version that follows pi. If the folder holds a later conversation that no agent has, the switch stops, names both conversations and gives the command that picks the right one.

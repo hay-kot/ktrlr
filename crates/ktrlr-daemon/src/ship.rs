@@ -191,14 +191,19 @@ fn notify(inner: &Arc<Inner>, d: &Due, level: NotificationLevel, detail: Option<
     }
 }
 
-fn notify_data(row: &Notification) -> Value {
-    json!({ "machine": LOCAL, "session": row.target.session, "level": row.level.as_str(), "title": row.title, "body": row.body, "target_url": row.target_url, "notification": row.id })
+/// A notification about a session, for the hubs that link to this machine (`machines::remote`).
+pub(crate) fn notify_data(row: &Notification) -> Value {
+    json!({
+        "machine": LOCAL, "session": row.target.session, "agent": row.target.agent, "level": row.level.as_str(), "title": row.title, "body": row.body,
+        "source": row.source, "target_url": row.target_url, "notification": row.id,
+    })
 }
 
-/// This machine's unread pull request notifications, oldest first, for a hub whose link was down when they were raised.
+/// This machine's unread pull request notifications, and those of switch summaries that did not reach their agent, oldest first, for a hub
+/// whose link was down when they were raised.
 pub(crate) fn unread(state: &State) -> Result<Vec<Value>, RpcError> {
     let rows = state.sessions.notifications(None, 1000, true, Some(NotificationKind::Agent), Some(LOCAL)).map_err(store_error)?;
-    Ok(rows.iter().rev().filter(|row| row.source.as_deref() == Some(SOURCE)).map(notify_data).collect())
+    Ok(rows.iter().rev().filter(|row| matches!(row.source.as_deref(), Some(SOURCE | crate::conversation::cut_switch::SUMMARY_SOURCE))).map(notify_data).collect())
 }
 
 /// What the agent reads. It names the pull request and the gh command that shows the problem, and keeps the agent off GitHub's

@@ -108,6 +108,8 @@ struct Fake {
     unsettled_sends: AtomicUsize,
     /// How many of the next sends core types and then does not answer.
     unanswered_sends: AtomicUsize,
+    /// How many of the next sends core refuses before it types anything, for a reason that is not "not settled yet".
+    refused_sends: AtomicUsize,
     /// How many ends of a terminal core refused (`refuse_kill`).
     refused_kills: AtomicUsize,
     /// Runs at `AgentStartStep::EndingCutSwitch`.
@@ -272,6 +274,7 @@ impl Fake {
                 refuse_kill: AtomicBool::new(false),
                 unsettled_sends: AtomicUsize::new(0),
                 unanswered_sends: AtomicUsize::new(0),
+                refused_sends: AtomicUsize::new(0),
                 refused_kills: AtomicUsize::new(0),
                 at_cut_switch_end: Mutex::default(),
                 starts_wanted: AtomicUsize::new(0),
@@ -367,6 +370,9 @@ impl Terminals for Fake {
         if self.unsettled_sends.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
             let said = format!("herdr-core: terminal.send: {terminal} is still starting: its output has not settled (nothing was typed; check hc read {terminal}, then retry)");
             return Err(RpcError::new(ErrorKind::Internal, said));
+        }
+        if self.refused_sends.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("herdr-core: terminal.send: {terminal} takes no input")));
         }
         core.sent.push((terminal.into(), text.into()));
         core.sent_if.push(options.only_if.clone());
@@ -561,7 +567,11 @@ impl Harness {
         // A test of an agent that does not react writes how long the daemon waits for it (`patience`).
         if let Ok(text) = std::fs::read_to_string(paths.data_home.join("agent-patience")) {
             let ms: Vec<Duration> = text.split(' ').map(|n| Duration::from_millis(n.parse().unwrap())).collect();
-            options.agent_patience = ktrlr_daemon::AgentPatience { reads: ms[0], starts: ms[1], takes_stop: ms[2], stops: ms[3] };
+            options.agent_patience = ktrlr_daemon::AgentPatience { reads: ms[0], starts: ms[1], takes_stop: ms[2], stops: ms[3], ..options.agent_patience };
+        }
+        // A test of an agent terminal that does not get ready writes how long the daemon waits for it (`terminal_ready_within`).
+        if let Ok(text) = std::fs::read_to_string(paths.data_home.join("terminal-ready")) {
+            options.agent_patience.terminal_ready = Duration::from_millis(text.trim().parse().unwrap());
         }
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
@@ -14791,13 +14801,99 @@ fn a_handoff_that_core_would_not_type_yet_reaches_the_terminal_a_moment_later() 
     assert!(sent.len() == 1 && sent[0].0 == address && sent[0].1.contains("SUMMARY-FOR-THE-TERMINAL"), "{sent:?}");
 }
 
-/// The text can be in the terminal when no answer comes.
+/// The text can be in the terminal when no answer comes: the person gets it to look at and send, and it is not typed again.
 #[test]
 fn a_handoff_that_core_did_not_answer_is_not_typed_again() {
     let h = Harness::start();
     let (id, address) = handoff_to_a_terminal(&h, "handoff-unanswered");
     h.fake.unanswered_sends.store(1, Ordering::SeqCst);
     assert_eq!(typed_once_idle(&h, &id, &address).len(), 1);
+    summary_given_back(&h, &id, "may be in its terminal already");
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 1, "typed once");
+}
+
+fn terminal_ready_within(paths: &Paths, ms: u64) {
+    std::fs::write(paths.data_home.join("terminal-ready"), ms.to_string()).unwrap();
+}
+
+/// The summary of `handoff_to_a_terminal` waits in the new agent's conversation as a message that was not sent, the daemon let go of
+/// its kept copy, and a notification on the session says why. Answers the not-sent item.
+fn summary_given_back(h: &Harness, id: &str, why: &str) -> Value {
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, id, |v| unsent(v).iter().any(|(_, text, _)| text.contains("SUMMARY-FOR-THE-TERMINAL")));
+    let item = view["items"].as_array().unwrap().iter().find(|i| i["not_sent"].is_object()).unwrap().clone();
+    assert!(item["not_sent"]["reason"].as_str().unwrap().contains(why), "{item}");
+    let kept = h.paths.data_home.join("handoffs").join(bare(id));
+    wait_until("the daemon to let go of the kept handoff", || std::fs::read_dir(&kept).map_or(true, |mut files| files.next().is_none()));
+    let note = test_support::wait_for_some("a notification about the summary", || {
+        let rows = conn.call("notification.list", json!({})).unwrap();
+        rows["notifications"].as_array().unwrap().iter().find(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))).cloned()
+    });
+    assert_eq!((note["session"].as_str(), note["agent"].as_str(), note["level"].as_str()), (Some(bare(id)), Some("gemini"), Some("needs")), "{note}");
+    assert!(note["body"].as_str().unwrap().contains(why), "{note}");
+    item
+}
+
+#[test]
+fn a_summary_whose_terminal_does_not_get_ready_in_time_waits_as_not_sent() {
+    let h = Harness::start_seeded(|paths, _| terminal_ready_within(paths, 300));
+    let (id, _) = handoff_to_a_terminal(&h, "handoff-not-ready");
+    summary_given_back(&h, &id, "was not ready");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty());
+    let mut conn = h.conn();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["view"] == "conversation");
+    assert!(unsent(&view).iter().any(|(_, text, _)| text.contains("SUMMARY-FOR-THE-TERMINAL")), "the person can send it from the conversation view: {view}");
+}
+
+#[test]
+fn a_summary_that_core_refuses_waits_as_not_sent() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-refused");
+    h.fake.refused_sends.store(1, Ordering::SeqCst);
+    h.fake.core.lock().unwrap().terminals.get_mut(&address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    summary_given_back(&h, &id, "takes no input");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty());
+}
+
+#[test]
+fn a_summary_whose_terminal_ended_first_waits_as_not_sent() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-ended");
+    h.fake.core.lock().unwrap().terminals.remove(&address);
+    summary_given_back(&h, &id, "terminal ended");
+}
+
+/// A daemon stopped before the terminal was ready, and the next one finds the terminal gone (or with its handoff kept too long).
+fn summary_left_to_the_next_daemon(name: &str, before_the_next: impl FnOnce(&Harness, &str, &str)) -> (Harness, String) {
+    let mut h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, name);
+    // timing: the stopped daemon looks at the terminal four times a second, and must leave the handoff alone when it sees that it stops
+    h.restart_after(|_| std::thread::sleep(Duration::from_millis(600)));
+    before_the_next(&h, &id, &address);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    (h, id)
+}
+
+#[test]
+fn a_kept_summary_whose_terminal_is_gone_at_the_next_daemon_waits_as_not_sent() {
+    let (h, id) = summary_left_to_the_next_daemon("handoff-gone-later", |h, _, address| {
+        h.fake.core.lock().unwrap().terminals.remove(address);
+    });
+    summary_given_back(&h, &id, "terminal ended");
+}
+
+#[test]
+fn a_kept_summary_older_than_an_hour_waits_as_not_sent() {
+    let (h, id) = summary_left_to_the_next_daemon("handoff-old", |h, id, _| {
+        let folder = h.paths.data_home.join("handoffs").join(bare(id));
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+        let mut handoff: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        handoff["kept_at"] = json!(handoff["kept_at"].as_i64().unwrap() - 2 * 3600 * 1_000_000_000);
+        std::fs::write(&file, handoff.to_string()).unwrap();
+    });
+    summary_given_back(&h, &id, "more than an hour");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "an old summary is not typed");
 }
 
 #[test]

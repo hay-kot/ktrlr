@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use core_client::types::Terminal;
 use ktrlr_kernel::Timestamp;
-use sessions::AgentRecord;
 use sessions::view::SESSION_LABEL;
+use sessions::{AgentRecord, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use super::*;
 
@@ -129,11 +129,54 @@ pub(crate) fn settle_terminals(inner: &Arc<Inner>, live: &[Terminal]) {
     close_never_started(inner, AgentView::Terminal, |_, row| terminal_of(&row.session, &row.name).is_some());
     for (path, handoff) in left_handoffs(inner, AgentView::Terminal) {
         match terminal_of(&handoff.session, &handoff.agent) {
-            Some(address) => send_when_ready(inner, address, handoff.text, move || remove_handoff(&path)),
-            None => remove_handoff(&path),
+            Some(address) => send_summary_when_ready(inner, address, &handoff.session, &handoff.agent, handoff.text, vec![path]),
+            None => {
+                give_back_summary(inner, &handoff.session, &handoff.agent, &handoff.text, TERMINAL_ENDED);
+                remove_handoff(&path);
+            }
         }
     }
 }
+
+/// Types a switch's summary in the new agent's terminal once it is ready, and lets go of its kept copies (`kept`) once it went or the
+/// person has it.
+pub(super) fn send_summary_when_ready(inner: &Arc<Inner>, address: String, session: &str, agent: &str, text: String, kept: Vec<PathBuf>) {
+    let (giver, session, agent, summary) = (inner.clone(), session.to_owned(), agent.to_owned(), text.clone());
+    send_when_ready(inner, address, text, move |typed| {
+        match typed {
+            Typed::Stopping => return,
+            Typed::Sent => {}
+            Typed::Lost(why) => give_back_summary(&giver, &session, &agent, &summary, &why),
+        }
+        kept.iter().for_each(|path| remove_handoff(path));
+    });
+}
+
+/// Hands a summary that did not reach the new agent's terminal to the person: as a message that was not sent in the agent's conversation,
+/// where they can read, copy or send it, and a notification that says why. ktrlr does not type it again, since it may have arrived.
+pub(super) fn give_back_summary(inner: &Arc<Inner>, session: &str, agent_name: &str, text: &str, why: &str) {
+    let key = ConvKey::new(session, agent_name);
+    let row = agent_rows::row(&inner.state(), session, agent_name);
+    let Some(agent) = row.ok().and_then(|row| Agent::stored(row.identity.as_ref())) else {
+        tracing::warn!(conversation = %key.address(), "the summary did not reach the agent, and its row is gone: {why}");
+        return;
+    };
+    unsent::give_back(inner, &key, agent, text, why);
+    let mut state = inner.state();
+    publish_changed(&mut state, &key);
+    let title = format!("The summary did not reach {agent_name}");
+    let body = format!("{why} It waits in {agent_name}'s conversation view as a message that was not sent.");
+    let target = NotificationTarget { session: Some(session.to_owned()), agent: Some(agent_name.to_owned()), ..NotificationTarget::default() };
+    let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Agent, NotificationLevel::Needs, title, Some(body), Some(SUMMARY_SOURCE.to_owned()), target);
+    match crate::notifications::append(&mut state, &new) {
+        // A hub that links to this machine appends its own row from this event, as for a pull request's.
+        Ok(row) => state.hub.publish(Topic::Sessions, "ship.notify", crate::ship::notify_data(&row)),
+        Err(e) => tracing::warn!(conversation = %key.address(), error = %e.message, "cannot store the notification of a summary that did not reach its agent"),
+    }
+}
+
+/// The source of the notification of a summary that did not reach its agent.
+pub(crate) const SUMMARY_SOURCE: &str = "switch";
 
 /// The first message of a switch's new agent, kept from before it starts until it has it.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -184,8 +227,8 @@ pub(super) fn forget_handoffs(inner: &Inner, session: &str) {
     let _ = std::fs::remove_dir_all(handoffs(inner).join(session));
 }
 
-/// The handoffs that an earlier daemon did not get to send to an agent in `view`. Removes those that nobody waits for: the new agent did not
-/// stay, or the message is too old.
+/// The handoffs that an earlier daemon did not get to send to an agent in `view`. Removes those that nobody waits for, where the new agent
+/// did not stay, and hands the person those that are too old to send.
 fn left_handoffs(inner: &Arc<Inner>, view: AgentView) -> Vec<(PathBuf, Handoff)> {
     let folders = std::fs::read_dir(handoffs(inner)).into_iter().flatten().flatten();
     let files = folders.filter_map(|folder| std::fs::read_dir(folder.path()).ok()).flatten().flatten().map(|file| file.path());
@@ -208,6 +251,12 @@ fn left_handoffs(inner: &Arc<Inner>, view: AgentView) -> Vec<(PathBuf, Handoff)>
             // Terminals are settled later, and only then it is known which of the two agents stays.
             Some(new) if agent_rows::view_of(new) != view => {}
             Some(_) if old_closed && is_recent => left.push((path, handoff)),
+            // A process that got it has it in its notes, and the replay shows it.
+            Some(_) if old_closed && view == AgentView::Conversation && host::was_sent_a_message(inner, &ConvKey::new(&handoff.session, &handoff.agent)) => remove_handoff(&path),
+            Some(_) if old_closed => {
+                give_back_summary(inner, &handoff.session, &handoff.agent, &handoff.text, "Ktrlr was off for more than an hour before it could send this message.");
+                remove_handoff(&path);
+            }
             _ => remove_handoff(&path),
         }
     }

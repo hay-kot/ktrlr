@@ -151,8 +151,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
                     .map(drop)
             }
             (AgentView::Terminal, Some(address)) => {
-                let kept = kept.clone();
-                send_when_ready(inner, address, handoff.text, move || kept.iter().for_each(|path| cut_switch::remove_handoff(path)));
+                cut_switch::send_summary_when_ready(inner, address, &session.id, &name, handoff.text, kept.iter().cloned().collect());
                 Ok(())
             }
             (AgentView::Terminal, None) => Ok(()),
