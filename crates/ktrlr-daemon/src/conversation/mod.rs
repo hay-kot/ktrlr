@@ -3543,20 +3543,28 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         (stdin, record)
     };
     stdin.write(&record)?;
+    // Before the queue goes on, so that the next prompt runs in the new mode.
+    let own_request = input.mode.clone().filter(|_| !agent.adapter().takes_mode_with_answer());
+    let mode_set = own_request.map(|mode| set_mode(inner, ConversationModeIn { session: slot.key.session.clone(), agent: None, terminal: Some(slot.key.agent.clone()), mode }));
     // A question asked outside a turn held the queue, and no turn ends after it.
     if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.status == ConversationStatus::Idle) {
         queue::deliver_next(inner, &slot.key);
     }
-    if let Some(mode) = input.mode {
-        if !agent.adapter().takes_mode_with_answer() {
-            return set_mode(inner, ConversationModeIn { session: slot.key.session.clone(), agent: None, terminal: Some(slot.key.agent.clone()), mode });
-        }
+    if let Some(set) = mode_set {
+        set.map_err(answered_without_the_mode)?;
+    } else if let Some(mode) = input.mode {
         agent_rows::change(inner, &slot.key.session, &slot.key.agent, move |row| row.mode = Some(mode))?;
         let mut state = inner.state();
         publish_changed(&mut state, &slot.key);
         return view_of(&state, &slot.key, agent.as_str(), false);
     }
     view_of(&inner.state(), &slot.key, agent.as_str(), false)
+}
+
+/// The error of a mode that failed after the answer it came with went out: the caller must not answer again.
+fn answered_without_the_mode(error: RpcError) -> RpcError {
+    let message = format!("the answer was sent, but setting the mode failed: {}", error.message);
+    RpcError { message, ..error }.hint("do not answer again; set the mode with conversation.mode")
 }
 
 /// The status of a call once it is allowed. The answer ends a question ktrlr made of an agent's dialog: no tool runs behind it, so no record will.
@@ -5601,6 +5609,13 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_that_fails_after_its_answer_says_that_the_answer_was_sent() {
+        let error = answered_without_the_mode(RpcError::new(ErrorKind::Conflict, "session s-1 is not active").hint("start it first"));
+        assert_eq!((error.kind(), error.message.as_str()), (ErrorKind::Conflict, "the answer was sent, but setting the mode failed: session s-1 is not active"));
+        assert!(error.data.hint.contains("do not answer again"), "{error:?}");
+    }
 
     #[test]
     fn an_editors_message_is_refused_while_a_turn_runs_in_an_agent_that_cannot_steer_and_goes_once_it_ends() {

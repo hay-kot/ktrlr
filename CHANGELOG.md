@@ -7,7 +7,7 @@
 #### Improvements
 
 - OpenCode conversations have a mode choice. It lists **build**, **plan** and the primary agents you added, and you can change it while OpenCode runs. OpenCode keeps the mode when Ktrlr restarts.
-- [CLI only] `ktrl conversation answer --mode` works for Gemini, Copilot and OpenCode: the agent gets the answer, then the mode. Before, the session showed the new mode but the agent never got it.
+- [CLI only] `ktrl conversation answer --mode` works for Gemini, Copilot and OpenCode: the agent gets the answer, then the mode. Before, a Gemini or Copilot session showed the new mode but the agent never got it.
 
 #### Fixes
 
@@ -20,6 +20,7 @@
 - When Claude refuses two models in a row, the session goes back to the last one that worked, also after a restart of Ktrlr. Before, it could end on the default model or on a refused one.
 - Stop now takes back a message that waits for Codex to open its conversation or to start its turn: it goes back to the queue. So does one that Codex refused because its turn was over. A turn that Codex is about to start stops too. Before, Codex went on after the stop.
 - Gemini and Copilot no longer lose the mode you set when they report a mode of their own while they open the conversation and Ktrlr restarts at that moment.
+- A mode, model or effort you pick for Gemini, Copilot or OpenCode while Ktrlr catches up after a restart no longer loses to an earlier pick that the agent answers late.
 - OpenCode's own plan mode reminder no longer shows as part of your message when an old conversation opens.
 
 ## [0.1.341] - 2026-12-26

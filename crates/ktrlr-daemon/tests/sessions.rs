@@ -19003,11 +19003,74 @@ fn an_answer_with_a_mode_goes_through_to_an_acp_agent_and_then_sets_the_mode() {
     let request = asks["items"].as_array().unwrap().iter().find_map(|i| i["tool"]["request"].as_str()).unwrap().to_owned();
     let unknown = conn.call("conversation.answer", json!({"session": id, "request": request, "allow": true, "mode": "acceptEdits"})).unwrap_err();
     assert!(unknown.to_string().contains("one of: default, yolo"), "{unknown}");
+    let declined = conn.call("conversation.answer", json!({"session": id, "request": request, "mode": "yolo"})).unwrap_err();
+    assert!(declined.to_string().contains("mode goes with allow"), "{declined}");
     conn.call("conversation.answer", json!({"session": id, "request": request, "allow": true, "mode": "yolo"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "yolo" && v["error"].is_null());
     wait_until("the agent to get the mode", || acp_asked(&gemini, "session/set_mode") == 1);
     let lines = beside(&gemini, "lines");
     assert!(lines.find(r#""optionId":"ok""#).unwrap() < lines.find("session/set_mode").unwrap(), "{lines}");
+}
+
+/// The answer to a question outside a turn lets the queue go on. The queued prompt must run in the mode that came with the answer.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_goes_to_an_acp_agent_after_the_mode_of_the_answer_that_let_it_go() {
+    const AGENT: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-q","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"yolo"}]}}}\n' "$id"
+      printf '%s\n' '{"jsonrpc":"2.0","id":100,"method":"elicitation/create","params":{"sessionId":"acp-q","mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"x":{"type":"string"}}}}}' ;;
+    *'"method":"session/set_mode"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"session/prompt"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let agent = executable(&h.dir.path().join("bin/gemini"), AGENT);
+    let id = create_id(&mut conn, json!({"name": "held-queue", "path": h.folder("held-queue"), "agent": agent.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.send", json!({"session": id, "text": "next"})).unwrap();
+    conversation_until(&mut conn, &id, |v| queued_texts(v) == ["next"]);
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "answers": {"x": ["a"]}, "mode": "yolo"})).unwrap();
+    wait_until("the queued prompt", || acp_asked(&agent, "session/prompt") == 1);
+    wait_until("the mode", || acp_asked(&agent, "session/set_mode") == 1);
+    let lines = beside(&agent, "lines");
+    let at = |text: &str| lines.find(text).unwrap_or_else(|| panic!("no {text}: {lines}"));
+    assert!(at(r#""action":"accept""#) < at("session/set_mode") && at("session/set_mode") < at("session/prompt"), "{lines}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_mode_of_an_answer_goes_to_the_acp_agent_that_asked() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let gemini = executable(&h.dir.path().join("bin/gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "two", "path": h.folder("two"), "agent": gemini.to_string_lossy()}));
+    let second = conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": gemini.to_string_lossy()})).unwrap()["agent"].as_str().unwrap().to_owned();
+    let mut until = |agent: &str, pick: &dyn Fn(&Value) -> bool| {
+        test_support::wait_for_some("the agent's conversation", || {
+            let view = conn.call("conversation.show", json!({"session": id, "agent": agent})).unwrap();
+            pick(&view).then_some(view)
+        })
+    };
+    let mut other = h.conn();
+    for agent in ["gemini", second.as_str()] {
+        other.call("conversation.switch", json!({"session": id, "agent": agent, "view": "conversation"})).unwrap();
+        until(agent, &|v| v["status"] == "idle" && v["mode"] == "default");
+    }
+    other.call("conversation.send", json!({"session": id, "agent": second, "text": "go"})).unwrap();
+    let asks = until(&second, &|v| v["status"] == "blocked");
+    let request = asks["items"].as_array().unwrap().iter().find_map(|i| i["tool"]["request"].as_str()).unwrap().to_owned();
+    other.call("conversation.answer", json!({"session": id, "agent": second, "request": request, "allow": true, "mode": "yolo"})).unwrap();
+    until(&second, &|v| v["status"] == "idle" && v["mode"] == "yolo");
+    assert_eq!(until("gemini", &|_| true)["mode"], "default", "the other agent keeps its mode");
 }
 
 /// The refusal shows, the agent's own mode and model take the place of the refused ones, and no later start asks for them again.
