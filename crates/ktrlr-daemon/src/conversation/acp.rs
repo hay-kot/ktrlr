@@ -894,6 +894,10 @@ impl FoldApi for Fold {
         !std::mem::take(&mut self.queued).is_empty()
     }
 
+    fn keep_first_held(&mut self) {
+        self.queued.truncate(1);
+    }
+
     /// `session/prompt` has no steer: a message sent mid-turn waits in the daemon's queue (`queue::hold_until_turn_ends`).
     fn steer(&self) -> Steer {
         Steer::AfterTurn

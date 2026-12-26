@@ -221,6 +221,9 @@ pub(crate) trait Fold: Send {
         false
     }
 
+    /// Forgets all but the first of them, for an agent that takes one prompt at a time.
+    fn keep_first_held(&mut self) {}
+
     /// Whether `record` answers one of ours, which shows that the agent reads its input. What it says unasked while it
     /// starts does not. This is JSON-RPC's shape.
     fn is_reply(&self, record: &Value) -> bool {

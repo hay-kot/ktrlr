@@ -19464,6 +19464,36 @@ fn a_turn_that_begins_at_the_end_of_an_acp_replay_lists_what_it_changed() {
     assert_eq!(view["turns"][1]["files"].as_array().unwrap().len(), 1, "only its own file: {view}");
 }
 
+/// The turn of the first message ends in the replay, between the two sends. Both are for the agent then, which takes one prompt at a time.
+#[cfg(unix)]
+#[test]
+fn two_messages_around_a_turn_end_in_an_acp_replay_go_to_the_agent_one_per_turn() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_asks_in_its_first_turn(&h);
+    h.conn().call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+    let first = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let ((held, reached), (second, waiting)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|r| r["result"]["stopReason"].is_string()), held, release: waiting });
+    first.send(()).unwrap();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the end of the turn");
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    second.send(()).unwrap();
+    for got in 2..=3 {
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+        assert_eq!(
+            (acp_prompts(&gemini), queued_texts(&view)),
+            (["one", "two", "three"][..got].iter().map(|t| (*t).to_owned()).collect(), ["three"][got - 2..].iter().map(|t| (*t).to_owned()).collect()),
+            "{view}"
+        );
+        conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+        wait_until("the next prompt", || acp_prompts(&gemini).len() == 3);
+    }
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- Gemini, Copilot and OpenCode get two messages one after the other when you send both while Ktrlr catches up with the agent after a restart. Before, the agent could get the second one while it worked on the first.
+
 ## [0.1.341] - 2026-12-26
 
 ### Sessions

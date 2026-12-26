@@ -820,7 +820,19 @@ impl Conversation {
 
     /// Takes the messages the fold holds until the agent is ready out of the conversation, for its next process.
     fn take_held(&mut self) -> Vec<HandedBack> {
-        let (held, pending): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending).into_iter().partition(|p| matches!(p.way, Way::Held));
+        self.take_held_after(0)
+    }
+
+    /// Takes the messages the fold holds out of the conversation, but leaves the first `keep`, one of which then begins the turn that any began.
+    fn take_held_after(&mut self, keep: usize) -> Vec<HandedBack> {
+        let mut held_yet = 0;
+        let (mut held, mut pending): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending).into_iter().partition(|p| {
+            held_yet += usize::from(matches!(p.way, Way::Held));
+            matches!(p.way, Way::Held) && held_yet > keep
+        });
+        if let Some(first) = pending.iter_mut().find(|p| matches!(p.way, Way::Held)) {
+            held.iter_mut().for_each(|p| first.began |= std::mem::take(&mut p.began));
+        }
         self.pending = pending;
         let mut messages = Vec::new();
         for Pending { id, began, draft, runs, .. } in held {
@@ -4525,6 +4537,14 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         let held = conversation.take_held();
         // A message from before the stop is in the queue already. Without a stop, what is there was sent after these.
         let queued = if was_stopped { queue::put_back(inner, &mut state, key, held) } else { queue::put_back_first(inner, &mut state, key, held) };
+        note_gone(&state, key, &queued);
+    }
+    let conversation = state.conversations.by_key.get_mut(key).expect("it was there above");
+    // An earlier turn that ended between two sends in the replay left both with the fold.
+    if !turn_runs && let Some(driver) = conversation.driver.as_mut().filter(|driver| driver.steer() == ktrlr_ops::agent::conversation::Steer::AfterTurn) {
+        driver.keep_first_held();
+        let later = conversation.take_held_after(1);
+        let queued = queue::put_back_first(inner, &mut state, key, later);
         note_gone(&state, key, &queued);
     }
     let conversation = state.conversations.by_key.get_mut(key).expect("it was there above");
