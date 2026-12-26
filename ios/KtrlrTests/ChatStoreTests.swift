@@ -6,11 +6,11 @@ import XCTest
 /// A conversation that runs `onSend` inside `send`, so a test can change the screen while the message is on its way.
 final class FakeConversation: ConversationProtocol, @unchecked Sendable {
     let shown: ChatView
-    var sent: [String] = []
-    var onSend: (() async -> Void)?
-    var outcome = SendOutcome.held
+    @Guarded var sent: [String] = []
+    @Guarded var onSend: (() async -> Void)? = nil
+    @Guarded var outcome = SendOutcome.held
     /// The Send again and Dismiss calls, in order.
-    var resolved: [String] = []
+    @Guarded var resolved: [String] = []
 
     init(view: ChatView) { shown = view }
 

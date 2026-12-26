@@ -4,12 +4,12 @@ import XCTest
 @testable import Ktrlr
 
 final class FakeProbe: DeviceProbe, @unchecked Sendable {
-    var outcomes: [ConnectOutcome]
-    private(set) var pinned: [String] = []
-    private(set) var connects = 0
-    private(set) var disconnects = 0
+    @Guarded var outcomes: [ConnectOutcome]
+    @Guarded private(set) var pinned: [String] = []
+    @Guarded private(set) var connects = 0
+    @Guarded private(set) var disconnects = 0
     /// Runs while a connect is on its way, as a pairing link or a tap would arrive.
-    var whileConnecting: (@MainActor () -> Void)?
+    @Guarded var whileConnecting: (@MainActor () -> Void)? = nil
 
     init(_ outcomes: [ConnectOutcome]) { self.outcomes = outcomes }
 

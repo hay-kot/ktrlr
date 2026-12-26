@@ -41,8 +41,8 @@ final class FakePushSystem: PushSystem {
 }
 
 final class FakeRelay: PushRelaying, @unchecked Sendable {
-    var error: PushRelayError?
-    private(set) var calls: [(relay: String, token: Data, environment: PushEnvironment)] = []
+    @Guarded var error: PushRelayError? = nil
+    @Guarded private(set) var calls: [(relay: String, token: Data, environment: PushEnvironment)] = []
 
     func register(relay: String, token: Data, environment: PushEnvironment) async throws -> String {
         calls.append((relay, token, environment))

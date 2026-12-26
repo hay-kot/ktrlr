@@ -4,13 +4,33 @@ import XCTest
 
 @testable import Ktrlr
 
+/// A property of a test double behind a lock. A double's async methods run off the main actor, and the app may call two of them at
+/// once, while the test reads and sets the same properties on the main actor.
+@propertyWrapper
+final class Guarded<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(wrappedValue: Value) { value = wrappedValue }
+
+    var wrappedValue: Value {
+        get { lock.withLock { value } }
+        // Not `set`: an append or a `+=` would read and write under two locks, and a call in between would be lost.
+        _modify {
+            lock.lock()
+            defer { lock.unlock() }
+            yield &value
+        }
+    }
+}
+
 /// A hub the test drives: it keeps the listener the store gave it and answers from what the test set.
 final class FakeHub: HubClient, @unchecked Sendable {
-    var listener: HubListener?
-    var current: Snapshot
-    var state: LinkState
-    private(set) var wakes = 0
-    private(set) var refreshes = 0
+    @Guarded var listener: HubListener? = nil
+    @Guarded var current: Snapshot
+    @Guarded var state: LinkState
+    @Guarded private(set) var wakes = 0
+    @Guarded private(set) var refreshes = 0
 
     init(snapshot: Snapshot = emptySnapshot, link: LinkState = .offline(reason: "not connected yet")) {
         current = snapshot
@@ -19,9 +39,9 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     func snapshot() -> Snapshot { current }
     /// The time the hub confirmed last, when it is later than its snapshot's.
-    var confirmed: Int64?
+    @Guarded var confirmed: Int64? = nil
     /// What happened to the cache, in order.
-    private(set) var cacheCalls: [String] = []
+    @Guarded private(set) var cacheCalls: [String] = []
 
     func asOfMs() -> Int64 { confirmed ?? current.asOfMs }
     func saveCache() { cacheCalls.append("save") }
@@ -29,7 +49,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func link() -> LinkState { state }
     func start() async {}
     func stop() async {}
-    var refreshError: HubError?
+    @Guarded var refreshError: HubError? = nil
 
     func refresh() async throws {
         refreshes += 1
@@ -37,17 +57,17 @@ final class FakeHub: HubClient, @unchecked Sendable {
     }
     func wake() { wakes += 1 }
 
-    private(set) var networks: [NetworkKind] = []
-    var route: UInt32?
+    @Guarded private(set) var networks: [NetworkKind] = []
+    @Guarded var route: UInt32? = nil
 
     func setNetwork(network: NetworkKind) async { networks.append(network) }
     func routeInUse() -> UInt32? { route }
 
-    var outcome = ConnectOutcome.unreachable(step: .tcp, message: "a fake does not connect")
-    private(set) var connects = 0
-    private(set) var disconnects = 0
+    @Guarded var outcome = ConnectOutcome.unreachable(step: .tcp, message: "a fake does not connect")
+    @Guarded private(set) var connects = 0
+    @Guarded private(set) var disconnects = 0
     /// A connect takes its outcome at the start and returns it when this ends.
-    var holdConnect: (@Sendable () async -> Void)?
+    @Guarded var holdConnect: (@Sendable () async -> Void)? = nil
 
     func connectAndRetry() async -> ConnectOutcome {
         connects += 1
@@ -58,17 +78,17 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     func disconnect() async { disconnects += 1 }
 
-    private(set) var answered: [Answer] = []
-    var answerError: HubError?
+    @Guarded private(set) var answered: [Answer] = []
+    @Guarded var answerError: HubError? = nil
 
-    var phones = PushPhones(relay: "https://relay.example/push", phones: [])
-    var pushError: HubError?
-    var unregisterError: HubError?
-    private(set) var pushLists = 0
-    private(set) var pushRegistered: [(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool)] = []
-    private(set) var pushUnregistered: [String] = []
-    private(set) var seen: [PushTarget] = []
-    var onPushUnregister: (@Sendable () async -> Void)?
+    @Guarded var phones = PushPhones(relay: "https://relay.example/push", phones: [])
+    @Guarded var pushError: HubError? = nil
+    @Guarded var unregisterError: HubError? = nil
+    @Guarded private(set) var pushLists = 0
+    @Guarded private(set) var pushRegistered: [(device: String, name: String, handle: String, relay: String, key: Data, showQuestion: Bool)] = []
+    @Guarded private(set) var pushUnregistered: [String] = []
+    @Guarded private(set) var seen: [PushTarget] = []
+    @Guarded var onPushUnregister: (@Sendable () async -> Void)? = nil
 
     func pushList() async throws -> PushPhones {
         pushLists += 1
@@ -93,7 +113,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func markSeen(target: PushTarget) async throws { seen.append(target) }
 
     /// Nil is a hub that does not answer.
-    var unread: UnreadNeeds? = UnreadNeeds(ids: [], withoutItem: 0)
+    @Guarded var unread: UnreadNeeds? = UnreadNeeds(ids: [], withoutItem: 0)
 
     func unreadNeeds() async throws -> UnreadNeeds {
         guard let unread else { throw HubError.Failed(kind: "unavailable", message: "the hub did not answer") }
@@ -101,7 +121,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
     }
 
     /// Runs while an answer is on its way, as a hub that is slow to take it.
-    var whileAnswering: (() async -> Void)?
+    @Guarded var whileAnswering: (() async -> Void)? = nil
 
     func answer(answer: Answer) async throws {
         await whileAnswering?()
@@ -119,19 +139,19 @@ final class FakeHub: HubClient, @unchecked Sendable {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no conversations")
     }
 
-    var choices: [String: NewSessionChoices] = [:]
-    var defaultAgent: String?
-    var createResult: Result<CreatedSession, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake creates nothing"))
-    var failure: String?
-    private(set) var created: [NewSessionForm] = []
+    @Guarded var choices: [String: NewSessionChoices] = [:]
+    @Guarded var defaultAgent: String? = nil
+    @Guarded var createResult: Result<CreatedSession, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake creates nothing"))
+    @Guarded var failure: String? = nil
+    @Guarded private(set) var created: [NewSessionForm] = []
 
     func newSessionChoices(machine: String) async throws -> NewSessionChoices {
         guard let choices = choices[machine] else { throw HubError.Failed(kind: "unavailable", message: "\(machine) did not answer") }
         return choices
     }
 
-    var past = PastConversations(agent: "Claude", conversations: [], note: nil)
-    private(set) var pastAsked: [(form: NewSessionForm, query: String)] = []
+    @Guarded var past = PastConversations(agent: "Claude", conversations: [], note: nil)
+    @Guarded private(set) var pastAsked: [(form: NewSessionForm, query: String)] = []
 
     func pastConversations(form: NewSessionForm, query: String) async throws -> PastConversations {
         pastAsked.append((form, query))
@@ -147,9 +167,9 @@ final class FakeHub: HubClient, @unchecked Sendable {
 
     func createFailure(runId: String) async throws -> String? { failure }
 
-    var folders: [String: NewTerminalFolders] = [:]
-    var startResult: Result<StartedTerminal, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake starts nothing"))
-    private(set) var startedTerminals: [[String?]] = []
+    @Guarded var folders: [String: NewTerminalFolders] = [:]
+    @Guarded var startResult: Result<StartedTerminal, HubError> = .failure(.Failed(kind: "unavailable", message: "a fake starts nothing"))
+    @Guarded private(set) var startedTerminals: [[String?]] = []
 
     func newTerminalFolders(machine: String) async throws -> NewTerminalFolders {
         guard let folders = folders[machine] else { throw HubError.Failed(kind: "unavailable", message: "\(machine) did not answer") }
@@ -173,10 +193,10 @@ final class FakeHub: HubClient, @unchecked Sendable {
         case renameTerminal(String, String, String)
     }
 
-    private(set) var lifecycleCalls: [LifecycleCall] = []
-    var risk = RecycleRisk(owned: true, branch: "main", dirty: [], unpushed: [], reason: nil)
-    var recycleOutcome = RecycleOutcome.recycled
-    var lifecycleError: HubError?
+    @Guarded private(set) var lifecycleCalls: [LifecycleCall] = []
+    @Guarded var risk = RecycleRisk(owned: true, branch: "main", dirty: [], unpushed: [], reason: nil)
+    @Guarded var recycleOutcome = RecycleOutcome.recycled
+    @Guarded var lifecycleError: HubError? = nil
 
     private func record(_ call: LifecycleCall) throws {
         lifecycleCalls.append(call)
