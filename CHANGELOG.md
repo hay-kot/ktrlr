@@ -6,21 +6,18 @@
 
 #### Improvements
 
-- OpenCode conversations have a mode choice. It lists **build**, **plan** and the primary agents you added, and you can change it while OpenCode runs. OpenCode keeps the mode when Ktrlr restarts.
+- OpenCode conversations have a mode choice: **build**, **plan** and the primary agents you added. You can change it while OpenCode runs, and OpenCode keeps it when Ktrlr restarts.
 - [CLI only] `ktrl conversation answer --mode` works for Gemini, Copilot and OpenCode: the agent gets the answer, then the mode. Before, a Gemini or Copilot session showed the new mode but the agent never got it.
 
 #### Fixes
 
-- Gemini, Copilot and OpenCode get two messages one after the other when you send both while Ktrlr catches up with the agent after a restart. Before, the agent could get the second one while it worked on the first.
-- A message you send to pi while Ktrlr catches up with it after a restart now joins the turn that still runs. The same goes for one right behind a message that pi has not answered yet. Before, pi could refuse it.
-- Queued messages wait for a message you send to Claude or pi while Ktrlr catches up with the agent after a restart. Before, a queued message could go out right behind it. The message also shows below the earlier ones, where it could show above them.
-- Stop also works when you press it while Ktrlr catches up with Claude or pi after a restart: the turn that still runs stops, also one the agent began by itself, and the queue waits. A question that a pi extension left open closes too. An agent that does not react is ended, as with any other stop.
-- A message you send to pi right behind another one now reaches it. Before, pi could refuse the second one, and Ktrlr showed it as sent and the turn as over while pi went on. A message that pi refuses for another reason, such as a missing API key, now shows as not sent.
+- Messages you send while Ktrlr catches up with an agent after a restart now reach it in order. Gemini, Copilot and OpenCode get them one after the other, where the agent could get the second one while it worked on the first. pi adds one to the turn that still runs instead of refusing it. With Claude and pi, queued messages wait behind it, and it shows below the earlier messages instead of above them.
+- A message you send to pi right behind another one now reaches it, also while pi has not answered the first. Before, pi could refuse it, and Ktrlr showed it as sent and the turn as over while pi went on. A message that pi refuses for another reason, such as a missing API key, now shows as not sent.
+- Stop now works while Ktrlr catches up with Claude or pi after a restart: the turn that still runs stops, also one the agent began by itself, and the queue waits. A question that a pi extension left open closes too. An agent that does not react is ended, as with any other stop.
 - Stop now works right after your first message to pi. Before, pi could ignore it and answer. A message you send right after a Stop waits until pi has stopped, where it could get stuck in pi.
+- Stop now takes back a message that waits for Codex to open its conversation or to start its turn, and one that Codex refused because its turn was over: it goes back to the queue. A turn that Codex is about to start stops too. Before, Codex went on after the stop.
 - When Claude refuses two models in a row, the session goes back to the last one that worked, also after a restart of Ktrlr. Before, it could end on the default model or on a refused one.
-- Stop now takes back a message that waits for Codex to open its conversation or to start its turn: it goes back to the queue. So does one that Codex refused because its turn was over. A turn that Codex is about to start stops too. Before, Codex went on after the stop.
-- Gemini and Copilot no longer lose the mode you set when they report a mode of their own while they open the conversation and Ktrlr restarts at that moment.
-- A mode, model or effort you pick for Gemini, Copilot or OpenCode while Ktrlr catches up after a restart no longer loses to an earlier pick that the agent answers late.
+- Gemini, Copilot and OpenCode keep the mode, model or effort you picked when Ktrlr restarts while the agent opens its conversation or catches up. Before, a mode the agent reported itself or an earlier pick that it answered late could win.
 - OpenCode's own plan mode reminder no longer shows as part of your message when an old conversation opens.
 
 ## [0.1.341] - 2026-12-26
