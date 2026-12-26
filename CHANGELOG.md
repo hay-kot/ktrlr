@@ -17,11 +17,9 @@
 
 - Gemini, Copilot and OpenCode keep the model you set, and the effort and mode where Ktrlr offers them for the agent, when Ktrlr restarts while the agent opens its conversation. Before, the agent went on with its own defaults. What you pick while the conversation opens now counts too. OpenCode has no mode choice in Ktrlr yet.
 - The earlier messages of a Gemini, Copilot or OpenCode conversation no longer show twice when Ktrlr stops at the moment it asks the agent for them.
-- A message you send to Codex, Gemini, Copilot or OpenCode while Ktrlr catches up with the agent after a restart no longer gets lost, and no longer comes back as not sent when the agent has it. Before, Ktrlr could also end the agent in the middle of its answer.
+- A message you send to Codex, Gemini, Copilot or OpenCode while Ktrlr catches up with the agent after a restart reaches the agent once and in order. Before, it could get lost or come back as not sent when the agent had it, and Ktrlr could end the agent in the middle of its answer. With Gemini, Copilot or OpenCode it waits first in the queue while an earlier turn still runs, and no queued message goes to the agent on top of it. A turn that starts once Ktrlr has caught up now lists its changed files.
 - When Gemini, Copilot or OpenCode refuses an effort, the session keeps its model and shows the effort the agent has. Before, the next start went on with the agent's default model and asked for the refused effort again. When it refuses two models or efforts in a row, the session goes back to the last one that worked.
-- Stop now also stops a message that waits for Gemini, Copilot or OpenCode to be ready: it goes back to the queue. Before, the agent got it after the stop.
-- A message you send while Ktrlr catches up with Gemini, Copilot or OpenCode after a restart waits first in the queue when an earlier turn still runs, and no queued message goes to the agent on top of it.
-- Stop now reaches the turn of Codex, Gemini, Copilot or OpenCode that still runs when you press it while Ktrlr catches up with the agent after a restart.
+- Stop now works while Gemini, Copilot or OpenCode gets ready and while Ktrlr catches up with Codex, Gemini, Copilot or OpenCode after a restart. A message that waits for the agent goes back to the queue, and the turn that still runs stops. Before, the agent got the message after the stop, and the turn went on.
 
 ## [0.1.340] - 2026-12-26
 
