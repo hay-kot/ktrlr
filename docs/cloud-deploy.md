@@ -91,6 +91,8 @@ Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `90d
 
 ## iPhone push
 
+The iPhone app does not send notifications yet, so no phone uses this today.
+
 The server can pass the ktrlr iPhone app's notifications on to Apple, so a phone hears that an agent needs you while the app is closed. A hub sends the server a note that only the phone can open. The server adds the visible text "An agent needs you", signs the request with your Apple key and stores nothing. Phones and hubs need no account for this.
 
 It works only for an app signed by your own Apple developer team, because Apple takes a key only for that team's apps. Without the config below, `/push` answers 503 and the rest of the server runs as usual.

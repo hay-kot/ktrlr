@@ -445,7 +445,7 @@ Properties any node can have:
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
-- Toasts to a phone through ntfy (the iPhone app gets its own, see "Push to a phone"): no setting. `mod.clone {name: "toast", as: "ntfy-toast"}`,
+- Toasts to a phone through ntfy (the iPhone app has none of its own yet, see "Push to a phone"): no setting. `mod.clone {name: "toast", as: "ntfy-toast"}`,
   set `"toast": "ntfy-toast"` on a personal layout, and in its `init` call
   `exec("curl", ["-fsS", "-H", "Title: ...", "--data-binary", "@-", topicUrl], {stdin: body})`
   for `needs` and `error` levels. Keep the topic URL in a file, not in the mod.
@@ -3920,7 +3920,8 @@ unavailable (exit 5) with the reason and both paths.
   `--task`, with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
   newest 1000 rows and sends `notification {machine, op: appended|read, ids}`
   on the `notifications` topic; read the list again when it arrives.
-- Push to a phone: the daemon sends a sealed note to each registered iPhone for
+- Push to a phone: not available yet, because the iPhone app does not offer
+  notifications, so no phone registers. Once one does, the daemon sends a sealed note to each registered iPhone for
   every new `needs` notification, through the relay in daemon.json's `push.relay`.
   A desktop app used in the last 2 minutes holds it back. `ktrl push list
   [--machine box]` shows the relay and the phones, `ktrl push test <device>`
@@ -3928,7 +3929,7 @@ unavailable (exit 5) with the reason and both paths.
   stops them until the app next connects; to stop for good, turn notifications
   off in the app. A phone registers itself with `ktrl push register` (`--device --name
   --handle --relay --key`, and `--show-question` to get the question's text).
-  With no phone registered, nothing is sent. The iPhone app registers itself when the
+  With no phone registered, nothing is sent. A future iPhone app registers itself when the
   person turns on Settings > Notifications there, so an agent never needs `push register`.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same

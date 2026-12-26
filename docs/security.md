@@ -90,6 +90,8 @@ The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-dep
 
 ## Push notifications
 
+The iPhone app does not offer notifications yet, so no phone registers today.
+
 The daemon sends nothing until a phone registers with it. The iPhone app registers over ssh (`push.register`) once you turn on notifications in it. To register, the phone sends the push address that Apple gave it to the relay in one HTTPS request, and the relay answers with a sealed handle.
 
 With a registered phone, each new notification that asks you to act makes one HTTPS request to the relay at `push.relay` in `daemon.json` (default `https://cloud.ktrlr.app/push`, `""` turns it off), which passes it to Apple. While you use a desktop app it waits for 2 minutes without input. `ktrl push test` sends one at once. A linked machine's notifications go from your hub, the machine the phone registered with.

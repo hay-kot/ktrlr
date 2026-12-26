@@ -63,9 +63,8 @@
 - A message you send while a conversation's agent is still starting reaches it. Before, the agent could start twice, and the message went to the copy that was then replaced.
 - A `localhost` link in a skill's text, or on a pull request, issue or chart card, opens the port of the machine the session runs on, as links in a reply do. Before, it opened that port on this computer.
 - Codex and other agents that Ktrlr starts in a conversation no longer hang when Ktrlr restarts in the second they start. Before, the conversation took messages and the agent never answered.
-- A message that did not reach codex stays below the conversation's history when codex starts again, for example after Ktrlr restarts. Before, it moved above all of the history.
+- A message that did not reach Codex or an ACP agent, such as Gemini, stays below the conversation's history when the agent loads it again, for example after Ktrlr restarts. Before, it moved above all of the history.
 - The `/` and `$` lists of a Codex conversation show Codex's skills, on the iPhone too, and a `$skill` in your message reaches Codex as a skill. Before, the skills never showed, and the name went out as plain text. A Codex that already runs when you update gets them the next time it starts.
-- The same goes for a message that did not reach an ACP agent, such as Gemini, when the agent loads its conversation again.
 - When you send several messages while Codex loads its conversation and Ktrlr restarts at that moment, only the ones Codex did not get show as not sent. Before, the first one could show as not sent too, although Codex answered it.
 - A Claude subagent that runs in the background keeps how long it ran when Ktrlr restarts. Before, it could read as too short, or as no time at all.
 - A message that starts Codex again, for example in a stopped session, shows in the chat right away. Before, it showed only after Ktrlr read the conversation's history again.
@@ -97,6 +96,7 @@
 
 - When you switch the agent of a terminal and its summary cannot reach the new agent, it is no longer lost. This happens when the terminal is not ready in time, ends first, or refuses the text, or when Ktrlr was off for more than an hour. The summary waits in the agent's Conversation View as a message that was not sent, where you can read, copy or send it, and a notification says why. Before, only the daemon log had it.
 - An agent you closed in the conversation view and then opened again runs in the conversation view again, and its row says so, also when Ktrlr restarted in between. Before, its row said terminal, and neither a terminal nor the agent ran.
+- A session whose last terminal ended turns stopped. Before, it could stay active until the next change in herdr-core.
 - Stopping Ktrlr while herdr-core does not answer, just as a session stops, no longer takes up to 10 seconds longer. Such a session is stopped when Ktrlr starts again, and a terminal that started while it stopped ends then.
 - A comment, a reply or a note you are typing in the diff stays on screen when the diff is read again and its lines, its file or the comment it answers are gone, or its file was marked viewed elsewhere. Before, the box went away with your text in it.
 - A question you answer in the iPhone app leaves the screen at once, in a terminal, a chat and **Needs you**, also when your computer is slow to report it. It comes back with the reason when the answer does not go through. A question with many options scrolls and no longer pushes the back button under the clock.
@@ -120,10 +120,6 @@
 
 ### Cloud
 
-#### Features
-
-- A Ktrlr Cloud server with your Apple push key can pass notifications to an iPhone app you sign yourself. It stores nothing about a phone, and it cannot read what a notification says.
-
 #### Fixes
 
 - Strangers who keep asking for sign-in codes for your address, or guess at them, can no longer lock you out of Ktrlr Cloud in a browser you signed in with before. The server remembers the last account of that browser with a second cookie for 180 days.
@@ -133,10 +129,6 @@
 - Reading your cloud documents, links or comments stops with an error when the server's list never ends. Before, ktrl kept asking for pages.
 
 ### Notifications
-
-#### Features
-
-- The iPhone app can tell you when an agent, a question or a pull request needs you, on this computer or a linked one, also while the app is closed. Tap **Turn on** in **Needs you**, or use **Settings > Notifications** in the app. A tap on the notification opens the session. Your computer waits while you use a desktop app, and only your iPhone can read what a notification says. **Show the question** puts the question's text on the lock screen. On the computer, `ktrl push list`, `test` and `unregister` manage the phones, and `push.relay` in `daemon.json` sets the relay or turns it off.
 
 #### Improvements
 
