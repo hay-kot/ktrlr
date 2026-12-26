@@ -122,6 +122,8 @@ up() {
   "$here/cargo" build --locked -q -p ktrl
   rm -rf "$root"
   (umask 077 && mkdir -p "$root" "$root"/{home,tmp,repos,ktrlr} "$agent/extensions")
+  # The core's holder runs without PI_CODING_AGENT_DIR, so a pi in a terminal of --core reads the home's agent dir.
+  mkdir "$root/home/.pi" && ln -s "$agent" "$root/home/.pi/agent"
   [[ -z $login ]] || ln -s "$own/auth.json" "$agent/auth.json"
   [[ -z $hc ]] || printf '%s' "$hc" >"$root/hc"
   jq -n --arg model "$model" --arg level "${KTRLR_PI_THINKING:-low}" \
