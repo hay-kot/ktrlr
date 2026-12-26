@@ -295,6 +295,8 @@ pub(crate) struct ModelNews {
     pub(crate) handed_back: Vec<String>,
     /// The texts of the messages the agent took, so it cannot hand them back any more.
     pub(crate) taken: Vec<String>,
+    /// The texts of the messages the agent refused, with its reason. They would only be refused again, so they show as not sent.
+    pub(crate) not_taken: Vec<(String, String)>,
     /// The turn that ended was one Ktrlr stopped, or the one that begins is one the agent still owes a stop.
     pub(crate) stopped: bool,
     /// The items the record changed are the conversation's history, which the agent's process answered (codex, ACP).
@@ -568,8 +570,8 @@ impl Unread {
 /// A message the agent handed back when it was stopped.
 struct HandedBack {
     message: Unread,
-    /// False for a text that is none of the messages Ktrlr sent: an extension wrote it, or rewrote the person's.
-    known: bool,
+    /// Why it shows as not sent instead of going to the queue.
+    not_queued: Option<String>,
 }
 
 enum Way {
@@ -810,10 +812,13 @@ impl Conversation {
         let place = self.record_place();
         let stray = |(n, text): (usize, &String)| {
             let draft = Draft { text: text.clone(), attachments: Vec::new() };
-            HandedBack { message: Unread { id: format!("returned-{place}-{n}"), draft, runs: Vec::new(), verbatim: text.starts_with(KEEP_PLAIN), text: text.clone() }, known: false }
+            HandedBack {
+                message: Unread { id: format!("returned-{place}-{n}"), draft, runs: Vec::new(), verbatim: text.starts_with(KEEP_PLAIN), text: text.clone() },
+                not_queued: Some(queue::NOT_OURS.to_owned()),
+            }
         };
         let strays: Vec<HandedBack> = strays.into_iter().enumerate().map(stray).collect();
-        messages.into_iter().map(|message| HandedBack { message, known: true }).chain(strays).collect()
+        messages.into_iter().map(|message| HandedBack { message, not_queued: None }).chain(strays).collect()
     }
 
     /// Takes the messages the fold holds until the agent is ready out of the conversation, for its next process.
@@ -838,7 +843,7 @@ impl Conversation {
             self.transcript.retain(|item| item.id != id);
             self.unbegun |= began;
             let message = Unread { verbatim: self.approved_items.contains(&id), text: draft.text.clone(), id, draft, runs };
-            messages.push(HandedBack { message, known: true });
+            messages.push(HandedBack { message, not_queued: None });
         }
         messages
     }
@@ -4783,6 +4788,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let waited = conversation.waits_to_leave();
     news.taken.iter().for_each(|text| conversation.took(text));
     let mut handed_back = if news.handed_back.is_empty() { Vec::new() } else { conversation.take_handed_back(&news.handed_back) };
+    for (text, reason) in std::mem::take(&mut news.not_taken) {
+        handed_back.extend(conversation.take_handed_back(&[text]).into_iter().map(|back| HandedBack { not_queued: Some(reason.clone()), ..back }));
+    }
     if conversation.replaying {
         conversation.handed_back.append(&mut handed_back);
     }
@@ -6262,7 +6270,7 @@ mod tests {
 
     fn handed_back(conversation: &mut Conversation, texts: &[&str]) -> Vec<(String, bool)> {
         let texts: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
-        conversation.take_handed_back(&texts).into_iter().map(|back| (if back.known { back.message.id } else { back.message.draft.text }, back.known)).collect()
+        conversation.take_handed_back(&texts).into_iter().map(|back| (if back.not_queued.is_none() { back.message.id } else { back.message.draft.text }, back.not_queued.is_none())).collect()
     }
 
     fn known(ids: &[&str]) -> Vec<(String, bool)> {

@@ -537,7 +537,7 @@ pub(crate) struct Fold {
     unanswered: BTreeMap<String, (String, bool)>,
     /// The ones a stop gave up on (`release_interrupt`). They hold no other stop, but pi can still queue one and answer it.
     given_up: BTreeMap<String, (String, bool)>,
-    /// A stop whose abort waits until pi has answered every steer (`interrupt`).
+    /// A stop whose abort waits until pi has answered the prompts before it (`interrupt`).
     stop_waits: bool,
     /// The steers that wait in pi, as its last `queue_update` lists them: the person's, and those an extension sent.
     queued: Vec<String>,
@@ -557,7 +557,8 @@ pub(crate) struct Fold {
     subagent_stops: Vec<SubagentStop>,
     /// A replay is under way, and only its end tells whether a run goes that a message would have to steer.
     catching_up: bool,
-    /// Messages sent during the replay.
+    /// Messages sent during the replay, or after a stop that pi has not answered: pi queues a steer that comes while it aborts, and then
+    /// starts no run for it.
     held: Vec<(String, Attachments)>,
 }
 
@@ -591,6 +592,10 @@ fn not_stopped(items: &mut Transcript, stop: &str, record: &Value) -> String {
     let text = format!("pi did not stop the subagent: {}", record["error"].as_str().unwrap_or("it gave no reason"));
     items.entry(&id, || Item { text, ..new_item(&id, ItemKind::Notice) });
     id
+}
+
+fn refusal(record: &Value) -> String {
+    record["error"].as_str().unwrap_or("pi refused the prompt").to_owned()
 }
 
 fn extension_commands(data: &Value) -> BTreeSet<String> {
@@ -657,7 +662,7 @@ impl Fold {
         }
     }
 
-    fn prompt(&mut self, text: &str, attachments: &Attachments, steers: bool) -> Value {
+    fn prompt(&mut self, text: &str, attachments: &Attachments) -> Value {
         self.requests += 1;
         let (images, unread) = prompt_images(attachments);
         let rest = Attachments { images: unread, files: attachments.files.clone(), ..Attachments::default() };
@@ -665,31 +670,54 @@ impl Fold {
         if !images.is_empty() {
             prompt["images"] = Value::Array(images);
         }
-        if steers {
+        // pi can have begun the run of a prompt it has not answered, and refuses one that does not steer it. With no run in the end, a steer
+        // starts one.
+        if self.running || !self.unanswered.is_empty() {
             prompt["streamingBehavior"] = json!("steer");
-        } else {
-            self.stop_waits = false;
         }
         self.note_prompt(&prompt);
         prompt
     }
 
-    fn waits_for_steers(&self) -> bool {
-        self.unanswered.values().any(|(_, steer)| *steer)
+    /// Sends the messages it holds, once nothing keeps them back.
+    fn release_held(&mut self) -> Vec<Value> {
+        if self.holds() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.held).iter().map(|(text, attachments)| self.prompt(text, attachments)).collect()
     }
 
-    /// pi answered a prompt. One it refused, or that an extension handled, never shows as a message. One it queued is the last text
+    fn holds(&self) -> bool {
+        self.catching_up || self.stop_waits || self.aborts > 0
+    }
+
+    /// Whether an abort now would miss a prompt from before it: a steer that pi has yet to queue, or one whose run pi has yet to begin.
+    fn abort_comes_early(&self) -> bool {
+        self.unanswered.values().any(|(_, steer)| *steer || !self.running)
+    }
+
+    /// Whether a prompt that came to nothing leaves the turn to another one.
+    fn another_goes_on(&self) -> bool {
+        self.running || !self.unanswered.is_empty()
+    }
+
+    /// pi answered a prompt. One it refused goes out again after the turn of another one; with no other it would only be refused again. One
+    /// that an extension handled never shows as a message. One it queued is the last text
     /// it listed before the answer, written out when it was a template. The last answer a stop waits for lets the stop go out.
     fn prompt_answered(&mut self, record: &Value) -> Vec<Value> {
         let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id).or_else(|| self.given_up.remove(id)));
         if let Some((text, steer)) = answered {
-            if record["success"] == false || record["data"]["disposition"] == "handled" {
+            if record["success"] == false && self.another_goes_on() {
+                self.news.handed_back.push(text);
+            } else if record["success"] == false {
+                self.news.not_taken.push((text, refusal(record)));
+            } else if record["data"]["disposition"] == "handled" {
                 self.news.taken.push(text);
             } else if record["data"]["disposition"] == "queued" || steer && record["data"]["disposition"].is_null() {
                 self.own_queued.extend(self.queued.last().cloned());
             }
         }
-        if self.waits_for_steers() { Vec::new() } else { self.release_interrupt() }
+        if self.abort_comes_early() { Vec::new() } else { self.release_interrupt() }
     }
 
     /// Takes back the person's messages waiting in pi, when it holds any or can hold one it has not answered. pi throws away what
@@ -883,12 +911,9 @@ impl FoldApi for Fold {
                 let error = self.error.take().filter(|_| record["aborted"] != true);
                 (closed, Signal::TurnDone { error })
             }
-            "response" if record["success"] == false && record["command"] == "prompt" => {
-                self.running = false;
-                (Vec::new(), Signal::TurnDone { error: Some(record["error"].as_str().unwrap_or("pi refused the prompt").to_owned()) })
-            }
+            "response" if record["success"] == false && record["command"] == "prompt" && !self.another_goes_on() => (Vec::new(), Signal::TurnDone { error: Some(refusal(record)) }),
             // A prompt that ran no model work (an extension command) never settles, so it ends the turn here.
-            "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.running => (self.close_cancelled(items), Signal::TurnDone { error: None }),
+            "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.another_goes_on() => (self.close_cancelled(items), Signal::TurnDone { error: None }),
             // A stop of a dialog that an extension opened between turns: no run settles after it.
             "response" if record["command"] == "abort" && !self.running && self.unanswered.is_empty() && !self.cancelled.is_empty() => {
                 self.news.stopped = true;
@@ -941,6 +966,7 @@ impl FoldApi for Fold {
             },
             _ => (Vec::new(), Signal::None),
         };
+        replies.extend(self.release_held());
         (changed, signal, replies)
     }
 
@@ -951,11 +977,8 @@ impl FoldApi for Fold {
     /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a steer,
     /// pi delivers it after the current assistant turn finishes its tool calls, before its next model call.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        if self.catching_up {
-            self.held.push((text.to_owned(), attachments.clone()));
-            return Vec::new();
-        }
-        vec![self.prompt(text, attachments, self.running)]
+        self.held.push((text.to_owned(), attachments.clone()));
+        self.release_held()
     }
 
     fn message_text(&self, record: &Value) -> Option<String> {
@@ -999,24 +1022,20 @@ impl FoldApi for Fold {
 
     fn caught_up(&mut self) -> Vec<Value> {
         self.catching_up = false;
-        let mut out = vec![list_commands()];
-        for (text, attachments) in std::mem::take(&mut self.held) {
-            // pi can have begun the run of a prompt it has not answered, and refuses one that does not steer it.
-            out.push(self.prompt(&text, &attachments, self.running || !self.unanswered.is_empty()));
-        }
-        out
+        std::iter::once(list_commands()).chain(self.release_held()).collect()
     }
 
     /// The queue first, or pi still gives the model a message that waits in it: some in the run that stops, the rest with
     /// the next prompt. The abort, then a cancel for each dialog still open: the abort does not release a dialog pi waits on.
     ///
     /// pi queues a steer some time after it reads it, so a clear right behind one misses it, and the aborted run ends within
-    /// milliseconds and takes it. With a steer unanswered the abort therefore waits for the answer, and the queue is cleared once
+    /// milliseconds and takes it. It also forgets an abort that comes before the run of the first prompt. With such a prompt unanswered the
+    /// abort therefore waits for the answer, and the queue is cleared once
     /// more before it (`prompt_answered`). An extension can keep that answer back, so the wait has an end (`release_interrupt`) and a
     /// second stop does not wait.
     fn interrupt(&mut self) -> Vec<Value> {
         let clear = self.clear();
-        self.stop_waits = !self.stop_waits && self.waits_for_steers();
+        self.stop_waits = !self.stop_waits && self.abort_comes_early();
         let abort = (!self.stop_waits).then(|| self.abort());
         self.cancelled.extend(self.dialogs.iter().cloned());
         let cancels = std::mem::take(&mut self.dialogs).into_iter().map(|id| json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
@@ -1444,6 +1463,83 @@ fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<
 mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::SubagentStatus;
+
+    fn answer(id: &Value, disposition: &str) -> Value {
+        json!({"id": id, "type": "response", "command": "prompt", "success": true, "data": {"disposition": disposition}})
+    }
+
+    fn refusal(id: &Value) -> Value {
+        json!({"id": id, "type": "response", "command": "prompt", "success": false, "error": "no"})
+    }
+
+    fn kinds(records: &[Value]) -> Vec<&str> {
+        records.iter().map(|r| r["type"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_message_behind_one_pi_has_not_answered_steers_its_run() {
+        let mut fold = Fold::default();
+        assert!(fold.send("one", &Attachments::default())[0].get("streamingBehavior").is_none());
+        assert_eq!(fold.send("two", &Attachments::default())[0]["streamingBehavior"], "steer");
+    }
+
+    #[test]
+    fn a_prompt_pi_refuses_ends_no_turn_that_another_one_starts_or_runs() {
+        for runs in [false, true] {
+            let (mut fold, mut items) = (Fold::default(), Transcript::default());
+            let one = fold.send("one", &Attachments::default())[0]["id"].clone();
+            if runs {
+                fold.apply(&mut items, &answer(&one, "started"));
+                fold.apply(&mut items, &json!({"type": "agent_start"}));
+            }
+            let two = fold.send("two", &Attachments::default())[0]["id"].clone();
+            assert_eq!(fold.apply(&mut items, &refusal(&two)).1, Signal::None, "{runs}");
+            assert_eq!((fold.take_news().handed_back, fold.running), (vec!["two".to_owned()], runs));
+        }
+    }
+
+    /// In the queue it would go out again at once, and pi would refuse it again.
+    #[test]
+    fn a_prompt_pi_refuses_with_no_other_ends_its_turn_and_was_not_sent() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let one = fold.send("one", &Attachments::default())[0]["id"].clone();
+        assert_eq!(fold.apply(&mut items, &refusal(&one)).1, Signal::TurnDone { error: Some("no".into()) });
+        let news = fold.take_news();
+        assert_eq!((news.not_taken, news.handed_back.is_empty()), (vec![("one".to_owned(), "no".to_owned())], true));
+    }
+
+    #[test]
+    fn a_command_an_extension_handled_ends_no_turn_that_the_next_message_starts() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["/deploy", "two"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        assert_eq!(fold.apply(&mut items, &answer(&ids[0], "handled")).1, Signal::None);
+        assert_eq!(fold.apply(&mut items, &refusal(&ids[1])).1, Signal::TurnDone { error: Some("no".into()) });
+    }
+
+    #[test]
+    fn a_stop_right_behind_the_first_messages_waits_until_pi_answered_them() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["one", "two"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        assert_eq!(kinds(&fold.interrupt()), ["clear_queue"], "pi would forget an abort that comes before the run");
+        fold.apply(&mut items, &json!({"type": "queue_update", "steering": ["two"], "followUp": []}));
+        assert!(fold.apply(&mut items, &answer(&ids[1], "queued")).2.is_empty());
+        assert_eq!(kinds(&fold.apply(&mut items, &answer(&ids[0], "started")).2), ["clear_queue", "abort"]);
+    }
+
+    /// pi queues a steer that comes while it aborts, and starts no run for it.
+    #[test]
+    fn a_message_after_a_stop_goes_out_when_pi_answered_the_abort() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let one = fold.send("one", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &answer(&one, "started"));
+        fold.apply(&mut items, &json!({"type": "agent_start"}));
+        assert_eq!(kinds(&fold.interrupt()), ["abort"]);
+        assert!(fold.send("two", &Attachments::default()).is_empty() && fold.held_messages() == 1);
+        assert!(!kinds(&fold.apply(&mut items, &json!({"type": "agent_settled", "aborted": true})).2).contains(&"prompt"));
+        let out = fold.apply(&mut items, &json!({"type": "response", "command": "abort", "success": true})).2;
+        assert_eq!((kinds(&out), out[0]["message"].as_str(), out[0].get("streamingBehavior")), (vec!["prompt"], Some("two"), None));
+        assert_eq!(fold.held_messages(), 0);
+    }
 
     /// pi refuses a prompt without `streamingBehavior` once a run has begun, and it can have begun one it has not announced.
     #[test]
@@ -1951,12 +2047,15 @@ mod tests {
         fold.apply(&mut items, &json!({"type":"agent_start"}));
         fold.apply(&mut items, &held(&["an extension's"]));
         assert_eq!(types(fold.interrupt()), ["abort"], "none of these is the person's");
+        let aborted = json!({"type":"response","command":"abort","success":true});
+        fold.apply(&mut items, &aborted);
         let id = fold.send("/tidy", &Attachments::default())[0]["id"].clone();
         fold.apply(&mut items, &held(&["an extension's", "Tidy the diff."]));
         fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
         assert_eq!(types(fold.interrupt()), ["clear_queue", "abort"], "the template is the person's, written out");
         fold.apply(&mut items, &held(&["an extension's"]));
         assert_eq!(types(fold.interrupt()), ["abort"], "pi delivered it");
+        (0..2).for_each(|_| drop(fold.apply(&mut items, &aborted)));
         let id = fold.send("two", &Attachments::default())[0]["id"].clone();
         fold.apply(&mut items, &held(&["an extension's", "two"]));
         fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":true}));
@@ -2192,10 +2291,14 @@ mod tests {
     #[test]
     fn a_prompt_during_a_run_steers_it() {
         let mut fold = Fold::default();
-        assert!(fold.send("first", &Attachments::default())[0].get("streamingBehavior").is_none());
+        let first = fold.send("first", &Attachments::default()).remove(0);
+        assert!(first.get("streamingBehavior").is_none());
+        fold.apply(&mut Transcript::default(), &answer(&first["id"], "started"));
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_start"}));
-        assert_eq!(fold.send("second", &Attachments::default())[0]["streamingBehavior"], "steer");
+        let second = fold.send("second", &Attachments::default()).remove(0);
+        assert_eq!(second["streamingBehavior"], "steer");
         assert_eq!(fold.steer(), Steer::Native);
+        fold.apply(&mut Transcript::default(), &answer(&second["id"], "queued"));
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
         assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
     }
@@ -2248,9 +2351,11 @@ mod tests {
         let steer = fold.send("one", &Attachments::default())[0]["id"].clone();
         assert_eq!(fold.interrupt().len(), 1);
         fold.apply(&mut items, &json!({"type":"agent_settled","aborted":false}));
-        fold.send("two", &Attachments::default());
-        let (_, _, replies) = fold.apply(&mut items, &json!({"id":steer,"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
-        assert!(replies.is_empty(), "{replies:?}");
+        assert!(fold.send("two", &Attachments::default()).is_empty());
+        assert_eq!(kinds(&fold.apply(&mut items, &answer(&steer, "started")).2), ["abort"], "the message from before the stop");
+        fold.apply(&mut items, &json!({"type":"agent_settled","aborted":true}));
+        let (_, _, replies) = fold.apply(&mut items, &json!({"type":"response","command":"abort","success":true}));
+        assert_eq!((replies.len(), replies[0]["message"].as_str()), (1, Some("two")), "{replies:?}");
     }
 
     #[test]
@@ -2266,7 +2371,8 @@ mod tests {
         assert_eq!(fold.take_news().taken, ["/deploy"]);
         let id = fold.send("/refused", &Attachments::default())[0]["id"].clone();
         fold.apply(&mut items, &json!({"id":id,"type":"response","command":"prompt","success":false,"error":"no model"}));
-        assert_eq!(fold.take_news().taken, ["/refused"]);
+        let news = fold.take_news();
+        assert_eq!((news.taken.len(), news.not_taken), (0, vec![("/refused".to_owned(), "no model".to_owned())]));
     }
 
     #[test]

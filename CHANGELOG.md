@@ -10,6 +10,8 @@
 - A message you send to pi while Ktrlr catches up with it after a restart now joins the turn that still runs. The same goes for one right behind a message that pi has not answered yet. Before, pi could refuse it.
 - Queued messages wait for a message you send to Claude or pi while Ktrlr catches up with the agent after a restart. Before, a queued message could go out right behind it. The message also shows below the earlier ones, where it could show above them.
 - Stop also works when you press it while Ktrlr catches up with Claude or pi after a restart: the turn that still runs stops, also one the agent began by itself, and the queue waits. A question that a pi extension left open closes too. An agent that does not react is ended, as with any other stop.
+- A message you send to pi right behind another one now reaches it. Before, pi could refuse the second one, and Ktrlr showed it as sent and the turn as over while pi went on. A message that pi refuses for another reason, such as a missing API key, now shows as not sent.
+- Stop now works right after your first message to pi. Before, pi could ignore it and answer. A message you send right after a Stop waits until pi has stopped, where it could get stuck in pi.
 - When Claude refuses two models in a row, the session goes back to the last one that worked, also after a restart of Ktrlr. Before, it could end on the default model or on a refused one.
 - Stop now takes back a message that waits for Codex to open its conversation or to start its turn: it goes back to the queue. So does one that Codex refused because its turn was over. A turn that Codex is about to start stops too. Before, Codex went on after the stop.
 

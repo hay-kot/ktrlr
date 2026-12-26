@@ -17,7 +17,8 @@ use crate::errors::store_error;
 const STEER_PREFIX: &str = "steer-";
 
 /// Why a text the agent handed back that is none of the person's messages shows as not sent.
-const NOT_OURS: &str = "The agent gave this back when it was stopped, and Ktrlr does not know which message it was.";
+/// For a text that is none of the messages Ktrlr sent: an extension wrote it, or rewrote the person's.
+pub(super) const NOT_OURS: &str = "The agent gave this back when it was stopped, and Ktrlr does not know which message it was.";
 
 fn stamp() -> Timestamp {
     Timestamp(i64::try_from(now_ms()).unwrap_or(i64::MAX))
@@ -196,7 +197,7 @@ pub(super) fn put_back(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvK
     }
     let machine = state.sessions.get(&key.session).map(|session| session.machine).map_err(|e| store_error(e).message);
     let (mut ids, mut runs) = (Vec::new(), Vec::new());
-    for HandedBack { message, known } in messages {
+    for HandedBack { message, not_queued } in messages {
         let new = QueuedPrompt {
             id: format!("{STEER_PREFIX}{}", message.id),
             machine: machine.clone().unwrap_or_default(),
@@ -210,7 +211,7 @@ pub(super) fn put_back(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvK
             verbatim: message.verbatim,
         };
         let refused = match &machine {
-            _ if !known => Some(NOT_OURS.to_owned()),
+            _ if not_queued.is_some() => not_queued,
             Ok(_) => state.sessions.queue_add(&new).err().map(|e| store_error(e).message),
             Err(e) => Some(e.clone()),
         };

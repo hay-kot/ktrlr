@@ -19993,6 +19993,65 @@ done
     assert_eq!((codex_got(&codex, "turn/start"), queued_texts(&view)), (vec!["one".to_owned(), "later".to_owned()], vec!["two".to_owned()]), "{view}");
 }
 
+/// A pi that has "no key" for one message, and refuses "busy" while the run of another one goes.
+#[cfg(unix)]
+const REFUSING_PI: &str = r#"#!/bin/sh
+answer() { printf '{"id":"%s","type":"response","command":"prompt",%s}\n' "$(printf '%s' "$1" | sed 's/.*"id":"\([^"]*\)".*/\1/')" "$2"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  case "$line" in *'"message":"no key"'*) answer "$line" '"success":false,"error":"No API key found"'; continue ;; esac
+  answer "$line" '"success":true,"data":{"disposition":"started"}'
+  printf '{"type":"agent_start"}\n'
+  while [ ! -e "$0.go" ]; do
+    IFS= read -r more || break
+    printf '%s\n' "$more" >> "$0.lines"
+    case "$more" in *'"message":"busy"'*) answer "$more" '"success":false,"error":"Agent is already processing."' ;; esac
+  done
+  printf '{"type":"agent_settled","aborted":false}\n'
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_message_pi_refuses_while_another_one_runs_waits_in_the_queue_for_the_end_of_that_turn() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), REFUSING_PI);
+    let id = create_id(&mut conn, json!({"name": "refuses", "path": h.folder("refuses"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    ["one", "busy"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    let view = conversation_until(&mut conn, &id, |v| queued_texts(v) == ["busy"]);
+    assert_eq!((view["status"].as_str(), view["error"].is_null(), user_rows(&view)), (Some("working"), true, vec!["one".to_owned()]), "{view}");
+    flag(&pi, "go");
+    // Lets the run look at the flag.
+    conn.call("conversation.send", json!({"session": id, "text": "last"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && user_rows(v).contains(&"busy".to_owned()));
+    assert!(unsent(&view).is_empty(), "{view}");
+    assert_eq!(beside(&pi, "lines").matches(r#""message":"busy""#).count(), 2, "once refused and once taken");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_pi_refuses_shows_as_not_sent_once_also_after_a_restart() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), REFUSING_PI);
+    let id = create_id(&mut conn, json!({"name": "refuses", "path": h.folder("refuses"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "no key"})).unwrap();
+    let texts = |v: &Value| unsent(v).into_iter().map(|u| u.1).collect::<Vec<_>>();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && !unsent(v).is_empty());
+    assert_eq!((texts(&view), queued(&view).len()), (vec!["no key".to_owned()], 0), "{view}");
+    assert!(view.to_string().contains("No API key found"), "{view}");
+    h.restart();
+    let mut conn = h.conn();
+    replay_ends(&mut conn, &id);
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((texts(&view), queued(&view).len()), (vec!["no key".to_owned()], 0), "{view}");
+    assert_eq!(beside(&pi, "lines").matches("no key").count(), 1);
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh
@@ -21532,7 +21591,7 @@ fn a_message_that_cannot_be_queued_after_a_stop_shows_as_not_sent() {
 }
 
 /// A pi whose run ends by itself while the third message is still in preflight: it answers that one "started" and runs it. With
-/// `$0.waits` that run begins only with the next message, and the abort it read before then ends it. While `$0.holds` exists it does
+/// `$0.waits` that run begins only once `$0.begins` exists, and the abort it read before then ends it. While `$0.holds` exists it does
 /// not act on an abort.
 #[cfg(unix)]
 const SETTLES_UNDER_STOP_PI: &str = r#"#!/bin/bash
@@ -21541,7 +21600,6 @@ ok() { printf '{"id":"%s","type":"response","command":"prompt","success":true,"d
 mark() { printf '{"type":"tool_execution_start","toolCallId":"%s","toolName":"bash","args":{"command":"true"}}\n' "$1"; }
 n=0
 late=
-owed=
 while IFS= read -r line; do
   case "$line" in
     *'"type":"prompt"'*)
@@ -21555,7 +21613,7 @@ while IFS= read -r line; do
         *)
           ok "$id" started
           printf '{"type":"agent_start"}\n'
-          if [ -n "$owed" ]; then owed=; printf '{"type":"agent_settled","aborted":true}\n'; mark after; fi ;;
+          mark later ;;
       esac ;;
     *'"type":"clear_queue"'*)
       if [ -n "$late" ]; then
@@ -21574,7 +21632,13 @@ while IFS= read -r line; do
       fi ;;
     *'"type":"abort"'*)
       while [ -e "$0.holds" ]; do sleep 0.05; done
-      if [ -e "$0.waits" ]; then owed=1; else printf '{"type":"agent_settled","aborted":true}\n'; mark after; fi ;;
+      if [ -e "$0.waits" ]; then
+        while [ ! -e "$0.begins" ]; do sleep 0.05; done
+        printf '{"type":"agent_start"}\n'
+      fi
+      printf '{"type":"agent_settled","aborted":true}\n'
+      mark after
+      printf '{"type":"response","command":"abort","success":true}\n' ;;
   esac
 done
 "#;
@@ -21636,18 +21700,20 @@ fn a_restart_before_a_held_stop_ends_the_next_run_keeps_the_queue_stopped() {
     assert_eq!((waiting(&after), read_prompts(&pi)), (vec!["two".to_owned()], ["one", "two", "three"].map(str::to_owned).to_vec()), "{after}");
 }
 
-/// A message sent after the Stop releases the queue. When it comes just before the run that the Stop's abort ends, the queue waits again.
+/// A message sent after the Stop releases the queue. It can come just before the run that the Stop is for, which must not take it along.
 #[cfg(unix)]
 #[test]
-fn a_held_stop_that_ends_the_run_of_a_new_message_stops_the_queue_again() {
+fn a_message_sent_under_a_held_stop_runs_after_the_run_that_the_stop_ends() {
     let h = Harness::start();
     let (id, pi) = held_stop(&h, "settles-sent", &["waits"]);
     let mut conn = h.conn();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && has_item(v, "answered"));
     conn.call("conversation.send", json!({"session": id, "text": "four"})).unwrap();
-    let after = conversation_until(&mut conn, &id, |v| has_item(v, "after"));
-    assert_eq!((waiting(&after), read_prompts(&pi).last().map(String::as_str)), (vec!["two".to_owned()], Some("four")), "{after}");
-    assert!(queue_is_stopped(&h.paths, &id, "pi"), "the next daemon would start the queue");
+    assert_eq!(read_prompts(&pi), ["one", "two", "three"], "pi would queue it into the run that it aborts");
+    flag(&pi, "begins");
+    let later = conversation_until(&mut conn, &id, |v| has_item(v, "later"));
+    assert_eq!((later["status"].as_str(), waiting(&later), read_prompts(&pi).last().map(String::as_str)), (Some("working"), vec!["two".to_owned()], Some("four")), "{later}");
+    assert!(!queue_is_stopped(&h.paths, &id, "pi"), "the queue goes on behind the new message");
 }
 
 /// A guest's approved message that waited in pi over a daemon restart keeps its mark when a Stop takes it back: it goes out as plain words.
@@ -26100,7 +26166,7 @@ while IFS= read -r line; do
       if [ -e "$0.stopped" ]; then printf '{"type":"agent_settled","aborted":false}\n'; fi ;;
     *'"type":"abort"'*)
       : > "$0.stopped"
-      printf '{"type":"agent_settled","aborted":true}\n{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n' ;;
+      printf '{"type":"agent_settled","aborted":true}\n{"type":"response","command":"abort","success":true}\n{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Go?"}\n' ;;
   esac
 done
 "#;
