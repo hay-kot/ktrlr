@@ -4648,6 +4648,11 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         }
         conversation.transcript.put_last(waiting);
         push_released(inner, key, conversation, records);
+        // One that an earlier daemon gave back already is no longer among the unread.
+        let mut refused = conversation.driver.as_mut().map(|driver| driver.take_refused()).unwrap_or_default();
+        refused.retain(|text| conversation.unread.iter().any(|unread| unread.reads_as(text)));
+        let refused = conversation.take_handed_back(&refused);
+        conversation.handed_back.extend(refused);
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);

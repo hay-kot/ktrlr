@@ -413,7 +413,8 @@ impl Fold {
 
     /// Starts a turn with the first held message when no turn runs or starts, and keeps the rest held to steer it.
     fn start_held(&mut self) -> Vec<Value> {
-        if self.turn.is_some() || self.turn_starting() {
+        // In a replay the notes tell only later whether an earlier daemon did this already.
+        if self.catching_up || self.turn.is_some() || self.turn_starting() {
             return Vec::new();
         }
         let Some(thread) = self.thread.clone() else { return Vec::new() };
@@ -427,6 +428,32 @@ impl Fold {
             return Vec::new();
         };
         vec![self.turn_start(&thread, &text, &attachments)]
+    }
+
+    /// A steer that codex refuses starts a turn of its own, but not after a stop.
+    fn stop_steers(&mut self) {
+        for pending in self.pending.values_mut() {
+            if let Pending::Steer { stopped, .. } = pending {
+                *stopped = true;
+            }
+        }
+    }
+
+    /// An earlier daemon sent the message `input`. When that is one of the refused steers, it went out again.
+    fn went_again(&mut self, input: &Value) -> bool {
+        let sent = handed_text(input.as_array().map_or(&[][..], Vec::as_slice));
+        let again = self.refused.iter().position(|(text, attachments)| handed_text(&input_items(text, attachments)) == sent);
+        again.map(|at| self.refused.remove(at)).is_some()
+    }
+
+    /// As `went_again`, for one that started a turn. The notes have what a daemon sends on a record just before that record, so the refusal
+    /// is still to come.
+    fn went_again_early(&mut self, input: &Value) {
+        let sent = handed_text(input.as_array().map_or(&[][..], Vec::as_slice));
+        let is_it = |pending: &Pending| matches!(pending, Pending::Steer { text, attachments, .. } if handed_text(&input_items(text, attachments)) == sent);
+        if let Some(steer) = self.pending.iter().filter(|(_, pending)| is_it(pending)).map(|(id, _)| *id).min() {
+            self.pending.insert(steer, Pending::Other);
+        }
     }
 
     fn thread_gets_written(&mut self) {
@@ -568,6 +595,9 @@ impl Fold {
                 if stops {
                     // What waits or steers by now was sent after the stop, so it starts the next turn.
                     return (Vec::new(), Signal::None, vec![self.turn_interrupt(&thread, &turn)]);
+                }
+                if self.catching_up {
+                    return (Vec::new(), Signal::None, Vec::new());
                 }
                 let mut held = std::mem::take(&mut self.refused);
                 held.append(&mut self.steers);
@@ -719,15 +749,14 @@ impl FoldApi for Fold {
     }
 
     fn take_refused(&mut self) -> Vec<String> {
+        if self.catching_up {
+            return Vec::new();
+        }
         std::mem::take(&mut self.refused).iter().map(|(text, attachments)| handed_text(&input_items(text, attachments))).collect()
     }
 
     fn interrupt(&mut self) -> Vec<Value> {
-        for pending in self.pending.values_mut() {
-            if let Pending::Steer { stopped, .. } = pending {
-                *stopped = true;
-            }
-        }
+        self.stop_steers();
         self.stop_starting = self.turn.is_none() && self.turn_starting();
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
         vec![self.turn_interrupt(&thread, &turn)]
@@ -785,7 +814,19 @@ impl FoldApi for Fold {
             "skills/list" => Pending::Skills,
             "turn/start" => {
                 self.thread_gets_written();
+                if !self.went_again(&params["input"]) {
+                    self.went_again_early(&params["input"]);
+                }
                 Pending::Turn
+            }
+            "turn/steer" => {
+                self.went_again(&params["input"]);
+                let (text, attachments) = sent_input(&params["input"]);
+                Pending::Steer { text, attachments, stopped: false }
+            }
+            "turn/interrupt" => {
+                self.stop_steers();
+                Pending::Other
             }
             _ => Pending::Other,
         };
@@ -1131,6 +1172,14 @@ fn handed_text(input: &[Value]) -> String {
     Value::from(input.iter().filter(|part| part["type"] != "skill").cloned().collect::<Vec<Value>>()).to_string()
 }
 
+/// The message that `input_items` made `input` of. Its files are words of the text by now, and only one with a skill can call one.
+fn sent_input(input: &Value) -> (String, Attachments) {
+    let parts = |kind: &'static str| input.as_array().into_iter().flatten().filter(move |part| part["type"] == kind);
+    let text = parts("text").filter_map(|part| part["text"].as_str()).collect();
+    let images = parts("localImage").filter_map(|part| part["path"].as_str().map(str::to_owned)).collect();
+    (text, Attachments { images, verbatim: parts("skill").next().is_none(), ..Attachments::default() })
+}
+
 fn input_items(text: &str, attachments: &Attachments) -> Vec<Value> {
     let words = attachments.files_in_text(text);
     let mut items: Vec<Value> = if words.trim().is_empty() { Vec::new() } else { vec![json!({ "type": "text", "text": words })] };
@@ -1404,6 +1453,31 @@ mod tests {
         let next = fold.send("two", &Attachments::default());
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": next[0]["id"], "result": {"turn": {"id": "tu-2"}}}));
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_steer_codex_refused_in_a_replay_is_left_unless_an_earlier_daemon_sent_it_again() {
+        let with_all = Attachments { images: vec!["/w/a.png".into()], files: vec!["/w/notes.md".into()], ..Attachments::default() };
+        for again in ["never", "before the refusal", "after it"] {
+            let (mut fold, mut items) = running_turn();
+            let steer = fold.send("late", &with_all).remove(0);
+            fold.pending.clear();
+            fold.catching_up = true;
+            fold.replay_sent(&steer);
+            let resent = json!({"id": 90, "method": "turn/start", "params": {"threadId": "th", "input": steer["params"]["input"]}});
+            if again == "before the refusal" {
+                fold.replay_sent(&resent);
+            }
+            run(&mut fold, &mut items, json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn to steer"}}));
+            let (_, _, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
+            assert!(out.is_empty() && fold.take_refused().is_empty(), "the rest of the replay decides: {out:?}");
+            if again == "after it" {
+                fold.replay_sent(&resent);
+            }
+            assert!(fold.caught_up().is_empty());
+            let left: Vec<String> = fold.message_text(&steer).into_iter().filter(|_| again == "never").collect();
+            assert_eq!(fold.take_refused(), left, "{again}");
+        }
     }
 
     #[test]

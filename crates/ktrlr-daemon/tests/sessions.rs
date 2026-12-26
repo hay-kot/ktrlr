@@ -19948,11 +19948,14 @@ fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
 }
 
 /// A codex that holds its answer to thread/start while $0.thread exists, and to turn/start while $0.turn does. A turn ends when it is
-/// interrupted. It writes each line it reads to $0.lines.
+/// interrupted, or when $0.steer goes, for which its answer to turn/steer waits. It writes each line it reads to $0.lines.
 #[cfg(unix)]
 const SLOW_CODEX: &str = r#"#!/bin/sh
 turn=
 while IFS= read -r line; do
+  # Before the line shows in $0.lines, or a test that waits for it there can take the flag away first.
+  outlived=
+  [ -e "$0.steer" ] && outlived=1
   printf '%s\n' "$line" >> "$0.lines"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
@@ -19968,6 +19971,11 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{}}\n{"method":"turn/completed","params":{"turn":{"id":"%s","status":"interrupted"}}}\n' "$id" "$turn"
       turn= ;;
     *'"method":"turn/steer"'*)
+      if [ -n "$outlived" ]; then
+        while [ -e "$0.steer" ]; do sleep 0.05; done
+        printf '{"method":"turn/completed","params":{"turn":{"id":"%s","status":"completed"}}}\n' "$turn"
+        turn=
+      fi
       if [ -n "$turn" ]; then printf '{"id":%s,"result":{}}\n' "$id"; else printf '{"id":%s,"error":{"code":-32600,"message":"no active turn to steer"}}\n' "$id"; fi ;;
   esac
 done
@@ -20011,6 +20019,57 @@ fn a_stop_takes_back_the_message_that_waits_for_codex_to_open_its_thread() {
         conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
         wait_until("the next turn", || !codex_got(&codex, "turn/start").is_empty());
         assert_eq!((codex_got(&codex, "turn/start"), codex_got(&codex, "turn/steer").len()), (vec!["three".to_owned()], 0), "{restarts}");
+    }
+}
+
+/// codex refuses a steer whose turn is over. A daemon that reads the refusal in a replay has the message only from the notes.
+#[cfg(unix)]
+#[test]
+fn a_steer_that_codex_refused_around_a_restart_starts_the_next_turn_once() {
+    for refused in ["before the restart", "in between", "after the replay", "in between, stopped"] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let (id, codex) = slow_codex(&h, "steer");
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        let out = only_host(&h, &id).join("out");
+        wait_until("the turn", || std::fs::read_to_string(&out).unwrap().contains("turn/started"));
+        conversation_until(&mut conn, &id, |v| v["status"] == "working");
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        wait_until("the steer", || codex_got(&codex, "turn/steer") == ["two"]);
+        let stopped = refused.ends_with("stopped");
+        if stopped {
+            conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        }
+        if refused == "before the restart" {
+            codex_goes_on(&codex, "steer");
+            wait_until("the next turn", || std::fs::read_to_string(&out).unwrap().matches("turn/started").count() == 2);
+        }
+        let host = only_host(&h, &id);
+        wait_until("the messages to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().matches(r#""wrote":true,"message":"#).count() == 2);
+        h.restart_after(|_| {
+            if refused.starts_with("in between") {
+                codex_goes_on(&codex, "steer");
+                wait_until("the refusal", || std::fs::read_to_string(&out).unwrap().contains("no active turn"));
+            }
+        });
+        let mut conn = h.conn();
+        replay_ends(&mut conn, &id);
+        if refused == "after the replay" {
+            codex_goes_on(&codex, "steer");
+        }
+        if stopped {
+            let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+            assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["two".to_owned()], vec!["one".to_owned()]), "{view}");
+            assert_eq!(codex_got(&codex, "turn/start"), ["one"]);
+            continue;
+        }
+        wait_until("the next turn", || codex_got(&codex, "turn/start").len() == 2);
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "working" && queued_texts(v).is_empty());
+        assert_eq!(
+            (codex_got(&codex, "turn/start"), user_rows(&view), unsent(&view).len()),
+            (vec!["one".to_owned(), "two".to_owned()], vec!["one".to_owned(), "two".to_owned()], 0),
+            "{refused}: {view}"
+        );
     }
 }
 
