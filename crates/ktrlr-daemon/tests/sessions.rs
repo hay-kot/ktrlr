@@ -21328,6 +21328,14 @@ fn a_message_sent_while_an_acp_agent_loads_its_conversation_stays_behind_it() {
     assert_eq!(asked_rows(&view), ["make a file", "!echo loading", "and another"], "{view}");
 }
 
+fn next_millisecond() {
+    let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let now = ms();
+    while ms() == now {
+        std::hint::spin_loop();
+    }
+}
+
 /// The notes of both have the same place in codex's log, and the command's is written when it ends, after the message's.
 #[cfg(unix)]
 #[test]
@@ -21340,6 +21348,8 @@ fn a_command_and_a_message_sent_while_it_runs_keep_their_order_after_a_restart()
     wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
     let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done", codex.display());
     conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
+    // Rows that started in the same millisecond keep the order they came back in, and no person sends a message in the millisecond of a command.
+    next_millisecond();
     send(&mut conn, "three");
     flag(&codex, "ran");
     shell_row(&mut conn, &id, "done");
