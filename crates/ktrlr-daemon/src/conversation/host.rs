@@ -375,7 +375,6 @@ pub(super) fn start(
     let stdin = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
     let mut command = host_command(&dir, argv)?;
     prepare(&mut command);
-    super::group::own_group(&mut command);
     let mut child = match spawn::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
@@ -411,13 +410,15 @@ pub(super) fn start(_: &Inner, _: &ConvKey, _: Agent, _: &[String], _: (Option<S
 }
 
 /// The host in `dir` for the agent `argv`. It has the agent's FIFO open from its first moment, as its stdin, which it never reads: a FIFO
-/// that no process has open drops what is in it, and the daemon can write and end before the shell runs `HOST`.
+/// that no process has open drops what is in it, and the daemon can write and end before the shell runs `HOST`. It leads a process group,
+/// since `HOST` ends the whole group it is in.
 #[cfg(unix)]
 fn host_command(dir: &Path, argv: &[String]) -> std::io::Result<std::process::Command> {
     let mut command = std::process::Command::new("/bin/sh");
     command.arg("-c").arg(HOST).arg("sh").arg(dir).arg(ORPHAN_SECS.to_string()).args(argv);
     command.stdin(std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?);
     command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    super::group::own_group(&mut command);
     Ok(command)
 }
 
