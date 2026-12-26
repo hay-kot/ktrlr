@@ -217,6 +217,7 @@ pub(super) fn read_rollout(text: &str) -> (Transcript, usize) {
                 messages += 1;
                 let id = format!("m{messages}");
                 transcript.entry(&id, || Item { text, ..adapter::item(id.clone(), kind) });
+                transcript.recorded_at.extend(super::record_time(record).map(|at| (id, at)));
             }
             "function_call" => {
                 let Some(id) = payload["call_id"].as_str() else { continue };
@@ -723,6 +724,13 @@ mod tests {
         assert_eq!(update_patch("a.rs", &[("a".into(), "b".into()), ("c\nd".into(), "e".into())]), "*** Begin Patch\n*** Update File: a.rs\n@@\n-a\n+b\n@@\n-c\n-d\n+e\n*** End Patch");
         assert_eq!(add_patch("e", ""), "*** Begin Patch\n*** Add File: e\n*** End Patch");
         assert_eq!(patch_call("*** Begin Patch\n*** Update File: a\n*** Move to: b\n@@\n-x\n+y\n*** End Patch"), None);
+    }
+
+    #[test]
+    fn a_rollout_tells_when_codex_got_a_message() {
+        let said = |time: Value| json!({"timestamp": time, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go on"}]}}).to_string();
+        let (transcript, _) = read_rollout(&[said(json!("1970-01-01T00:00:00.030Z")), said(Value::Null)].join("\n"));
+        assert_eq!((transcript.items.len(), transcript.recorded_at), (2, std::collections::HashMap::from([("m1".to_owned(), 30)])));
     }
 
     #[test]

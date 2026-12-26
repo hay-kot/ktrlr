@@ -212,6 +212,11 @@ impl Link {
         self.applied.load(Ordering::SeqCst)
     }
 
+    /// How much the agent has written, also what the daemon has not applied yet and what it wrote to its stderr.
+    pub(super) fn said(&self) -> u64 {
+        ["out", "err"].iter().filter_map(|name| std::fs::metadata(self.dir.join(name)).ok()).map(|file| file.len()).sum()
+    }
+
     /// Keeps a record sent to the agent for a later daemon's replay, at the offset the fold had applied when it was
     /// made: a codex reply names its request only by id, so the replay needs the request to make sense of it.
     pub(super) fn note_sent(&self, record: &serde_json::Value, at: u64) {
@@ -407,8 +412,9 @@ pub(super) fn start(
         started_by: std::process::id(),
     };
     write_meta(&dir, &meta)?;
+    let fifo = dir.join("in");
     let link = Link::new(dir, 0);
-    let stdin = Pipe::new(stdin).and_then(|pipe| AgentInput::new(pipe, Some(link.clone()), false, inner.options.agent_patience.input()));
+    let stdin = Pipe::fifo(stdin, &fifo).and_then(|pipe| AgentInput::new(pipe, Some(link.clone()), false, inner.options.agent_patience.input()));
     let stdin = stdin.inspect_err(|_| end(pid))?;
     Ok(Started { stdin, pid, link })
 }
@@ -794,6 +800,8 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             end(meta.pid);
             continue;
         }
+        // The last daemon can have ended while it held the agent still (`Frozen`).
+        super::group::go_on(meta.pid);
         let found = own(&dir).and_then(|()| {
             let fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
             // A newline ends the cut record as one bad line the agent drops, instead of a bad start on the next one. The
@@ -804,7 +812,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             }
             let replay_to = std::fs::metadata(dir.join("out"))?.len();
             let link = Link::new(dir.clone(), meta.replay_from);
-            let stdin = AgentInput::new(Pipe::new(fifo)?, Some(link.clone()), torn, inner.options.agent_patience.input())?;
+            let stdin = AgentInput::new(Pipe::fifo(fifo, &dir.join("in"))?, Some(link.clone()), torn, inner.options.agent_patience.input())?;
             Ok(Found { meta: meta.clone(), stdin, torn, link, replay_to })
         });
         let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));

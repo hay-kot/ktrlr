@@ -109,6 +109,8 @@ pub(crate) struct Transcript {
     pub(crate) items: Vec<Item>,
     index: HashMap<String, usize>,
     pub(crate) images: images::Images,
+    /// When the agent's own record says it got a message (ms since the epoch), by item id. `Item::started_at` is a time the daemon saw.
+    pub(crate) recorded_at: HashMap<String, u64>,
     /// The subagents that go on after their call.
     runs: pi::background::Runs,
     /// `restart` emptied it or an item moved since the runtime last looked: clients must take the whole list for the items they hold.
@@ -513,6 +515,13 @@ pub struct AgentPatience {
     /// How long an agent may take to read for the first time. Long, because a cold start on a loaded machine is slow and
     /// ending it there would only start it again.
     pub starts: Duration,
+    /// How long a message that fits in the agent's pipe may wait there unread, from an agent that has read before and says nothing.
+    /// As long as a start: a loaded machine, or an extension that blocks the agent, looks the same as an agent that hangs. Stop is
+    /// there for a person who does not want to wait, and a healthy agent that is ended loses sight of its background work, which can run on.
+    pub unread: Duration,
+    /// How long an agent that is about to end may still take to read a message that waits in its pipe. One that reads it ends as
+    /// usual, with time to clean up. One that does not is killed, or it could read a message that shows as not sent.
+    pub last_read: Duration,
     /// How long a stop waits for the agent to take the interrupt, before its process ends instead.
     pub takes_stop: Duration,
     /// How long the agent gets to end its turn after a stop, before its process ends instead.
@@ -523,13 +532,21 @@ pub struct AgentPatience {
 
 impl Default for AgentPatience {
     fn default() -> Self {
-        AgentPatience { reads: Duration::from_secs(15), starts: Duration::from_secs(180), takes_stop: Duration::from_secs(3), stops: Duration::from_secs(10), terminal_ready: Duration::from_secs(30) }
+        AgentPatience {
+            reads: Duration::from_secs(15),
+            starts: Duration::from_secs(180),
+            unread: Duration::from_secs(180),
+            last_read: Duration::from_secs(1),
+            takes_stop: Duration::from_secs(3),
+            stops: Duration::from_secs(10),
+            terminal_ready: Duration::from_secs(30),
+        }
     }
 }
 
 impl AgentPatience {
     fn input(&self) -> Limits {
-        Limits { reads: self.reads, starts: self.starts }
+        Limits { reads: self.reads, starts: self.starts, unread: self.unread }
     }
 }
 
@@ -541,7 +558,7 @@ struct Draft {
     attachments: Vec<String>,
 }
 
-/// A message on its way to the agent, from its send until the agent says anything after it took the message whole. When
+/// A message on its way to the agent, from its send until the agent says anything after it has read the message whole. When
 /// the process ends before that, the message goes back to the person as not sent.
 struct Pending {
     /// Its item.
@@ -597,9 +614,13 @@ impl Pending {
     fn arrived(&self) -> bool {
         match &self.way {
             Way::Held | Way::Replayed => false,
-            Way::Sent(ticket) => ticket.written(),
+            Way::Sent(ticket) => ticket.arrived(),
             Way::Arrived => true,
         }
+    }
+
+    fn ticket(&self) -> Option<&Ticket> {
+        if let Way::Sent(ticket) = &self.way { Some(ticket) } else { None }
     }
 }
 
@@ -918,9 +939,29 @@ impl Conversation {
         self.pending.splice(0..0, pending);
     }
 
+    /// The messages in the agent's pipe that it has not read. None for a daemon's own child, whose pipe tells nothing.
+    fn waits_in_pipe(&self) -> bool {
+        self.process.as_ref().is_some_and(|process| process.host.is_some()) && self.pending.iter().filter_map(Pending::ticket).any(|ticket| !ticket.arrived())
+    }
+
+    /// Kills an agent that is about to end with a message unread. The message goes back to the person as not sent, and the SIGTERM of a
+    /// normal end could wake the agent up to read it after all: sent again, it would run twice. `state_once_read` gave it time to read.
+    fn kill_if_unread(&self) {
+        let Some(process) = self.process.as_ref().filter(|_| self.waits_in_pipe()) else { return };
+        process.stdin.close();
+        let frozen = group::Frozen::new(process.pid);
+        // Under the state lock, so it is short: long enough for the group to stand still and for a write that ran to be over.
+        std::thread::sleep(STANDS_STILL);
+        if self.pending.iter().filter_map(Pending::ticket).any(|ticket| ticket.unread().is_some_and(|unread| unread > 0)) {
+            frozen.kill();
+        }
+    }
+
     /// Takes the process, which ends or is replaced, with its driver. A replay of what it said ends with it, and what the view held
     /// before a history that did not come in whole is back.
     fn take_process(&mut self) -> Option<Process> {
+        // First: what the next one gives back no longer tells whether it waits in the pipe.
+        self.kill_if_unread();
         self.keep_unused();
         if let Some(before) = self.driver.take().and_then(|mut driver| driver.take_unloaded()) {
             let (waiting, _) = self.take_waiting_rows();
@@ -1062,6 +1103,23 @@ impl Conversation {
         }
         self.pending_shell.splice(0..0, runs);
         any
+    }
+
+    /// Takes the unsent messages that the agent's own record ends with, as the messages they are. Only what stands after the agent's last
+    /// words and is no older than the unsent message counts: the same words can also be an earlier message. Without a time it stays unsent,
+    /// because a message that shows twice is better than one that is lost.
+    fn take_recorded(&mut self, record: &Transcript) -> Vec<Item> {
+        let answered = record.items.iter().rposition(|item| matches!(item.kind, ItemKind::Assistant | ItemKind::Tool)).map_or(0, |last| last + 1);
+        let mut open: Vec<&Item> = record.items[answered..].iter().filter(|item| item.kind == ItemKind::User).collect();
+        let has = |unsent: &Item| {
+            let since = |item: &Item| record.recorded_at.get(&item.id).zip(unsent.started_at).is_some_and(|(recorded, sent)| *recorded >= sent);
+            let at = open.iter().position(|item| item.text == unsent.text && item.images.len() == unsent.images.len() && since(item));
+            at.map(|at| open.remove(at)).is_some()
+        };
+        let (sent, unsent) = std::mem::take(&mut self.not_sent).into_iter().partition(has);
+        self.not_sent = unsent;
+        let sent: Vec<Item> = sent;
+        sent.into_iter().map(|item| Item { not_sent: None, ..item }).collect()
     }
 
     /// Says on the unsent messages `which` picks what became of the agent, in the words of the conversation's own error.
@@ -2110,6 +2168,7 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
         return Ok(());
     }
     unsent::bring_back(inner, key, agent);
+    keep_as_sent(inner, slot, agent);
     turn_changes::bring_back(inner, key, agent);
     if agent.adapter().history_from_process() {
         entry(&mut inner.state(), key, agent).loaded = true;
@@ -2132,6 +2191,47 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
         note_failed_start(&mut inner.state(), key, e);
     }
     Ok(())
+}
+
+/// Takes the messages that the agent has in its own record out of the unsent ones. An agent that ends right after it read a message can
+/// have kept it without a word about it, so the daemon gave it back: the conversation would show it twice, and the agent would get it again.
+fn keep_as_sent(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
+    let has_unsent = |inner: &Inner| inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| !c.not_sent.is_empty());
+    if !has_unsent(inner) {
+        return;
+    }
+    let record = match agent.adapter().read_file_history(inner, slot) {
+        Ok(record) => record,
+        Err(e) => return tracing::warn!(conversation = %slot.key.address(), "cannot tell whether the agent has the messages that were not sent: {e}"),
+    };
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(&slot.key) else { return };
+    let sent = conversation.take_recorded(&record);
+    if sent.is_empty() {
+        return;
+    }
+    // Any other view gets the row with the history it still has to read.
+    if conversation.history_read && !agent.adapter().history_from_process() {
+        conversation.transcript.put_last(sent);
+    }
+    unsent::keep(inner, &state, &slot.key);
+    publish_restarted(&mut state, &slot.key);
+    publish_changed(&mut state, &slot.key);
+}
+
+/// As `keep_as_sent`, for an agent that goes to its terminal: from there its record goes on, and no longer ends with the message. The old
+/// process can take a moment to write it.
+fn keep_as_sent_soon(inner: &Arc<Inner>, slot: Slot, agent: Agent) {
+    let watcher = Arc::clone(inner);
+    let spawned = std::thread::Builder::new().name("conversation-record".into()).spawn(move || {
+        for wait in [100, 400, 1500] {
+            std::thread::sleep(Duration::from_millis(wait));
+            keep_as_sent(&watcher, &slot, agent);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot look for the messages that were not sent in the agent's record: {e}");
+    }
 }
 
 /// Reads the earlier turns into the conversation, once, through the agent's adapter and without starting the
@@ -2643,8 +2743,9 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starti
     if current.state != SessionState::Active {
         return Err(agent_sessions::wrong_state(&current));
     }
+    let gave_back;
     {
-        let mut state = inner.state();
+        let mut state = if force { state_once_read(inner, |ending| *ending == key) } else { inner.state() };
         let conversation = entry(&mut state, &key, agent);
         if !force && conversation.turn_runs() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
@@ -2656,7 +2757,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starti
         conversation.status = ConversationStatus::Stopped;
         conversation.asking.clear();
         conversation.end_turn();
-        conversation.give_back(ENDED_UNREAD, |_| true);
+        gave_back = conversation.give_back(ENDED_UNREAD, |_| true);
         conversation.unread.clear();
         unsent::keep(inner, &state, &key);
         turn_changes::settle(inner, &mut state, &key);
@@ -2666,7 +2767,11 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starti
         stop_process(process);
     }
     let row = agent_rows::change(inner, &key.session, &key.agent, |agent_row| agent_row.view = AgentView::Terminal.as_str().to_owned()).unwrap_or(row);
-    let started = launch_terminal(inner, &Slot { key: key.clone(), session, agent: row, command, identity }, agent, starting);
+    let slot = Slot { key: key.clone(), session, agent: row, command, identity };
+    let started = launch_terminal(inner, &slot, agent, starting);
+    if gave_back {
+        keep_as_sent_soon(inner, slot, agent);
+    }
     match &started {
         Ok(_) => entry(&mut inner.state(), &key, agent).error = None,
         Err(_) if starting.ended() => return Err(crate::agent_launches::ended_meanwhile()),
@@ -3228,7 +3333,7 @@ pub(crate) fn install_a_braked_conversation_that_cannot_steer(state: &mut State,
     let row = AgentRecord { mode: Some("read-only".into()), ..agent_rows::new_row(&key.session, &key.agent, "codex", Some(&identity), AgentView::Conversation) };
     state.sessions.upsert_agent(&row).unwrap();
     let (ours, _agents) = UnixStream::pair().unwrap();
-    let limits = Limits { reads: Duration::from_secs(60), starts: Duration::from_secs(60) };
+    let limits = Limits::both(Duration::from_secs(60));
     let stdin = Arc::new(AgentInput::new(Pipe::new(ours).unwrap(), None, false, limits).unwrap());
     let conversation = state.conversations.by_key.entry(key.clone()).or_default();
     conversation.agent = Some(Agent::Codex);
@@ -3263,15 +3368,65 @@ fn running<'a>(inner: &'a Arc<Inner>, slot: &Slot) -> Result<(Input, crate::mete
     Err(RpcError::new(ErrorKind::Unavailable, "the agent ends as soon as it starts").hint("open it in its terminal to see why"))
 }
 
-/// Waits until message `id`, whose records are `tickets`, is in the agent's pipe whole and the agent has read something.
-/// `went` runs in between. A short message fits in the pipe of an agent that has read before and then stopped, and nothing
-/// here tells that: its turn stays on Working until Stop ends the agent.
-fn until_taken(inner: &Inner, key: &ConvKey, id: &str, stdin: &Input, tickets: &[Ticket], went: impl FnOnce()) -> Result<(), Undelivered> {
+/// Waits until the agent has read message `id`, whose records are `tickets`. `went` runs once they are in its pipe whole. A short
+/// message fits in the pipe of an agent that has read before and then stopped, so it is watched there too (`until_read`).
+fn until_taken(inner: &Inner, key: &ConvKey, id: &str, stdin: &Input, tickets: &[Ticket], went: impl FnOnce()) -> Result<(), Stuck> {
     let limits = stdin.limits();
     input::wait_all(tickets, limits)?;
     went();
     stdin.started(limits.starts)?;
-    if tickets.is_empty() { until_released(inner, key, id, limits.starts) } else { Ok(()) }
+    match tickets.last() {
+        Some(ticket) => until_read(inner, key, id, stdin, ticket),
+        None => Ok(until_released(inner, key, id, limits.starts)?),
+    }
+}
+
+/// Why a message did not get to the agent. `frozen`: the agent, stopped with the message unread, so that stays true.
+struct Stuck {
+    why: Undelivered,
+    frozen: Option<group::Frozen>,
+}
+
+impl From<Undelivered> for Stuck {
+    fn from(why: Undelivered) -> Stuck {
+        Stuck { why, frozen: None }
+    }
+}
+
+/// Waits until the agent has read message `id`, which is in its pipe whole. An agent that neither reads nor says anything for the
+/// limit is stuck. One whose turn ran before the message is busy, however long it takes to read it: that time does not count.
+fn until_read(inner: &Inner, key: &ConvKey, id: &str, stdin: &Input, ticket: &Ticket) -> Result<(), Stuck> {
+    let limit = stdin.limits().unread;
+    let mut last = None;
+    let mut since = Instant::now();
+    while !ticket.arrived() {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return Err(Undelivered::Closed.into());
+        }
+        let (busy, pid, host) = {
+            let state = inner.state();
+            // Once it is not pending any more, whoever took it off the list has seen to it: a stop, or the end of the process.
+            let Some(conversation) = state.conversations.by_key.get(key) else { return Ok(()) };
+            let Some(pending) = conversation.pending.iter().find(|p| p.id == id) else { return Ok(()) };
+            let Some(process) = conversation.process.as_ref().filter(|p| Arc::ptr_eq(&p.stdin, stdin)) else { return Ok(()) };
+            (!pending.began && conversation.turn_runs(), process.pid, process.host.clone())
+        };
+        let signs = || Some((host.as_ref().map(host::Link::said), ticket.unread()));
+        let now = signs();
+        if busy || now != last {
+            (last, since) = (now, Instant::now());
+        }
+        if since.elapsed() >= limit {
+            // It could wake up after the last look, and act on a message that shows as not sent. So the last look is at a stopped agent.
+            let frozen = group::Frozen::new(pid);
+            std::thread::sleep(WAIT_POLL);
+            if signs() == last {
+                return Err(Stuck { why: Undelivered::Stalled, frozen: Some(frozen) });
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+    Ok(())
 }
 
 /// Waits until the fold lets go of message `id`, which it holds until the agent's thread is open or a replay ends. From there
@@ -3295,7 +3450,7 @@ fn until_released(inner: &Inner, key: &ConvKey, id: &str, within: Duration) -> R
 /// not sent. The turn it began never was, and an agent that reads nothing cannot begin another, so its process ends: the
 /// next message starts it again with its conversation. A turn that ran before the message keeps running.
 fn deliver_message(inner: &Arc<Inner>, key: &ConvKey, id: &str, stdin: &Input, tickets: &[Ticket], went: impl FnOnce()) -> Result<(), RpcError> {
-    let Err(refused) = until_taken(inner, key, id, stdin, tickets, went) else { return Ok(()) };
+    let Err(Stuck { why: refused, frozen }) = until_taken(inner, key, id, stdin, tickets, went) else { return Ok(()) };
     let not_sent = |why: &str| {
         Err(RpcError::new(ErrorKind::Unavailable, format!("the message was not sent. {why}")).hint("send it again with replaces set to the id in detail.not_sent").detail(json!({ "not_sent": id })))
     };
@@ -3316,34 +3471,37 @@ fn deliver_message(inner: &Arc<Inner>, key: &ConvKey, id: &str, stdin: &Input, t
     };
     let mut state = inner.state();
     let ended = state.conversations.by_key.get_mut(key).and_then(|conversation| {
-        let began = conversation.pending.iter().any(|p| p.id == id && p.began);
-        if !conversation.give_back(reason, |p| p.id == id) {
-            return None;
-        }
-        let process = conversation.process.as_ref().filter(|p| Arc::ptr_eq(&p.stdin, stdin))?;
-        if let Some(link) = &process.host {
+        let began = conversation.pending.iter().find(|p| p.id == id)?.began;
+        let process = conversation.process.as_ref().filter(|p| Arc::ptr_eq(&p.stdin, stdin));
+        if let Some(link) = process.and_then(|process| process.host.as_ref()) {
             link.note_gone(id);
         }
         // The turn it joined can be over by now, and then an agent that reads nothing is as stuck as one it would have begun.
         let in_the_way = began || !started || !conversation.turn_runs();
-        // A blocking pipe cannot take the record back, so the agent could still read it later (Windows).
-        let ends = refused != Undelivered::Closed && (in_the_way || cfg!(not(unix)));
-        let generation = process.generation;
+        // Nothing takes a record back that went in whole, nor one in a blocking pipe (Windows): the agent could still read it later.
+        let ends = process.is_some() && refused != Undelivered::Closed && (in_the_way || frozen.is_some() || cfg!(not(unix)));
+        // Before the message goes back, while the process can still tell that it waits unread.
+        let process = if ends { conversation.take_process() } else { None };
+        conversation.give_back(reason, |p| p.id == id);
         if ends {
             conversation.hint_unsent(error, |item| item.id == id);
         }
-        ends.then_some(generation)
+        process
     });
     unsent::keep(inner, &state, key);
     let unsent = state.conversations.by_key.get(key).and_then(|c| c.not_sent.iter().find(|item| item.id == id)).cloned();
     if let Some(item) = &unsent {
         publish_item(&mut state, key, item);
     }
-    drop(state);
-    if let Some(generation) = ended {
-        end_agent(inner, key, generation, error);
+    let ends = ended.is_some();
+    if let Some(process) = ended {
+        end_taken(inner, &mut state, key, process, error);
+        if let Some(frozen) = frozen {
+            frozen.kill();
+        }
     }
-    tracing::warn!(conversation = %key.address(), ended = ended.is_some(), "a message did not reach the agent: {reason}");
+    drop(state);
+    tracing::warn!(conversation = %key.address(), ended = ends, "a message did not reach the agent: {reason}");
     not_sent(reason)
 }
 
@@ -3374,20 +3532,42 @@ fn end_unless_ready(inner: &Arc<Inner>, key: &ConvKey) {
 /// Ends the process of generation `generation` of conversation `key`, which cannot go on, and says why in `error`. The
 /// conversation stays with its items, and its next message starts the agent again.
 fn end_agent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, error: &str) {
-    let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let mut state = state_once_read(inner, |ending| ending == key);
+    let conversation = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation));
+    if let Some(process) = conversation.and_then(Conversation::take_process) {
+        end_taken(inner, &mut state, key, process, error);
+    }
+}
+
+/// The state, once the agents of the conversations `ending` picks have read what waits in their pipes, or had `last_read` for it. For a
+/// caller that then ends them: a healthy agent is at most a moment behind, and `Conversation::take_process` kills one that has not read.
+fn state_once_read(inner: &Inner, ending: impl Fn(&ConvKey) -> bool) -> crate::meter::StateGuard<'_> {
+    let deadline = Instant::now() + inner.options.agent_patience.last_read;
+    loop {
+        let state = inner.state();
+        let waits = state.conversations.by_key.iter().any(|(key, conversation)| ending(key) && conversation.waits_in_pipe());
+        if !waits || Instant::now() >= deadline || inner.stopping.load(Ordering::SeqCst) {
+            return state;
+        }
+        drop(state);
+        std::thread::sleep(LAST_READ_POLL);
+    }
+}
+
+/// Ends `process`, which the caller took from conversation `key` because it cannot go on.
+fn end_taken(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, process: Process, error: &str) {
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return stop_process(Some(process)) };
     tracing::warn!(conversation = %key.address(), "ending an agent process that cannot go on: {error}");
-    let process = conversation.take_process();
     conversation.asking.clear();
     let earlier: HashSet<String> = conversation.not_sent.iter().map(|item| item.id.clone()).collect();
     conversation.end_with_process();
     conversation.hint_unsent(error, |item| !earlier.contains(&item.id));
     conversation.error = Some(error.to_owned());
-    stop_process(process);
-    unsent::keep(inner, &state, key);
-    turn_changes::settle(inner, &mut state, key);
-    publish_restarted(&mut state, key);
-    publish_changed(&mut state, key);
+    stop_process(Some(process));
+    unsent::keep(inner, state, key);
+    turn_changes::settle(inner, state, key);
+    publish_restarted(state, key);
+    publish_changed(state, key);
 }
 
 /// `conversation.dismiss`: drops a message the agent never took, for a person who does not want to send it again.
@@ -3518,6 +3698,10 @@ pub(crate) fn deliver_keys(inner: &Arc<Inner>, reference: &str, terminal: Option
 
 const DEFAULT_WAIT_S: f64 = 180.0;
 const WAIT_POLL: Duration = Duration::from_millis(100);
+/// How often to look whether an agent that is about to end has read its messages. The person waits for this.
+const LAST_READ_POLL: Duration = Duration::from_millis(10);
+/// How long a stopped agent gets to stand still before the last look at what it read.
+const STANDS_STILL: Duration = Duration::from_millis(20);
 
 /// The conversation `terminal` names, when it shows in the conversation view.
 fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<Option<Slot>, RpcError> {
@@ -4781,7 +4965,7 @@ fn push_released(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversat
     }
     let (inner, key, stdin) = (Arc::clone(inner), key.clone(), Arc::clone(&process.stdin));
     let session = key.session.clone();
-    let watch = move || held.iter().for_each(|id| drop(deliver_message(&inner, &key, id, &stdin, &tickets, || {})));
+    let watch = move || held.iter().enumerate().for_each(|(n, id)| drop(deliver_message(&inner, &key, id, &stdin, &tickets[..=first + n], || {})));
     if let Err(e) = std::thread::Builder::new().name("conversation-send".into()).spawn(watch) {
         tracing::warn!(session, "cannot watch the message go out: {e}");
     }
@@ -5360,7 +5544,7 @@ pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
 /// state still lets agents start needs a second call once it does not (`agent_sessions::mark`).
 pub(crate) fn stop_session(inner: &Inner, session: &str) {
     end_starts(inner, session);
-    stop_conversations(inner, &mut inner.state(), session);
+    stop_conversations(inner, &mut state_once_read(inner, |key| key.session == session), session);
     host::end_session(inner, session);
 }
 
@@ -5380,7 +5564,7 @@ pub(crate) fn stop_ended_session(inner: &Inner, session: &str) {
     inner.conversation_starts.settle_short(session);
     let hosted = host::of_session(inner, session);
     {
-        let mut state = inner.state();
+        let mut state = state_once_read(inner, |key| key.session == session);
         if agent_sessions::may_run(&state, session) {
             return;
         }
@@ -5402,14 +5586,15 @@ fn stop_conversations(inner: &Inner, state: &mut State, session: &str) {
 /// Ends conversation `key`'s process and forgets its items, but not the messages the agent never took: the next time the
 /// conversation loads they are there to send again. Answers the agent it ran.
 fn take_away(inner: &Inner, key: &ConvKey) -> Option<Option<Agent>> {
-    let mut state = inner.state();
+    let mut state = state_once_read(inner, |ending| ending == key);
+    let mut process = None;
     if let Some(conversation) = state.conversations.by_key.get_mut(key) {
-        conversation.keep_unused();
+        process = conversation.take_process();
         conversation.give_back(ENDED_UNREAD, |_| true);
         unsent::keep(inner, &state, key);
     }
     remove(&mut state, key).map(|conversation| {
-        stop_process(conversation.process);
+        stop_process(process);
         conversation.agent
     })
 }
@@ -6182,6 +6367,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unsent_message_is_in_the_record_only_with_a_time_since_its_send() {
+        let said = |id: &str, sent| Item { text: "go on".into(), started_at: sent, ..adapter::item(id, ItemKind::User) };
+        let left = |unsent: &[(&str, u64)], recorded: &[Option<u64>]| {
+            let mut conversation = Conversation { not_sent: unsent.iter().map(|(id, at)| said(id, Some(*at))).collect(), ..Conversation::default() };
+            let mut record = Transcript::default();
+            for (n, at) in recorded.iter().enumerate() {
+                let id = format!("r{n}");
+                record.entry(&id, || said(&id, None));
+                record.recorded_at.extend(at.map(|at| (id, at)));
+            }
+            conversation.take_recorded(&record);
+            conversation.not_sent.into_iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        assert!(left(&[("a", 10)], &[Some(10)]).is_empty());
+        assert_eq!(left(&[("a", 10)], &[Some(9)]), ["a"], "an earlier message with the same words");
+        assert_eq!(left(&[("a", 10)], &[None]), ["a"], "nothing tells when");
+        assert_eq!(left(&[("a", 10), ("b", 20)], &[Some(5), Some(12)]), ["b"], "each stands for one message");
+    }
+
+    #[test]
     fn a_nested_call_after_a_message_of_this_turn_that_was_not_sent_waits_for_the_whole_list() {
         let held = |unsent_at: u64| {
             let unsent = Item { started_at: Some(unsent_at), ..adapter::item("m", ItemKind::User) };
@@ -6315,7 +6520,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_that_stopped_reading_ends_under_a_question_no_turn_asked_and_stays_while_a_turn_runs() {
-        const SHORT: Limits = Limits { reads: Duration::from_millis(100), starts: Duration::from_millis(100) };
+        const SHORT: Limits = Limits { reads: Duration::from_millis(100), starts: Duration::from_millis(100), unread: Duration::from_millis(100) };
         for (sends, turn_runs) in [(true, false), (true, true), (false, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let daemon = crate::Daemon::open_for_test(dir.path());

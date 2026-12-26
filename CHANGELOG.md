@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- On Mac and Linux, a short message to an agent that stopped reading no longer leaves the chat on Working until you press Stop. When the agent neither reads it nor says anything for three minutes, Ktrlr ends the agent and the message shows as Not sent. An agent that is busy with a turn is left alone. Codex can still take a message while it hangs: there, press Stop.
+- On Mac and Linux, a message that shows as Not sent after you stop a session, close its agent or move it to the terminal no longer reaches the agent after all, so **Send again** does not run it twice.
+- A message that Claude, Codex or pi had already taken when you ended it shows once, as sent. Before, it also showed as Not sent. The agent has it but did not answer it, so send a new message to go on.
+
 ## [0.1.343] - 2026-12-26
 
 ### Chats

@@ -47,16 +47,53 @@ pub(super) fn own_group(command: &mut Command) {
     let _ = command;
 }
 
+/// The process group `pid` leads, stopped: it can neither read nor act while the daemon decides about it. It goes on when this drops.
+/// Nothing happens on Windows, where no agent has an input that tells what was read.
+pub(super) struct Frozen(u32);
+
+impl Frozen {
+    pub(super) fn new(pid: u32) -> Frozen {
+        #[cfg(unix)]
+        signal(pid, libc::SIGSTOP);
+        Frozen(pid)
+    }
+
+    /// Ends the group with no moment in which it runs again. A SIGTERM would give it one.
+    pub(super) fn kill(self) {
+        kill(self.0);
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        go_on(self.0);
+    }
+}
+
+/// Lets the process group `pid` leads run again when it is stopped.
+pub(super) fn go_on(pid: u32) {
+    #[cfg(unix)]
+    signal(pid, libc::SIGCONT);
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+#[cfg(unix)]
+fn signal(pid: u32, signal: libc::c_int) {
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: killpg takes plain integers; it signals the group or fails with ESRCH when the group is gone.
+        unsafe {
+            libc::killpg(pid, signal);
+        }
+    }
+}
+
 /// Kills the process group `pid` leads. It runs after the leader may have ended: its group lives on while a process
 /// it started does, and the kernel does not give a live group's id to a new process.
 pub(super) fn kill(pid: u32) {
     #[cfg(unix)]
-    if let Ok(pid) = libc::pid_t::try_from(pid) {
-        // SAFETY: killpg takes plain integers; it signals the group or fails with ESRCH when the group is gone.
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
-        }
-    }
+    signal(pid, libc::SIGKILL);
     #[cfg(not(unix))]
     let _ = pid;
 }

@@ -815,7 +815,7 @@ impl Op for ConversationSend {
                    pi gets an image as an image on the prompt and any other file as a path in the text. \
                    Fails with kind conflict when the session is in the terminal view. \
                    The call answers once the message is in the agent's input (at once when the agent's thread is still opening and the daemon holds the message), or after 3 seconds. None of these says that the agent read it: watch the conversation's status and items for that. \
-                   A message fails when the agent takes nothing of it for 15 seconds (3 minutes while it starts). A short one fits in the input of an agent that stopped reading, and stays on working until conversation.interrupt. An unsent message stays in the conversation as an item with not_sent (why, the text and the attachments), \
+                   A message fails when the agent takes nothing of it for 15 seconds (3 minutes while it starts). A short one fits in the input of an agent that stopped reading: it fails when the agent reads nothing and says nothing for 3 minutes, and while an earlier turn runs it waits for the end of that turn. On Windows it stays on working until conversation.interrupt. An unsent message stays in the conversation as an item with not_sent (why, the text and the attachments), \
                    a failure known in time has kind unavailable and names it in detail.not_sent, and the agent's process ends unless an earlier turn still runs. To send it again, pass that item's id in replaces, or drop it with conversation.dismiss; nothing sends it again on its own. \
                    Answers the conversation view without items.",
     };

@@ -342,7 +342,11 @@ fn branch_of(entries: Vec<Value>) -> Transcript {
     let mut items = Transcript::default();
     for entry in branch.iter().rev() {
         match entry["type"].as_str() {
-            Some("message") => drop(message_end(&mut items, &entry["message"], true, false)),
+            Some("message") => {
+                let message = &entry["message"];
+                message_end(&mut items, message, true, false);
+                items.recorded_at.extend(user_id(message).filter(|_| message["role"] == "user").zip(message["timestamp"].as_u64()));
+            }
             Some("compaction") => drop(compacted(&mut items, entry)),
             Some("custom_message") => {
                 background::slash_result(&mut items, entry);

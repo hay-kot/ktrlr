@@ -84,12 +84,14 @@ What you type stays in the box until you send it, also when you quit Ktrlr or it
 
 ### When a message is not sent
 
-An agent can stop reading its messages. When a large message, such as one with an image, gets stuck, Ktrlr waits 15 seconds, or three minutes for an agent that is still starting. Then **Working** ends and your message shows **Not sent** with the reason. Hover the reason to see what happened to the agent.
+An agent can stop reading its messages. When a message gets stuck, Ktrlr waits three minutes, or 15 seconds for a large one, such as one with an image, when the agent has already started. Then **Working** ends and your message shows **Not sent** with the reason. Hover the reason to see what happened to the agent.
 
-Ktrlr cannot tell that an agent did not read a short message. If the chat stays on **Working**, press **Stop**: the message comes back as **Not sent**.
+A short message you send while the agent works does not come back during that turn, because a busy agent can read it late. Codex can take a short message even while it hangs, and then it does not come back by itself either. On Windows, Ktrlr cannot tell at all that an agent did not read a short message. If the chat stays on **Working**, or you do not want to wait, press **Stop**: the message comes back as **Not sent**.
 
 - **Send again** sends it with its files. If Ktrlr ended the agent, this starts it again where it left off.
 - **Dismiss** removes it.
+
+When you stop the session, close the agent or move it to the terminal right after you send a message, the agent may already have it. Once you open the conversation again, the message shows as sent, without an answer. Send a new message to go on.
 
 Ktrlr never sends the message again on its own. It keeps the message across a restart of the agent or the app, until you send it, dismiss it, or recycle or delete the session.
 

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,11 +30,13 @@ pub(super) struct Limits {
     pub reads: Duration,
     /// For one that has not read yet, from when the record was queued.
     pub starts: Duration,
+    /// For one that has read before: how long a record that went in whole may wait unread while the agent says nothing.
+    pub unread: Duration,
 }
 
 impl Limits {
     pub(super) fn both(limit: Duration) -> Limits {
-        Limits { reads: limit, starts: limit }
+        Limits { reads: limit, starts: limit, unread: limit }
     }
 }
 
@@ -73,6 +75,8 @@ struct Record {
 #[derive(Default)]
 struct Fate {
     outcome: OnceLock<Result<(), Undelivered>>,
+    /// How many bytes had gone into the pipe with the last one of this record.
+    end: OnceLock<u64>,
     /// Nobody waits for it any more, so the writer must not begin or go on with it.
     given_up: AtomicBool,
 }
@@ -94,6 +98,30 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    put_in: AtomicU64,
+    /// A FIFO's read end, only to count what waits in it. Never read from it: an agent that was told of input blocks for good when
+    /// the input is gone.
+    #[cfg(unix)]
+    unread: Option<std::fs::File>,
+}
+
+impl Shared {
+    /// How many of the first `end` bytes that went in the agent has not read. None when nothing tells, which is not the same as none.
+    #[cfg(unix)]
+    fn unread_before(&self, end: u64) -> Option<u64> {
+        use std::os::fd::AsRawFd;
+        // Before the count: a write between the two makes the record look unread for a moment, never read.
+        let behind = self.put_in.load(Ordering::SeqCst).saturating_sub(end);
+        let mut count: libc::c_int = -1;
+        // SAFETY: FIONREAD writes one int, for a descriptor this keeps open.
+        let answer = unsafe { libc::ioctl(self.unread.as_ref()?.as_raw_fd(), libc::FIONREAD, &mut count) };
+        if answer == 0 { Some(u64::try_from(count).ok()?.saturating_sub(behind)) } else { None }
+    }
+
+    #[cfg(not(unix))]
+    fn unread_before(&self, _: u64) -> Option<u64> {
+        None
+    }
 }
 
 /// An agent's stdin. It closes when the last holder lets go of it.
@@ -113,9 +141,14 @@ pub(super) struct Ticket {
 
 impl AgentInput {
     /// `torn`: the pipe may hold the start of a line an earlier daemon did not finish, so the first write ends that line.
-    pub(super) fn new(pipe: Pipe, link: Option<Link>, torn: bool, limits: Limits) -> io::Result<AgentInput> {
-        let shared =
-            Arc::new(Shared { queue: Mutex::new(Queue { records: VecDeque::new(), writing: false, closed: false, reads: false, preparing: false, moved: Instant::now() }), wake: Condvar::new() });
+    pub(super) fn new(#[cfg_attr(not(unix), allow(unused_mut))] mut pipe: Pipe, link: Option<Link>, torn: bool, limits: Limits) -> io::Result<AgentInput> {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue { records: VecDeque::new(), writing: false, closed: false, reads: false, preparing: false, moved: Instant::now() }),
+            wake: Condvar::new(),
+            put_in: AtomicU64::new(0),
+            #[cfg(unix)]
+            unread: pipe.unread.take(),
+        });
         let (writer, notes) = (Arc::clone(&shared), link.clone());
         std::thread::Builder::new().name("conversation-input".into()).spawn(move || write_all(&writer, pipe, notes.as_ref(), torn))?;
         Ok(AgentInput { shared, link, limits })
@@ -220,8 +253,18 @@ pub(super) fn wait_all(tickets: &[Ticket], limits: Limits) -> Result<(), Undeliv
 }
 
 impl Ticket {
-    pub(super) fn written(&self) -> bool {
+    fn written(&self) -> bool {
         matches!(self.fate.outcome.get(), Some(Ok(())))
+    }
+
+    /// Whether the agent has the record. Where nothing counts what it read (a child's own pipe, Windows), whether the record went in.
+    pub(super) fn arrived(&self) -> bool {
+        self.written() && self.unread().is_none_or(|unread| unread == 0)
+    }
+
+    /// How many bytes up to the record's end the agent has not read. None when nothing tells.
+    pub(super) fn unread(&self) -> Option<u64> {
+        self.fate.end.get().and_then(|end| self.shared.unread_before(*end))
     }
 
     /// Waits until the record went in whole, or gives it up once the agent has read nothing for as long as `limits` says.
@@ -327,6 +370,7 @@ fn put(shared: &Shared, pipe: &mut Pipe, record: &Record, torn: &mut bool) -> Re
     let refused = loop {
         if gone == line.len() {
             *torn = false;
+            let _ = record.fate.end.set(shared.put_in.load(Ordering::SeqCst));
             return Ok(());
         }
         // Looked at before each piece: a record nobody waits for any more must not go out later behind their back.
@@ -340,6 +384,7 @@ fn put(shared: &Shared, pipe: &mut Pipe, record: &Record, torn: &mut bool) -> Re
             Ok(0) => break Undelivered::Broken("it closed its input".to_owned()),
             Ok(n) => {
                 gone += n;
+                shared.put_in.fetch_add(n as u64, Ordering::SeqCst);
                 if std::mem::take(&mut full) {
                     has_read(shared);
                 }
@@ -363,6 +408,8 @@ pub(super) struct Pipe {
     to: Box<dyn Write + Send>,
     #[cfg(unix)]
     fd: std::os::fd::RawFd,
+    #[cfg(unix)]
+    unread: Option<std::fs::File>,
 }
 
 impl Pipe {
@@ -377,7 +424,22 @@ impl Pipe {
         if !set {
             return Err(io::Error::last_os_error());
         }
-        Ok(Pipe { to: Box::new(to), fd })
+        Ok(Pipe { to: Box::new(to), fd, unread: None })
+    }
+
+    /// The FIFO at `path`, open in `to`. The count needs a descriptor that is open for reading only: macOS answers 0 on one that is
+    /// open for both, whatever waits in the FIFO. Without that descriptor the pipe works, but nothing tells what was read.
+    #[cfg(unix)]
+    pub(super) fn fifo(to: std::fs::File, path: &std::path::Path) -> io::Result<Pipe> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let unread = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+        let unread = unread.inspect_err(|e| tracing::warn!(path = %path.display(), "cannot tell what the agent reads: {e}")).ok();
+        Ok(Pipe { unread, ..Pipe::new(to)? })
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn fifo(to: std::fs::File, _: &std::path::Path) -> io::Result<Pipe> {
+        Pipe::new(to)
     }
 
     #[cfg(not(unix))]
@@ -410,8 +472,8 @@ mod tests {
 
     use super::*;
 
-    const LONG: Limits = Limits { reads: Duration::from_secs(60), starts: Duration::from_secs(60) };
-    const SHORT: Limits = Limits { reads: Duration::from_millis(100), starts: Duration::from_millis(100) };
+    const LONG: Limits = Limits { reads: Duration::from_secs(60), starts: Duration::from_secs(60), unread: Duration::from_secs(60) };
+    const SHORT: Limits = Limits { reads: Duration::from_millis(100), starts: Duration::from_millis(100), unread: Duration::from_millis(100) };
 
     fn input(limits: Limits) -> (AgentInput, UnixStream) {
         let (ours, agents) = UnixStream::pair().unwrap();
@@ -424,8 +486,7 @@ mod tests {
 
     /// Waits until the agent's end can read the start of a record. A record given up before its first piece went out leaves no
     /// torn line, so a test of the torn line waits here first: under load the writer may start only after the short limit.
-    fn first_piece_out(agents: &UnixStream) {
-        use std::os::fd::AsRawFd;
+    fn first_piece_out(agents: &impl std::os::fd::AsRawFd) {
         let mut fd = libc::pollfd { fd: agents.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd that lives for the call.
         let ready = unsafe { libc::poll(&mut fd, 1, 60_000) };
@@ -437,6 +498,46 @@ mod tests {
         let mut text = String::new();
         agents.read_to_string(&mut text).unwrap();
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_record_in_a_fifo_arrived_once_the_agent_read_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string for the path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let open = || std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut agents = open();
+        agents.write_all(b"left by an earlier daemon\n").unwrap();
+        let input = AgentInput::new(Pipe::fifo(open(), &path).unwrap(), None, false, LONG).unwrap();
+        let sent = [1, 2].map(|n| input.push(&json!({ "n": n }), None));
+        sent.iter().for_each(|ticket| ticket.wait(LONG).unwrap());
+        let arrived = || [0, 1].map(|n| sent[n].arrived());
+        let mut read = |bytes: usize| {
+            first_piece_out(&agents);
+            assert_eq!(agents.read(&mut vec![0; bytes]).unwrap(), bytes);
+        };
+        assert_eq!(arrived(), [false, false]);
+        read("left by an earlier daemon\n".len());
+        assert_eq!(arrived(), [false, false]);
+        read(7);
+        assert_eq!(arrived(), [false, false], "its last byte waits");
+        read(1);
+        assert_eq!(arrived(), [true, false]);
+        read(8);
+        assert_eq!(arrived(), [true, true]);
+        assert!(!input.reads(), "only the agent's own answers and a full pipe say that");
+    }
+
+    #[test]
+    fn a_pipe_that_cannot_be_counted_says_nothing_about_the_agent() {
+        let (input, _agents) = input(LONG);
+        let sent = input.push(&json!({ "n": 1 }), None);
+        sent.wait(LONG).unwrap();
+        assert_eq!(input.shared.unread_before(8), None, "unknown is not zero");
+        assert!(sent.arrived(), "it went in, and nothing tells more here");
+        assert!(!input.reads());
     }
 
     #[test]

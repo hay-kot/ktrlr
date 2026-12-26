@@ -1474,7 +1474,12 @@ impl Adapter {
         super::store::log_dropped(session, self.name(), file, dropped);
         let mut fold = Fold::default();
         for record in &records {
-            fold.apply(&mut transcript, record);
+            let (changed, _) = fold.apply(&mut transcript, record);
+            if let Some(at) = super::record_time(record) {
+                for id in changed {
+                    transcript.recorded_at.entry(id).or_insert(at);
+                }
+            }
         }
         lose_unended(&fold, &mut transcript);
         transcript.items.iter_mut().for_each(adapter::settle);
@@ -2050,6 +2055,17 @@ mod tests {
         assert_eq!((task("a").status, task("a").exit_code), (BackgroundStatus::Completed, Some(0)));
         assert_eq!(task("b").status, BackgroundStatus::Lost, "nothing will say how it ended");
         assert_eq!(transcript.get("b").and_then(|i| i.tool.as_ref()).map(|t| t.status), Some(ToolStatus::Done));
+    }
+
+    #[test]
+    fn the_history_tells_when_claude_got_a_message() {
+        let user = |id: &str, extra: Value| {
+            let mut record = json!({"type": "user", "uuid": id, "message": {"role": "user", "content": "go on"}});
+            record.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            record.to_string()
+        };
+        let text = [user("dated", json!({"timestamp": "1970-01-01T00:00:00.030Z"})), user("bare", json!({}))].join("\n");
+        assert_eq!(Adapter.fold_history("s", Path::new("c.jsonl"), &text).recorded_at, std::collections::HashMap::from([("dated".to_owned(), 30)]));
     }
 
     #[test]
