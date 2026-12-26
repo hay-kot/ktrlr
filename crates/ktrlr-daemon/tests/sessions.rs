@@ -25002,6 +25002,30 @@ fn a_cut_off_switch_whose_old_terminal_core_lost_waits_for_it_to_come_back() {
     wait_until("the old agent to go on alone", || terminals_and_running_rows(&h, &id) == (vec!["claude".to_owned()], vec!["claude".to_owned()]));
 }
 
+/// t-jwd8rdor: a code session's old agent that exits leaves its terminal live with its shell at the prompt. The next daemon took that for the
+/// old agent and ended the new one.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_switch_whose_old_agent_exited_to_its_shell_keeps_the_new_agent() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let old = agent_terminals(&h, &id)[0].address.clone();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let fake = Arc::clone(&h.fake);
+    let _silent = std::mem::take(&mut h.fake.feed.lock().unwrap().watchers);
+    h.restart_after(|_| {
+        let shell = json!({"pid": 4243, "name": "zsh", "argv": ["/bin/zsh", "-li"], "cwd": "/"});
+        fake.core.lock().unwrap().terminals.get_mut(&old).unwrap().extra.insert("foreground".into(), shell);
+    });
+    h.conn().call("session.list", json!({})).unwrap();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the new agent to go on alone", || terminals_and_running_rows(&h, &id) == (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+    let shell = h.fake.terminals().into_iter().find(|t| t.address == old).unwrap();
+    assert!(shell.is_live() && shell.labels["ktrlr.role"] == "shell", "the old agent's shell stays as a plain terminal: {:?}", shell.labels);
+}
+
 /// The new agent stays when the old one exited, so its summary must be kept from before the switch can be cut off.
 #[cfg(unix)]
 #[test]

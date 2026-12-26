@@ -8,6 +8,7 @@
 
 - When an agent in a terminal ends and leaves a shell behind, Ktrlr no longer types messages for the agent into that shell, which ran them as commands. `ktrl session send`, Send of a review and Drive comments, and a switch's summary now say that the terminal shows a shell prompt and type nothing. The summary waits in the conversation as not sent.
 - An agent that exits, crashes or is killed inside its terminal no longer stays Running over the shell it leaves. Its row closes. In a code session the terminal stays as a plain terminal; a chat's terminal ends. Opening the agent again brings it back on its conversation instead of starting a second one. Until then, `ktrl session send` without a terminal refuses instead of typing into the session's shell. An agent suspended with Ctrl+Z still counts as running.
+- When Ktrlr restarts during a switch in a code session and the old agent had exited to its shell, the new agent now stays. Before, Ktrlr ended the new agent and left the shell.
 - An agent whose session folder is gone no longer comes back in your home folder after Ktrlr lost its terminal. It stays closed.
 
 ## [0.1.340] - 2026-12-26

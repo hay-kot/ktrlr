@@ -254,7 +254,10 @@ fn has_ended(inner: &Inner, session: &str, name: &str) -> bool {
     };
     let own = |t: &&Terminal| t.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name);
     let created = |t: &&Terminal| t.extra.get("created_ms").and_then(serde_json::Value::as_u64);
-    let is_final = |t: &Terminal| !t.is_live() && t.extra.get("reason").and_then(serde_json::Value::as_str).is_some_and(|reason| matches!(reason, "exited" | "killed"));
+    let is_final = |t: &Terminal| {
+        let ended = !t.is_live() && t.extra.get("reason").and_then(serde_json::Value::as_str).is_some_and(|reason| matches!(reason, "exited" | "killed"));
+        ended || (t.is_live() && crate::terminals::shell_in_front(t).is_some())
+    };
     all.iter().filter(own).max_by_key(created).is_none_or(is_final)
 }
 
@@ -301,7 +304,12 @@ fn place_of<'a>(inner: &Inner, state: &State, terminal: &Terminal, all: &'a [Ter
         return Place::Unsettled;
     }
     if let Some(replaces) = terminal.labels.get(REPLACES_LABEL).and_then(|label| Replaces::from_label(label)) {
-        let is_old = |t: &&Terminal| t.labels.get(SESSION_LABEL).is_some_and(|session| session == id) && crate::agent_sessions::agent_terminal(std::slice::from_ref(t), &replaces.agent).is_some();
+        // An old agent that exited to its code session's shell left its terminal live as an agent's (t-jwd8rdor).
+        let is_old = |t: &&Terminal| {
+            t.labels.get(SESSION_LABEL).is_some_and(|session| session == id)
+                && crate::agent_sessions::agent_terminal(std::slice::from_ref(t), &replaces.agent).is_some()
+                && crate::terminals::shell_in_front(t).is_none()
+        };
         let rows = crate::agent_rows::rows(state, id);
         let old: Vec<&Terminal> = all.iter().filter(is_old).collect();
         let needs_terminal = rows.iter().any(|row| row.name == replaces.agent && !crate::agent_rows::in_conversation(row));
