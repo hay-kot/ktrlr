@@ -178,6 +178,7 @@ pub(crate) fn without_lost(inner: &Arc<Inner>, terminals: Vec<Terminal>) -> Vec<
 pub(crate) fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
     let mut taken = Vec::new();
     let mut cut_off = Vec::new();
+    let mut missing = Vec::new();
     {
         let mut state = inner.state();
         for t in terminals.iter().filter(|t| t.is_live()) {
@@ -202,6 +203,7 @@ pub(crate) fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
                     }
                     state.starts.replaced.extend(old.into_iter().map(|old| (old.address.clone(), (t.address.clone(), false))));
                 }
+                Place::OldMissing(old) => missing.push((t, old)),
                 Place::Taken(by) => {
                     state.starts.lost.insert(id, false);
                     keep_conversation(&mut state, t, by);
@@ -213,6 +215,11 @@ pub(crate) fn sort_left_behind(inner: &Arc<Inner>, terminals: &[Terminal]) {
     let label = |t: &Terminal, key: &str| t.labels.get(key).cloned().unwrap_or_default();
     for t in cut_off {
         cut_switch::close_new(inner, &label(t, SESSION_LABEL), &label(t, TERMINAL_LABEL));
+    }
+    for (t, old) in missing {
+        if has_ended(inner, &label(t, SESSION_LABEL), &old) && close_missing(inner, t, terminals) {
+            taken.push(&t.address);
+        }
     }
     for address in taken {
         tracing::info!(terminal = %address, "core started a terminal that an earlier daemon asked for: it goes on");
@@ -230,8 +237,45 @@ enum Place<'a> {
     OldStays,
     /// As `Its`, and the old agent of the switch has these terminals, which are to end.
     ItsAfter(Vec<&'a Terminal>),
+    /// The old agent of the switch, named here, is to stay, and core has no live terminal of it. If it ended, this one is all there is.
+    OldMissing(String),
     /// A start of the agent is under way, and which terminal the agent keeps depends on how it ends.
     Unsettled,
+}
+
+/// Whether the terminal of agent `name` ended for good. One that core lost, with a core that stopped for example, can come back with its agent.
+fn has_ended(inner: &Inner, session: &str, name: &str) -> bool {
+    let all = match inner.terminals.list(&[(SESSION_LABEL.to_owned(), session.to_owned())].into(), true) {
+        Ok(all) => all,
+        Err(e) => {
+            tracing::warn!(session, agent = name, "cannot ask core how the agent's terminal ended: {}", e.message);
+            return false;
+        }
+    };
+    let own = |t: &&Terminal| t.labels.get(ROLE_LABEL).is_some_and(|role| role == Role::Agent.as_str()) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name);
+    let created = |t: &&Terminal| t.extra.get("created_ms").and_then(serde_json::Value::as_u64);
+    let is_final = |t: &Terminal| !t.is_live() && t.extra.get("reason").and_then(serde_json::Value::as_str).is_some_and(|reason| matches!(reason, "exited" | "killed"));
+    all.iter().filter(own).max_by_key(created).is_none_or(is_final)
+}
+
+/// Closes the row of the old agent of a cut-off switch, which ended, so that the new one in `terminal` goes on. False when that is no longer so.
+fn close_missing(inner: &Arc<Inner>, terminal: &Terminal, all: &[Terminal]) -> bool {
+    let session = &terminal.labels[SESSION_LABEL];
+    let mut state = inner.state();
+    // Another call can have decided, or opened the old agent again, while core was asked.
+    if !state.starts.left_behind(terminal) || state.starts.is_lost(terminal) {
+        return false;
+    }
+    let Place::OldMissing(old) = place_of(inner, &state, terminal, all) else { return false };
+    if let Err(e) = state.sessions.set_agent_state(session, &old, AgentState::Closed, ktrlr_kernel::Timestamp::now()).and_then(|()| state.sessions.clear_agent_token(session, &old)) {
+        tracing::warn!(session, agent = %old, error = %e, "cannot close an agent that exited");
+        return false;
+    }
+    state.starts.kept.insert(terminal.labels[LAUNCH_LABEL].clone());
+    drop(state);
+    tracing::info!(session, agent = %old, "an agent exited while no daemon ran, and a restart cut off its switch to another one: the new one goes on");
+    crate::asks::agent_closed(inner, session, &old);
+    true
 }
 
 /// Goes by what is stored: what an earlier daemon knew of an end or a failure went with it. When that does not say, the terminal has its place.
@@ -258,9 +302,15 @@ fn place_of<'a>(inner: &Inner, state: &State, terminal: &Terminal, all: &'a [Ter
     }
     if let Some(replaces) = terminal.labels.get(REPLACES_LABEL).and_then(|label| Replaces::from_label(label)) {
         let is_old = |t: &&Terminal| t.labels.get(SESSION_LABEL).is_some_and(|session| session == id) && crate::agent_sessions::agent_terminal(std::slice::from_ref(t), &replaces.agent).is_some();
-        match replaces.who_stays(&crate::agent_rows::rows(state, id)) {
+        let rows = crate::agent_rows::rows(state, id);
+        let old: Vec<&Terminal> = all.iter().filter(is_old).collect();
+        let needs_terminal = rows.iter().any(|row| row.name == replaces.agent && !crate::agent_rows::in_conversation(row));
+        match replaces.who_stays(&rows) {
+            Stays::Old if old.is_empty() && needs_terminal => {
+                return if crate::conversation::launches(inner, id, &replaces.agent) { Place::Unsettled } else { Place::OldMissing(replaces.agent) };
+            }
             Stays::Old => return Place::OldStays,
-            Stays::New => return Place::ItsAfter(all.iter().filter(is_old).collect()),
+            Stays::New => return Place::ItsAfter(old),
             Stays::Both => {}
         }
     }

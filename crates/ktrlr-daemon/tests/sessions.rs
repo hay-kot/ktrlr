@@ -23955,13 +23955,66 @@ fn a_cut_off_switch_whose_old_agent_exited_meanwhile_keeps_the_new_one() {
     let (held, _release) = hold_in(&h.fake.replace_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
     held.recv_timeout(TIMEOUT).expect("the new agent runs");
-    let fake = Arc::clone(&h.fake);
-    h.restart_after(|_| drop(fake.core.lock().unwrap().terminals.remove(&old)));
-    // An op reads core's terminals before the watcher does, and so before the old row closes.
-    h.conn().call("session.show", json!({"session": id})).unwrap();
-    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let _silent = restart_with_old_terminal_ended(&mut h, &old, "exited");
     wait_until("the daemon to decide", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.replaces")));
     assert_eq!(terminals_and_running_rows(&h, &id), (vec!["pi".to_owned()], vec!["pi".to_owned()]));
+}
+
+/// Restarts the daemon while core has `old` as ended for `reason`, and has the new one read all of core's terminals. The daemon before lives on in
+/// this process, and its watcher would close the old agent's row, which one that is gone cannot. It hears nothing while the answer is kept.
+#[must_use]
+fn restart_with_old_terminal_ended(h: &mut Harness, old: &str, reason: &str) -> Vec<Sender<Vec<Change>>> {
+    let fake = Arc::clone(&h.fake);
+    let silent = std::mem::take(&mut h.fake.feed.lock().unwrap().watchers);
+    h.restart_after(|_| {
+        let mut core = fake.core.lock().unwrap();
+        let terminal = core.terminals.get_mut(old).unwrap();
+        terminal.state = "finished".into();
+        terminal.extra.insert("reason".into(), json!(reason));
+    });
+    h.conn().call("session.list", json!({})).unwrap();
+    silent
+}
+
+/// A core that lost a terminal can bring it back, with its agent. Until then nobody knows which of the two goes on.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_switch_whose_old_terminal_core_lost_waits_for_it_to_come_back() {
+    let mut h = Harness::start();
+    let id = claude_that_can(&h, "session.switch");
+    let old = agent_terminals(&h, &id)[0].address.clone();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let _silent = restart_with_old_terminal_ended(&mut h, &old, "holder_lost");
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["pi".to_owned()], vec!["claude".to_owned(), "pi".to_owned()]));
+    h.fake.core.lock().unwrap().terminals.get_mut(&old).unwrap().state = "live".into();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the old agent to go on alone", || terminals_and_running_rows(&h, &id) == (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The new agent stays when the old one exited, so its summary must be kept from before the switch can be cut off.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_handoff_whose_old_agent_exited_meanwhile_reaches_the_new_one() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("exited-handoff");
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-OF-ONE-THAT-EXITED");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "exited-handoff", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = held_conversation(&mut conn, &id);
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    let old = agent_terminals(&h, &id)[0].address.clone();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": gemini.to_string_lossy()}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let _silent = restart_with_old_terminal_ended(&mut h, &old, "exited");
+    let new = agent_terminals(&h, &id)[0].address.clone();
+    h.fake.core.lock().unwrap().terminals.get_mut(&new).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the summary to go out", || h.fake.core.lock().unwrap().sent.iter().any(|(to, text, ..)| *to == new && text.contains("SUMMARY-OF-ONE-THAT-EXITED")));
 }
 
 /// The new agent's process is noted after its row has its token, and a daemon can go in between.
@@ -23977,7 +24030,8 @@ fn a_switch_cut_off_before_the_new_process_was_noted_leaves_the_old_agent() {
         for dir in std::fs::read_dir(paths.data_home.join("conversation-hosts")).unwrap().flatten() {
             let meta: Value = serde_json::from_slice(&std::fs::read(dir.path().join("meta.json")).unwrap()).unwrap();
             if meta["terminal"] == "pi" {
-                std::fs::remove_dir_all(dir.path()).unwrap();
+                // Not its folder, which its process still writes to.
+                std::fs::remove_file(dir.path().join("meta.json")).unwrap();
             }
         }
     });

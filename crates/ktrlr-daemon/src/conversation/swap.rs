@@ -107,11 +107,15 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     };
     agent_rows::put(inner, &session.id, &next)?;
     let new_since = since(inner, &session.id, &name);
+    let new_key = ConvKey::new(&session.id, &name);
+    // Before the new agent runs: from then on a restart can leave it as the only one.
+    let kept = handoff.as_ref().map(|handoff| cut_switch::keep_handoff(inner, &new_key, &before.name, &handoff.text));
     // The new agent runs before the old one ends: the watcher stops a session that has no live terminal, and an agent that does not
     // start leaves the old one as it was (t-rh1vifuu).
     let address = match start_new_agent(inner, &session.id, &name, new_since, view, to, &replaces) {
         Ok(address) => address,
         Err(e) => {
+            kept.iter().for_each(|path| cut_switch::remove_handoff(path));
             take_back(inner, &session.id, &name, new_since);
             return Err(e);
         }
@@ -122,11 +126,10 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     // Another call ended the old agent meanwhile, or switched it to another one: the agent it became here is not wanted, and an old one that
     // runs again is not this call's to end. An old agent that exited by itself is no reason to stop.
     if !inner.conversation_starts.end_agent_of(&slot.key, old_since) {
+        kept.iter().for_each(|path| cut_switch::remove_handoff(path));
         close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })?;
         return Err(crate::agent_launches::ended_meanwhile());
     }
-    let new_key = ConvKey::new(&session.id, &name);
-    let kept = handoff.as_ref().map(|handoff| cut_switch::keep_handoff(inner, &new_key, &before.name, &handoff.text));
     if let Err(e) = agent_rows::close(inner, &session.id, &before.name) {
         // Both agents run on, so no later daemon may end the new one for this switch.
         switch_over(inner, &new_key, address.as_deref());

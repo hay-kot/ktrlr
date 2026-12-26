@@ -135,7 +135,7 @@ pub(crate) fn settle_terminals(inner: &Arc<Inner>, live: &[Terminal]) {
     }
 }
 
-/// The first message of a switch's new agent, kept from before the old agent closes until the new one has it.
+/// The first message of a switch's new agent, kept from before it starts until it has it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Handoff {
     session: String,
@@ -204,10 +204,11 @@ fn left_handoffs(inner: &Arc<Inner>, view: AgentView) -> Vec<(PathBuf, Handoff)>
         let old_closed = rows.iter().any(|row| row.name == handoff.from && row.state == AgentState::Closed);
         let new = rows.iter().find(|row| row.name == handoff.agent && row.state == AgentState::Running);
         let is_recent = Timestamp::now().0.saturating_sub(handoff.kept_at) < i64::try_from(HANDOFF_KEPT.as_nanos()).unwrap_or(i64::MAX);
-        match new.filter(|_| old_closed && is_recent) {
-            Some(new) if agent_rows::view_of(new) == view => left.push((path, handoff)),
-            Some(_) => {}
-            None => remove_handoff(&path),
+        match new {
+            // Terminals are settled later, and only then it is known which of the two agents stays.
+            Some(new) if agent_rows::view_of(new) != view => {}
+            Some(_) if old_closed && is_recent => left.push((path, handoff)),
+            _ => remove_handoff(&path),
         }
     }
     left
