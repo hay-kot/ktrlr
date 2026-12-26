@@ -2244,6 +2244,9 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.history_read || (agent.adapter().history_from_process() && c.loaded)) {
         return;
     }
+    if host::wait_for_ends(inner, &slot.key).is_err() {
+        return;
+    }
     let mut transcript = match agent.adapter().read_history(inner, slot) {
         Ok(read) => read,
         Err(e) => {
@@ -2789,6 +2792,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starti
 /// Has core start the terminal of an agent whose row is in the terminal view already.
 fn launch_terminal(inner: &Arc<Inner>, slot: &Slot, agent: Agent, starting: &Starting) -> Result<Launched, RpcError> {
     let Slot { key, session, agent: row, command, identity } = slot;
+    host::wait_for_ends(inner, key)?;
     // The stored record, not the published view: the view qualifies `workspace` with its machine, and a chat's command lookup takes the bare key.
     let record = resolve(&inner.state(), &session.id)?;
     let settings = settings_of(&row);
@@ -4342,6 +4346,7 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     if let Some(hook) = &inner.options.agent_start_hook {
         hook(crate::AgentStartStep::Launching);
     }
+    host::wait_for_ends(inner, key)?;
     let session = resolve(&inner.state(), &key.session)?;
     if !matches!(session.state, SessionState::Active | SessionState::Creating) {
         return Err(agent_sessions::wrong_state(&session));
@@ -5371,8 +5376,8 @@ fn stop_process(process: Option<Process>) {
     let Some(process) = process else { return };
     process.stdin.close();
     // A hosted agent's host keeps its input open, so closing ours does not end it: its group gets a signal instead.
-    if process.host.is_some() {
-        host::end(process.pid);
+    if let Some(host) = &process.host {
+        host::end(&host.dir, process.pid);
         return;
     }
     // The closed stdin asks claude to finish; the kill covers a process that does not, and what it started.
@@ -5546,6 +5551,16 @@ pub(crate) fn stop_session(inner: &Inner, session: &str) {
     end_starts(inner, session);
     stop_conversations(inner, &mut state_once_read(inner, |key| key.session == session), session);
     host::end_session(inner, session);
+}
+
+/// Waits until the agents of `session` that were told to end are gone, before its folder is removed or goes to another session.
+pub(crate) fn wait_for_ends(inner: &Inner, session: &str) -> Result<(), RpcError> {
+    host::wait_for_session_ends(inner, session)
+}
+
+/// Waits until agent `agent`'s last process, which was told to end, is gone, before its next one starts in a terminal.
+pub(crate) fn wait_for_end_of(inner: &Inner, session: &str, agent: &str) -> Result<(), RpcError> {
+    host::wait_for_ends(inner, &ConvKey::new(session, agent))
 }
 
 /// As `stop_session`, once the session's ended state is saved. Nothing ends when the session runs again by now: a start saves that before

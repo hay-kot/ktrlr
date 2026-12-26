@@ -1192,6 +1192,7 @@ pub(crate) fn start_agent_terminal(
     configure: impl FnOnce(&mut RunSpec),
 ) -> Result<String, RpcError> {
     let starting = hold_launch(inner, &session.id, &row.name, since)?;
+    crate::conversation::wait_for_end_of(inner, &session.id, &row.name)?;
     let (command, identity) = agent_rows::runs(row);
     let (line, id, identity, code_prompt, after) = match session.kind {
         Kind::Code => {
@@ -2025,6 +2026,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     }
     // An agent that got its terminal since the first look.
     kill_terminals(inner, &session)?;
+    crate::conversation::wait_for_ends(inner, &session.id)?;
     let removed = match added_worktree(inner, &session) {
         Some((base, branch)) => remove_worktree(&SYSTEM, &session, &base, &branch)?,
         None if owned_clone_folder(inner, &session) => {

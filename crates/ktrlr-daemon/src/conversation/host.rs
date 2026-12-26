@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ktrlr_ops::agent::conversation::Item;
+use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::AgentState;
 
 use super::cut_switch::{Replaces, Stays};
@@ -306,6 +307,10 @@ pub(super) const ORPHAN_SECS: u64 = 15 * 60;
 /// when the process `KTRLR_DAEMON_EXIT_WITH` names is gone (a dev daemon ends with its app, a test daemon with its test), or when
 /// no live daemon has owned it for the timeout. fd 3 keeps a writer on the FIFO, so the agent never reads an end of
 /// input while no daemon writes.
+///
+/// A SIGTERM goes to the whole group. The host waits for the agent all the same, so its own end says that the agent ended and what is left of
+/// the group can go. Its trap runs a command: a signal it ignored would be ignored in the agent too. Until the agent starts, the signal
+/// ends the host. The watcher finishes an end (`end`) whose daemon is gone, with no second SIGTERM: an agent can take that as "at once".
 #[cfg(unix)]
 const HOST: &str = r#"D=$1; orphan=$2; shift 2
 exec 3<>"$D/in"
@@ -313,6 +318,7 @@ exec 3<>"$D/in"
   trap '' TERM
   idle=0
   while [ -d "$D" ]; do
+    if [ -e "$D/ending" ]; then sleep 2; kill -KILL 0; fi
     owner=
     read -r owner < "$D/owner" 2>/dev/null
     if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then idle=0; else idle=$((idle + 2)); fi
@@ -325,6 +331,7 @@ exec 3<>"$D/in"
   kill -KILL 0
 ) </dev/null >/dev/null 2>&1 &
 watcher=$!
+trap : TERM
 "$@" <"$D/in" >>"$D/out" 2>>"$D/err" 3>&-
 code=$?
 kill "$watcher" 2>/dev/null
@@ -374,10 +381,11 @@ pub(super) fn start(
     prepare: impl FnOnce(&mut std::process::Command),
 ) -> std::io::Result<Started> {
     use std::os::unix::fs::DirBuilderExt;
-    // A conversation runs one process: one a stop did not end yet must not answer beside the new one.
-    for (_, old) in hosts_of(inner, key) {
-        end(old.pid);
+    // A conversation runs one process: one a stop did not end yet must not answer beside the new one, nor write the record it reads.
+    for (dir, old) in hosts_of(inner, key) {
+        end(&dir, old.pid);
     }
+    wait_for_ends(inner, key).map_err(|e| std::io::Error::other(e.message))?;
     let dir = folder(inner, key);
     std::fs::create_dir_all(root(inner))?;
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -415,7 +423,7 @@ pub(super) fn start(
     let fifo = dir.join("in");
     let link = Link::new(dir, 0);
     let stdin = Pipe::fifo(stdin, &fifo).and_then(|pipe| AgentInput::new(pipe, Some(link.clone()), false, inner.options.agent_patience.input()));
-    let stdin = stdin.inspect_err(|_| end(pid))?;
+    let stdin = stdin.inspect_err(|_| end(&link.dir, pid))?;
     Ok(Started { stdin, pid, link })
 }
 
@@ -483,26 +491,82 @@ pub(super) fn alive(pid: u32) -> bool {
     }
 }
 
-/// Asks the host's group to end, then kills what is left of it.
-pub(super) fn end(pid: u32) {
+/// How long an agent gets to end by itself after its SIGTERM.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long to wait for one that is ending: its time, and a moment for the kill.
+const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+const END_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Asks the group of the host in `dir` to end, then kills what is left of it: once the agent ended, or when its time is over. The mark
+/// tells a later daemon that this agent is no longer the conversation's. An end that is under way already goes on as it is.
+pub(super) fn end(dir: &Path, pid: u32) {
+    let marked = std::fs::OpenOptions::new().write(true).create_new(true).open(ending(dir));
+    if marked.is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) {
+        return;
+    }
+    ask_to_end(pid);
+    finish_end(dir.to_owned(), pid);
+}
+
+/// Sends the host's group a SIGTERM.
+fn ask_to_end(pid: u32) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(pid) {
         // SAFETY: killpg takes plain integers; it fails with ESRCH when the group is gone.
         unsafe {
             libc::killpg(group, libc::SIGTERM);
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            super::group::kill(pid);
-        });
     }
     #[cfg(not(unix))]
     let _ = pid;
 }
 
+fn ending(dir: &Path) -> PathBuf {
+    dir.join("ending")
+}
+
+/// The part of `end` after its SIGTERM.
+fn finish_end(dir: PathBuf, pid: u32) {
+    std::thread::spawn(move || {
+        wait_ended(pid, std::time::Instant::now() + GRACE, || false);
+        super::group::kill(pid);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+fn wait_ended(pid: u32, deadline: std::time::Instant, gives_up: impl Fn() -> bool) {
+    while alive(pid) && std::time::Instant::now() < deadline && !gives_up() {
+        std::thread::sleep(END_POLL);
+    }
+}
+
+/// Waits for the agent processes of conversation `key` that are ending: until then they write the record that the next one reads. It fails
+/// when the daemon stops first: a process that starts then would run beside one that is ending.
+pub(super) fn wait_for_ends(inner: &Inner, key: &ConvKey) -> Result<(), RpcError> {
+    wait_for_marked(inner, hosts_of(inner, key).into_iter().map(|(dir, meta)| (dir, meta.pid)))
+}
+
+/// As `wait_for_ends`, for every agent of `session`.
+pub(super) fn wait_for_session_ends(inner: &Inner, session: &str) -> Result<(), RpcError> {
+    wait_for_marked(inner, of_session(inner, session))
+}
+
+fn wait_for_marked(inner: &Inner, hosts: impl IntoIterator<Item = (PathBuf, u32)>) -> Result<(), RpcError> {
+    let deadline = std::time::Instant::now() + ENDS_WITHIN;
+    let stopping = || inner.stopping.load(Ordering::SeqCst);
+    for (_, pid) in hosts.into_iter().filter(|(dir, _)| ending(dir).exists()) {
+        wait_ended(pid, deadline, stopping);
+        if stopping() {
+            return Err(RpcError::new(ErrorKind::Unavailable, "the daemon is stopping"));
+        }
+        // What the agent ran can outlive it for a moment, and must not write in a folder that goes next.
+        super::group::kill(pid);
+    }
+    Ok(())
+}
+
 /// Ends every hosted agent of `session` on disk, the ones this daemon holds and any it does not (a process that
-/// started while the session stopped, or one an earlier daemon left), and removes their folders so no later daemon
-/// takes them over.
+/// started while the session stopped, or one an earlier daemon left), so no later daemon takes them over.
 pub(super) fn end_session(inner: &Inner, session: &str) {
     end_all(of_session(inner, session));
 }
@@ -515,8 +579,7 @@ pub(super) fn of_session(inner: &Inner, session: &str) -> Vec<(PathBuf, u32)> {
 
 pub(super) fn end_all(hosted: Vec<(PathBuf, u32)>) {
     for (dir, pid) in hosted {
-        end(pid);
-        let _ = std::fs::remove_dir_all(&dir);
+        end(&dir, pid);
     }
 }
 
@@ -593,7 +656,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
         Ok(log) => log,
         Err(e) => {
             super::process_ended(inner, key, generation, true, &format!("the agent's output is gone: {e}"));
-            end(pid);
+            end(dir, pid);
             return;
         }
     };
@@ -731,7 +794,7 @@ fn name_legacy_host(meta: &mut Meta, rows: &[sessions::AgentRecord]) -> bool {
 
 /// Whether a message for agent `key` is in the notes of a process it has.
 pub(super) fn was_sent_a_message(inner: &Inner, key: &ConvKey) -> bool {
-    hosts_of(inner, key).iter().any(|(dir, _)| read_noted(dir, 0).0.iter().any(|noted| noted.draft.is_some()))
+    hosts_of(inner, key).iter().filter(|(dir, _)| !ending(dir).exists()).any(|(dir, _)| read_noted(dir, 0).0.iter().any(|noted| noted.draft.is_some()))
 }
 
 /// Ends the hosted agents that must not run on because a restart cut off the switch from one to the other, and closes the rows of the new
@@ -761,10 +824,7 @@ fn end_cut_switches(inner: &Arc<Inner>, dirs: &[PathBuf]) {
         if let Some(hook) = &inner.options.agent_start_hook {
             hook(crate::AgentStartStep::EndingCutSwitch);
         }
-        if alive(meta.pid) {
-            end(meta.pid);
-        }
-        let _ = std::fs::remove_dir_all(dir);
+        end(dir, meta.pid);
     }
     // Last, so that a daemon that is gone before it ended them leaves the decision to the next one.
     hosts.iter().for_each(|(dir, _)| end_switch(dir));
@@ -796,8 +856,14 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
+        if ending(&dir).exists() {
+            // The last daemon sent the SIGTERM and is gone. Nothing says when, so the agent gets its time from now. One that was left
+            // stopped stays so until the kill: awake, it could read a message that shows as not sent.
+            finish_end(dir, meta.pid);
+            continue;
+        }
         if !taken.insert((meta.session.clone(), meta.terminal.clone())) {
-            end(meta.pid);
+            end(&dir, meta.pid);
             continue;
         }
         // The last daemon can have ended while it held the agent still (`Frozen`).
@@ -818,8 +884,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
         let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));
         if let Err(e) = taken {
             tracing::warn!(session = %meta.session, agent = %meta.agent, "cannot take over the conversation's running agent, so it ends: {e}");
-            end(meta.pid);
-            let _ = std::fs::remove_dir_all(&dir);
+            end(&dir, meta.pid);
         }
     }
     super::cut_switch::settle_conversations(inner);
@@ -895,6 +960,44 @@ mod tests {
         open().write_all(b"second\n").unwrap();
         child.wait().unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("out")).unwrap(), "first");
+    }
+
+    /// The daemon can end right after its SIGTERM: then nobody but the host is left to kill the agent.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_kills_an_agent_that_does_not_end_when_the_daemon_that_asked_it_to_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        make_fifo(&dir.path().join("in")).unwrap();
+        // This process stands for a live daemon, so only the mark tells the host to end the agent.
+        own(dir.path()).unwrap();
+        let up = dir.path().join("up");
+        let agent = r#"trap '' TERM; : > "$0"; while :; do sleep 0.05; done"#;
+        let mut command = host_command(dir.path(), &["/bin/sh".into(), "-c".into(), agent.into(), up.to_string_lossy().into_owned()]).unwrap();
+        let mut child = spawn::spawn(&mut command).unwrap();
+        test_support::wait_for("the agent to run", || up.exists());
+        std::fs::write(ending(dir.path()), "").unwrap();
+        ask_to_end(child.id());
+        let ended = test_support::wait_for_some("the host to end its group", || child.try_wait().unwrap());
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(ended.signal(), Some(libc::SIGKILL));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_outlives_its_agent_at_a_sigterm_and_keeps_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        make_fifo(&dir.path().join("in")).unwrap();
+        own(dir.path()).unwrap();
+        let up = dir.path().join("up");
+        let agent = r#"trap 'echo last words; exit 7' TERM; : > "$0"; while :; do sleep 0.05; done"#;
+        let mut command = host_command(dir.path(), &["/bin/sh".into(), "-c".into(), agent.into(), up.to_string_lossy().into_owned()]).unwrap();
+        let mut child = spawn::spawn(&mut command).unwrap();
+        test_support::wait_for("the agent to run", || up.exists());
+        ask_to_end(child.id());
+        child.wait().unwrap();
+        crate::conversation::group::kill(child.id());
+        assert_eq!(exit_code(dir.path()), Some(Some(7)));
+        assert_eq!(std::fs::read_to_string(dir.path().join("out")).unwrap(), "last words\n");
     }
 
     #[test]

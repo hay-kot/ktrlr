@@ -11365,11 +11365,11 @@ fn conversation_hosts(h: &Harness, session: &str) -> Vec<(PathBuf, u32)> {
         .collect()
 }
 
-/// The names of the agents that have a hosted process.
+/// The names of the agents that have a hosted process, but not of one that is ending.
 #[cfg(unix)]
 fn hosted_agents(h: &Harness, id: &str) -> Vec<String> {
     let meta = |dir: PathBuf| serde_json::from_slice::<Value>(&std::fs::read(dir.join("meta.json")).ok()?).ok();
-    conversation_hosts(h, bare(id)).into_iter().filter_map(|(dir, _)| Some(meta(dir)?["terminal"].as_str()?.to_owned())).collect()
+    conversation_hosts(h, bare(id)).into_iter().filter(|(dir, _)| !dir.join("ending").exists()).filter_map(|(dir, _)| Some(meta(dir)?["terminal"].as_str()?.to_owned())).collect()
 }
 
 #[cfg(unix)]
@@ -11411,7 +11411,7 @@ fn stopping_a_conversation_view_chat_with_no_terminal_ends_its_agents_and_stops_
     assert_eq!(stopped["state"], "stopped", "{stopped}");
     wait_until("the chat's hosted agent to end", || !process_runs(held[0].1));
     wait_until("the stray agent to end", || stray.try_wait().unwrap().is_some());
-    assert!(!planted.exists(), "the stray host's folder goes");
+    wait_until("the stray host's folder to go", || !planted.exists());
     wait_until("every host folder of the chat to go", || conversation_hosts(&h, bare(&id)).is_empty());
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!(shown["state"], "stopped", "{shown}");
@@ -11438,7 +11438,7 @@ fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
     let (planted, mut stray) = left.unwrap();
     let mut conn = h.conn();
     wait_until("the left agent to end", || stray.try_wait().unwrap().is_some());
-    assert!(!planted.exists(), "its folder goes, so no later daemon takes it over");
+    wait_until("its folder to go, so that no later daemon takes it over", || !planted.exists());
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!(shown["state"], "stopped", "the chat stays stopped: {shown}");
     assert!(shown["status"].is_null(), "no agent status for a stopped chat: {shown}");
@@ -14011,6 +14011,238 @@ fn a_codex_that_got_no_message_goes_to_its_terminal_and_back_and_closes_with_no_
     assert!(!sent.contains(r#""method":"thread/resume""#), "{sent}");
 }
 
+/// A pi that notes each SIGTERM and then needs the test's word to end: it says so once it cleaned up. With "deaf" beside it, it ignores
+/// the signal, and so does the command it runs. Each start notes whether the process before it had cleaned up.
+#[cfg(unix)]
+const PI_THAT_CLEANS_UP: &str = r#"#!/bin/sh
+if [ -e "$0.cleaned" ]; then echo after; else echo first; fi >> "$0.starts"
+end() {
+  echo TERM >> "$0.terms"
+  while [ ! -e "$0.go" ]; do sleep 0.02; done
+  : > late.txt
+  : > "$0.cleaned"
+  exit 0
+}
+if [ -e "$0.deaf" ]; then trap '' TERM; sleep 300 & echo $! > "$0.command"; else trap end TERM; fi
+echo $$ > "$0.pid"
+printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
+while :; do sleep 0.02; done
+"#;
+
+#[cfg(unix)]
+struct CleansUp {
+    h: Harness,
+    id: String,
+    pi: PathBuf,
+    pid: u32,
+}
+
+#[cfg(unix)]
+impl CleansUp {
+    fn start(name: &str, deaf: bool) -> CleansUp {
+        let h = Harness::start();
+        let path = h.folder(name);
+        CleansUp::start_in(h, json!({"name": name, "path": path}), deaf)
+    }
+
+    fn start_in(h: Harness, mut session: Value, deaf: bool) -> CleansUp {
+        let pi = executable(&h.dir.path().join("bin/pi"), PI_THAT_CLEANS_UP);
+        if deaf {
+            flag(&pi, "deaf");
+        }
+        let mut conn = h.conn();
+        session["agent"] = json!(pi.to_string_lossy());
+        let id = create_id(&mut conn, session);
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        let pid = beside(&pi, "pid").trim().parse().unwrap();
+        CleansUp { h, id, pi, pid }
+    }
+
+    fn call(&self, method: &'static str) -> std::thread::JoinHandle<Result<Value, Value>> {
+        let extra = if method == "conversation.switch" { json!({"view": "terminal", "force": true}) } else { json!({}) };
+        let mut params = json!({"session": self.id});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut conn = self.h.conn();
+        std::thread::spawn(move || conn.call(method, params))
+    }
+
+    fn terms(&self) -> usize {
+        std::fs::read_to_string(format!("{}.terms", self.pi.display())).unwrap_or_default().lines().count()
+    }
+
+    fn cleaned(&self) -> bool {
+        Path::new(&format!("{}.cleaned", self.pi.display())).exists()
+    }
+
+    fn is_gone(&self) -> bool {
+        !process_runs(self.pid) && conversation_hosts(&self.h, bare(&self.id)).is_empty()
+    }
+
+    fn agent_terminals(&self) -> usize {
+        self.h.fake.terminals().iter().filter(|t| t.labels["ktrlr.role"] == "agent").count()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_needs_a_second_to_end_gets_it() {
+    for way in ["session.stop", "conversation.close", "conversation.switch"] {
+        let agent = CleansUp::start("cleans-up", false);
+        let call = agent.call(way);
+        wait_until("the agent to be asked to end", || agent.terms() == 1);
+        // Only what starts another agent waits for this one.
+        let switch = if way == "conversation.switch" {
+            Some(call)
+        } else {
+            call.join().unwrap().unwrap();
+            None
+        };
+        std::thread::sleep(Duration::from_secs(1)); // timing: the agent needs this second, and gets two
+        assert!(process_runs(agent.pid), "{way}: it was killed before its time was over");
+        assert_eq!(agent.agent_terminals(), 0, "{way}: no other agent reads the record that this one still writes");
+        flag(&agent.pi, "go");
+        wait_until("the agent to end", || agent.is_gone());
+        assert!(agent.cleaned(), "{way}");
+        assert_eq!(agent.terms(), 1, "{way}: a second SIGTERM can mean \"at once\"");
+        if let Some(call) = switch {
+            call.join().unwrap().unwrap();
+            assert_eq!(agent.agent_terminals(), 1);
+        }
+    }
+}
+
+/// Opening a closed agent goes past the conversation view's own starts.
+#[cfg(unix)]
+#[test]
+fn a_closed_agent_opened_again_in_its_terminal_waits_for_the_one_that_is_ending() {
+    let agent = CleansUp::start("reopened", false);
+    let mut conn = agent.h.conn();
+    conn.call("conversation.close", json!({"session": agent.id})).unwrap();
+    wait_until("the agent to be asked to end", || agent.terms() == 1);
+    let open = aside(&agent.h, "session.open", json!({"session": agent.id, "terminal": "agent", "agent": agent.pi.to_string_lossy()}));
+    std::thread::sleep(Duration::from_millis(500)); // timing: an open that does not wait has its terminal in this window
+    assert_eq!(agent.agent_terminals(), 0);
+    flag(&agent.pi, "go");
+    open.join().unwrap().unwrap();
+    assert_eq!((agent.agent_terminals(), agent.cleaned()), (1, true));
+}
+
+/// The folder goes, or goes to another session: what the agent still writes in it must come before that.
+#[cfg(unix)]
+#[test]
+fn a_delete_and_a_recycle_wait_for_the_agent_that_still_writes_in_the_checkout() {
+    for way in ["session.delete", "session.recycle"] {
+        let h = Harness::start();
+        let seed = PathBuf::from(h.folder("seed"));
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let origin = h.dir.path().join("origin.git");
+        git(&seed, &["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
+        let agent = CleansUp::start_in(h, json!({"name": "owned", "remote": origin.to_string_lossy()}), false);
+        let session = agent.h.conn().call("session.show", json!({"session": agent.id})).unwrap();
+        let checkout = PathBuf::from(session["path"].as_str().unwrap());
+        let call = aside(&agent.h, way, json!({"session": agent.id, "force": true}));
+        wait_until("the agent to be asked to end", || agent.terms() == 1);
+        std::thread::sleep(Duration::from_millis(500)); // timing: a call that does not wait is over in this window
+        assert!(!call.is_finished(), "{way}");
+        flag(&agent.pi, "go");
+        call.join().unwrap().unwrap();
+        assert!(agent.cleaned(), "{way}");
+        assert_eq!((checkout.exists(), checkout.join("late.txt").exists()), (way == "session.recycle", false), "{way}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_ignores_the_end_is_killed_after_two_seconds_with_what_it_runs() {
+    for way in ["session.stop", "conversation.switch"] {
+        let agent = CleansUp::start("ignores", true);
+        let command: u32 = beside(&agent.pi, "command").trim().parse().unwrap();
+        let from = Instant::now();
+        let call = agent.call(way);
+        wait_until("the agent to be killed", || !process_runs(agent.pid));
+        assert!(from.elapsed() >= Duration::from_millis(1900), "{way}: gone after {:?}", from.elapsed()); // timing: it had its two seconds
+        wait_until("its command and its host to go", || !process_runs(command) && agent.is_gone());
+        call.join().unwrap().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_started_again_right_after_its_stop_waits_for_the_agent_that_is_ending() {
+    let agent = CleansUp::start("again", false);
+    agent.call("session.stop").join().unwrap().unwrap();
+    wait_until("the agent to be asked to end", || agent.terms() == 1);
+    let starts = agent.call("session.start");
+    std::thread::sleep(Duration::from_millis(500)); // timing: a start that does not wait has its process in this window
+    assert_eq!(beside(&agent.pi, "starts"), "first\n");
+    flag(&agent.pi, "go");
+    starts.join().unwrap().unwrap();
+    agent.h.conn().call("conversation.show", json!({"session": agent.id})).unwrap();
+    wait_until("the agent to start again", || beside(&agent.pi, "starts").lines().count() == 2);
+    assert_eq!(beside(&agent.pi, "starts"), "first\nafter\n");
+}
+
+/// The daemon that asked an agent to end can be gone before it ended. The next one must not take it over for the conversation.
+#[cfg(unix)]
+#[test]
+fn a_restart_while_an_agent_ends_lets_it_end_and_does_not_take_it_over() {
+    let mut agent = CleansUp::start("restart", false);
+    agent.call("session.stop").join().unwrap().unwrap();
+    wait_until("the agent to be asked to end", || agent.terms() == 1);
+    agent.h.restart();
+    flag(&agent.pi, "go");
+    wait_until("the agent to end", || agent.is_gone());
+    assert!(agent.cleaned());
+    assert_eq!(agent.terms(), 1);
+    assert_eq!(beside(&agent.pi, "starts"), "first\n");
+}
+
+/// The last daemon can be gone after it stopped the agent for its last look at what the agent read, and then asked it to end.
+#[cfg(unix)]
+#[test]
+fn an_agent_left_stopped_while_it_ends_is_gone_after_its_grace_and_never_wakes() {
+    let mut agent = CleansUp::start("frozen", false);
+    let (dir, host) = conversation_hosts(&agent.h, bare(&agent.id)).remove(0);
+    let signal = |signal| {
+        // SAFETY: killpg takes plain integers; the group is this test's own agent.
+        assert_eq!(unsafe { libc::killpg(host as libc::pid_t, signal) }, 0);
+    };
+    let pid = agent.pid.to_string();
+    let mut from = None;
+    agent.h.restart_after(|_| {
+        signal(libc::SIGSTOP);
+        wait_until("the agent to stand still", || process_state(&pid).starts_with('T'));
+        std::fs::write(dir.join("ending"), "").unwrap();
+        signal(libc::SIGTERM);
+        from = Some(Instant::now());
+    });
+    // The session still runs, so its next agent can be there by now.
+    wait_until("the agent to be killed", || !process_runs(agent.pid) && !dir.exists());
+    let took = from.unwrap().elapsed();
+    assert!(took >= Duration::from_millis(1900), "gone after {took:?}"); // timing: it had its two seconds
+    assert_eq!((agent.terms(), agent.cleaned()), (0, false), "it ran again");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_daemon_kills_an_agent_that_the_last_one_asked_to_end() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut agent = CleansUp::start("left", false);
+    let session = bare(&agent.id).to_owned();
+    let mut left = None;
+    agent.h.restart_after(|paths| {
+        let (dir, child) = plant_conversation_host(&paths.data_home, &session, "left");
+        std::fs::write(dir.join("ending"), "").unwrap();
+        left = Some((dir, child));
+    });
+    let (dir, mut child) = left.unwrap();
+    let ended = test_support::wait_for_some("the left agent to end", || child.try_wait().unwrap());
+    assert_eq!(ended.signal(), Some(libc::SIGKILL), "with no second SIGTERM");
+    wait_until("its folder to go", || !dir.exists());
+    assert!(process_runs(agent.pid), "the session's own agent goes on");
+}
+
 /// The view opens and says why there is no agent.
 #[cfg(unix)]
 #[test]
@@ -15826,9 +16058,14 @@ fn agent_with_a_tool(bin: &Path, name: &str, stub: &str) -> PathBuf {
 
 /// Whether `pid` runs: a zombie waiting for its reaper has ended.
 fn runs(pid: &str) -> bool {
-    let out = spawn::output(std::process::Command::new("ps").args(["-o", "stat=", "-p", pid])).unwrap();
-    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let state = process_state(pid);
     !state.is_empty() && !state.starts_with('Z')
+}
+
+/// What `ps` says `pid` does; empty when it is gone.
+fn process_state(pid: &str) -> String {
+    let out = spawn::output(std::process::Command::new("ps").args(["-o", "stat=", "-p", pid])).unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
 #[test]

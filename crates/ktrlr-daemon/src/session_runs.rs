@@ -1014,6 +1014,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
         crate::conversation::stop_session(inner, &session.id);
         crate::asks::session_ended(inner, &session.id);
         agent_sessions::end_late_terminals(inner, session);
+        crate::conversation::wait_for_ends(inner, &session.id)?;
         step.log("ended the session's terminals");
         Ok::<_, RpcError>(())
     })?;
