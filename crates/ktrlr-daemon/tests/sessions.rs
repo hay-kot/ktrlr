@@ -18498,6 +18498,135 @@ fn an_acp_load_that_is_cut_off_keeps_the_earlier_messages_and_the_next_start_loa
     }
 }
 
+/// `STUB_ACP` that opens a session only when $0.hold is gone, with the default mode and model. While $0.changes exists it then moves both itself.
+#[cfg(unix)]
+fn acp_that_holds_its_opening(h: &Harness) -> PathBuf {
+    let opened = r#""modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]}]"#;
+    let wait = r#"      while [ -e "$0.hold" ]; do sleep 0.05; done"#;
+    let after = r#"      if [ -e "$0.changes" ]; then
+        update '{"sessionUpdate":"current_mode_update","currentModeId":"plan"}'
+        update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"own","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]}]}'
+      fi
+      : > "$0.opened" ;;"#;
+    let start = STUB_ACP.find("    *'\"method\":\"session/load\"'*)").unwrap();
+    let end = STUB_ACP.find("    *'\"method\":\"session/set_mode\"'*)").unwrap();
+    let arms = format!(
+        r#"    *'"method":"session/load"'* | *'"method":"session/new"'*)
+{wait}
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      send '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"sessionId":"acp-s1",{opened}}}}}'
+{after}
+"#
+    );
+    let echo = STUB_ACP[end..].replacen(r#"\"currentValue\":\"smart\""#, r#"\"currentValue\":\"$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')\""#, 1).replacen(
+        r#"{\"value\":\"smart\",\"name\":\"Smart\"}"#,
+        r#"{\"value\":\"smart\",\"name\":\"Smart\"},{\"value\":\"own\",\"name\":\"Own\"}"#,
+        1,
+    );
+    assert!(echo.contains(r#"\"own\""#) && !echo.contains(r#""currentValue\":\"smart"#), "the stub takes any model");
+    executable(&h.dir.path().join("bin/gemini"), &format!("{}{arms}{echo}", &STUB_ACP[..start]))
+}
+
+/// A session in the mode yolo with the model smart, whose agent starts again and holds its answer to `method`.
+#[cfg(unix)]
+fn acp_session_in_a_held_opening(h: &Harness, method: &str) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let gemini = acp_that_holds_its_opening(h);
+    let id = create_id(&mut conn, json!({"name": "held", "path": h.folder("held"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap();
+    conn.call("conversation.model", json!({"session": id, "model": "smart"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["mode"] == "yolo" && v["model"] == "smart");
+    wait_until("the agent to have both", || acp_asked(&gemini, "session/set_mode") == 1 && acp_asked(&gemini, "session/set_config_option") == 1);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(h, bare(&id)).is_empty());
+    for name in ["lines", "opened"] {
+        std::fs::remove_file(format!("{}.{name}", gemini.display())).unwrap();
+    }
+    if method == "session/load" {
+        flag(&gemini, "load");
+    }
+    flag(&gemini, "hold");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to be asked for a session", || acp_asked(&gemini, method) == 1);
+    (id, gemini)
+}
+
+/// Lets the agent open its session.
+#[cfg(unix)]
+fn acp_opens(agent: &Path) {
+    std::fs::remove_file(format!("{}.hold", agent.display())).unwrap();
+    wait_until("the agent to open its session", || flagged(agent, "opened"));
+}
+
+/// t-m4ed77jr: only a daemon that has the answer can ask for the settings, and the one that sent the request was gone by then.
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_gets_its_mode_and_model_when_the_daemon_restarts_before_the_session_opens() {
+    for method in ["session/new", "session/load"] {
+        for away in [true, false] {
+            let mut h = Harness::start();
+            let (id, gemini) = acp_session_in_a_held_opening(&h, method);
+            if away {
+                h.restart_after(|_| acp_opens(&gemini));
+            } else {
+                h.restart();
+                acp_opens(&gemini);
+            }
+            wait_until("the agent to get the mode and the model", || acp_asked(&gemini, "session/set_mode") > 0 && acp_asked(&gemini, "session/set_config_option") > 0);
+            let view = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && v["mode"] == "yolo" && v["model"] == "smart");
+            assert!(view["error"].is_null(), "{method} {away}: {view}");
+            h.restart();
+            let mut conn = h.conn();
+            conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "yolo" && v["model"] == "smart");
+            conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+            wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
+            let asked = (acp_asked(&gemini, method), acp_asked(&gemini, "session/set_mode"), acp_asked(&gemini, "session/set_config_option"));
+            assert_eq!(asked, (1, 1, 1), "{method} {away}: once, also after one more restart");
+        }
+    }
+}
+
+/// The agent moved both after it opened the session, while no daemon ran.
+#[cfg(unix)]
+#[test]
+fn a_restart_does_not_put_back_a_mode_and_model_that_the_acp_agent_changed_since() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_session_in_a_held_opening(&h, "session/load");
+    flag(&gemini, "changes");
+    h.restart_after(|_| acp_opens(&gemini));
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["mode"] == "plan");
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
+    assert_eq!((acp_asked(&gemini, "session/set_mode"), acp_asked(&gemini, "session/set_config_option")), (0, 0));
+}
+
+/// What the person picks while the agent still opens its session counts, not what was set when the agent started.
+#[cfg(unix)]
+#[test]
+fn a_mode_and_model_picked_while_an_acp_session_opens_are_the_ones_the_agent_gets() {
+    for restarts in [false, true] {
+        let mut h = Harness::start();
+        let (id, gemini) = acp_session_in_a_held_opening(&h, "session/load");
+        if restarts {
+            h.restart();
+        } else {
+            h.conn().call("conversation.mode", json!({"session": id, "mode": "default"})).unwrap();
+        }
+        let mut conn = h.conn();
+        conn.call("conversation.model", json!({"session": id, "model": "own"})).unwrap();
+        acp_opens(&gemini);
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+        wait_until("the prompt", || acp_asked(&gemini, "session/prompt") == 1);
+        let lines = beside(&gemini, "lines");
+        assert!(lines.contains(r#""value":"own""#) && !lines.contains(r#""value":"smart""#), "{restarts}: {lines}");
+        assert_eq!(acp_asked(&gemini, "session/set_mode"), usize::from(restarts), "{restarts}: {lines}");
+    }
+}
+
 /// The refusal comes to this daemon, or to the next one, which reads it in the log of the agent. That one has the earlier turns only from the agent.
 #[cfg(unix)]
 #[test]

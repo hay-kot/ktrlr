@@ -4458,7 +4458,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     if let (Some(process), Some(driver)) = (&conversation.process, &mut conversation.driver) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
-        opening.into_iter().chain(sent.again.clone()).chain(owed).chain(driver.caught_up()).for_each(|record| drop(process.stdin.push(&record, None)));
+        opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).for_each(|record| drop(process.stdin.push(&record, None)));
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);

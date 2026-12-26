@@ -175,11 +175,12 @@ impl AgentAdapter for Program {
 
     /// A fold whose own request ids no earlier daemon of this process used. Whether that daemon opened a new session
     /// or loaded one comes from the requests it sent (`replay_sent`), not from the id the session holds now: a fresh
-    /// session takes the agent's id once `session/new` answers. The mode, model and effort it asked for are in those
-    /// requests too, so this one asks for none.
+    /// session takes the agent's id once `session/new` answers. The mode, model and effort wait for the end of the replay,
+    /// which tells whether that daemon asked for them and whether the agent changed them since (`Fold::caught_up`).
     fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
         let mut fold = self.new_fold(inner, slot, settings);
         fold.next = adapter::reattach_ids();
+        fold.catching_up = true;
         Ok(Box::new(fold))
     }
 
@@ -279,7 +280,11 @@ pub(crate) struct Fold {
     /// `cancelled` outcome, an elicitation's `cancel` action).
     asking: HashMap<String, Value>,
     wanted: Wanted,
+    /// A replay is under way, so `wanted` stays until its end.
+    catching_up: bool,
     options: Options,
+    /// The modes the agent offers, by id.
+    modes: Vec<String>,
     current_mode: Option<String>,
     mcp_servers: Value,
     news: ModelNews,
@@ -306,7 +311,9 @@ impl Fold {
             plan: None,
             asking: HashMap::new(),
             wanted: Wanted::default(),
+            catching_up: false,
             options: Options::default(),
+            modes: Vec::new(),
             current_mode: None,
             mcp_servers: json!([]),
             news: ModelNews::default(),
@@ -348,24 +355,29 @@ impl Fold {
         self.session = Some(session.clone());
         self.read_modes(&result["modes"]);
         self.read_options(&result["configOptions"]);
-        let mut out = Vec::new();
-        let wanted = std::mem::take(&mut self.wanted);
-        let offered = |mode: &str| self.news.modes.as_ref().is_some_and(|m| m.iter().any(|m| m.value == mode));
-        if let Some(mode) = wanted.mode.filter(|m| offered(m) && self.current_mode.as_deref() != Some(m)) {
-            out.extend(self.set_mode(&mode));
-        }
-        let model = wanted.model.filter(|m| self.options.current_model.as_deref() != Some(m));
-        let effort = wanted.effort.filter(|e| self.options.current_effort.as_deref() != Some(e));
-        out.extend(self.choose(model.as_deref(), effort.as_deref()));
+        let mut out = if self.catching_up { Vec::new() } else { self.ask_for_wanted() };
         let queued = std::mem::take(&mut self.queued);
         out.extend(queued.iter().map(|(text, attachments)| self.prompt(&session, text, attachments)).collect::<Vec<_>>());
         (Signal::SessionId(session), out)
     }
 
+    /// Asks the agent for each of the `wanted` settings that it does not have now.
+    fn ask_for_wanted(&mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        let wanted = std::mem::take(&mut self.wanted);
+        if let Some(mode) = wanted.mode.filter(|m| self.modes.contains(m) && self.current_mode.as_deref() != Some(m)) {
+            out.extend(self.set_mode(&mode));
+        }
+        let model = wanted.model.filter(|m| self.options.current_model.as_deref() != Some(m));
+        let effort = wanted.effort.filter(|e| self.options.current_effort.as_deref() != Some(e));
+        out.extend(self.choose(model.as_deref(), effort.as_deref()));
+        out
+    }
+
     /// ACP's `modes` (`currentModeId`, `availableModes`), as `session/new` answers them.
     fn read_modes(&mut self, modes: &Value) {
         if let Some(available) = modes["availableModes"].as_array() {
-            let modes = available
+            let modes: Vec<ModeInfo> = available
                 .iter()
                 .filter_map(|m| {
                     let value = m["id"].as_str()?.to_owned();
@@ -373,6 +385,7 @@ impl Fold {
                     Some(ModeInfo { value, label, hint: m["description"].as_str().unwrap_or_default().to_owned(), cycles: true, risky: false })
                 })
                 .collect();
+            self.modes = modes.iter().map(|m| m.value.clone()).collect();
             self.news.modes = Some(modes);
         }
         if let Some(current) = modes["currentModeId"].as_str() {
@@ -566,12 +579,21 @@ impl Fold {
             Some("user_message_chunk") => self.grow(items, ItemKind::User, update),
             Some("current_mode_update") => {
                 if let Some(mode) = update["currentModeId"].as_str() {
+                    // Once its session is open, a change is the agent's own and stays.
+                    if self.session.is_some() && self.current_mode.as_deref() != Some(mode) {
+                        self.wanted.mode = None;
+                    }
                     self.mode_is(mode);
                 }
                 Vec::new()
             }
             Some("config_option_update") => {
+                let before = (self.options.current_model.clone(), self.options.current_effort.clone());
                 self.read_options(&update["configOptions"]);
+                if self.session.is_some() {
+                    self.wanted.model.take_if(|_| before.0 != self.options.current_model);
+                    self.wanted.effort.take_if(|_| before.1 != self.options.current_effort);
+                }
                 Vec::new()
             }
             Some("available_commands_update") => {
@@ -875,14 +897,21 @@ impl FoldApi for Fold {
         std::mem::take(&mut self.news)
     }
 
-    /// The model and effort as the agent's config options. One it does not offer is left alone.
+    /// The model and effort as the agent's config options. One it does not offer is left alone. Before the session is open they wait for it.
     fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
+        let waits = self.session.is_none();
+        for (wanted, new) in [(&mut self.wanted.model, model), (&mut self.wanted.effort, effort)] {
+            if let Some(new) = new {
+                *wanted = waits.then(|| new.to_owned());
+            }
+        }
         let model = model.and_then(|m| self.set_option(self.options.model.clone(), m, Refused::Model));
         let effort = effort.and_then(|e| self.set_option(self.options.effort.clone(), e, Refused::Model));
         model.into_iter().chain(effort).collect()
     }
 
     fn set_mode(&mut self, mode: &str) -> Vec<Value> {
+        self.wanted.mode = self.session.is_none().then(|| mode.to_owned());
         let Some(session) = self.session.clone() else { return Vec::new() };
         vec![self.request("session/set_mode", json!({ "sessionId": session, "modeId": mode }), Pending::Mode(mode.to_owned()))]
     }
@@ -902,32 +931,47 @@ impl FoldApi for Fold {
         self.resume = None;
     }
 
-    /// The earlier daemon's request is pending again, as it was there. It may have
-    /// asked for the settings too, and the agent may have changed them since, so this daemon does not ask for them. `session/new` or `session/load` replays before
+    /// The settings that no earlier daemon asked for: it was gone before the answer that opened the session.
+    fn caught_up(&mut self) -> Vec<Value> {
+        self.catching_up = false;
+        if self.session.is_some() { self.ask_for_wanted() } else { Vec::new() }
+    }
+
+    /// The earlier daemon's request is pending again, as it was there. A setting that daemon asked for is not `wanted` any more, and neither
+    /// is any once it sent something to the open session: it had its chance to ask. `session/new` or `session/load` replays before
     /// the `initialize` answer that made it, so that answer takes the same path again. A record with an id and no
     /// method is that daemon's answer to the agent's request of that id.
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         let Some(method) = record["method"].as_str() else { return record.get("id").map(Value::to_string) };
         let params = &record["params"];
+        if self.session.is_some() {
+            self.wanted = Wanted::default();
+        }
         let pending = match method {
             "initialize" => Pending::Initialize,
             "session/new" => {
                 self.resume = None;
-                self.wanted = Wanted::default();
                 Pending::New
             }
             "session/load" => {
                 self.resume = params["sessionId"].as_str().map(str::to_owned);
-                self.wanted = Wanted::default();
                 Pending::Load
             }
+            // The notes have what a daemon sent at the answer before that answer, so the session does not read as open yet.
             "session/prompt" => {
+                self.wanted = Wanted::default();
                 self.turn += 1;
                 self.open = None;
                 Pending::Prompt
             }
-            "session/set_mode" => Pending::Mode(params["modeId"].as_str().unwrap_or_default().to_owned()),
-            "session/set_config_option" => Pending::Option(Refused::Model),
+            "session/set_mode" => {
+                self.wanted.mode = None;
+                Pending::Mode(params["modeId"].as_str().unwrap_or_default().to_owned())
+            }
+            "session/set_config_option" => {
+                (self.wanted.model, self.wanted.effort) = (None, None);
+                Pending::Option(Refused::Model)
+            }
             "session/cancel" => {
                 self.asking.clear();
                 return None;
@@ -1227,6 +1271,45 @@ mod tests {
         assert_eq!((models.len(), models[1].efforts.clone(), news.effort.as_deref()), (2, vec!["low".to_owned(), "high".to_owned()], Some("low")), "grouped choices are flattened");
         let (_, _, _) = run(&mut fold, &mut items, json!({ "id": 3, "error": { "message": "no such mode" } }));
         assert_eq!(fold.take_news().refused, Some((Refused::Mode, "no such mode".into())));
+    }
+
+    #[test]
+    fn a_replay_asks_only_for_the_settings_no_earlier_daemon_asked_for_and_nobody_changed() {
+        let option = |id: &str, category: &str, now: &str| json!({ "id": id, "category": category, "currentValue": now, "options": [{ "value": now }] });
+        let opened = json!({ "id": 2, "result": {
+            "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }, { "id": "yolo" }] },
+            "configOptions": [option("m", "model", "fast"), option("t", "thought_level", "low")],
+        } });
+        let sent = |method: &str| json!({ "id": 3, "method": method, "params": { "modeId": "yolo" } });
+        let same = update(json!({ "sessionUpdate": "config_option_update", "configOptions": [option("m", "model", "fast"), option("t", "thought_level", "low")] }));
+        let moved = update(json!({ "sessionUpdate": "config_option_update", "configOptions": [option("m", "model", "own"), option("t", "thought_level", "low")] }));
+        let mode_moved = update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }));
+        let (all, options): (&[&str], &[&str]) = (&["yolo", "smart", "high"], &["smart", "high"]);
+        for (name, before, after, later, asks) in [
+            ("nothing else", None, None, None, all),
+            ("told the same again", None, Some(same), None, all),
+            ("the agent moved its model", None, Some(moved), None, &["yolo", "high"]),
+            ("the agent moved its mode", None, Some(mode_moved), None, options),
+            ("a daemon asked for the mode at the answer", Some(sent("session/set_mode")), None, None, options),
+            ("a daemon asked for an option at the answer", Some(sent("session/set_config_option")), None, None, &["yolo"]),
+            ("a daemon sent a waiting message at the answer", Some(sent("session/prompt")), None, None, &[]),
+            ("a daemon sent something later", None, None, Some(sent("session/set_mode")), &[]),
+        ] {
+            let mut fold = Fold::new("gemini", Some("s-1".into()), "/w");
+            fold.catching_up = true;
+            fold.wanted = Wanted { mode: Some("yolo".into()), model: Some("smart".into()), effort: Some("high".into()) };
+            let mut items = Transcript::default();
+            fold.replay_sent(&json!({ "id": 2, "method": "session/load", "params": { "sessionId": "s-1" } }));
+            before.iter().for_each(|record| drop(fold.replay_sent(record)));
+            let (_, _, out) = run(&mut fold, &mut items, opened.clone());
+            assert!(out.is_empty(), "{name}: {out:?}");
+            fold.take_news();
+            after.into_iter().for_each(|record| drop(run(&mut fold, &mut items, record)));
+            later.iter().for_each(|record| drop(fold.replay_sent(record)));
+            let asked = fold.caught_up();
+            let asked: Vec<&str> = asked.iter().filter_map(|r| r["params"]["modeId"].as_str().or(r["params"]["value"].as_str())).collect();
+            assert_eq!(asked, asks, "{name}");
+        }
     }
 
     #[test]

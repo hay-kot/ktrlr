@@ -11,6 +11,12 @@
 - When Ktrlr restarts during a switch in a code session and the old agent had exited to its shell, the new agent now stays. Before, Ktrlr ended the new agent and left the shell.
 - An agent whose session folder is gone no longer comes back in your home folder after Ktrlr lost its terminal. It stays closed.
 
+### Chats
+
+#### Fixes
+
+- Gemini, Copilot and OpenCode keep the mode, model and effort you set when Ktrlr restarts while the agent opens its conversation. Before, the agent went on with its own defaults. A mode, model or effort you pick while the conversation opens now counts too.
+
 ## [0.1.340] - 2026-12-26
 
 ### Chats
