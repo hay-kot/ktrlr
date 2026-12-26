@@ -188,7 +188,7 @@ mod tests {
         tree.write("main.js", "import './part.js'; export default class { static value = 'ok'; }");
         tree.write("part.js", "// valid source");
         let path = tree.path.join("part.js");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
         for _ in 0..20 {
             assert!(runtime.load_app(&tree.path, "main.js").is_err());
         }
