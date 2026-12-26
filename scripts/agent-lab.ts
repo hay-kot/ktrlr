@@ -9,7 +9,7 @@
 //   bun scripts/agent-lab.ts claude --folder <git repo> lostsummary      needs both logins: the new agent's terminal is not ready in time
 //   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
 //
-// By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about twelve short ones for all
+// By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about fifteen short ones for all
 // checks). The checks of one agent run one after the other. claude and codex can run at the same time, each in a lab of its own.
 //
 // A lab has its own ktrlr home, daemon, state folder and core session under /var/tmp/ktrlr-<id>/al, and an environment made from nothing, so
@@ -709,12 +709,16 @@ const checks: Record<string, () => Promise<string>> = {
     terminalTurn(s, "Remember the word birch too. Reply with only the word noted. Use no tools.");
     const stub = join(lab, "pi");
     writeFileSync(stub, "#!/bin/sh\nexec cat\n", { mode: 0o755 });
-    const rollouts = () => new Map((usesCodex ? [...new Bun.Glob("sessions/**/*.jsonl").scanSync(codexHome)] : []).map((path) => [path, readFileSync(join(codexHome, path), "utf8")]));
-    const before = rollouts();
+    const store = agent === "codex" ? join(codexHome, "sessions") : join(home, ".claude/projects", folder.replace(/[^A-Za-z0-9]/g, "-"));
+    const transcripts = () => new Map([...new Bun.Glob("**/*.jsonl").scanSync(store)].map((path) => [path, readFileSync(join(store, path), "utf8")]));
+    const before = transcripts();
+    assert(before.size > 0, `no transcript in ${store}`);
     const answer = ktrl("session", "switch", s, "--to", stub, "--how", "handoff");
     assert(answer.summary === "agent", `the new agent got the ${answer.summary}: ${answer.fallback}`);
-    const after = rollouts();
-    assert(after.size === before.size && [...before].every(([path, text]) => after.get(path)?.startsWith(text)), `the summary changed codex's threads: ${[...after.keys()].join(", ")}`);
+    const after = transcripts();
+    // The old agent may add lines of its own as it ends, but never the prompt of the summary run.
+    const untouched = ([path, text]: [string, string]) => after.get(path)?.startsWith(text) && !after.get(path)!.slice(text.length).includes("Write a handoff note");
+    assert(after.size === before.size && [...before].every(untouched), `the summary run changed what ${agent} keeps: ${[...after.keys()].join(", ")}`);
     // The stub never shows as ready, so the daemon still keeps the message for it.
     const kept = join(lab, "ktrlr/data/handoffs", s.replace(/^local\//, ""));
     const message: string = JSON.parse(readFileSync(join(kept, readdirSync(kept)[0]!), "utf8")).text;

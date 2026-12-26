@@ -14602,7 +14602,7 @@ case "$*" in
   *"exec resume {thread} "*)
     echo 'Error: thread/resume: thread/resume failed: thread {thread} already has an active writer (code -32600)' >&2
     exit 1 ;;
-  *"exec fork {thread} --ephemeral "*)
+  *"exec --sandbox read-only fork {thread} --ephemeral "*)
     cat > /dev/null
     printf '%s\n' '{{"type":"event_msg","payload":{{"type":"written_by_the_terminal"}}}}' >> '{}'
     echo 'SUMMARY-FROM-CODEX the codeword is in notes.txt'

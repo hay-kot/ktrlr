@@ -830,10 +830,13 @@ impl AgentAdapter for Adapter {
 
     /// A fork, because codex refuses to resume a thread that another process has open, as the codex in the session's
     /// terminal does ("already has an active writer"). `--ephemeral` saves no thread for it, and the read-only sandbox
-    /// keeps a prompt that wanders from changing files.
+    /// keeps a prompt that wanders from changing files. The sandbox is a flag of `exec` because only that wins over the
+    /// session's own `--sandbox`, which beats a `-c sandbox_mode`. Nothing wins over a bypass flag, so that one goes (both
+    /// tested live with codex 0.174.0).
     fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&std::path::Path>, _scratch: &std::path::Path) -> Option<String> {
-        let run = ["exec", "fork", id, "--ephemeral", "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", prompt].map(str::to_owned);
-        Some(super::built_line(driver(), line, Conversation::Fresh, &run))
+        let line = super::without_flags(line, &[], &["--yolo", "--dangerously-bypass-approvals-and-sandbox"]);
+        let run = ["exec", "--sandbox", "read-only", "fork", id, "--ephemeral", "--skip-git-repo-check", prompt].map(str::to_owned);
+        Some(super::built_line(driver(), &line, Conversation::Fresh, &run))
     }
 
     fn names_own_thread(&self) -> bool {

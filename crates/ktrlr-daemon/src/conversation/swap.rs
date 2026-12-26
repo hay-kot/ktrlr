@@ -380,7 +380,10 @@ mod tests {
         let (file, scratch) = (std::path::Path::new("/s/a b.jsonl"), std::path::Path::new("/tmp/x"));
         let asked = |name: &str, line: &str| agent(name).adapter().summary_line(line, "id-1", "say hi", Some(file), scratch);
         assert_eq!(asked("claude", "claude --model m --continue").as_deref(), Some("claude --model m --resume id-1 --fork-session --no-session-persistence -p 'say hi' --tools ''"));
-        assert_eq!(asked("codex", "codex --model m").as_deref(), Some("codex --model m exec fork id-1 --ephemeral --skip-git-repo-check -c 'sandbox_mode=\"read-only\"' 'say hi'"));
+        assert_eq!(asked("codex", "codex --model m").as_deref(), Some("codex --model m exec --sandbox read-only fork id-1 --ephemeral --skip-git-repo-check 'say hi'"));
+        for full in ["codex --dangerously-bypass-approvals-and-sandbox", "codex --yolo"] {
+            assert_eq!(asked("codex", full).as_deref(), Some("codex exec --sandbox read-only fork id-1 --ephemeral --skip-git-repo-check 'say hi'"), "a bypass flag would win over exec's sandbox");
+        }
         assert_eq!(asked("pi", "pi --session old --model m").as_deref(), Some("pi --model m --fork '/s/a b.jsonl' --session-dir /tmp/x --no-tools -p 'say hi'"));
         assert_eq!(agent("pi").adapter().summary_line("pi", "id-1", "say hi", None, scratch), None, "pi forks from the file, so without one the handoff takes a digest");
         for acp in ["gemini", "copilot", "opencode"] {
