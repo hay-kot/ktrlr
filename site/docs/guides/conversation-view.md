@@ -61,7 +61,7 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 - A tool that asks shows the agent's own allow and reject options.
 - The modes, models, effort levels and `/` commands are the ones the agent lists.
-- An agent that wants a login stops with an error. Log in in its terminal, then send the message again.
+- An agent that wants a login, or refuses to start a conversation for another reason, ends and shows why. Your message shows as not sent, and the earlier messages stay. Log in in its terminal, then send the message again. That starts the agent once more.
 - An agent that cannot reload an old conversation starts a new one.
 - Their CLIs take no MCP server from flags. `agent_wiring.<agent>.mcp` in `daemon.json` gives them ktrl's tools.
 

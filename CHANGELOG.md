@@ -24,6 +24,7 @@
 
 #### Fixes
 
+- When Gemini, Copilot or OpenCode refuses to start a conversation, for example because it needs a login, the conversation says why and your next message starts the agent again. Before, that message waited 3 minutes and came back as not sent. An old conversation the agent cannot open without a login stays in view, and no new one takes its place.
 - A `!` command you ran in a pi chat stays a command row when pi's long log is shortened and Ktrlr restarts. Before, it came back as text at the start of the message you sent after it.
 - Cmd-C copies the text you selected in a conversation even when the message box kept the keyboard: a selection dragged in from beside a reply, or one still showing after the keyboard went back to the message box. Before, it copied nothing. Selected text in other views copies the same way, and Cmd-C with nothing selected leaves the clipboard as it was.
 - **Stop** in a pi conversation takes back the messages pi has not read yet. They wait first in the queue above the box. Before, pi could still read them after the stop, or together with your next message.

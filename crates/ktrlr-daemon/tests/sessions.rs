@@ -18045,6 +18045,146 @@ fn an_acp_conversation_resumes_in_its_terminal_and_through_session_load_after_a_
     wait_until("the agent to load its conversation again", || lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).count() == before + 2);
 }
 
+/// An ACP agent that answers the methods named in $0.refuses with an error, `-32000` (a login) or the code in $0.code, and
+/// `session/new` without a session id while $0.nameless exists. It writes the prompts it reads to $0.prompts, and replays them
+/// on `session/load`.
+#[cfg(unix)]
+const REFUSING_ACP: &str = r#"#!/bin/sh
+send() { printf '%s\n' "$1"; }
+chunk() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-1\",\"update\":{\"sessionUpdate\":\"$1\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}}}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  if grep -qx "$method" "$0.refuses" 2>/dev/null; then
+    code=$(cat "$0.code" 2>/dev/null || echo -32000)
+    send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":\"not signed in\"}}"
+    continue
+  fi
+  case "$method" in
+    initialize) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    session/new)
+      if [ -e "$0.nameless" ]; then send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+      else send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-1\"}}"; fi ;;
+    session/load)
+      while IFS= read -r said; do chunk user_message_chunk "$said"; chunk agent_message_chunk "seen $said"; done < "$0.prompts"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    session/prompt)
+      text=$(printf '%s' "$line" | sed -e 's/.*"text":"\([^"]*\)".*/\1/')
+      printf '%s\n' "$text" >> "$0.prompts"
+      chunk agent_message_chunk "seen $text"
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn acp_refuses(agent: &Path, methods: &[&str]) {
+    std::fs::write(format!("{}.refuses", agent.display()), methods.iter().map(|m| format!("{m}\n")).collect::<String>()).unwrap();
+}
+
+/// How often the agent was asked for `method`.
+#[cfg(unix)]
+fn acp_asked(agent: &Path, method: &str) -> usize {
+    beside(agent, "lines").matches(&format!(r#""method":"{method}""#)).count()
+}
+
+#[cfg(unix)]
+#[test]
+fn each_message_after_a_refused_acp_session_starts_the_agent_once_more_and_none_is_lost() {
+    for (name, refuses, why) in [("greeting", &["initialize"][..], "needs a login"), ("session", &["session/new"][..], "needs a login"), ("nameless", &[][..], "without a session id")] {
+        let mut h = Harness::start();
+        let gemini = executable(&h.dir.path().join("bin/gemini"), REFUSING_ACP);
+        acp_refuses(&gemini, refuses);
+        if refuses.is_empty() {
+            flag(&gemini, "nameless");
+        }
+        let id = create_id(&mut h.conn(), json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
+        let says_why = |v: &Value| v["status"] == "stopped" && v["error"].as_str().is_some_and(|e| e.contains(why));
+        h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut h.conn(), &id, says_why);
+        wait_until("the refusing agent to end", || conversation_hosts(&h, bare(&id)).is_empty());
+        h.restart();
+        let mut conn = h.conn();
+        conversation_until(&mut conn, &id, says_why);
+
+        // Whether the refusal is there before the send answers is up to the agent.
+        let _ = conn.call("conversation.send", json!({"session": id, "text": "too early"}));
+        let view = conversation_until(&mut conn, &id, |v| says_why(v) && !unsent(v).is_empty());
+        assert_eq!(unsent(&view).into_iter().map(|(_, text, _)| text).collect::<Vec<_>>(), ["too early"], "{name}: {view}");
+
+        acp_refuses(&gemini, &[]);
+        let _ = std::fs::remove_file(format!("{}.nameless", gemini.display()));
+        conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+        assert!(view["error"].is_null(), "{name}: {view}");
+        assert_eq!(unsent(&view).len(), 1, "{name}: {view}");
+        assert_eq!(read_prompts(&gemini), ["hello"], "{name}");
+        assert_eq!(acp_asked(&gemini, "initialize"), 4, "{name}: the view, the restart and each message ask once");
+    }
+}
+
+/// The agent still has the conversation, so the refusal must neither replace it with a new one nor empty the view.
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_that_refuses_to_load_its_conversation_keeps_it_and_loads_it_at_the_next_message() {
+    for (name, refuses, code) in [("login", &["session/load"][..], "-32000"), ("both", &["session/load", "session/new"][..], "-32603")] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let gemini = executable(&h.dir.path().join("bin/gemini"), REFUSING_ACP);
+        std::fs::write(format!("{}.code", gemini.display()), code).unwrap();
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": gemini.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: one", "assistant: seen one"]);
+
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        acp_refuses(&gemini, refuses);
+        conn.call("session.start", json!({"session": id})).unwrap();
+        let refused = |v: &Value| v["status"] == "stopped" && v["error"].is_string();
+        let view = conversation_until(&mut conn, &id, refused);
+        assert_eq!((texts(&view), &view["agent_session_id"]), (vec!["user: one".to_owned(), "assistant: seen one".to_owned()], &json!("acp-1")), "{name}: {view}");
+
+        let _ = conn.call("conversation.send", json!({"session": id, "text": "too early"}));
+        let view = conversation_until(&mut conn, &id, |v| refused(v) && !unsent(v).is_empty());
+        assert_eq!(texts(&view)[..2], ["user: one", "assistant: seen one"], "{name}: {view}");
+        assert_eq!((unsent(&view).len(), unsent(&view)[0].1.as_str()), (1, "too early"), "{name}: {view}");
+
+        acp_refuses(&gemini, &[]);
+        conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen two".to_owned()));
+        assert!(view["error"].is_null() && view["agent_session_id"] == "acp-1", "{name}: {view}");
+        let sent = |v: &Value| texts(v).into_iter().filter(|t| !t.contains("too early")).collect::<Vec<_>>();
+        assert_eq!(sent(&view), ["user: one", "assistant: seen one", "user: two", "assistant: seen two"], "{name}: {view}");
+        assert_eq!(read_prompts(&gemini), ["one", "two"], "{name}");
+        assert_eq!(acp_asked(&gemini, "session/load"), 3, "{name}: the start and each message load the conversation");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_summary_for_an_acp_agent_that_refuses_a_session_comes_back_as_not_sent_and_goes_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-ACP");
+    let gemini = executable(&bin.join("gemini"), REFUSING_ACP);
+    acp_refuses(&gemini, &["session/new"]);
+    let (id, ..) = claude_session_with_a_conversation(&h, &mut conn, "refused-switch", &claude);
+    conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["agent"] == "gemini" && v["status"] == "stopped" && !unsent(v).is_empty());
+    let left = unsent(&view);
+    assert!(left.len() == 1 && left[0].1.contains("SUMMARY-FOR-ACP"), "{view}");
+    assert!(view["error"].as_str().unwrap().contains("needs a login"), "{view}");
+
+    acp_refuses(&gemini, &[]);
+    conn.call("conversation.send", json!({"session": id, "text": left[0].1, "replaces": left[0].0})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && unsent(v).is_empty());
+    wait_until("the agent to have the summary", || !read_prompts(&gemini).is_empty());
+    let prompts = beside(&gemini, "prompts");
+    assert_eq!(prompts.matches("SUMMARY-FOR-ACP").count(), 1, "{prompts}");
+}
+
 /// The agent replays the whole conversation when it starts again, and what the person sent meanwhile is not in it.
 #[cfg(unix)]
 #[test]

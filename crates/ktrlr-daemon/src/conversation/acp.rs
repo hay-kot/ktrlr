@@ -261,6 +261,8 @@ pub(crate) struct Fold {
     /// Messages sent before the session exists, or while its history still replays.
     queued: Vec<(String, Attachments)>,
     loading: bool,
+    /// What the view held before `session/load`, whose replay replaces it. It comes back when the agent opens no session.
+    before_load: Option<Transcript>,
     /// Numbers the text items. v1 chunks need carry no message id, so a run of chunks of one kind is one item, unless
     /// the agent names the message (opencode does) and the name changes.
     turn: u64,
@@ -293,6 +295,7 @@ impl Fold {
             session: None,
             queued: Vec::new(),
             loading: false,
+            before_load: None,
             turn: 0,
             pieces: 0,
             open: None,
@@ -334,6 +337,7 @@ impl Fold {
     /// messages that waited for it. `result` is the answer to `session/new` or `session/load`.
     fn opened(&mut self, items: &mut Transcript, session: String, result: &Value) -> (Signal, Vec<Value>) {
         self.loading = false;
+        self.before_load = None;
         self.open = None;
         for item in &mut items.items {
             settle(item);
@@ -353,6 +357,13 @@ impl Fold {
         let queued = std::mem::take(&mut self.queued);
         out.extend(queued.iter().map(|(text, attachments)| self.prompt(&session, text, attachments)).collect::<Vec<_>>());
         (Signal::SessionId(session), out)
+    }
+
+    fn not_opened(&mut self, items: &mut Transcript, error: String) -> (Vec<String>, Signal, Vec<Value>) {
+        if let Some(before) = self.before_load.take() {
+            *items = Transcript { restarted: true, ..before };
+        }
+        (Vec::new(), Signal::NotOpened { error }, Vec::new())
     }
 
     /// ACP's `modes` (`currentModeId`, `availableModes`), as `session/new` answers them.
@@ -415,7 +426,9 @@ impl Fold {
         let result = &record["result"];
         let error = record.get("error").map(|e| self.refusal(e));
         match (pending, error) {
-            (Pending::Initialize, Some(error)) | (Pending::New, Some(error)) => (Vec::new(), Signal::TurnDone { error: Some(error) }, Vec::new()),
+            (Pending::Initialize | Pending::New, Some(error)) => self.not_opened(items, error),
+            // Without its login the agent cannot say whether it still has the session, so a new one must not take its place.
+            (Pending::Load, Some(error)) if record["error"]["code"] == AUTH_REQUIRED => self.not_opened(items, error),
             (Pending::Initialize, None) => {
                 self.login = result["authMethods"].as_array().into_iter().flatten().find_map(|m| m["description"].as_str()).map(str::to_owned);
                 let can_load = result["agentCapabilities"]["loadSession"] == true;
@@ -425,6 +438,7 @@ impl Fold {
                 match self.resume.clone() {
                     Some(session) if can_load => {
                         // The replay is the whole conversation, so it replaces what an earlier process left.
+                        self.before_load = Some(std::mem::take(items));
                         items.restart();
                         self.loading = true;
                         self.turn += 1;
@@ -441,7 +455,7 @@ impl Fold {
             }
             (Pending::New, None) => {
                 let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
-                    return (Vec::new(), Signal::TurnDone { error: Some("the agent answered session/new without a session id".into()) }, Vec::new());
+                    return self.not_opened(items, "the agent answered session/new without a session id".into());
                 };
                 let (signal, sends) = self.opened(items, session, result);
                 (Vec::new(), signal, sends)
@@ -806,7 +820,7 @@ impl FoldApi for Fold {
     }
 
     fn loads_history(&self) -> bool {
-        self.loading || (self.resume.is_some() && self.session.is_none())
+        self.loading || self.before_load.is_some() || (self.resume.is_some() && self.session.is_none())
     }
 
     fn held_messages(&self) -> usize {
@@ -1026,7 +1040,7 @@ mod tests {
         let methods = json!([{ "id": "opencode-login", "name": "Login", "description": "Run `opencode auth login` in the terminal" }]);
         run(&mut fold, &mut items, json!({ "id": 1, "result": { "agentCapabilities": {}, "authMethods": methods } }));
         let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 2, "error": { "code": -32000, "message": "Authentication required" } }));
-        assert_eq!(signal, Signal::TurnDone { error: Some("opencode needs a login: switch to its terminal and log in there (Run `opencode auth login` in the terminal), then send again.".into()) });
+        assert_eq!(signal, Signal::NotOpened { error: "opencode needs a login: switch to its terminal and log in there (Run `opencode auth login` in the terminal), then send again.".into() });
 
         let (mut fold, mut items) = opened();
         fold.send("go", &Attachments::default());
