@@ -655,6 +655,32 @@ const checks: Record<string, () => Promise<string>> = {
     return seen.join("; ");
   },
 
+  /** An agent closed in the conversation view and opened again runs there, on the same conversation, also when the daemon restarted in between (t-olfcvdqj). */
+  async reopen() {
+    await openIn("conversation");
+    const s = create("reopen");
+    const held = (await turn(s, "Remember the number 5813. Reply with only the word ready. Use no tools.")).agent_session_id;
+    const seen: string[] = [];
+    for (const restart of [false, true]) {
+      ktrl("conversation", "close", s, "--agent", agent);
+      assert(await nothingRuns(), `after the close: ${JSON.stringify(processes())}`);
+      if (restart) {
+        await stopDaemon("stop");
+        await startDaemon();
+      }
+      ktrl("session", "open", s, "agent");
+      const rows = show(s).agents;
+      assert(rows.length === 1 && rows[0]!.state === "running" && rows[0]!.view === "conversation", `restart ${restart}, after the open: ${state(s)}`);
+      const end = await turn(s, "Reply with only the number I asked you to remember. Use no tools.");
+      assert(said(end, "assistant").at(-1)!.includes("5813"), `restart ${restart}: ${JSON.stringify(said(end, "assistant"))}`);
+      assert(end.agent_session_id === held && agents().length === 1 && show(s).terminals.length === 0, `restart ${restart}: ${end.agent_session_id} of ${held}, ${state(s)}`);
+      seen.push(`${restart ? "after a restart" : "live"}: ${rows[0]!.view}, answered ${said(end, "assistant").at(-1)}`);
+    }
+    ktrl("session", "stop", s);
+    assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
+    return seen.join("; ");
+  },
+
   /** The daemon stops and starts with one agent in a terminal and one in the conversation. Both keep their process and answer. */
   async restart() {
     await openIn("conversation");
