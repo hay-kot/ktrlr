@@ -1525,7 +1525,6 @@ mod tests {
         stop: Option<oneshot::Sender<()>>,
         task: tokio::task::JoinHandle<()>,
         room: String,
-        start: tokio::time::Instant,
     }
 
     /// Starts `invite_host` on a scripted code server. The first listener ends with `first_ends_with` as soon as the task asks it for a knock.
@@ -1570,9 +1569,8 @@ mod tests {
         let (stop, stopped) = oneshot::channel();
         // Paused only now: binding the endpoint needs the real clock.
         tokio::time::pause();
-        let start = tokio::time::Instant::now();
         let task = tokio::spawn(invite_host(host, listener, Duration::from_secs(3600), stopped));
-        InviteRig { mailbox, listens, taken, sleeps, guard_rx, wanted, stop: Some(stop), task, room, start }
+        InviteRig { mailbox, listens, taken, sleeps, guard_rx, wanted, stop: Some(stop), task, room }
     }
 
     #[tokio::test]
@@ -1590,11 +1588,15 @@ mod tests {
     #[tokio::test]
     async fn ending_the_task_stops_a_pairing_that_is_in_flight() {
         let mut rig = invite_rig(None, Vec::new()).await;
+        // The endpoint keeps timers of its own on this runtime, so a paused clock jumps from one to the next whenever the runtime waits on
+        // the report thread or a socket: under load it passed INVITE_PAIR_WAIT before the pairing started. Only the real clock measures the stop.
+        tokio::time::resume();
+        let start = std::time::Instant::now();
         rig.mailbox.inner.knock(&rig.room).await.expect("the host answers the knock with a nameplate");
         let _ = rig.stop.take().unwrap().send(());
         rig.task.await.unwrap();
         assert!(rig.guard_rx.recv().await.is_none(), "the pairing let go of its guard");
-        assert!(rig.start.elapsed() < INVITE_PAIR_WAIT, "it was stopped, not left to run out its own time");
+        assert!(start.elapsed() < INVITE_PAIR_WAIT, "it was stopped, not left to run out its own time");
     }
 
     #[test]
