@@ -1644,6 +1644,56 @@ fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The counts this test moved by hand. All tests share `SHARED`, and a count that another test moved there makes a view here read again.
+    static COUNTED_HERE: std::cell::RefCell<Shared> = std::cell::RefCell::new(Shared::new());
+    static CONNECTED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl Shared {
+    /// Swaps every count that a view compares to read again.
+    fn swap_counts(&mut self, other: &mut Shared) {
+        use std::mem::swap;
+        swap(&mut self.gaps, &mut other.gaps);
+        swap(&mut self.review_changes, &mut other.review_changes);
+        swap(&mut self.schedule_changes, &mut other.schedule_changes);
+        swap(&mut self.drive_changes, &mut other.drive_changes);
+        swap(&mut self.drive_path_changes, &mut other.drive_path_changes);
+        swap(&mut self.drive_comment_changes, &mut other.drive_comment_changes);
+        swap(&mut self.drive_moves, &mut other.drive_moves);
+        swap(&mut self.drive_move_count, &mut other.drive_move_count);
+        swap(&mut self.inbox_changes, &mut other.inbox_changes);
+        swap(&mut self.memory_changes, &mut other.memory_changes);
+        swap(&mut self.daemon_config_changes, &mut other.daemon_config_changes);
+        swap(&mut self.plugin_changes, &mut other.plugin_changes);
+        swap(&mut self.diff_changes, &mut other.diff_changes);
+        swap(&mut self.file_changes, &mut other.file_changes);
+    }
+}
+
+#[cfg(test)]
+fn count_here(count: impl FnOnce(&mut Shared)) {
+    COUNTED_HERE.with_borrow_mut(count);
+}
+
+/// Reads a count that views compare to read again.
+fn counted(count: impl Fn(&Shared) -> u64) -> u64 {
+    let total = count(&shared());
+    #[cfg(test)]
+    let total = total + COUNTED_HERE.with_borrow(|here| count(here));
+    total
+}
+
+/// Reads the log of Drive moves. A cursor counts the moves of one log, so a test has only its own.
+fn with_drive_moves<T>(read: impl FnOnce(&Shared) -> T) -> T {
+    #[cfg(not(test))]
+    return read(&shared());
+    #[cfg(test)]
+    COUNTED_HERE.with_borrow(read)
+}
+
 /// Changes something and wakes every watcher once.
 fn change(f: impl FnOnce(&mut Shared)) {
     let mut s = shared();
@@ -1754,52 +1804,50 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// Reads the workspace state under the lock.
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
-    let shared = shared();
-    let gaps = project.map_or_else(|| shared.all_gaps(), |project| shared.gaps_of(machine_of_id(project)));
-    shared.drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default() + gaps
+    counted(|shared| {
+        let gaps = project.map_or_else(|| shared.all_gaps(), |project| shared.gaps_of(machine_of_id(project)));
+        shared.drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default() + gaps
+    })
 }
 
 /// How many `drive.changed` events named the document `path` of `project`, or the whole project.
 pub fn drive_document_changes(project: &str, path: &str) -> u64 {
-    let shared = shared();
-    let count = |path: &str| shared.drive_path_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default();
-    count(path) + count("*") + shared.gaps_of(machine_of_id(project))
+    counted(|shared| {
+        let count = |path: &str| shared.drive_path_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default();
+        count(path) + count("*") + shared.gaps_of(machine_of_id(project))
+    })
 }
 
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
-    let shared = shared();
-    shared.drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(project))
+    counted(|shared| shared.drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(project)))
 }
 
-/// Counts a `drive.comments_changed` without waking the watchers, which belong to views in other tests on other threads.
+/// Counts a `drive.comments_changed` for the views of this test.
 #[cfg(test)]
 pub fn count_drive_comment_change_for_test(project: &str, path: &str) {
-    *shared().drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
+    count_here(|here| *here.drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1);
 }
 
 /// How many `file.changed` events named the file at `path` on `machine`: a file view reads it again when it moves.
 pub fn file_changes(machine: &str, path: &str) -> u64 {
-    let shared = shared();
-    shared.file_changes.get(&(machine.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine)
+    counted(|shared| shared.file_changes.get(&(machine.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine))
 }
 
-/// Counts a `file.changed` without waking the watchers, which belong to views in other tests on other threads.
+/// Counts a `file.changed` for the views of this test.
 #[cfg(test)]
 pub fn count_file_change_for_test(machine: &str, path: &str) {
-    *shared().file_changes.entry((machine.to_owned(), path.to_owned())).or_default() += 1;
+    count_here(|here| *here.file_changes.entry((machine.to_owned(), path.to_owned())).or_default() += 1);
 }
 
 /// How many `diff.changed` events named `session`: a diff pane reads again when it moves.
 pub fn diff_changes(session: &str) -> u64 {
-    let shared = shared();
-    shared.diff_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session))
+    counted(|shared| shared.diff_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session)))
 }
 
 /// How many `review.changed` events named `session`: a diff pane reads its reviews again when it moves.
 pub fn review_changes(session: &str) -> u64 {
-    let shared = shared();
-    shared.review_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session))
+    counted(|shared| shared.review_changes.get(session).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(session)))
 }
 
 /// What waits in `session`'s reviews; the default when nothing does.
@@ -1820,36 +1868,36 @@ const DRIVE_MOVES_KEPT: usize = 64;
 
 /// The cursor a new Drive view starts from: it never replays moves from before it existed.
 pub fn drive_moves_now() -> u64 {
-    shared().drive_move_count
+    with_drive_moves(|shared| shared.drive_move_count)
 }
 
 /// The moves (with their project's id) after `cursor`, oldest first, and the cursor to ask from next time.
 /// Each view keeps its own cursor, so every pane and window sees each move once.
 pub fn drive_moves_since(cursor: u64) -> (u64, Vec<(String, Move)>) {
-    shared().moves_since(cursor)
+    with_drive_moves(|shared| shared.moves_since(cursor))
 }
 
-/// Counts a `drive.changed` with moves, like `apply_event`, without waking the watchers.
+/// Counts a `drive.changed` with moves, like `apply_event`, for the views of this test.
 #[cfg(test)]
 pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
     let moves: Vec<Value> = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
-    shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
+    count_here(|here| here.note_drive_moves(&json!({ "project": project, "moves": moves })));
 }
 
-/// Counts a gap in `machine`'s events without waking the watchers. Name a machine of the test's own: a gap on `local` moves the counts of every
-/// local item for the tests on other threads. The counts over all machines (memories, inbox, plugins, Drive projects) move for any machine.
+/// Counts a gap in `machine`'s events for the views of this test. The counts over all machines (memories, inbox, plugins, Drive projects) move
+/// for any machine.
 #[cfg(test)]
 pub fn count_gap_for_test(machine: &str) {
-    *shared().gaps.entry(machine.to_owned()).or_default() += 1;
+    count_here(|here| *here.gaps.entry(machine.to_owned()).or_default() += 1);
 }
 
-/// Counts a `memory.*` event without waking the watchers.
+/// Counts a `memory.*` event for the views of this test.
 #[cfg(test)]
 pub fn count_memory_change_for_test() {
-    shared().memory_changes += 1;
+    count_here(|here| here.memory_changes += 1);
 }
 
-/// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
+/// Counts a `drive.changed` for the views of this test.
 #[cfg(test)]
 pub fn count_drive_change_for_test(project: Option<&str>) {
     count_drive_paths_change_for_test(project, &[]);
@@ -1858,11 +1906,12 @@ pub fn count_drive_change_for_test(project: Option<&str>) {
 /// As `count_drive_change_for_test`, for an event that names `paths`.
 #[cfg(test)]
 pub fn count_drive_paths_change_for_test(project: Option<&str>, paths: &[&str]) {
-    let mut shared = shared();
-    *shared.drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
-    if let Some(project) = project {
-        shared.count_drive_paths(project, paths.to_vec());
-    }
+    count_here(|here| {
+        *here.drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
+        if let Some(project) = project {
+            here.count_drive_paths(project, paths.to_vec());
+        }
+    });
 }
 
 pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
@@ -1871,8 +1920,7 @@ pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
 
 /// How many times a workspace's schedules changed (a pause, a resume, a fire) since the app started.
 pub fn schedule_changes(workspace: &str) -> u64 {
-    let shared = shared();
-    shared.schedule_changes.get(workspace).copied().unwrap_or(0) + shared.gaps_of(machine_of_id(workspace))
+    counted(|shared| shared.schedule_changes.get(workspace).copied().unwrap_or(0) + shared.gaps_of(machine_of_id(workspace)))
 }
 
 static CONNECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1881,13 +1929,16 @@ static CONNECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// reconnect: a call made while the daemon restarted (an upgrade) failed or was lost, and no `drive.changed` will
 /// repeat it.
 pub fn connects() -> u64 {
-    CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
+    let connects = CONNECTS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let connects = connects + CONNECTED_HERE.get();
+    connects
 }
 
-/// Counts a connect without a daemon, for views that compare `connects()`.
+/// Counts a connect without a daemon, for the views of this test that compare `connects()`.
 #[cfg(test)]
 pub fn count_connect_for_test() {
-    CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    CONNECTED_HERE.set(CONNECTED_HERE.get() + 1);
 }
 
 /// Whether the store has `machine` with its link up. Unknown machines are not connected.
@@ -2120,11 +2171,16 @@ pub fn apply_snapshot_for_test(seq: u64, snapshot: Value) {
     change(|s| s.apply_snapshot(seq, serde_json::from_value(snapshot).expect("a snapshot")));
 }
 
-/// One event of any machine, for window tests.
+/// One event of any machine, for window tests. Its records are for every test, its counts only for this one.
 #[cfg(test)]
 pub fn apply_event_for_test(event: Value) {
+    let event = serde_json::from_value(event).expect("an event");
     change(|s| {
-        s.apply_event(serde_json::from_value(event).expect("an event"));
+        count_here(|here| {
+            s.swap_counts(here);
+            s.apply_event(event);
+            s.swap_counts(here);
+        });
     });
 }
 
@@ -2984,26 +3040,22 @@ const DAEMON_CONFIG_FILE: &str = "daemon.json";
 
 /// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed.
 pub fn inbox_changes() -> u64 {
-    let shared = shared();
-    shared.inbox_changes + shared.all_gaps()
+    counted(|shared| shared.inbox_changes + shared.all_gaps())
 }
 
 /// How many `memory.*` events came, from any machine.
 pub fn memory_changes() -> u64 {
-    let shared = shared();
-    shared.memory_changes + shared.all_gaps()
+    counted(|shared| shared.memory_changes + shared.all_gaps())
 }
 
 /// How many `plugin.changed` events came from any machine, and how many gaps (a connect is one). It moves whenever `plugin.list` may answer differently.
 pub fn plugin_changes() -> u64 {
-    let shared = shared();
-    shared.plugin_changes + shared.all_gaps()
+    counted(|shared| shared.plugin_changes + shared.all_gaps())
 }
 
 /// How many times this machine's `daemon.json` changed (its `config.changed` and `config.invalid` events).
 pub fn daemon_config_changes() -> u64 {
-    let shared = shared();
-    shared.daemon_config_changes + shared.gaps_of(LOCAL_MACHINE)
+    counted(|shared| shared.daemon_config_changes + shared.gaps_of(LOCAL_MACHINE))
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
@@ -4161,6 +4213,45 @@ mod tests {
         shared.apply_event(changed(2, "box", "box/s-1"));
         shared.apply_event(changed(3, "box", "box/s-1"));
         assert_eq!((shared.diff_changes.get("s-1"), shared.diff_changes.get("box/s-1")), (Some(&1), Some(&2)), "the same session id on two machines counts apart");
+    }
+
+    #[test]
+    fn a_count_that_a_test_moves_stays_on_its_thread() {
+        const DRIVE: &str = "local/drive/counted";
+        let counts = || {
+            [
+                ("drive projects", drive_changes(None)),
+                ("drive project", drive_changes(Some(DRIVE))),
+                ("document", drive_document_changes(DRIVE, "a.md")),
+                ("comments", drive_comment_changes(DRIVE, "a.md")),
+                ("moves", drive_moves_now()),
+                ("file", file_changes("local", "/counted/a.md")),
+                ("diff", diff_changes("s-counted")),
+                ("schedules", schedule_changes("local/workspace/counted")),
+                ("inbox", inbox_changes()),
+                ("memories", memory_changes()),
+                ("plugins", plugin_changes()),
+                ("connects", connects()),
+            ]
+        };
+        let count = || {
+            count_gap_for_test("counted");
+            count_drive_change_for_test(Some(DRIVE));
+            count_drive_comment_change_for_test(DRIVE, "a.md");
+            count_drive_moves_for_test(DRIVE, &[("a.md", "b.md")]);
+            count_file_change_for_test("local", "/counted/a.md");
+            count_connect_for_test();
+            let events = [("diff.changed", json!({ "session": "s-counted" })), ("schedule.changed", json!({ "workspace": "local/workspace/counted" }))];
+            for (kind, data) in events {
+                apply_event_for_test(json!({ "seq": 1, "machine": "local", "type": kind, "data": data }));
+            }
+        };
+        let before = counts();
+        std::thread::spawn(count).join().unwrap();
+        assert_eq!(counts(), before, "a view of this test would read again");
+        count();
+        let still: Vec<_> = before.iter().zip(counts()).filter(|(before, now)| before.1 == now.1).map(|(before, _)| before.0).collect();
+        assert!(still.is_empty(), "these did not move here: {still:?}");
     }
 
     #[test]

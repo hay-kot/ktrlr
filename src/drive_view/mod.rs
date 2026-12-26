@@ -2942,13 +2942,9 @@ mod tests {
         cx.run_until_parked();
         let reads = || fake.reads.load(std::sync::atomic::Ordering::SeqCst);
         let read_once = reads();
-        // Another test's daemon connect counts for every view, and a reconnect reads the document again.
         let change = |project: Option<&str>, paths: &[&str], cx: &mut gpui::VisualTestContext| {
             crate::daemon::count_drive_paths_change_for_test(project, paths);
-            view.update_in(cx, |v, window, cx| {
-                v.connects = crate::daemon::connects();
-                v.changed(window, cx);
-            });
+            view.update_in(cx, |v, window, cx| v.changed(window, cx));
             cx.run_until_parked();
         };
 
@@ -3026,12 +3022,8 @@ mod tests {
         cx.run_until_parked();
         let shown = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.links.get(&crate::markdown::doc_links::wiki_url("later")));
         assert_eq!(shown(cx), Some(None), "the link points nowhere yet");
-        // Another test's daemon connect counts for every view, and a reconnect reads the document again.
         let changed = |cx: &mut gpui::VisualTestContext| {
-            view.update_in(cx, |v, window, cx| {
-                v.connects = crate::daemon::connects();
-                v.changed(window, cx);
-            });
+            view.update_in(cx, |v, window, cx| v.changed(window, cx));
             cx.run_until_parked();
         };
         let (reads, resolves) = (fake.reads.load(SeqCst), fake.resolves.load(SeqCst));
