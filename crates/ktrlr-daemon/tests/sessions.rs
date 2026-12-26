@@ -14969,6 +14969,11 @@ fn an_agent_that_ends_inside_its_terminal_leaves_a_plain_shell_and_opens_again_o
     let shell = h.fake.terminals().into_iter().find(|t| t.address == agent.address).unwrap();
     assert!(shell.is_live() && shell.labels["ktrlr.role"] == "shell" && shell.labels["ktrlr.terminal"].starts_with("shell"), "{:?}", shell.labels);
     assert!(!shell.labels.contains_key("ktrlr.agent_session"), "{:?}", shell.labels);
+    let typed = h.fake.core.lock().unwrap().sent.len();
+    let refused = conn.call("session.send", json!({"session": id, "text": "Reply with only the word two."})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "text for the session's closed agent does not fall back to a shell: {refused}");
+    conn.call("session.send", json!({"session": id, "terminal": "shell", "text": "ls"})).unwrap();
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), typed + 1, "a shell named by the caller still takes text");
 
     conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
     let back = agent_terminals(&h, &id);

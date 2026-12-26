@@ -2086,6 +2086,18 @@ pub(crate) fn session_at(sessions: &[Session], folder: &Path) -> Option<Session>
 
 /// The session and the address of its named terminal (its agent by default),
 /// from a fresh core listing.
+/// Refuses text that names no terminal when it would go to a shell of a session whose agents all ended: it was meant for the agent, and
+/// the shell would run it as a command. A session started with no agent still sends it to its shell.
+pub(crate) fn refuse_shell_for_agent(inner: &Arc<Inner>, session: &str, role: Role) -> Result<(), RpcError> {
+    if role == Role::Agent {
+        return Ok(());
+    }
+    let rows = agent_rows::rows(&inner.state(), session);
+    let Some(last) = rows.iter().max_by_key(|row| (row.active_at, row.created_at)) else { return Ok(()) };
+    Err(RpcError::new(ErrorKind::Conflict, format!("session {session} has no agent that runs ({} is {}), so nothing was typed", last.name, last.state.as_str()))
+        .hint(format!("ktrl session open {session} agent brings it back; name a terminal (--terminal shell) to type into a shell")))
+}
+
 pub(crate) fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let terminals = session_terminals(inner, &session.id, false)?;
@@ -2284,9 +2296,12 @@ pub fn session_handlers(router: &mut Router) {
         if let Some(out) = delivered {
             return Ok(out);
         }
-        let (session, _, address, _) = target(inner, &input.session, terminal)?;
+        let (session, _, address, role) = target(inner, &input.session, terminal)?;
         match &input.text {
             Some(text) => {
+                if input.agent.is_none() && input.terminal.is_none() {
+                    refuse_shell_for_agent(inner, &session, role)?;
+                }
                 crate::terminals::refuse_shell_at(inner.terminals.as_ref(), &address, &session)?;
                 let result = send_text_last(inner.terminals.as_ref(), &address, text, &input.options)?;
                 Ok(sent(&address, result.turn, result.status))

@@ -238,7 +238,10 @@ fn send(inner: &Arc<Inner>, caller: Option<&crate::Caller>, input: &ReviewSendIn
     let (name, address) = match crate::conversation::deliver(inner, receiver, conversation.as_deref(), &text, &SendText::default()).map_err(undelivered)? {
         Some(out) => (receiver.to_owned(), out.address),
         None => {
-            let (receiving, name, address, _) = target(inner, receiver, terminal.as_deref()).map_err(undelivered)?;
+            let (receiving, name, address, role) = target(inner, receiver, terminal.as_deref()).map_err(undelivered)?;
+            if input.agent.is_none() && input.terminal.is_none() {
+                crate::agent_sessions::refuse_shell_for_agent(inner, &receiving, role).map_err(undelivered)?;
+            }
             let record = inner.terminals.get(&address).map_err(undelivered)?;
             refuse_shell(&record, &receiving).map_err(undelivered)?;
             // The Enter after the text would answer the prompt, as in Hive.

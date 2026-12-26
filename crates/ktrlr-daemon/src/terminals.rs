@@ -323,7 +323,7 @@ pub(crate) fn refuse_shell(t: &Terminal, session: &str) -> Result<(), RpcError> 
     let Some(shell) = shell_in_front(t) else { return Ok(()) };
     let agent = t.labels.get(sessions::view::TERMINAL_LABEL).map_or("the agent", String::as_str);
     Err(RpcError::new(ErrorKind::Conflict, format!("{agent} of session {session} no longer runs in terminal {}: it shows a {shell} prompt, so nothing was typed", t.address))
-        .hint(format!("the agent exited, crashed or was suspended; ktrl session open {session} {agent} brings it back on its conversation")))
+        .hint(format!("an agent that exited or crashed closes, and ktrl session open {session} agent brings it back on its conversation; one suspended with ctrl+z stays stopped behind that shell")))
 }
 
 /// [`refuse_shell`] on core's current record of `address`. A record core cannot give leaves the send to fail on its own.
