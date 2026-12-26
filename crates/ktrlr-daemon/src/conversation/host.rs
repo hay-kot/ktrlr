@@ -373,10 +373,8 @@ pub(super) fn start(
     // Read and write, so the open never waits for the host's end: a FIFO opened for writing alone blocks until a
     // reader comes.
     let stdin = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
-    let mut command = std::process::Command::new("/bin/sh");
-    command.arg("-c").arg(HOST).arg("sh").arg(&dir).arg(ORPHAN_SECS.to_string()).args(argv);
+    let mut command = host_command(&dir, argv)?;
     prepare(&mut command);
-    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     super::group::own_group(&mut command);
     let mut child = match spawn::spawn(&mut command) {
         Ok(child) => child,
@@ -410,6 +408,17 @@ pub(super) fn start(
 #[cfg(not(unix))]
 pub(super) fn start(_: &Inner, _: &ConvKey, _: Agent, _: &[String], _: (Option<String>, u64), _: Option<Replaces>, _: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "agents run hosted only on Unix"))
+}
+
+/// The host in `dir` for the agent `argv`. It has the agent's FIFO open from its first moment, as its stdin, which it never reads: a FIFO
+/// that no process has open drops what is in it, and the daemon can write and end before the shell runs `HOST`.
+#[cfg(unix)]
+fn host_command(dir: &Path, argv: &[String]) -> std::io::Result<std::process::Command> {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(HOST).arg("sh").arg(dir).arg(ORPHAN_SECS.to_string()).args(argv);
+    command.stdin(std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?);
+    command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    Ok(command)
 }
 
 #[cfg(unix)]
@@ -812,6 +821,52 @@ mod tests {
 
     fn agent(name: &str, state: AgentState, at: i64) -> sessions::AgentRecord {
         sessions::AgentRecord { state, created_at: Timestamp(at), ..agent_rows::new_row("s-1", name, name, None, AgentView::Conversation) }
+    }
+
+    /// The daemon writes the first request as soon as it started the host, and can end before the host's shell runs.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_daemon_wrote_before_its_host_ran_reaches_the_agent_when_the_daemon_is_gone() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        make_fifo(&dir.path().join("in")).unwrap();
+        own(dir.path()).unwrap();
+        let open = || std::fs::OpenOptions::new().read(true).write(true).open(dir.path().join("in")).unwrap();
+        let agent = r#": > "$0"; read -r line; printf '%s' "$line""#;
+        let up = dir.path().join("up");
+        let mut command = host_command(dir.path(), &["/bin/sh".into(), "-c".into(), agent.into(), up.to_string_lossy().into_owned()]).unwrap();
+        let (mut held, holds) = std::io::pipe().unwrap();
+        let fd = holds.as_raw_fd();
+        // SAFETY: getpid, write and raise are async-signal-safe, and the pipe is open until the spawn returns.
+        unsafe {
+            command.pre_exec(move || {
+                let pid = libc::getpid().to_ne_bytes();
+                libc::write(fd, pid.as_ptr().cast(), pid.len());
+                libc::raise(libc::SIGSTOP);
+                Ok(())
+            });
+        }
+        // The spawn returns only once the host runs.
+        let spawning = std::thread::spawn(move || {
+            let child = spawn::spawn(&mut command).unwrap();
+            drop(holds);
+            child
+        });
+        let mut pid = [0; size_of::<libc::pid_t>()];
+        held.read_exact(&mut pid).unwrap();
+        let mut daemon = open();
+        daemon.write_all(b"first\n").unwrap();
+        drop(daemon);
+        // SAFETY: the pid is that of the child, which nothing has reaped.
+        unsafe { libc::kill(libc::pid_t::from_ne_bytes(pid), libc::SIGCONT) };
+        let mut child = spawning.join().unwrap();
+        test_support::wait_for("the agent to run", || up.exists());
+        // An agent that got nothing would wait for good.
+        open().write_all(b"second\n").unwrap();
+        child.wait().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("out")).unwrap(), "first");
     }
 
     #[test]
