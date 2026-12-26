@@ -252,7 +252,7 @@ pub(crate) trait Fold: Send {
     fn name_message(&self, _record: &mut Value, _id: &str) {}
 
     /// The person's text in `record`, one of `send`'s, as the agent got it. Only from an agent that hands back the messages it has
-    /// not read when it is stopped (`ModelNews::handed_back`).
+    /// not read when it is stopped (`ModelNews::handed_back`, `ModelNews::dropped`).
     fn message_text(&self, _record: &Value) -> Option<String> {
         None
     }

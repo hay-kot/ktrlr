@@ -18,7 +18,7 @@ use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, c
 use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, RefusedPick, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Dropped, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, RefusedPick, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -182,8 +182,10 @@ pub(crate) fn stop_task(request_id: &str, task: &str) -> Value {
     json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "stop_task", "task_id": task } })
 }
 
+/// Without `cancel_queued` claude runs the messages that wait in it as soon as the stopped turn is over, which leaves no time to take them
+/// back. It drops what it has when it reads this, and nothing that comes later. An older claude ignores the field.
 pub(crate) fn interrupt(request_id: &str) -> Value {
-    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "interrupt" } })
+    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "interrupt", "cancel_queued": true } })
 }
 
 /// `answers` fill AskUserQuestion's input the way claude's own prompt does: each question's text to its labels,
@@ -859,6 +861,8 @@ impl Fold {
             }
             "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INTERRUPT_REQUEST)) && record["response"]["subtype"] == "success" => {
                 self.interrupted = true;
+                let messages = record["response"]["response"]["cancelled"].as_array().into_iter().flatten().filter_map(Value::as_str).map(message_id).collect();
+                self.news.dropped = Some(Dropped { messages, in_turn: self.turn_open });
                 (Vec::new(), Signal::None)
             }
             // The whole list again, soon after a command, a skill or a plugin came or went.
@@ -1662,6 +1666,10 @@ impl FoldApi for Fold {
         if let Some(uuid) = id.strip_prefix(MESSAGE_ID) {
             record["uuid"] = uuid.into();
         }
+    }
+
+    fn message_text(&self, record: &Value) -> Option<String> {
+        message_text(record).filter(|_| record["type"] == "user")
     }
 
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {

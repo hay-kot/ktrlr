@@ -7,6 +7,7 @@
 #### Fixes
 
 - A Claude turn that you stop no longer ends with the error **error_during_execution**. A turn that fails still shows its error.
+- Stop takes back the messages that wait in Claude: they go back to the queue. Before, Claude ran the next one right after the stop. A message you send after the stop still goes to Claude. This needs a Claude version that can drop them (2.1.358 can); an older one goes on as before.
 
 ## [0.1.342] - 2026-12-26
 

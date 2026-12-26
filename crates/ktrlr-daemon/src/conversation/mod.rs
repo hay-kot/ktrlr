@@ -256,6 +256,14 @@ pub(crate) enum Signal {
     },
 }
 
+/// The person's messages that still waited in the agent when it was stopped, by their item ids. It will not run them.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Dropped {
+    pub(crate) messages: Vec<String>,
+    /// Whether a turn runs, whose end is still to come.
+    pub(crate) in_turn: bool,
+}
+
 /// What a running agent said about its model and effort in one record. Each fold fills it; `apply` takes it.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ModelNews {
@@ -293,6 +301,8 @@ pub(crate) struct ModelNews {
     pub(crate) conversation: Option<String>,
     /// The texts of the messages that still waited in the agent when it was stopped, in the order it held them.
     pub(crate) handed_back: Vec<String>,
+    /// The messages that a stop made the agent drop, from an agent that says which.
+    pub(crate) dropped: Option<Dropped>,
     /// The texts of the messages the agent took, so it cannot hand them back any more.
     pub(crate) taken: Vec<String>,
     /// The texts of the messages the agent refused, with its reason. They would only be refused again, so they show as not sent.
@@ -805,10 +815,7 @@ impl Conversation {
                 None => strays.push(text),
             }
         }
-        let (messages, unread): (Vec<Unread>, Vec<Unread>) = std::mem::take(&mut self.unread).into_iter().partition(|unread| back.contains(&unread.id));
-        self.unread = unread;
-        self.pending.retain(|p| !back.contains(&p.id));
-        self.transcript.retain(|item| !back.contains(&item.id));
+        let messages = self.take_unread(&back);
         let place = self.record_place();
         let stray = |(n, text): (usize, &String)| {
             let draft = Draft { text: text.clone(), attachments: Vec::new() };
@@ -818,7 +825,25 @@ impl Conversation {
             }
         };
         let strays: Vec<HandedBack> = strays.into_iter().enumerate().map(stray).collect();
-        messages.into_iter().map(|message| HandedBack { message, not_queued: None }).chain(strays).collect()
+        messages.into_iter().chain(strays).collect()
+    }
+
+    /// Takes the unread messages `ids` out of the conversation, in the order they were sent.
+    fn take_unread(&mut self, ids: &HashSet<String>) -> Vec<HandedBack> {
+        let (messages, unread): (Vec<Unread>, Vec<Unread>) = std::mem::take(&mut self.unread).into_iter().partition(|unread| ids.contains(&unread.id));
+        self.unread = unread;
+        self.pending.retain(|p| !ids.contains(&p.id));
+        self.transcript.retain(|item| !ids.contains(&item.id));
+        messages.into_iter().map(|message| HandedBack { message, not_queued: None }).collect()
+    }
+
+    /// Takes the messages that a stop made the agent drop out of the conversation. Also answers whether the stop ended the turn with that:
+    /// the agent had not begun one, and dropped the oldest message it had, so it will report no end.
+    fn take_dropped(&mut self, dropped: Dropped) -> (Vec<HandedBack>, bool) {
+        let ids: HashSet<String> = dropped.messages.into_iter().collect();
+        let never_began = !dropped.in_turn && self.unread.first().is_some_and(|oldest| ids.contains(&oldest.id));
+        ids.iter().for_each(|id| self.leaving.lost(id));
+        (self.take_unread(&ids), never_began && in_turn(self.status))
     }
 
     /// Takes the messages the fold holds until the agent is ready out of the conversation, for its next process.
@@ -4727,7 +4752,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let (waiting, were_last) = if loads_history { conversation.take_waiting_rows() } else { (Vec::new(), true) };
     let driver = conversation.driver.as_mut().expect("it was there above");
     let others = conversation.transcript.items.len();
-    let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    let (mut changed, mut signal, replies) = driver.apply(&mut conversation.transcript, record);
     if !waiting.is_empty() {
         if !conversation.replaying && (!were_last || conversation.transcript.items.len() != others) {
             conversation.unplaced.extend(changed.iter().cloned());
@@ -4796,11 +4821,19 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     news.answered.iter().for_each(|message| leaving.ran(message, |text| conversation.leaves(text)));
     conversation.leaving = leaving;
+    conversation.unread.retain(|unread| !news.answered.contains(&unread.id));
     let waited = conversation.waits_to_leave();
     news.taken.iter().for_each(|text| conversation.took(text));
     let mut handed_back = if news.handed_back.is_empty() { Vec::new() } else { conversation.take_handed_back(&news.handed_back) };
     for (text, reason) in std::mem::take(&mut news.not_taken) {
         handed_back.extend(conversation.take_handed_back(&[text]).into_iter().map(|back| HandedBack { not_queued: Some(reason.clone()), ..back }));
+    }
+    if let Some(dropped) = news.dropped.take() {
+        let (back, turn_is_over) = conversation.take_dropped(dropped);
+        handed_back.extend(back);
+        if turn_is_over {
+            signal = Signal::TurnDone { error: None };
+        }
     }
     if conversation.replaying {
         conversation.handed_back.append(&mut handed_back);

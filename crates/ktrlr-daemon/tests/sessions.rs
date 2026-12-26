@@ -20077,6 +20077,102 @@ fn a_claude_turn_that_a_person_stopped_shows_no_error_and_one_that_failed_does()
     assert_eq!(view["error"], "error_during_execution", "{view}");
 }
 
+/// claude runs a message it already has once the stopped turn is over, unless the stop drops it there. What the person sends after the stop
+/// is not for the stop.
+#[cfg(unix)]
+#[test]
+fn a_stop_takes_back_the_messages_that_wait_in_claude_and_leaves_the_ones_after_it() {
+    for restarts in [false, true] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let (id, claude) = stopped_claude(&h, &[]);
+        for text in ["one", "quick two", "quick three"] {
+            conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+        }
+        wait_until("the messages", || beside(&claude, "lines").contains("quick three"));
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["quick two".to_owned(), "quick three".to_owned()], vec!["one".to_owned()]), "{view}");
+        if restarts {
+            h.restart();
+            replay_ends(&mut h.conn(), &id);
+            let view = h.conn().call("conversation.show", json!({"session": id})).unwrap();
+            assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["quick two".to_owned(), "quick three".to_owned()], vec!["one".to_owned()]), "after a restart: {view}");
+        }
+        assert_eq!(began(&claude), ["one"]);
+        // The next message sets the queue going again.
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "quick four"})).unwrap();
+        wait_until("the queue", || began(&claude).len() == 4);
+        assert_eq!(began(&claude), ["one", "quick four", "quick two", "quick three"]);
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v).is_empty());
+        assert!(unsent(&view).is_empty() && view["error"].is_null(), "{view}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_right_behind_a_stop_goes_to_claude_and_the_one_before_it_does_not() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, claude) = stopped_claude(&h, &[]);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_until("the message after the stop", || beside(&claude, "began").contains("three"));
+    assert!(!began(&claude).contains(&"two".to_owned()), "{:?}", began(&claude));
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "working" && queued_texts(v) == ["two"]);
+    assert_eq!(user_rows(&view).last().map(String::as_str), Some("three"), "{view}");
+}
+
+/// Before claude has begun a turn a stop drops the first message too. No turn ends then, and an agent that seems not to stop is ended.
+#[cfg(unix)]
+#[test]
+fn a_stop_before_claude_begins_ends_the_turn_that_never_ran() {
+    for after in [None, Some("two")] {
+        let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+        let mut conn = h.conn();
+        let (id, claude) = stopped_claude(&h, &["asleep"]);
+        conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        if let Some(text) = after {
+            conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+            wait_until("the message after the stop", || began(&claude) == [text]);
+        }
+        let status = if after.is_some() { "working" } else { "idle" };
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == status && queued_texts(v) == ["one"]);
+        assert_eq!((user_rows(&view), unsent(&view).len()), (after.iter().map(|t| (*t).to_owned()).collect(), 0), "{after:?}: {view}");
+        assert!(view["error"].is_null() && !view["activity"].to_string().contains("Stopping"), "{after:?}: {view}");
+    }
+}
+
+/// The answer to the stop comes while no daemon runs, so the next one learns from the replay what claude dropped.
+#[cfg(unix)]
+#[test]
+fn a_replay_takes_back_the_messages_that_claude_dropped_while_no_daemon_ran() {
+    for first in [true, false] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let (id, claude) = stopped_claude(&h, if first { &["late", "asleep"] } else { &["late"] });
+        let sent: &[&str] = if first { &["two"] } else { &["one", "two"] };
+        for text in sent {
+            conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+        }
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        wait_until("the stop", || beside(&claude, "lines").contains(r#""subtype":"interrupt""#));
+        let out = only_host(&h, &id).join("out");
+        h.restart_after(|_| {
+            std::fs::remove_file(format!("{}.late", claude.display())).unwrap();
+            wait_until("the answer to the stop", || std::fs::read_to_string(&out).unwrap().contains(if first { "still_queued" } else { "aborted_streaming" }));
+        });
+        replay_ends(&mut h.conn(), &id);
+        let view = conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+        assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["two".to_owned()], sent[..sent.len() - 1].iter().map(|t| (*t).to_owned()).collect()), "{first}: {view}");
+        assert!(view["error"].is_null(), "{first}: {view}");
+    }
+}
+
 /// codex has the first message and names its turn late. The stop is for that turn, and the message behind it goes back.
 #[cfg(unix)]
 #[test]
