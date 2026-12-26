@@ -290,6 +290,42 @@ pub(crate) fn send_text_last(terminals: &dyn Terminals, address: &str, text: &st
     crate::server::waiting(|| send_text(terminals, address, text, options))
 }
 
+/// Shells whose prompt can stand in an agent's terminal after the agent ends: the launch line's `exec "$0" -li`, a shell
+/// that core starts in place of a lost program, or the shell a suspended agent leaves in front.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "nu", "tcsh", "csh", "pwsh", "xonsh", "elvish"];
+
+/// The name of the shell core shows in front of terminal `t` at its prompt: a known shell with no command to run. A
+/// launch line that still loads runs as `zsh -lic <line>`, so it does not count. None when core reports no foreground.
+pub(crate) fn shell_in_front(t: &Terminal) -> Option<String> {
+    let foreground = t.extra.get("foreground")?;
+    let name = foreground.get("name")?.as_str()?;
+    let name = name.strip_prefix('-').unwrap_or(name);
+    if !SHELLS.contains(&name) {
+        return None;
+    }
+    let argv = foreground.get("argv").and_then(serde_json::Value::as_array);
+    let runs_a_command =
+        argv.is_some_and(|argv| argv.iter().skip(1).filter_map(serde_json::Value::as_str).any(|word| word == "--command" || (word.starts_with('-') && !word.starts_with("--") && word.contains('c'))));
+    (!runs_a_command).then(|| name.to_owned())
+}
+
+/// Refuses to type a message for the agent of agent terminal `t` when a shell prompt stands in its place: the shell
+/// would run the message as a command. Other terminals pass.
+pub(crate) fn refuse_shell(t: &Terminal, session: &str) -> Result<(), RpcError> {
+    if t.labels.get(sessions::view::ROLE_LABEL).is_none_or(|role| role != sessions::view::Role::Agent.as_str()) {
+        return Ok(());
+    }
+    let Some(shell) = shell_in_front(t) else { return Ok(()) };
+    let agent = t.labels.get(sessions::view::TERMINAL_LABEL).map_or("the agent", String::as_str);
+    Err(RpcError::new(ErrorKind::Conflict, format!("{agent} of session {session} no longer runs in terminal {}: it shows a {shell} prompt, so nothing was typed", t.address))
+        .hint("the agent exited, crashed or was suspended; start it again in that terminal (fg brings back a suspended one) and send again"))
+}
+
+/// [`refuse_shell`] on core's current record of `address`. A record core cannot give leaves the send to fail on its own.
+pub(crate) fn refuse_shell_at(terminals: &dyn Terminals, address: &str, session: &str) -> Result<(), RpcError> {
+    terminals.get(address).map_or(Ok(()), |t| refuse_shell(&t, session))
+}
+
 /// The status people see: blocked, working, done or idle; None when the program never reported.
 pub(crate) fn shown(t: &Terminal) -> Option<String> {
     let seen = t.labels.get(sessions::view::SEEN_LABEL).and_then(|s| s.parse().ok());
@@ -373,6 +409,39 @@ fn run_hc(inner: &Arc<crate::Inner>, caller: Option<&crate::Caller>, input: &Ter
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    fn with_foreground(argv: &[&str]) -> Terminal {
+        let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap();
+        let mut t = Terminal { address: "t1".into(), ..Terminal::default() };
+        t.extra.insert("foreground".into(), json!({"pid": 1, "name": name, "argv": argv, "cwd": "/"}));
+        t
+    }
+
+    #[test]
+    fn a_shell_counts_as_in_front_only_at_its_prompt() {
+        let front = |argv: &[&str]| shell_in_front(&with_foreground(argv));
+        assert_eq!(front(&["/bin/zsh", "-li"]).as_deref(), Some("zsh"), "the launch line's exec \"$0\" -li");
+        assert_eq!(front(&["/bin/zsh", "-l"]).as_deref(), Some("zsh"), "the shell core starts for a lost program");
+        assert_eq!(front(&["-bash"]).as_deref(), Some("bash"), "a login shell named by its argv0");
+        assert_eq!(front(&["nu", "-i"]).as_deref(), Some("nu"));
+        assert_eq!(front(&["/bin/zsh", "-lic", "claude; exec \"$0\" -li", "/bin/zsh"]), None, "the launch line still loads");
+        assert_eq!(front(&["/bin/sh", "-c", "x"]), None);
+        assert_eq!(front(&["fish", "--command", "x"]), None);
+        assert_eq!(front(&["claude", "--resume", "x"]), None);
+        assert_eq!(front(&["vim", "a.txt"]), None);
+        assert_eq!(shell_in_front(&Terminal::default()), None, "no foreground: a terminal that starts, or an older core");
+    }
+
+    #[test]
+    fn only_an_agent_terminal_refuses_a_message_for_its_shell() {
+        let mut t = with_foreground(&["/bin/zsh", "-li"]);
+        assert!(refuse_shell(&t, "s-1").is_ok(), "a shell terminal takes text");
+        t.labels.insert(sessions::view::ROLE_LABEL.into(), sessions::view::Role::Agent.as_str().into());
+        t.labels.insert(sessions::view::TERMINAL_LABEL.into(), "claude".into());
+        let refused = refuse_shell(&t, "s-1").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Conflict);
+        assert_eq!(refused.message, "claude of session s-1 no longer runs in terminal t1: it shows a zsh prompt, so nothing was typed");
+    }
 
     fn argv(args: &[&str], terminal: Option<&str>) -> Vec<String> {
         hc_argv(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), terminal)

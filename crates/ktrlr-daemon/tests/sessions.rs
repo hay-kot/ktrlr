@@ -14895,6 +14895,54 @@ fn a_summary_whose_terminal_does_not_get_ready_in_time_waits_as_not_sent() {
     assert!(unsent(&view).iter().any(|(_, text, _)| text.contains("SUMMARY-FOR-THE-TERMINAL")), "the person can send it from the conversation view: {view}");
 }
 
+/// Puts `argv` in front of terminal `address`, as core's `foreground` reports it.
+fn in_front(h: &Harness, address: &str, argv: &[&str]) {
+    let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap();
+    let foreground = json!({"pid": 4242, "name": name, "argv": argv, "cwd": "/"});
+    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().extra.insert("foreground".into(), foreground);
+}
+
+/// t-zpppudn7: an agent that exits or is killed leaves its launch line's shell, or core's own, in its terminal, and that shell runs
+/// a message as a command.
+#[test]
+fn a_message_for_an_agent_whose_terminal_shows_a_shell_prompt_is_not_typed() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+
+    in_front(&h, &agent.address, &["/bin/zsh", "-lic", "claude \"$@\"; exec \"$0\" -li", "/bin/zsh"]);
+    conn.call("session.send", json!({"session": id, "text": "while it starts"})).unwrap();
+    in_front(&h, &agent.address, &["claude"]);
+    conn.call("session.send", json!({"session": id, "text": "while it runs"})).unwrap();
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 2, "a starting launch line and the agent take messages");
+
+    for argv in [&["/bin/zsh", "-li"][..], &["/bin/zsh", "-l"], &["-zsh"]] {
+        in_front(&h, &agent.address, argv);
+        let refused = conn.call("session.send", json!({"session": id, "text": "Reply with only the word hi."})).unwrap_err();
+        assert_eq!(kind(&refused), "conflict", "{argv:?}: {refused}");
+        assert!(refused["message"].as_str().unwrap().contains("zsh prompt"), "{refused}");
+    }
+    conn.call("session.send", json!({"session": id, "key": ["ctrl+c"]})).unwrap();
+
+    conn.call("review.comment", json!({"session": id, "kind": "review", "text": "split this up"})).unwrap();
+    let refused = conn.call("review.send", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(refused["data"]["detail"]["text"].as_str().unwrap().contains("> split this up"), "the feedback comes back: {refused}");
+    assert_eq!(conn.call("review.state", json!({"session": id})).unwrap()["draft"]["comments"][0]["status"], "open", "the draft is kept");
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 2, "nothing typed into the shell");
+}
+
+#[test]
+fn a_summary_for_an_agent_whose_terminal_shows_a_shell_prompt_waits_as_not_sent() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-shell");
+    in_front(&h, &address, &["/bin/zsh", "-li"]);
+    h.fake.core.lock().unwrap().terminals.get_mut(&address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    summary_given_back(&h, &id, "zsh prompt");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty());
+}
+
 #[test]
 fn a_summary_that_core_refuses_waits_as_not_sent() {
     let h = Harness::start();

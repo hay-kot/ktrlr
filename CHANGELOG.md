@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- When an agent in a terminal ends and leaves a shell behind, Ktrlr no longer types messages for the agent into that shell, which ran them as commands. `ktrl session send`, Send of a review and Drive comments, and a switch's summary now say that the terminal shows a shell prompt and type nothing. The summary waits in the conversation as not sent. The agent's row still shows Running.
+
 ## [0.1.340] - 2026-12-26
 
 ### Chats

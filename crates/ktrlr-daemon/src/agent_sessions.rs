@@ -2278,9 +2278,10 @@ pub fn session_handlers(router: &mut Router) {
         if let Some(out) = delivered {
             return Ok(out);
         }
-        let (_, _, address, _) = target(inner, &input.session, terminal)?;
+        let (session, _, address, _) = target(inner, &input.session, terminal)?;
         match &input.text {
             Some(text) => {
+                crate::terminals::refuse_shell_at(inner.terminals.as_ref(), &address, &session)?;
                 let result = send_text_last(inner.terminals.as_ref(), &address, text, &input.options)?;
                 Ok(sent(&address, result.turn, result.status))
             }

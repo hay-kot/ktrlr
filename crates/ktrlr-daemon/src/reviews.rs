@@ -20,7 +20,7 @@ use sessions::{Kind, Session, git};
 use crate::agent_sessions::{resolve, target};
 use crate::diff::git_error;
 use crate::errors::store_error;
-use crate::terminals::{send_text, shown};
+use crate::terminals::{refuse_shell, send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
 pub fn review_handlers(router: &mut Router) {
@@ -238,9 +238,11 @@ fn send(inner: &Arc<Inner>, caller: Option<&crate::Caller>, input: &ReviewSendIn
     let (name, address) = match crate::conversation::deliver(inner, receiver, conversation.as_deref(), &text, &SendText::default()).map_err(undelivered)? {
         Some(out) => (receiver.to_owned(), out.address),
         None => {
-            let (_, name, address, _) = target(inner, receiver, terminal.as_deref()).map_err(undelivered)?;
+            let (receiving, name, address, _) = target(inner, receiver, terminal.as_deref()).map_err(undelivered)?;
+            let record = inner.terminals.get(&address).map_err(undelivered)?;
+            refuse_shell(&record, &receiving).map_err(undelivered)?;
             // The Enter after the text would answer the prompt, as in Hive.
-            if shown(&inner.terminals.get(&address).map_err(undelivered)?).as_deref() == Some("blocked") {
+            if shown(&record).as_deref() == Some("blocked") {
                 return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));
             }
             send_text(inner.terminals.as_ref(), &address, &text, &SendText::default()).map_err(undelivered)?;

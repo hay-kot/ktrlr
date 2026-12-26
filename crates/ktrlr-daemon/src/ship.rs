@@ -251,10 +251,11 @@ fn send_to_agent(inner: &Arc<Inner>, session: &str, text: &str) -> Result<(), Rp
     if crate::conversation::deliver(inner, session, conversation.as_deref(), text, &options)?.is_some() {
         return Ok(());
     }
-    let (_, _, address, role) = crate::agent_sessions::target(inner, session, terminal.as_deref())?;
+    let (session, _, address, role) = crate::agent_sessions::target(inner, session, terminal.as_deref())?;
     if role != Role::Agent {
         return Err(RpcError::new(ErrorKind::NotFound, "the session has no agent running"));
     }
+    crate::terminals::refuse_shell_at(inner.terminals.as_ref(), &address, &session)?;
     crate::terminals::send_text(inner.terminals.as_ref(), &address, text, &options).map(|_| ())
 }
 

@@ -2377,6 +2377,9 @@ fn send_once_idle(inner: &Inner, address: &str, text: &str) -> Typed {
             return Typed::Stopping;
         }
         match inner.terminals.get(address) {
+            Ok(t) if let Some(shell) = crate::terminals::shell_in_front(&t) => {
+                return Typed::Lost(format!("The agent no longer runs in its terminal, which shows a {shell} prompt, so Ktrlr typed nothing."));
+            }
             Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
                 match inner.terminals.send(address, text, &core_client::types::SendOptions::default()) {
                     // An agent can report idle while its screen still draws, or show a dialog right after. Core types nothing then.
