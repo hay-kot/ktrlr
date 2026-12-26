@@ -128,6 +128,11 @@ pub(crate) fn settle_terminals(inner: &Arc<Inner>, live: &[Terminal]) {
     };
     close_never_started(inner, AgentView::Terminal, |_, row| terminal_of(&row.session, &row.name).is_some());
     for (path, handoff) in left_handoffs(inner, AgentView::Terminal) {
+        // An earlier daemon gave it back and stopped before it let go of this copy. Core may have typed it, so it is not typed again.
+        if unsent::holds(inner, &ConvKey::new(&handoff.session, &handoff.agent), &handoff.text) {
+            remove_handoff(&path);
+            continue;
+        }
         match terminal_of(&handoff.session, &handoff.agent) {
             Some(address) => send_summary_when_ready(inner, address, &handoff.session, &handoff.agent, handoff.text, vec![path]),
             None => {
@@ -141,15 +146,47 @@ pub(crate) fn settle_terminals(inner: &Arc<Inner>, live: &[Terminal]) {
 /// Types a switch's summary in the new agent's terminal once it is ready, and lets go of its kept copies (`kept`) once it went or the
 /// person has it.
 pub(super) fn send_summary_when_ready(inner: &Arc<Inner>, address: String, session: &str, agent: &str, text: String, kept: Vec<PathBuf>) {
+    let since = super::since(inner, session, agent);
     let (giver, session, agent, summary) = (inner.clone(), session.to_owned(), agent.to_owned(), text.clone());
     send_when_ready(inner, address, text, move |typed| {
         match typed {
             Typed::Stopping => return,
             Typed::Sent => {}
+            Typed::Lost(why) if ended_by_the_person(&giver, &session, &agent, since) => {
+                tracing::info!(session, agent, "the person ended the agent before it got its summary: {why}");
+            }
             Typed::Lost(why) => give_back_summary(&giver, &session, &agent, &summary, &why),
         }
         kept.iter().for_each(|path| remove_handoff(path));
     });
+}
+
+/// Whether the person ended agent `agent`, which ktrlr knew from `since`, or its session. A close, a switch and a delete say so before they
+/// end the terminal, and a stop saves the agent as stopped. An agent that exited by itself, or a terminal that core lost, does neither.
+fn ended_by_the_person(inner: &Inner, session: &str, agent: &str, since: starts::Since) -> bool {
+    let state = inner.state();
+    super::ended_since(inner, session, agent, since)
+        || crate::lock(&inner.deleting_sessions).contains(session)
+        || agent_rows::row(&state, session, agent).is_ok_and(|row| row.state == AgentState::Stopped)
+}
+
+/// Marks a session that a `session.delete` ends, from before it ends the session's terminals until the delete is over.
+pub(crate) struct Deleting<'a> {
+    inner: &'a Inner,
+    session: String,
+}
+
+impl<'a> Deleting<'a> {
+    pub(crate) fn begin(inner: &'a Inner, session: &str) -> Self {
+        crate::lock(&inner.deleting_sessions).insert(session.to_owned());
+        Deleting { inner, session: session.to_owned() }
+    }
+}
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        crate::lock(&self.inner.deleting_sessions).remove(&self.session);
+    }
 }
 
 /// Hands a summary that did not reach the new agent's terminal to the person: as a message that was not sent in the agent's conversation,
@@ -161,7 +198,9 @@ pub(super) fn give_back_summary(inner: &Arc<Inner>, session: &str, agent_name: &
         tracing::warn!(conversation = %key.address(), "the summary did not reach the agent, and its row is gone: {why}");
         return;
     };
-    unsent::give_back(inner, &key, agent, text, why);
+    if !unsent::give_back(inner, &key, agent, text, why) {
+        return;
+    }
     let mut state = inner.state();
     publish_changed(&mut state, &key);
     let title = format!("The summary did not reach {agent_name}");

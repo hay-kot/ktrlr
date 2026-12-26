@@ -403,4 +403,22 @@ mod tests {
         assert_eq!(receiving_agent(Some("codex".into()), &agents).as_deref(), Some("claude"), "the chosen agent closed");
         assert_eq!(receiving_agent(None, &agents[2..]), None);
     }
+
+    #[test]
+    fn a_hub_whose_link_was_down_gets_the_unread_pull_request_and_summary_notifications_with_their_source() {
+        use sessions::{NewNotification, NotificationTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let mut state = daemon.inner.state();
+        let mut raise = |source: &str, title: &str, agent: Option<&str>| {
+            let target = NotificationTarget { session: Some("s-1".to_owned()), agent: agent.map(str::to_owned), ..NotificationTarget::default() };
+            let new = NewNotification::raised(LOCAL, NotificationKind::Agent, NotificationLevel::Needs, title, None, Some(source.to_owned()), target);
+            crate::notifications::append(&mut state, &new).unwrap();
+        };
+        raise(SOURCE, "Checks failed on #4", None);
+        raise(crate::conversation::cut_switch::SUMMARY_SOURCE, "The summary did not reach gemini", Some("gemini"));
+        raise("agent", "claude finished", Some("claude"));
+        let rows: Vec<_> = unread(&state).unwrap().into_iter().map(|row| (row["title"].clone(), row["source"].clone(), row["agent"].clone())).collect();
+        assert_eq!(rows, [(json!("Checks failed on #4"), json!("ship"), Value::Null), (json!("The summary did not reach gemini"), json!("switch"), json!("gemini"))]);
+    }
 }

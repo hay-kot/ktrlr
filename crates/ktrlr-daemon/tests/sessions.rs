@@ -14896,6 +14896,108 @@ fn a_kept_summary_older_than_an_hour_waits_as_not_sent() {
     assert!(h.fake.core.lock().unwrap().sent.is_empty(), "an old summary is not typed");
 }
 
+/// The person ended the new agent before its summary went: nothing waits for it, so it is no message that was not sent and no notification.
+fn no_summary_given_back(h: &Harness, id: &str) {
+    let kept = h.paths.data_home.join("handoffs").join(bare(id));
+    wait_until("the daemon to let go of the kept handoff", || std::fs::read_dir(&kept).map_or(true, |mut files| files.next().is_none()));
+    let unsent_file = h.paths.data_home.join("unsent-messages").join(bare(id)).join("gemini.json");
+    assert!(!unsent_file.exists(), "{}", std::fs::read_to_string(&unsent_file).unwrap_or_default());
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    let about: Vec<&Value> = rows["notifications"].as_array().unwrap().iter().filter(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))).collect();
+    assert!(about.is_empty(), "{about:?}");
+}
+
+/// Nobody wanted this end, also when the daemon sees the terminal go: the person gets the summary.
+#[test]
+fn a_summary_of_a_new_agent_that_exits_by_itself_waits_as_not_sent() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-exited");
+    h.fake.core.lock().unwrap().terminals.remove(&address);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let kept = h.paths.data_home.join("handoffs").join(bare(&id));
+    wait_until("the daemon to let go of the kept handoff", || std::fs::read_dir(&kept).map_or(true, |mut files| files.next().is_none()));
+    // The agent's row is closed now, so the conversation shows the message once the person opens the agent again.
+    let kept: Vec<Value> = serde_json::from_slice(&std::fs::read(h.paths.data_home.join("unsent-messages").join(bare(&id)).join("gemini.json")).unwrap()).unwrap();
+    assert!(kept.len() == 1 && kept[0]["not_sent"]["reason"].as_str().unwrap().contains("terminal ended"), "{kept:?}");
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    assert_eq!(rows["notifications"].as_array().unwrap().iter().filter(|row| row["source"] == "switch" && row["agent"] == "gemini").count(), 1, "{rows}");
+}
+
+#[test]
+fn a_summary_of_a_new_agent_the_person_closes_before_it_is_ready_is_not_given_back() {
+    let h = Harness::start();
+    let (id, _) = handoff_to_a_terminal(&h, "handoff-closed");
+    h.conn().call("conversation.close", json!({"session": id, "agent": "gemini"})).unwrap();
+    no_summary_given_back(&h, &id);
+}
+
+#[test]
+fn a_summary_of_a_session_the_person_stops_before_it_is_ready_is_not_given_back() {
+    let h = Harness::start();
+    let (id, _) = handoff_to_a_terminal(&h, "handoff-stopped");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    no_summary_given_back(&h, &id);
+}
+
+#[test]
+fn a_summary_of_a_session_the_person_deletes_before_it_is_ready_is_not_given_back() {
+    let h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-deleted");
+    let (killing, kill) = hold_in(&h.fake.kill_hold);
+    let delete = aside(&h, "session.delete", json!({"session": id, "force": true}));
+    killing.recv_timeout(TIMEOUT).expect("the delete ends the agent's terminal");
+    // Core ended the terminal, and the delete has not got to forget the session yet.
+    h.fake.core.lock().unwrap().terminals.remove(&address);
+    let kept = h.paths.data_home.join("handoffs").join(bare(&id));
+    wait_until("the summary's thread to see the terminal end", || std::fs::read_dir(&kept).map_or(true, |mut files| files.next().is_none()));
+    kill.send(()).unwrap();
+    delete.join().unwrap().unwrap();
+    assert!(!h.paths.data_home.join("unsent-messages").join(bare(&id)).exists());
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    let about: Vec<&Value> = rows["notifications"].as_array().unwrap().iter().filter(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))).collect();
+    assert!(about.is_empty(), "{about:?}");
+}
+
+/// A daemon can stop after it gave the summary back and before it removed the kept copy: the next one finds both. Core may have typed it,
+/// so the next daemon does not type it.
+#[test]
+fn a_summary_given_back_before_the_daemon_stopped_is_not_typed_by_the_next_one() {
+    let mut h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-given-typed");
+    let folder = h.paths.data_home.join("handoffs").join(bare(&id));
+    let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    let copy = std::fs::read(&file).unwrap();
+    h.fake.unanswered_sends.store(1, Ordering::SeqCst);
+    assert_eq!(typed_once_idle(&h, &id, &address).len(), 1);
+    summary_given_back(&h, &id, "may be in its terminal already");
+    h.restart_after(|_| std::fs::write(&file, &copy).unwrap());
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the next daemon to settle the kept handoff", || !file.exists());
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 1, "typed once");
+    let kept: Vec<Value> = serde_json::from_slice(&std::fs::read(h.paths.data_home.join("unsent-messages").join(bare(&id)).join("gemini.json")).unwrap()).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    assert_eq!(rows["notifications"].as_array().unwrap().iter().filter(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))).count(), 1, "{rows}");
+}
+
+#[test]
+fn a_summary_given_back_before_the_daemon_stopped_is_not_given_back_twice() {
+    let mut h = Harness::start();
+    let (id, address) = handoff_to_a_terminal(&h, "handoff-twice");
+    let folder = h.paths.data_home.join("handoffs").join(bare(&id));
+    let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    let copy = std::fs::read(&file).unwrap();
+    h.fake.core.lock().unwrap().terminals.remove(&address);
+    summary_given_back(&h, &id, "terminal ended");
+    h.restart_after(|_| std::fs::write(&file, &copy).unwrap());
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the next daemon to settle the kept handoff", || !file.exists());
+    let kept: Vec<Value> = serde_json::from_slice(&std::fs::read(h.paths.data_home.join("unsent-messages").join(bare(&id)).join("gemini.json")).unwrap()).unwrap();
+    assert_eq!(kept.iter().filter(|item| item["text"].as_str().unwrap().contains("SUMMARY-FOR-THE-TERMINAL")).count(), 1, "{kept:?}");
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    assert_eq!(rows["notifications"].as_array().unwrap().iter().filter(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))).count(), 1, "{rows}");
+}
+
 #[test]
 fn a_handoff_that_waits_for_its_terminal_is_typed_once_by_the_next_daemon() {
     let mut h = Harness::start();
@@ -14932,6 +15034,37 @@ fn a_handoff_that_the_agent_has_does_not_also_show_as_not_sent() {
     });
     let view = conversation_until(&mut h.conn(), &id, |v| texts(v).iter().any(|text| text.contains("SUMMARY-FROM-CLAUDE")));
     assert!(unsent(&view).is_empty(), "{view}");
+}
+
+/// The kept copy of a handoff that the agent in the conversation view has is older than an hour: the replay shows it, so it is no message
+/// that was not sent.
+#[cfg(unix)]
+#[test]
+fn an_old_handoff_that_the_agent_has_does_not_also_show_as_not_sent() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("handoff-has-old");
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FROM-CLAUDE");
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "handoff-has-old", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = held_conversation(&mut conn, &id);
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(&claude_id, &folder)).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let kept_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64 - 2 * 3600 * 1_000_000_000;
+    let handoff = json!({"session": bare(&id), "agent": "gemini", "from": "claude", "daemon": "an earlier one", "kept_at": kept_at, "text": "SUMMARY-FROM-CLAUDE"});
+    let kept = h.paths.data_home.join("handoffs").join(bare(&id)).join("x.json");
+    h.restart_after(|_| {
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, handoff.to_string()).unwrap();
+    });
+    wait_until("the next daemon to settle the kept handoff", || !kept.exists());
+    let view = conversation_until(&mut h.conn(), &id, |v| texts(v).iter().any(|text| text.contains("SUMMARY-FROM-CLAUDE")));
+    assert!(unsent(&view).is_empty(), "{view}");
+    let rows = h.conn().call("notification.list", json!({})).unwrap();
+    assert!(!rows["notifications"].as_array().unwrap().iter().any(|row| row["title"].as_str().is_some_and(|t| t.contains("summary"))), "{rows}");
 }
 
 fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {

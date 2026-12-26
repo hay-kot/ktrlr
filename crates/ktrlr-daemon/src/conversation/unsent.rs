@@ -107,15 +107,28 @@ pub(super) fn forget_runs(inner: &Inner, key: &ConvKey) {
     }
 }
 
-/// Puts `text`, which ktrlr was to send the agent, in the conversation as a message that was not sent, for the person to send.
-pub(super) fn give_back(inner: &Inner, key: &ConvKey, agent: Agent, text: &str, reason: &str) {
+/// Puts `text`, which ktrlr was to send the agent, in the conversation as a message that was not sent, for the person to send. Answers
+/// false when the conversation has it there already: a daemon that stopped after it gave it back left its copy to the next one.
+pub(super) fn give_back(inner: &Inner, key: &ConvKey, agent: Agent, text: &str, reason: &str) -> bool {
     bring_back(inner, key, agent);
     let now = Some(now_ms());
     let not_sent = NotSent { reason: reason.to_owned(), hint: None, text: text.to_owned(), attachments: Vec::new() };
     let item = Item { text: text.to_owned(), started_at: now, ended_at: now, not_sent: Some(not_sent), ..item(format!("local-{}", sessions::new_uuid()), ItemKind::User) };
     let mut state = inner.state();
-    entry(&mut state, key, agent).not_sent.push(item);
+    let not_sent = &mut entry(&mut state, key, agent).not_sent;
+    if not_sent.iter().any(|kept| kept.not_sent.is_some() && kept.text == text) {
+        return false;
+    }
+    not_sent.push(item);
     keep(inner, &state, key);
+    true
+}
+
+/// Whether the person has `text` as a message that was not sent in conversation `key`, on disk: for a daemon's start, before any view
+/// loads it.
+pub(super) fn holds(inner: &Inner, key: &ConvKey, text: &str) -> bool {
+    let items: Vec<Item> = std::fs::read(file(inner, key)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    items.iter().any(|item| item.not_sent.is_some() && item.text == text)
 }
 
 /// Removes what is kept for a session that goes.

@@ -465,6 +465,8 @@ struct Inner {
     conversation_groups: conversation::group::Groups,
     /// The conversation agents whose process a caller is starting now (`conversation::starts`).
     conversation_starts: conversation::starts::Starts,
+    /// The sessions that a `session.delete` ends now (`conversation::cut_switch::Deleting`).
+    deleting_sessions: Mutex<std::collections::BTreeSet<String>>,
     /// What each ACP agent's `initialize` said it can do, by program and command line (`conversation::acp_list`).
     acp_capabilities: conversation::acp_list::CapabilityCache,
     agent_drivers: agent_drivers::Runtime,
@@ -655,6 +657,7 @@ impl Daemon {
             forwards: Default::default(),
             conversation_groups: Default::default(),
             conversation_starts: Default::default(),
+            deleting_sessions: Default::default(),
             acp_capabilities: Default::default(),
             agent_drivers: Default::default(),
         };

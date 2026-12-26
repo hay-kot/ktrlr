@@ -2006,6 +2006,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     if session.kind == Kind::Code {
         refuse_at_risk(inner, &session, force)?;
     }
+    let _deleting = crate::conversation::cut_switch::Deleting::begin(inner, &session.id);
     kill_terminals(inner, &session)?;
     crate::conversation::forget(inner, &session.id);
     crate::asks::session_ended(inner, &session.id);
