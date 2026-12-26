@@ -918,7 +918,7 @@ impl Conversation {
         self.unbegun |= back.iter().any(|pending| pending.began);
         let mut runs = Vec::new();
         for mut pending in back {
-            self.leaving.settled(&pending.id);
+            self.leaving.lost(&pending.id);
             let shown = self.transcript.get(&pending.id).cloned();
             self.transcript.retain(|item| item.id != pending.id);
             self.unread.retain(|unread| unread.id != pending.id);
@@ -4347,7 +4347,7 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
         return;
     }
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
-    conversation.leaving.settled(id);
+    conversation.leaving.lost(id);
     conversation.pending.retain(|p| p.id != id);
     conversation.unread.retain(|unread| unread.id != id);
     conversation.transcript.retain(|item| item.id != id);
@@ -4544,12 +4544,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let named = conversation.between_conversations && matches!(signal, Signal::TurnBegan);
     let turn_began = matches!(signal, Signal::TurnBegan);
     conversation.between_conversations |= left.is_some();
+    let mut leaving = std::mem::take(&mut conversation.leaving);
     if left == Some(Left::ByCommand) {
-        let mut leaving = std::mem::take(&mut conversation.leaving);
         leaving.left(news.left_on.as_deref(), |text| conversation.leaves(text));
-        conversation.leaving = leaving;
     }
-    news.answered.iter().for_each(|message| conversation.leaving.settled(message));
+    news.answered.iter().for_each(|message| leaving.ran(message, |text| conversation.leaves(text)));
+    conversation.leaving = leaving;
     let waited = conversation.waits_to_leave();
     news.taken.iter().for_each(|text| conversation.took(text));
     let mut handed_back = if news.handed_back.is_empty() { Vec::new() } else { conversation.take_handed_back(&news.handed_back) };

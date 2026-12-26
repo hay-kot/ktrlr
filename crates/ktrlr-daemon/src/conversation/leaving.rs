@@ -30,8 +30,14 @@ impl Leaving {
         }
     }
 
-    /// `message` never reached the agent, or the turn that took it in ended. A command that leaves is gone by that end: its reset comes first.
-    pub(super) fn settled(&mut self, message: &str) {
+    /// A turn that took `message` in ended. A command that leaves goes only with its reset: claude sends that one first, but nothing here
+    /// relies on it. A command of the person's own that they delete while its turn runs reads as one that leaves, and stays too.
+    pub(super) fn ran(&mut self, message: &str, leaves: impl Fn(&str) -> bool) {
+        self.0.retain(|command| command.message != message || leaves(&command.text));
+    }
+
+    /// `message` never reached the agent.
+    pub(super) fn lost(&mut self, message: &str) {
         self.0.retain(|command| command.message != message);
     }
 
@@ -91,19 +97,21 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_that_ends_answers_only_the_command_it_took_in() {
+    fn a_turn_that_ends_answers_a_persons_own_command_and_no_clear() {
         let mut leaving = leaving(&[("c1", "/new"), ("c2", "/clear")]);
-        leaving.settled("c1");
+        let leaves = |text: &str| text == "/clear";
+        leaving.ran("c1", leaves);
         assert!(!leaving.waiting(|text| text == "/new"));
-        assert!(leaving.waiting(|text| text == "/clear"));
+        leaving.ran("c2", leaves);
+        assert!(leaving.waiting(leaves), "only its reset answers it");
     }
 
     #[test]
     fn a_command_the_agent_never_got_is_not_waited_for() {
         let mut leaving = leaving(&[("c1", "/clear"), ("c2", "/clear")]);
-        leaving.settled("c1");
+        leaving.lost("c1");
         assert!(leaving.waiting(|_| true), "the other one still waits");
-        leaving.settled("c2");
+        leaving.lost("c2");
         assert!(!leaving.waiting(|_| true));
     }
 }

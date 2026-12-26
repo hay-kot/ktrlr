@@ -1312,8 +1312,8 @@ fn message_id(uuid: &str) -> String {
     format!("{MESSAGE_ID}{uuid}")
 }
 
-/// The messages of the turn that a `result` ends: the one that began it and each one claude took into it. An older claude names only the first,
-/// or none.
+/// The messages of the turn that a `result` ends: the one that began it and each one claude took into it. The single name counts too, for a
+/// claude that sends no list.
 fn answered(result: &Value) -> Vec<String> {
     let all = result["user_message_uuids"].as_array().into_iter().flatten();
     all.chain([&result["user_message_uuid"]]).filter_map(Value::as_str).map(message_id).collect()
@@ -2358,7 +2358,7 @@ mod tests {
         let folded = news(json!({"type": "result", "subtype": "success", "user_message_uuid": "a-1", "user_message_uuids": ["a-1", "a-2"]})).answered;
         assert!(folded.contains(&id("a-1")) && folded.contains(&id("a-2")), "{folded:?}");
         assert_eq!(news(json!({"type": "result", "subtype": "success", "user_message_uuid": "a-3"})).answered, [id("a-3")]);
-        assert!(news(json!({"type": "result", "subtype": "success"})).answered.is_empty(), "an older claude names none");
+        assert!(news(json!({"type": "result", "subtype": "success"})).answered.is_empty(), "nothing named, nothing answered");
         assert_eq!(news(json!({"type": "conversation_reset", "uuid": "c", "trigger": "clear", "user_message_uuid": "a-4"})).left_on, Some(id("a-4")));
     }
 

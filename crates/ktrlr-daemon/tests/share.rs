@@ -947,7 +947,8 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 /// takes the next message into the turn, as claude does with a follow-up. A hold "in plan mode" runs in plan mode, and one that also says
 /// "leaves by itself" leaves the conversation when it goes on, as an approved plan with a cleared context does, and runs the message it
 /// took in the new one. A "stoppable" hold ends at the next line it reads, the host's interrupt, and not at its file. A "slow" turn begins only once `$0.go-start` exists, and a
-/// "/clear linger" says nothing until `$0.go-clear` exists, as behind a slow `SessionEnd` hook.
+/// "/clear linger" says nothing until `$0.go-clear` exists, as behind a slow `SessionEnd` hook. A "/clear backwards" ends its turn first, says "not cleared yet" and
+/// resets only once `$0.go-reset` exists, which no real claude was seen to do.
 ///
 /// Its command list is `$0.commands` (`own_new`). During a hold it takes a new one from `$0.changed` and says so. `/new` is a turn while the
 /// list has an entry of that name, else another name of `/clear`. With `$0.slow-init` it lists nothing until `$0.go-init` exists.
@@ -989,6 +990,7 @@ while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":%s}}}\n' "$id" "$(commands)" ;;
     *'/clear crash'*) exit 1 ;;
+    *'/clear backwards'*) result; say "not cleared yet" z; await -reset; reset clear ;;
     *'/clear'*) reset clear ;;
     *'start over'*) reset plan_mode_exit ;;
     *'"type":"user"'*)
@@ -1271,6 +1273,42 @@ fn ones_own_new_command_taken_into_a_running_turn_does_not_wait_after_it() {
     delete_own_new(&host, &mut conn, &shared, 3);
     conn.call("share.create", json!({"session": shared})).expect("the command was taken into the turn before");
     go(&host, 3);
+}
+
+/// A result that names a `/clear` does not say that claude left, so the `/clear` waits for its reset, whatever order they come in.
+#[test]
+fn a_result_that_names_a_clear_does_not_stand_in_for_its_reset() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    for text in ["hold", "/clear backwards"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| says(v, "not cleared yet"));
+    share_refused(&mut conn, &shared);
+    go(&host, "-reset");
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c2");
+    share_that_lasts(&mut conn, &shared);
+}
+
+/// claude runs its own `/new` for a person's deleted one before it lists its commands again, with a `/clear` queued behind it.
+#[test]
+fn a_reset_that_names_a_deleted_new_keeps_the_clear_behind_it() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    for text in ["hold", "/new", "hold again", "/clear"] {
+        conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
+    }
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    std::fs::write(host.paths.config_home.join("bin/claude.commands"), command_list(false)).unwrap();
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 3") && v["agent_session_id"] == "c2");
+    share_refused(&mut conn, &shared);
+    go(&host, 3);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c3");
+    share_that_lasts(&mut conn, &shared);
 }
 
 /// The next daemon reads in the agent's log that the command ran.
