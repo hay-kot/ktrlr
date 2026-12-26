@@ -439,23 +439,6 @@ impl Fold {
         }
     }
 
-    /// An earlier daemon sent the message `input`. When that is one of the refused steers, it went out again.
-    fn went_again(&mut self, input: &Value) -> bool {
-        let sent = handed_text(input.as_array().map_or(&[][..], Vec::as_slice));
-        let again = self.refused.iter().position(|(text, attachments)| handed_text(&input_items(text, attachments)) == sent);
-        again.map(|at| self.refused.remove(at)).is_some()
-    }
-
-    /// As `went_again`, for one that started a turn. The notes have what a daemon sends on a record just before that record, so the refusal
-    /// is still to come.
-    fn went_again_early(&mut self, input: &Value) {
-        let sent = handed_text(input.as_array().map_or(&[][..], Vec::as_slice));
-        let is_it = |pending: &Pending| matches!(pending, Pending::Steer { text, attachments, .. } if handed_text(&input_items(text, attachments)) == sent);
-        if let Some(steer) = self.pending.iter().filter(|(_, pending)| is_it(pending)).map(|(id, _)| *id).min() {
-            self.pending.insert(steer, Pending::Other);
-        }
-    }
-
     fn thread_gets_written(&mut self) {
         if let Some(thread) = self.unwritten.take() {
             self.news.conversation = Some(thread);
@@ -755,6 +738,20 @@ impl FoldApi for Fold {
         std::mem::take(&mut self.refused).iter().map(|(text, attachments)| handed_text(&input_items(text, attachments))).collect()
     }
 
+    /// The notes have what a daemon sends on a record just before that record, so the refusal that made a steer start a turn is still to come.
+    fn went_again(&mut self, record: &Value) {
+        let sent = handed_text(record["params"]["input"].as_array().map_or(&[][..], Vec::as_slice));
+        let is_it = |text: &str, attachments: &Attachments| handed_text(&input_items(text, attachments)) == sent;
+        if let Some(at) = self.refused.iter().position(|(text, attachments)| is_it(text, attachments)) {
+            self.refused.remove(at);
+            return;
+        }
+        let unanswered = self.pending.iter().filter(|(_, pending)| matches!(pending, Pending::Steer { text, attachments, .. } if is_it(text, attachments)));
+        if let Some(steer) = unanswered.map(|(id, _)| *id).min().filter(|_| record["method"] == "turn/start") {
+            self.pending.insert(steer, Pending::Other);
+        }
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         self.stop_steers();
         self.stop_starting = self.turn.is_none() && self.turn_starting();
@@ -814,13 +811,9 @@ impl FoldApi for Fold {
             "skills/list" => Pending::Skills,
             "turn/start" => {
                 self.thread_gets_written();
-                if !self.went_again(&params["input"]) {
-                    self.went_again_early(&params["input"]);
-                }
                 Pending::Turn
             }
             "turn/steer" => {
-                self.went_again(&params["input"]);
                 let (text, attachments) = sent_input(&params["input"]);
                 Pending::Steer { text, attachments, stopped: false }
             }
@@ -1465,19 +1458,79 @@ mod tests {
             fold.catching_up = true;
             fold.replay_sent(&steer);
             let resent = json!({"id": 90, "method": "turn/start", "params": {"threadId": "th", "input": steer["params"]["input"]}});
-            if again == "before the refusal" {
+            let resend = |fold: &mut Fold| {
                 fold.replay_sent(&resent);
+                fold.went_again(&resent);
+            };
+            if again == "before the refusal" {
+                resend(&mut fold);
             }
             run(&mut fold, &mut items, json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn to steer"}}));
             let (_, _, out) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}}));
             assert!(out.is_empty() && fold.take_refused().is_empty(), "the rest of the replay decides: {out:?}");
             if again == "after it" {
-                fold.replay_sent(&resent);
+                resend(&mut fold);
             }
             assert!(fold.caught_up().is_empty());
             let left: Vec<String> = fold.message_text(&steer).into_iter().filter(|_| again == "never").collect();
             assert_eq!(fold.take_refused(), left, "{again}");
         }
+    }
+
+    /// The first "go" waits in the fold. The person's second "go" is not that one going out again.
+    #[test]
+    fn a_text_sent_twice_keeps_the_steer_codex_refused_in_a_replay() {
+        for second in ["a steer of the next turn", "a turn of its own"] {
+            let done = json!({"method": "turn/completed", "params": {"turn": {"id": "tu-1", "status": "completed"}}});
+            let next = json!({"method": "turn/started", "params": {"turn": {"id": "tu-2"}}});
+            let (mut live, mut items) = running_turn();
+            let first = live.send("go", &Attachments::default()).remove(0);
+            let refusal = json!({"id": first["id"], "error": {"code": -32600, "message": "expected turn id does not match"}});
+            run(&mut live, &mut items, done.clone());
+            let (again, records) = if second == "a turn of its own" {
+                let again = live.send("go", &Attachments::default()).remove(0);
+                run(&mut live, &mut items, refusal.clone());
+                (again, [None, Some(refusal)])
+            } else {
+                run(&mut live, &mut items, next.clone());
+                run(&mut live, &mut items, refusal.clone());
+                (live.send("go", &Attachments::default()).remove(0), [Some(next), Some(refusal)])
+            };
+            assert_eq!(live.refused.len(), 1, "{second}: the first still waits");
+
+            let (mut fold, mut items) = running_turn();
+            fold.catching_up = true;
+            fold.replay_sent(&first);
+            run(&mut fold, &mut items, done);
+            match records {
+                [Some(next), Some(refusal)] => {
+                    run(&mut fold, &mut items, next);
+                    run(&mut fold, &mut items, refusal);
+                    fold.replay_sent(&again);
+                }
+                [_, Some(refusal)] => {
+                    fold.replay_sent(&again);
+                    run(&mut fold, &mut items, refusal);
+                }
+                _ => unreachable!(),
+            }
+            assert!(fold.caught_up().is_empty());
+            assert_eq!(fold.take_refused().len(), 1, "{second}: codex never got the first one");
+        }
+    }
+
+    #[test]
+    fn a_refused_steer_that_an_earlier_daemon_steered_again_is_not_queued_too() {
+        let (mut fold, mut items) = running_turn();
+        let steer = fold.send("late", &Attachments::default()).remove(0);
+        fold.pending.clear();
+        fold.catching_up = true;
+        fold.replay_sent(&steer);
+        run(&mut fold, &mut items, json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn to steer"}}));
+        let resent = json!({"id": 90, "method": "turn/steer", "params": steer["params"]});
+        fold.replay_sent(&resent);
+        fold.went_again(&resent);
+        assert!(fold.caught_up().is_empty() && fold.take_refused().is_empty());
     }
 
     #[test]

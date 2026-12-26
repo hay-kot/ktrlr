@@ -609,6 +609,8 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
             }
             if let Some(id) = &next.message {
                 super::message_arrived(inner, key, generation, id, sent.as_ref());
+            } else if let Some(record) = sent.as_ref().filter(|_| next.wrote) {
+                super::went_again(inner, key, generation, record);
             }
             if let Some(id) = &next.gone {
                 super::message_gone(inner, key, generation, id);

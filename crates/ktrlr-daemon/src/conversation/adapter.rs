@@ -227,10 +227,24 @@ pub(crate) trait Fold: Send {
         false
     }
 
-    /// Forgets the messages the agent had and refused, which wait for another turn, for a stop. Answers them as `message_text` does.
+    /// Forgets the messages the agent had and refused, which wait for another turn, for a stop or the end of a replay. Answers them as `message_text` does.
     fn take_refused(&mut self) -> Vec<String> {
         Vec::new()
     }
+
+    /// As `take_refused`, for a process that ends: also the ones that wait for what else the agent answers, and
+    /// the ones it queued and did not read.
+    fn take_refused_at_end(&mut self) -> Vec<String> {
+        self.take_refused()
+    }
+
+    /// The item ids of the person's messages that the agent never started, for a process that ends, from an agent that says so.
+    fn take_unstarted(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Replays that an earlier daemon sent `record` by itself, not for the person: a message the agent had refused went out again.
+    fn went_again(&mut self, _record: &Value) {}
 
     /// Forgets all but the first of the ones it holds, for an agent that takes one prompt at a time.
     fn keep_first_held(&mut self) {}

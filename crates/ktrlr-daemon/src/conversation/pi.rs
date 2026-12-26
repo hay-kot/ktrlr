@@ -841,6 +841,7 @@ impl FoldApi for Fold {
             "agent_start" => {
                 self.news.stopped = self.stop_waits || self.aborts > 0;
                 self.running = true;
+                self.hand_back_refused();
                 (Vec::new(), Signal::TurnBegan)
             }
             "message_start" if record["message"]["role"] == "assistant" => {
@@ -1051,6 +1052,13 @@ impl FoldApi for Fold {
         self.cancelled.extend(self.dialogs.iter().cloned());
         let cancels = std::mem::take(&mut self.dialogs).into_iter().map(|id| json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
         clear.into_iter().chain(abort).chain(cancels).collect()
+    }
+
+    fn take_refused_at_end(&mut self) -> Vec<String> {
+        // Also the ones that `release_interrupt` handed back, which wait for a record that does not come now.
+        self.hand_back_refused();
+        self.news.handed_back.append(&mut self.own_queued);
+        std::mem::take(&mut self.news.handed_back)
     }
 
     fn release_interrupt(&mut self) -> Vec<Value> {
@@ -1535,6 +1543,41 @@ mod tests {
         fold.interrupt();
         fold.release_interrupt();
         assert_eq!(fold.take_news().handed_back, ["one"]);
+    }
+
+    #[test]
+    fn a_pi_that_ends_leaves_the_prompts_it_refused_and_the_steers_it_had_not_read() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let one = fold.send("one", &Attachments::default())[0]["id"].clone();
+        fold.apply(&mut items, &answer(&one, "started"));
+        fold.apply(&mut items, &json!({"type": "agent_start"}));
+        for (text, listed) in [("two", json!(["two"])), ("three", json!(["two", "three"]))] {
+            let id = fold.send(text, &Attachments::default())[0]["id"].clone();
+            fold.apply(&mut items, &json!({"type": "queue_update", "steering": listed, "followUp": []}));
+            fold.apply(&mut items, &answer(&id, "queued"));
+        }
+        fold.apply(&mut items, &json!({"type": "queue_update", "steering": ["three"], "followUp": []}));
+        assert_eq!(fold.take_refused_at_end(), ["three"], "pi read the second one");
+    }
+
+    #[test]
+    fn a_run_that_goes_hands_back_the_prompt_pi_refused() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["one", "two"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        fold.apply(&mut items, &refusal(&ids[0]));
+        fold.apply(&mut items, &json!({"type": "agent_start"}));
+        assert_eq!(fold.take_news().handed_back, ["one"]);
+    }
+
+    #[test]
+    fn the_answer_to_the_clear_keeps_what_a_stop_gave_up_on() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["one", "two"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        fold.apply(&mut items, &refusal(&ids[0]));
+        fold.interrupt();
+        fold.release_interrupt();
+        fold.apply(&mut items, &json!({"type": "response", "command": "clear_queue", "success": true, "data": {"steering": ["two"]}}));
+        assert_eq!(fold.take_news().handed_back, ["one", "two"]);
     }
 
     /// In the queue it would go out again at once, and pi would refuse it again.

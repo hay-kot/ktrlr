@@ -561,6 +561,8 @@ pub(crate) struct Fold {
     running: Option<String>,
     /// claude took an interrupt from Ktrlr, and no turn has ended since.
     interrupted: bool,
+    /// The person's messages that wait in claude, by their item ids. An older claude does not say.
+    waiting: Vec<String>,
     /// A replay is under way, and only its end tells whether a turn runs that a message would join.
     catching_up: bool,
     /// Messages sent during the replay.
@@ -857,6 +859,15 @@ impl Fold {
             "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INITIALIZE_REQUEST)) && record["response"]["subtype"] == "success" => {
                 self.news.models = Some(models_of(&record["response"]["response"]));
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
+                (Vec::new(), Signal::None)
+            }
+            "command_lifecycle" => {
+                if let Some(message) = record["command_uuid"].as_str().map(message_id) {
+                    self.waiting.retain(|waiting| *waiting != message);
+                    if record["state"] == "queued" {
+                        self.waiting.push(message);
+                    }
+                }
                 (Vec::new(), Signal::None)
             }
             "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INTERRUPT_REQUEST)) && record["response"]["subtype"] == "success" => {
@@ -1666,6 +1677,10 @@ impl FoldApi for Fold {
         if let Some(uuid) = id.strip_prefix(MESSAGE_ID) {
             record["uuid"] = uuid.into();
         }
+    }
+
+    fn take_unstarted(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.waiting)
     }
 
     fn message_text(&self, record: &Value) -> Option<String> {

@@ -20076,15 +20076,17 @@ fn a_steer_that_codex_refused_around_a_restart_starts_the_next_turn_once() {
 /// claude 2.1.358 as far as a stop goes. A turn runs until it is interrupted, except for a message with "quick", which claude answers at once,
 /// and one with "crash", which ends in an error. The messages of a turn that runs wait. An interrupt with `cancel_queued` drops them, and its
 /// answer names them and comes before the end of the turn. While $0.asleep exists claude begins no turn, up to the first interrupt, and while
-/// $0.late exists it does not answer one. It writes each line it reads to $0.lines, and each message whose turn begins to $0.began.
+/// $0.late exists it does not answer one. With $0.old it is one from before `cancel_queued`, which says nothing about the messages that wait. It writes each line it reads to $0.lines, and each message whose turn begins to $0.began.
 #[cfg(unix)]
 const STOPPED_CLAUDE: &str = r#"#!/bin/bash
 queue=()
 running=
 uuid_of() { [[ "$1" =~ \"uuid\":\"([^\"]+)\" ]] && printf '%s' "${BASH_REMATCH[1]}"; }
 result() { printf '{"type":"result",%s,"user_message_uuid":"%s","user_message_uuids":["%s"]}\n' "$1" "$2" "$2"; }
+life() { [ -e "$0.old" ] || printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s"}\n' "$1" "$2"; }
 begin() {
   local id=$(uuid_of "$1")
+  life "$id" started
   printf '%s\n' "$1" >> "$0.began"
   printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
   printf '{"type":"assistant","message":{"id":"m-%s","content":[{"type":"text","text":"turn of %s"}]}}\n' "$id" "$id"
@@ -20102,18 +20104,26 @@ while IFS= read -r line; do
     *'"subtype":"interrupt"'*)
       while [ -e "$0.late" ]; do sleep 0.05; done
       dropped=
-      case "$line" in *'"cancel_queued":true'*)
-        for waiting in "${queue[@]}"; do dropped="$dropped${dropped:+,}\"$(uuid_of "$waiting")\""; done
-        queue=() ;;
-      esac
-      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"still_queued":[],"cancelled":[%s]}}}\n' "$request" "$dropped"
+      if [ ! -e "$0.old" ]; then
+        case "$line" in *'"cancel_queued":true'*)
+          for waiting in "${queue[@]}"; do
+            life "$(uuid_of "$waiting")" cancelled
+            dropped="$dropped${dropped:+,}\"$(uuid_of "$waiting")\""
+          done
+          queue=() ;;
+        esac
+        dropped=",\"cancelled\":[$dropped]"
+      fi
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"still_queued":[]%s}}}\n' "$request" "$dropped"
       if [ -n "$running" ]; then
         printf '{"type":"user","uuid":"cut-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$running"
         result '"subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":["[ede_diagnostic]"]' "$running"
       fi
       running=
       rm -f "$0.asleep" ;;
-    *'"type":"user"'*) queue+=("$line") ;;
+    *'"type":"user"'*)
+      life "$(uuid_of "$line")" queued
+      queue+=("$line") ;;
   esac
   while [ -z "$running" ] && [ "${#queue[@]}" -gt 0 ] && [ ! -e "$0.asleep" ]; do
     next=${queue[0]}
@@ -20209,6 +20219,57 @@ fn a_message_right_behind_a_stop_goes_to_claude_and_the_one_before_it_does_not()
     assert!(!began(&claude).contains(&"two".to_owned()), "{:?}", began(&claude));
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "working" && queued_texts(v) == ["two"]);
     assert_eq!(user_rows(&view).last().map(String::as_str), Some("three"), "{view}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_before_claude_begins_ends_the_turn_also_after_an_answered_one() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+    let mut conn = h.conn();
+    let (id, claude) = stopped_claude(&h, &[]);
+    conn.call("conversation.send", json!({"session": id, "text": "quick one"})).unwrap();
+    wait_until("the turn", || began(&claude) == ["quick one"]);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    flag(&claude, "asleep");
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+}
+
+/// An older claude ignores `cancel_queued` and runs the message that waits once the stopped turn is over.
+#[cfg(unix)]
+#[test]
+fn an_older_claude_that_cannot_drop_messages_runs_the_one_that_waits_after_a_stop() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, claude) = stopped_claude(&h, &["old"]);
+    for text in ["one", "quick two"] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    }
+    wait_until("the messages", || beside(&claude, "lines").contains("quick two"));
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    wait_until("the second turn", || began(&claude) == ["one", "quick two"]);
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).iter().filter(|text| text.contains("turn of ")).count() == 2);
+    assert_eq!((user_rows(&view), queued_texts(&view).len(), unsent(&view).len()), (vec!["one".to_owned(), "quick two".to_owned()], 0, 0), "{view}");
+    assert!(view["error"].is_null(), "{view}");
+}
+
+/// ktrlr ends a claude that does not answer the stop, and with it the messages that claude had not started.
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_in_a_claude_that_never_answers_the_stop_shows_as_not_sent() {
+    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, 300));
+    let mut conn = h.conn();
+    let (id, claude) = stopped_claude(&h, &["late"]);
+    let out = only_host(&h, &id).join("out");
+    for text in ["one", "two"] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    }
+    wait_until("claude to say that both came", || std::fs::read_to_string(&out).unwrap().matches(r#""state":"queued""#).count() == 2);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    assert_eq!(began(&claude), ["one"]);
+    assert_eq!((user_rows(&view), unsent(&view).into_iter().map(|u| u.1).collect::<Vec<_>>()), (vec!["one".to_owned(), "two".to_owned()], vec!["two".to_owned()]), "{view}");
 }
 
 /// Before claude has begun a turn a stop drops the first message too. No turn ends then, and an agent that seems not to stop is ended.
@@ -20533,7 +20594,7 @@ fn a_message_pi_refuses_shows_as_not_sent_once_also_after_a_restart() {
     assert_eq!(beside(&pi, "lines").matches("no key").count(), 1);
 }
 
-/// The first one went out again behind the second, since pi can refuse a message only because another one runs.
+/// pi can refuse a message only because another one runs, so the answers to all of them decide.
 #[cfg(unix)]
 #[test]
 fn two_messages_that_pi_refuses_show_as_not_sent_in_the_order_they_were_sent() {
@@ -20552,6 +20613,31 @@ fn two_messages_that_pi_refuses_show_as_not_sent_in_the_order_they_were_sent() {
     let view = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_eq!((texts(&view), queued(&view).len()), (vec!["both".to_owned(), "no key".to_owned()], 0), "{view}");
     assert_eq!(beside(&pi, "lines").matches(r#""type":"prompt""#).count(), 2, "each went out once");
+}
+
+/// Refuses the first prompt while the second has no answer, and dies.
+#[cfg(unix)]
+const DYING_PI: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"message":"first"'*) ;; *) continue ;; esac
+  while IFS= read -r more; do case "$more" in *'"message":"second"'*) break ;; esac; done
+  printf '{"id":"%s","type":"response","command":"prompt","success":false,"error":"busy"}\n' "$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')"
+  exit 1
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_pi_refused_is_kept_when_pi_dies_before_it_answers_the_next_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), DYING_PI);
+    let id = create_id(&mut conn, json!({"name": "dies", "path": h.folder("dies"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    ["first", "second"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped" || !queued(v).is_empty() || !unsent(v).is_empty());
+    let kept = unsent(&view).into_iter().any(|u| u.1 == "first") || queued_texts(&view).iter().any(|text| *text == "first");
+    assert!(kept, "pi refused it, so it is queued or not sent: {view}");
 }
 
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.

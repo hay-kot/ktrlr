@@ -9,8 +9,9 @@
 - A Claude turn that you stop no longer ends with the error **error_during_execution**. A turn that fails still shows its error.
 - Stop takes back the messages that wait in Claude: they go back to the queue. Before, Claude ran the next one right after the stop. A message you send after the stop still goes to Claude. This needs a Claude version that can drop them (2.1.358 can); an older one goes on as before.
 - A message you send to Claude while Ktrlr catches up with it after a restart keeps its place below the earlier answer after the next restart too.
-- Two messages that pi refuses, for example without an API key, show as not sent in the order you sent them, and each goes to pi once. Before, the first one went out again and showed below the second.
+- Messages that pi refuses together, for example without an API key, show as not sent in the order you sent them, and each goes to pi once. Before, the first one went out again and showed below the second.
 - A message you add to a running Codex turn is no longer lost when that turn ends while Ktrlr restarts. It starts the next turn, or waits in the queue when you had pressed Stop. Before, it showed as sent and Codex never got it.
+- A message that still waits in Claude or pi when the agent ends now shows as not sent, so you can send it again. Before, it looked sent and nothing ran it.
 
 ## [0.1.342] - 2026-12-26
 

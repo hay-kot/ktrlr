@@ -828,6 +828,12 @@ impl Conversation {
         messages.into_iter().chain(strays).collect()
     }
 
+    /// As `take_handed_back`, for texts the fold held on to. One that the person has back already is no longer among the unread.
+    fn take_refused(&mut self, mut texts: Vec<String>) -> Vec<HandedBack> {
+        texts.retain(|text| self.unread.iter().any(|unread| unread.reads_as(text)));
+        self.take_handed_back(&texts)
+    }
+
     /// Takes the unread messages `ids` out of the conversation, in the order they were sent.
     fn take_unread(&mut self, ids: &HashSet<String>) -> Vec<HandedBack> {
         let (messages, unread): (Vec<Unread>, Vec<Unread>) = std::mem::take(&mut self.unread).into_iter().partition(|unread| ids.contains(&unread.id));
@@ -838,12 +844,18 @@ impl Conversation {
     }
 
     /// Takes the messages that a stop made the agent drop out of the conversation. Also answers whether the stop ended the turn with that:
-    /// the agent had not begun one, and dropped the oldest message it had, so it will report no end.
+    /// the agent had not begun one, and dropped the oldest message it had, so it will report no end. One sent after the stop that it still
+    /// has begins the next turn, so the conversation goes on working and only the stop is over.
     fn take_dropped(&mut self, dropped: Dropped) -> (Vec<HandedBack>, bool) {
         let ids: HashSet<String> = dropped.messages.into_iter().collect();
         let never_began = !dropped.in_turn && self.unread.first().is_some_and(|oldest| ids.contains(&oldest.id));
         ids.iter().for_each(|id| self.leaving.lost(id));
-        (self.take_unread(&ids), never_began && in_turn(self.status))
+        let back = self.take_unread(&ids);
+        if never_began && !self.unread.is_empty() {
+            self.stopping = None;
+            return (back, false);
+        }
+        (back, never_began && in_turn(self.status))
     }
 
     /// Takes the messages the fold holds until the agent is ready out of the conversation, for its next process.
@@ -891,9 +903,25 @@ impl Conversation {
         self.transcript.take_waiting(|item| ids.contains(&item.id) || self.replaying && item.id.starts_with(shell::ROW))
     }
 
+    /// The messages the agent refused or never started go back to the person with the ones still on their way when the process ends.
+    fn keep_unused(&mut self) {
+        let Some(driver) = &mut self.driver else { return };
+        let (refused, unstarted) = (driver.take_refused_at_end(), driver.take_unstarted().into_iter().collect());
+        let mut back = self.take_refused(refused);
+        back.extend(self.take_unread(&unstarted));
+        if self.replaying {
+            // The rest of the notes can say that an earlier daemon gave one back already.
+            self.handed_back.extend(back);
+            return;
+        }
+        let pending = back.into_iter().map(|HandedBack { message: Unread { id, draft, runs, .. }, .. }| Pending { id, began: false, draft, runs, way: Way::Arrived });
+        self.pending.splice(0..0, pending);
+    }
+
     /// Takes the process, which ends or is replaced, with its driver. A replay of what it said ends with it, and what the view held
     /// before a history that did not come in whole is back.
     fn take_process(&mut self) -> Option<Process> {
+        self.keep_unused();
         if let Some(before) = self.driver.take().and_then(|mut driver| driver.take_unloaded()) {
             let (waiting, _) = self.take_waiting_rows();
             self.transcript = Transcript { restarted: true, ..before };
@@ -4487,6 +4515,15 @@ fn message_arrived(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str,
     }
 }
 
+/// Replays that an earlier daemon sent `record` for no message of the person's.
+fn went_again(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
+    let mut state = inner.state();
+    let conversation = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation));
+    if let Some(driver) = conversation.and_then(|c| c.driver.as_mut()) {
+        driver.went_again(record);
+    }
+}
+
 /// Replays that the row `id` moved to the end.
 fn row_last(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
     let mut state = inner.state();
@@ -4648,10 +4685,8 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         }
         conversation.transcript.put_last(waiting);
         push_released(inner, key, conversation, records);
-        // One that an earlier daemon gave back already is no longer among the unread.
-        let mut refused = conversation.driver.as_mut().map(|driver| driver.take_refused()).unwrap_or_default();
-        refused.retain(|text| conversation.unread.iter().any(|unread| unread.reads_as(text)));
-        let refused = conversation.take_handed_back(&refused);
+        let refused = conversation.driver.as_mut().map(|driver| driver.take_refused()).unwrap_or_default();
+        let refused = conversation.take_refused(refused);
         conversation.handed_back.extend(refused);
     }
     conversation.refresh_activity();
@@ -5369,6 +5404,7 @@ fn stop_conversations(inner: &Inner, state: &mut State, session: &str) {
 fn take_away(inner: &Inner, key: &ConvKey) -> Option<Option<Agent>> {
     let mut state = inner.state();
     if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.keep_unused();
         conversation.give_back(ENDED_UNREAD, |_| true);
         unsent::keep(inner, &state, key);
     }
@@ -6342,6 +6378,30 @@ mod tests {
 
     fn known(ids: &[&str]) -> Vec<(String, bool)> {
         ids.iter().map(|id| ((*id).to_owned(), true)).collect()
+    }
+
+    #[test]
+    fn a_refused_message_that_the_person_has_back_already_does_not_come_back_as_a_stray() {
+        let back = unread(&[("a", "A")]).take_refused(vec!["A".into(), "B".into()]);
+        assert_eq!(back.iter().map(|back| (back.message.id.as_str(), back.not_queued.is_none())).collect::<Vec<_>>(), [("a", true)]);
+    }
+
+    #[test]
+    fn a_dropped_clear_leaves_no_conversation() {
+        let mut conversation = Conversation { agent: Some(Agent::Claude), ..unread(&[("one", "one"), ("clear", "/clear")]) };
+        conversation.leaving.sent("clear", "/clear");
+        assert!(conversation.waits_to_leave());
+        conversation.take_dropped(Dropped { messages: vec!["clear".into()], in_turn: true });
+        assert!(!conversation.waits_to_leave());
+    }
+
+    #[test]
+    fn a_stop_ends_the_turn_only_when_all_messages_are_dropped_before_it_began() {
+        for (dropped, in_turn, over) in [(&["a", "b"][..], false, true), (&["b"], false, false), (&["a"], false, false), (&["a", "b"], true, false)] {
+            let mut conversation = unread(&[("a", "A"), ("b", "B")]);
+            conversation.status = ConversationStatus::Working;
+            assert_eq!(conversation.take_dropped(Dropped { messages: known(dropped).into_iter().map(|(id, _)| id).collect(), in_turn }).1, over, "{dropped:?} {in_turn}");
+        }
     }
 
     #[test]
