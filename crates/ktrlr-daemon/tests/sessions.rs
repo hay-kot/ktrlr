@@ -19738,7 +19738,7 @@ macro_rules! read_within {
 fn a_fake_agent_reads_a_line_whole_when_its_read_times_out_in_the_middle() {
     use std::io::Write;
     let script = concat!(read_within!(), "for _ in 1 2 3 4 5 6 7 8 9 10; do read_within 0.2 && break; done\nprintf '%s\\n' \"$more\"\n");
-    let mut fake = std::process::Command::new("bash").args(["-c", script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut fake = spawn::spawn(std::process::Command::new("bash").args(["-c", script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())).unwrap();
     let mut daemon = fake.stdin.take().unwrap();
     daemon.write_all(br#"{"id":"abort-1","#).unwrap();
     // timing: the second half must come after the read timed out on the first.
