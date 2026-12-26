@@ -10368,10 +10368,26 @@ fn resuming_the_conversation_a_conversation_view_runs_answers_with_that_view() {
     assert_eq!(h.fake.terminals().len(), terminals, "nothing new starts");
 }
 
+#[track_caller]
 fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
-    test_support::wait_for_some("the conversation matches", || {
-        let view = conn.call("conversation.show", json!({"session": session})).unwrap();
-        pick(&view).then_some(view)
+    // The view goes into the panic of wait_for_some itself: a deadline of our own beside its deadline could lose the race to it.
+    let mut last = None;
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        test_support::wait_for_some("the conversation matches", || {
+            let view = conn.call("conversation.show", json!({"session": session})).unwrap();
+            if pick(&view) {
+                return Some(view);
+            }
+            last = Some(view);
+            None
+        })
+    }));
+    waited.unwrap_or_else(|failure| {
+        let Some(view) = last else { std::panic::resume_unwind(failure) };
+        let reason = failure.downcast_ref::<String>().map(String::as_str).or_else(|| failure.downcast_ref::<&str>().copied()).unwrap_or("a panic");
+        let shown = view.to_string();
+        let cut = shown.char_indices().nth(4_000).map_or(shown.len(), |(at, _)| at);
+        panic!("{reason}, the last view ({} bytes): {}", shown.len(), &shown[..cut])
     })
 }
 
@@ -19699,12 +19715,48 @@ fn two_messages_around_a_turn_end_in_an_acp_replay_go_to_the_agent_one_per_turn(
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
 }
 
+/// A bash function for the fake agents: `read_within <seconds>` puts the next line in `$more`, and fails when no line starts in
+/// time. Only the first byte waits under the timeout. bash 3.2's `read -t` throws away the part of a line it has read when the
+/// timeout hits, so a line that the daemon wrote across the timeout reached the agent without its start (t-in2ix0wg).
+#[cfg(unix)]
+macro_rules! read_within {
+    () => {
+        r#"read_within() {
+  IFS= read -r -n 1 -t "$1" more || return 1
+  [ -z "$more" ] && return 0
+  local rest
+  IFS= read -r rest
+  more=$more$rest
+}
+"#
+    };
+}
+
+/// A line that comes in two halves around a read timeout of a fake agent reaches the agent whole.
+#[cfg(unix)]
+#[test]
+fn a_fake_agent_reads_a_line_whole_when_its_read_times_out_in_the_middle() {
+    use std::io::Write;
+    let script = concat!(read_within!(), "for _ in 1 2 3 4 5 6 7 8 9 10; do read_within 0.2 && break; done\nprintf '%s\\n' \"$more\"\n");
+    let mut fake = std::process::Command::new("bash").args(["-c", script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut daemon = fake.stdin.take().unwrap();
+    daemon.write_all(br#"{"id":"abort-1","#).unwrap();
+    // timing: the second half must come after the read timed out on the first.
+    std::thread::sleep(Duration::from_millis(500));
+    daemon.write_all(b"\"type\":\"abort\"}\n").unwrap();
+    drop(daemon);
+    let out = fake.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "{\"id\":\"abort-1\",\"type\":\"abort\"}\n");
+}
+
 /// A claude whose turn lasts until the file $0.go<n> exists (n counts its turns) or it is interrupted. While $0.stubborn exists it
 /// does not react to an interrupt. It writes each line it reads to $0.lines, and runs a message that comes in a turn next. It is bash for
 /// its read with a timeout.
 #[cfg(unix)]
-const TURNS_CLAUDE: &str = r#"#!/bin/bash
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+const TURNS_CLAUDE: &str = concat!(
+    "#!/bin/bash\n",
+    read_within!(),
+    r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
 : > "$0.backlog"
 n=0
 while true; do
@@ -19722,7 +19774,7 @@ while true; do
       printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
       printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"text","text":"turn %s"}]}}\n' "$n" "$n"
       while [ ! -e "$0.go$n" ]; do
-        if IFS= read -r -t 1 more; then
+        if read_within 1; then
           printf '%s\n' "$more" >> "$0.lines"
           case "$more" in
             *'"subtype":"interrupt"'*) [ -e "$0.stubborn" ] || break ;;
@@ -19733,7 +19785,8 @@ while true; do
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
   esac
 done
-"#;
+"#
+);
 
 /// What a claude or pi that takes messages in a turn got from the daemon.
 #[cfg(unix)]
@@ -20361,7 +20414,7 @@ fn a_stop_in_a_claude_replay_stops_a_turn_claude_began_itself_when_a_message_fol
         printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
         printf '%s\n' '{"type":"assistant","message":{"id":"woke","content":[{"type":"text","text":"woke"}]}}'
         while [ ! -e "$0.go_wake" ]; do
-          if IFS= read -r -t 1 more; then
+          if read_within 1; then
             printf '%s\n' "$more" >> "$0.lines"
             case "$more" in
               *'"subtype":"interrupt"'*) break ;;
@@ -21563,8 +21616,10 @@ fn a_lost_terminal_of_a_second_agent_comes_back_on_its_own_conversation() {
 /// daemon wrote and when. While `$0.deaf` exists it reads nothing between turns, and while `$0.cold` exists it says nothing
 /// at its start. It is bash because it needs a read with a timeout (`read -t`), which POSIX sh lacks.
 #[cfg(unix)]
-const QUEUE_PI: &str = r#"#!/bin/bash
-printf '%s\n' "$*" >> "$0.args"
+const QUEUE_PI: &str = concat!(
+    "#!/bin/bash\n",
+    read_within!(),
+    r#"printf '%s\n' "$*" >> "$0.args"
 while [ -e "$0.cold" ]; do sleep 0.05; done
 printf '%s\n' '{"id":"state-1","type":"response","command":"get_state","success":true,"data":{}}'
 log() { printf '%s\n' "$1" >> "$0.raw"; printf '%s\n' "$1" | sed -E 's/.*"message":"(([^"\\]|\\.)*)".*/\1/' >> "$0.prompts"; }
@@ -21608,7 +21663,7 @@ while true; do
       late=
       while [ ! -e "$0.go$n" ]; do
         while [ -e "$0.holds" ]; do : > "$0.held"; sleep 0.05; done
-        if IFS= read -r -t 1 more; then
+        if read_within 1; then
           case "$more" in
             *'"type":"abort"'*) aborted=true; break ;;
             *'"type":"clear_queue"'*)
@@ -21640,7 +21695,8 @@ while true; do
     *'"type":"abort"'*) printf '{"type":"response","command":"abort","success":true}\n' ;;
   esac
 done
-"#;
+"#
+);
 
 /// A session whose agent is the queue pi, in the conversation view and idle. Answers its id and the pi's path.
 #[cfg(unix)]
@@ -24111,8 +24167,10 @@ fn a_queued_prompt_that_fails_before_it_is_written_ends_up_as_not_sent() {
 /// exists (n counts its turns), and ends no turn while `$0.holds` exists. It writes the text of every prompt it reads to `$0.prompts`, and the ones that arrive
 /// while a turn runs also to `$0.midturn`: before it answers, it reads what the daemon wrote late.
 #[cfg(unix)]
-const QUEUE_ACP: &str = r#"#!/bin/bash
-send() { printf '%s\n' "$1"; }
+const QUEUE_ACP: &str = concat!(
+    "#!/bin/bash\n",
+    read_within!(),
+    r#"send() { printf '%s\n' "$1"; }
 log() { printf '%s\n' "$1" | sed -e 's/.*"text":"\([^"]*\)".*/\1/'; }
 n=0
 while true; do
@@ -24126,21 +24184,22 @@ while true; do
       prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       reason=end_turn
       while [ ! -e "$0.go$n" ]; do
-        if IFS= read -r -t 1 more; then
+        if read_within 1; then
           case "$more" in
             *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;;
             *'"method":"session/cancel"'*) reason=cancelled; break ;;
           esac
         fi
       done
-      while IFS= read -r -t 0.3 more; do
+      while read_within 0.3; do
         case "$more" in *'"method":"session/prompt"'*) log "$more" | tee -a "$0.midturn" >> "$0.prompts" ;; esac
       done
       while [ -e "$0.holds" ]; do sleep 0.05; done
       send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"$reason\"}}" ;;
   esac
 done
-"#;
+"#
+);
 
 /// A session whose agent is the queue ACP agent, in the conversation view and idle.
 #[cfg(unix)]
