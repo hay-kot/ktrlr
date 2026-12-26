@@ -537,6 +537,8 @@ pub(crate) struct Fold {
     unanswered: BTreeMap<String, (String, bool)>,
     /// The ones a stop gave up on (`release_interrupt`). They hold no other stop, but pi can still queue one and answer it.
     given_up: BTreeMap<String, (String, bool)>,
+    /// The prompts pi refused while it had others to answer, with its reasons. Those answers tell whether they can go out again.
+    refused: Vec<(String, String)>,
     /// A stop whose abort waits until pi has answered the prompts before it (`interrupt`).
     stop_waits: bool,
     /// The steers that wait in pi, as its last `queue_update` lists them: the person's, and those an extension sent.
@@ -701,23 +703,32 @@ impl Fold {
         self.running || !self.unanswered.is_empty()
     }
 
-    /// pi answered a prompt. One it refused goes out again after the turn of another one; with no other it would only be refused again. One
-    /// that an extension handled never shows as a message. One it queued is the last text
+    /// pi answered a prompt. One it refused goes out again after the turn of another one; with no other it would only be refused again, and
+    /// so would the ones it refused before it. One that an extension handled never shows as a message. One it queued is the last text
     /// it listed before the answer, written out when it was a template. The last answer a stop waits for lets the stop go out.
     fn prompt_answered(&mut self, record: &Value) -> Vec<Value> {
         let answered = record["id"].as_str().and_then(|id| self.unanswered.remove(id).or_else(|| self.given_up.remove(id)));
         if let Some((text, steer)) = answered {
-            if record["success"] == false && self.another_goes_on() {
-                self.news.handed_back.push(text);
-            } else if record["success"] == false {
-                self.news.not_taken.push((text, refusal(record)));
-            } else if record["data"]["disposition"] == "handled" {
+            let refused = record["success"] == false;
+            if refused {
+                self.refused.push((text.clone(), refusal(record)));
+            }
+            if !refused || self.running {
+                self.hand_back_refused();
+            } else if self.unanswered.is_empty() {
+                self.news.not_taken.append(&mut self.refused);
+            }
+            if !refused && record["data"]["disposition"] == "handled" {
                 self.news.taken.push(text);
-            } else if record["data"]["disposition"] == "queued" || steer && record["data"]["disposition"].is_null() {
+            } else if !refused && (record["data"]["disposition"] == "queued" || steer && record["data"]["disposition"].is_null()) {
                 self.own_queued.extend(self.queued.last().cloned());
             }
         }
         if self.abort_comes_early() { Vec::new() } else { self.release_interrupt() }
+    }
+
+    fn hand_back_refused(&mut self) {
+        self.news.handed_back.extend(std::mem::take(&mut self.refused).into_iter().map(|(text, _)| text));
     }
 
     /// Takes back the person's messages waiting in pi, when it holds any or can hold one it has not answered. pi throws away what
@@ -892,7 +903,7 @@ impl FoldApi for Fold {
             }
             "response" if record["success"] == true && record["command"] == "clear_queue" => {
                 let texts = record["data"]["steering"].as_array().into_iter().flatten();
-                self.news.handed_back = texts.filter_map(|t| t.as_str().map(str::to_owned)).collect();
+                self.news.handed_back.extend(texts.filter_map(|t| t.as_str().map(str::to_owned)));
                 (Vec::new(), Signal::None)
             }
             "queue_update" => {
@@ -1047,6 +1058,7 @@ impl FoldApi for Fold {
             return Vec::new();
         }
         let clear = self.clear();
+        self.hand_back_refused();
         // A steer that never went in whole gets no answer: it must not hold the next stop too.
         self.given_up.append(&mut self.unanswered);
         clear.into_iter().chain([self.abort()]).collect()
@@ -1494,8 +1506,35 @@ mod tests {
             }
             let two = fold.send("two", &Attachments::default())[0]["id"].clone();
             assert_eq!(fold.apply(&mut items, &refusal(&two)).1, Signal::None, "{runs}");
-            assert_eq!((fold.take_news().handed_back, fold.running), (vec!["two".to_owned()], runs));
+            if !runs {
+                assert!(fold.take_news().handed_back.is_empty(), "pi can refuse the other one too");
+                assert_eq!(fold.apply(&mut items, &answer(&one, "started")).1, Signal::None);
+            }
+            let news = fold.take_news();
+            assert_eq!((news.handed_back, news.not_taken.is_empty(), fold.running), (vec!["two".to_owned()], true, runs));
         }
+    }
+
+    #[test]
+    fn prompts_that_pi_refuses_together_were_not_sent_in_the_order_they_came() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["one", "two", "three"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        let ends = ids.each_ref().map(|id| fold.apply(&mut items, &refusal(id)).1);
+        assert_eq!(ends, [Signal::None, Signal::None, Signal::TurnDone { error: Some("no".into()) }]);
+        let news = fold.take_news();
+        let texts: Vec<&str> = news.not_taken.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!((texts, news.handed_back.is_empty()), (vec!["one", "two", "three"], true));
+    }
+
+    /// Nothing else tells the runtime about one that pi refused before the stop.
+    #[test]
+    fn a_stop_that_gives_up_on_an_answer_hands_back_the_prompt_pi_refused_before_it() {
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        let ids = ["one", "two"].map(|text| fold.send(text, &Attachments::default())[0]["id"].clone());
+        fold.apply(&mut items, &refusal(&ids[0]));
+        fold.interrupt();
+        fold.release_interrupt();
+        assert_eq!(fold.take_news().handed_back, ["one"]);
     }
 
     /// In the queue it would go out again at once, and pi would refuse it again.

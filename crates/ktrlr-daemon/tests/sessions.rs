@@ -20409,7 +20409,7 @@ done
     assert_eq!((codex_got(&codex, "turn/start"), queued_texts(&view)), (vec!["one".to_owned(), "later".to_owned()], vec!["two".to_owned()]), "{view}");
 }
 
-/// A pi that has "no key" for one message, and refuses "busy" while the run of another one goes.
+/// A pi that has "no key" for one message or for "both" of two, which it answers once it has the second one, and refuses "busy" while the run of another one goes.
 #[cfg(unix)]
 const REFUSING_PI: &str = r#"#!/bin/sh
 answer() { printf '{"id":"%s","type":"response","command":"prompt",%s}\n' "$(printf '%s' "$1" | sed 's/.*"id":"\([^"]*\)".*/\1/')" "$2"; }
@@ -20417,6 +20417,12 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.lines"
   case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
   case "$line" in *'"message":"no key"'*) answer "$line" '"success":false,"error":"No API key found"'; continue ;; esac
+  case "$line" in *'"message":"both"'*)
+    IFS= read -r more
+    printf '%s\n' "$more" >> "$0.lines"
+    for one in "$line" "$more"; do answer "$one" '"success":false,"error":"No API key found"'; done
+    continue ;;
+  esac
   answer "$line" '"success":true,"data":{"disposition":"started"}'
   printf '{"type":"agent_start"}\n'
   while [ ! -e "$0.go" ]; do
@@ -20466,6 +20472,27 @@ fn a_message_pi_refuses_shows_as_not_sent_once_also_after_a_restart() {
     let view = conn.call("conversation.show", json!({"session": id})).unwrap();
     assert_eq!((texts(&view), queued(&view).len()), (vec!["no key".to_owned()], 0), "{view}");
     assert_eq!(beside(&pi, "lines").matches("no key").count(), 1);
+}
+
+/// The first one went out again behind the second, since pi can refuse a message only because another one runs.
+#[cfg(unix)]
+#[test]
+fn two_messages_that_pi_refuses_show_as_not_sent_in_the_order_they_were_sent() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let pi = executable(&h.dir.path().join("bin/pi"), REFUSING_PI);
+    let id = create_id(&mut conn, json!({"name": "refuses", "path": h.folder("refuses"), "agent": pi.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    ["both", "no key"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    let texts = |v: &Value| unsent(v).into_iter().map(|u| u.1).collect::<Vec<_>>();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && unsent(v).len() == 2);
+    assert_eq!((texts(&view), queued(&view).len()), (vec!["both".to_owned(), "no key".to_owned()], 0), "{view}");
+    h.restart();
+    let mut conn = h.conn();
+    replay_ends(&mut conn, &id);
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((texts(&view), queued(&view).len()), (vec!["both".to_owned(), "no key".to_owned()], 0), "{view}");
+    assert_eq!(beside(&pi, "lines").matches(r#""type":"prompt""#).count(), 2, "each went out once");
 }
 
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
