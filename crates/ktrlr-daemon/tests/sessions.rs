@@ -13541,11 +13541,177 @@ fn a_codex_that_cannot_start_or_open_a_thread_shows_why_before_the_first_message
     let refusing = STUB_CODEX_ECHO.replace(r#"'{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n'"#, r#"'{"id":%s,"error":{"code":-32600,"message":"not signed in"}}\n'"#);
     assert_ne!(refusing, STUB_CODEX_ECHO);
     let refusing = executable(&h.dir.path().join("bin/codex"), &refusing);
-    for (name, program, status, why) in [("missing-codex", missing, "stopped", "nowhere/codex"), ("refusing-codex", refusing, "idle", "not signed in")] {
+    for (name, program, status, why) in [("missing-codex", missing, "stopped", "nowhere/codex"), ("refusing-codex", refusing, "stopped", "not signed in")] {
         let folder = h.folder(name);
         let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": program.to_string_lossy()}));
         conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
         conversation_until(&mut conn, &id, |v| v["status"] == status && v["error"].as_str().is_some_and(|e| e.contains(why)));
+    }
+}
+
+/// `echo_codex_that_logs` that opens no thread until `$0.signed_in` exists.
+#[cfg(unix)]
+fn codex_that_needs_a_login() -> String {
+    let stub = echo_codex_that_logs();
+    let refusing = stub.replace(
+        r#"*'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n' "$id" ;;"#,
+        r#"*'"method":"thread/start"'*)
+      if [ -e "$0.signed_in" ]; then printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]}}}\n' "$id"
+      else printf '{"id":%s,"error":{"code":-32600,"message":"not signed in"}}\n' "$id"; : > "$0.refused"; fi ;;"#,
+    );
+    assert_ne!(refusing, stub);
+    refusing
+}
+
+#[cfg(unix)]
+#[test]
+fn each_message_after_a_refused_thread_asks_codex_once_more_and_none_is_lost() {
+    let mut h = Harness::start();
+    let codex = executable(&h.dir.path().join("bin/codex"), &codex_that_needs_a_login());
+    let folder = h.folder("fixed-codex");
+    let id = create_id(&mut h.conn(), json!({"name": "fixed-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    let says_why = |v: &Value| v["status"] == "stopped" && v["error"].as_str().is_some_and(|e| e.contains("not signed in"));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut h.conn(), &id, says_why);
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, says_why);
+
+    // Whether the refusal is there before the send answers is up to codex.
+    let _ = conn.call("conversation.send", json!({"session": id, "text": "too early"}));
+    let view = conversation_until(&mut conn, &id, |v| says_why(v) && v["items"][0]["not_sent"].is_object());
+    assert_eq!(view["items"][0]["not_sent"]["text"], "too early", "{view}");
+
+    std::fs::write(format!("{}.signed_in", codex.display()), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: seen hello".to_owned()));
+    assert!(view["error"].is_null(), "{view}");
+    let sent = std::fs::read_to_string(format!("{}.lines", codex.display())).unwrap();
+    assert_eq!(sent.matches(r#""method":"thread/start""#).count(), 4, "the view, the restart and each message ask once: {sent}");
+}
+
+/// The next daemon reads the refusal back from the log of codex.
+#[cfg(unix)]
+#[test]
+fn a_thread_refused_while_no_daemon_ran_ends_codex_and_says_why() {
+    let mut h = Harness::start();
+    let codex = h.dir.path().join("bin/codex");
+    let stub = codex_that_needs_a_login().replace(
+        r#"*'"method":"thread/start"'*)"#,
+        r#"*'"method":"thread/start"'*)
+      while [ ! -e "$0.answer" ]; do sleep 0.02; done"#,
+    );
+    assert!(stub.contains("$0.answer"), "the stub waits with its answer");
+    executable(&codex, &stub);
+    let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
+    let folder = h.folder("refused-meanwhile");
+    let id = create_id(&mut h.conn(), json!({"name": "refused-meanwhile", "path": folder, "agent": codex.to_string_lossy()}));
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    wait_until("codex to be asked for a thread", || std::fs::read_to_string(beside("lines")).is_ok_and(|lines| lines.contains("thread/start")));
+    let (_, pid) = conversation_hosts(&h, bare(&id)).remove(0);
+    h.restart_after(|_| {
+        std::fs::write(beside("answer"), "").unwrap();
+        wait_until("codex to refuse", || beside("refused").exists());
+    });
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, |v| v["status"] == "stopped" && v["error"].as_str().is_some_and(|e| e.contains("not signed in")));
+    wait_until("codex to end", || !process_runs(pid));
+    std::fs::write(beside("signed_in"), "").unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+    conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: seen hello".to_owned()));
+}
+
+/// codex names a thread when the view opens, but writes none before the first message. The row must not hold that id: the codex of the
+/// terminal runs another thread.
+#[cfg(unix)]
+#[test]
+fn a_codex_opened_in_the_view_and_first_used_in_its_terminal_switches_to_another_agent() {
+    let h = Harness::start();
+    let bin = h.dir.path().join("bin");
+    let (codex, claude) = (executable(&bin.join("codex"), STUB_CODEX_ECHO), executable(&bin.join("claude"), STUB_CLAUDE));
+    let folder = h.folder("typed-codex");
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "typed-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, lists_what_codex_offers);
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+
+    let day = h.paths.data_home.join("codex/sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let records = [
+        json!({"type": "session_meta", "payload": {"id": "th-typed", "cwd": folder}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "tidy the config"}]}}),
+    ];
+    std::fs::write(day.join("rollout-2026-12-25T10-00-00-th-typed.jsonl"), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+
+    conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).unwrap();
+}
+
+/// The start takes a while, and the view, a message and what ends the agent all come during it.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_is_still_starting_runs_once_whatever_comes_meanwhile() {
+    let h = Harness::start();
+    let held = echo_codex_that_logs().replace(
+        r#"*'"method":"initialize"'*)"#,
+        r#"*'"method":"initialize"'*)
+      while [ ! -e "$0.answer" ]; do sleep 0.02; done
+     "#,
+    );
+    assert!(held.contains("$0.answer"), "the stub waits with its answer");
+    for (name, during) in
+        [("send", None), ("stop", Some(("session.stop", json!({})))), ("terminal", Some(("conversation.switch", json!({"view": "terminal"})))), ("close", Some(("conversation.close", json!({}))))]
+    {
+        let codex = executable(&h.dir.path().join(name).join("codex"), &held);
+        let beside = |end: &str| PathBuf::from(format!("{}.{end}", codex.display()));
+        let folder = h.folder(name);
+        let id = create_id(&mut h.conn(), json!({"name": name, "path": folder, "agent": codex.to_string_lossy()}));
+        h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| h.conn().call("conversation.show", json!({"session": id})).unwrap());
+            }
+        });
+        wait_until("codex to have the first request", || beside("lines").exists());
+        let hosts = conversation_hosts(&h, bare(&id));
+        assert_eq!(hosts.len(), 1, "{name}");
+        if let Some((op, mut input)) = during {
+            input["session"] = json!(id);
+            h.conn().call(op, input).unwrap();
+            wait_until("the process to end", || !process_runs(hosts[0].1) && conversation_hosts(&h, bare(&id)).is_empty());
+            continue;
+        }
+        let mut conn = h.conn();
+        conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+        std::fs::write(beside("answer"), "").unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: hello", "assistant: seen hello"]);
+        assert_eq!(conversation_hosts(&h, bare(&id)), hosts);
+        assert_eq!(std::fs::read_to_string(beside("lines")).unwrap().matches(r#""method":"initialize""#).count(), 1);
+    }
+}
+
+/// One codex refuses the requests it does not know, one says nothing to them.
+#[cfg(unix)]
+#[test]
+fn a_codex_too_old_to_list_models_and_skills_still_takes_a_message() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let without = |answer: &str| {
+        let lists = |line: &&str| line.contains(r#""method":"model/list""#) || line.contains(r#""method":"skills/list""#);
+        assert_eq!(STUB_CODEX_ECHO.lines().filter(lists).count(), 2);
+        let cases = format!("    *'\"method\":\"model/list\"'* | *'\"method\":\"skills/list\"'*) {answer} ;;");
+        STUB_CODEX_ECHO.lines().filter(|line| !lists(line)).map(|line| if line.contains("case \"$line\" in") { format!("{line}\n{cases}\n") } else { format!("{line}\n") }).collect::<String>()
+    };
+    let refuses = without(r#"printf '{"id":%s,"error":{"code":-32600,"message":"unknown variant"}}\n' "$id""#);
+    for (name, stub) in [("refuses", refuses), ("silent", without(":"))] {
+        let codex = executable(&h.dir.path().join(name).join("codex"), &stub);
+        let folder = h.folder(name);
+        let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": codex.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["error"].is_null());
+        conn.call("conversation.send", json!({"session": id, "text": "hello"})).unwrap();
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v) == ["user: hello", "assistant: seen hello"]);
+        assert!(view["error"].is_null(), "{name}: {view}");
     }
 }
 

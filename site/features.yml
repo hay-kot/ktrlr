@@ -39,6 +39,7 @@ features:
   - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: page, media: shot, since: 0.1.124 }
   - { id: conversation-acp, area: Sessions, title: Conversation View for gemini, copilot and opencode (ACP), page: guides/conversation-view.md#use-gemini-copilot-or-opencode, status: page, media: none, since: 0.1.197 }
+  - { id: conversation-early-lists, area: Chats, title: "Models, commands and skills in a new conversation before its first message, Codex's too", page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.340 }
   - { id: conversation-resume-past, area: Sessions, title: Resume a past conversation from the + menu's history picker, page: guides/sessions.md#resume-a-past-conversation, status: page, media: none, since: 0.1.302 }
   - { id: conversation-new, area: Sessions, title: Start a new conversation in the same place, page: guides/conversation-view.md#start-a-new-conversation, status: page, media: none, since: 0.1.243 }
   - { id: conversation-context, area: Sessions, title: Context window meter in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.250 }

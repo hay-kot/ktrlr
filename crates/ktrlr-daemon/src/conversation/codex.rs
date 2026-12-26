@@ -293,6 +293,11 @@ pub(crate) struct Fold {
     /// The thread to resume, until the reply names the thread in use.
     resume: Option<String>,
     thread: Option<String>,
+    /// The id of a new thread that has no turn yet. codex writes a thread only with its first message, so until then the id names
+    /// nothing that a terminal, a switch or a share could find.
+    unwritten: Option<String>,
+    /// Whether this process had a thread to resume. A new thread in its place is news at once: the agent left the one its row holds.
+    resumes: bool,
     turn: Option<String>,
     /// Messages sent before the thread was known, or while its history still pages in.
     queued: Vec<(String, Attachments)>,
@@ -319,8 +324,10 @@ impl Fold {
         Fold {
             next: 1,
             pending: HashMap::new(),
+            resumes: resume.is_some(),
             resume,
             thread: None,
+            unwritten: None,
             turn: None,
             queued: Vec::new(),
             steers: Vec::new(),
@@ -395,11 +402,18 @@ impl Fold {
         start.into_iter().collect()
     }
 
+    fn thread_gets_written(&mut self) {
+        if let Some(thread) = self.unwritten.take() {
+            self.news.conversation = Some(thread);
+        }
+    }
+
     fn turn_starting(&self) -> bool {
         self.pending.values().any(|pending| matches!(pending, Pending::Turn))
     }
 
     fn turn_start(&mut self, thread: &str, text: &str, attachments: &Attachments) -> Value {
+        self.thread_gets_written();
         let input = self.user_input(text, attachments);
         let mut params = json!({ "threadId": thread, "input": input });
         if let Some(model) = &self.model {
@@ -443,7 +457,8 @@ impl Fold {
                 }
                 // The turn never began: the messages that waited for its id start one of their own.
                 Pending::Turn if !self.steers.is_empty() => (Vec::new(), Signal::TurnDone { error: Some(message) }, self.start_held()),
-                _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
+                Pending::Turn => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
+                Pending::Initialize | Pending::Thread { resumed: false, .. } => (Vec::new(), Signal::NotOpened { error: message }, Vec::new()),
             };
         }
         let result = &record["result"];
@@ -468,7 +483,7 @@ impl Fold {
             }
             Pending::Thread { resumed, paged } => {
                 let Some(thread) = result["thread"]["id"].as_str().map(str::to_owned) else {
-                    return (Vec::new(), Signal::TurnDone { error: Some("codex answered no thread".into()) }, Vec::new());
+                    return (Vec::new(), Signal::NotOpened { error: "codex answered no thread".into() }, Vec::new());
                 };
                 self.thread = Some(thread.clone());
                 self.news.model = result["model"].as_str().map(str::to_owned);
@@ -488,8 +503,10 @@ impl Fold {
                 }
                 let changed = history(items, &result["thread"]);
                 self.news.history = true;
+                self.unwritten = Some(thread.clone()).filter(|_| !resumed && !self.resumes);
                 let out = self.history_done(items, &thread);
-                (changed, Signal::SessionId(thread), out)
+                let signal = if self.unwritten.is_some() { Signal::None } else { Signal::SessionId(thread) };
+                (changed, signal, out)
             }
             Pending::Turns { thread } => {
                 let (changed, next) = page(items, result);
@@ -659,7 +676,7 @@ impl FoldApi for Fold {
     }
 
     fn ready_on_record(&self) -> bool {
-        false
+        self.thread.is_some()
     }
 
     fn take_news(&mut self) -> ModelNews {
@@ -686,13 +703,17 @@ impl FoldApi for Fold {
             "thread/start" => Pending::Thread { resumed: false, paged: false },
             "thread/resume" => {
                 self.resume = params["threadId"].as_str().map(str::to_owned);
+                self.resumes = true;
                 Pending::Thread { resumed: true, paged: params["excludeTurns"] == true }
             }
             "thread/turns/list" => Pending::Turns { thread: thread() },
             "thread/read" => Pending::Hydrate { thread: thread() },
             "model/list" => Pending::Models,
             "skills/list" => Pending::Skills,
-            "turn/start" => Pending::Turn,
+            "turn/start" => {
+                self.thread_gets_written();
+                Pending::Turn
+            }
             _ => Pending::Other,
         };
         let counted = !matches!(pending, Pending::Models | Pending::Skills);
@@ -1222,6 +1243,30 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["method"], "turn/steer");
         assert_eq!(out[0]["params"], json!({"threadId": "th-1", "expectedTurnId": "tu-1", "input": [{"type": "text", "text": "also check the docs"}]}));
+    }
+
+    #[test]
+    fn a_new_threads_id_is_news_only_once_a_turn_has_codex_write_it() {
+        let open = |resume: Option<&str>| {
+            let mut fold = Fold::new(resume.map(str::to_owned), "/w", "codex");
+            let mut items = Transcript::default();
+            fold.start();
+            let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+            (fold, items, out[1]["id"].clone())
+        };
+        let (mut fold, mut items, asked) = open(None);
+        let (_, signal, _) = run(&mut fold, &mut items, json!({"id": asked, "result": {"thread": {"id": "th-1", "turns": []}}}));
+        assert_eq!((signal, fold.ready_on_record(), fold.news.conversation.take()), (Signal::None, true, None));
+        fold.send("hi", &Attachments::default());
+        assert_eq!(fold.news.conversation.take().as_deref(), Some("th-1"));
+
+        // The row holds the thread codex no longer has, so its replacement is news before any message.
+        let (mut fold, mut items, asked) = open(Some("th-0"));
+        let refused = json!({"code": -32600, "message": "no such thread"});
+        let (_, _, again) = run(&mut fold, &mut items, json!({"id": asked, "error": refused}));
+        let (_, _, start) = run(&mut fold, &mut items, json!({"id": again[0]["id"], "error": refused}));
+        let (_, signal, _) = run(&mut fold, &mut items, json!({"id": start[0]["id"], "result": {"thread": {"id": "th-2", "turns": []}}}));
+        assert_eq!(signal, Signal::SessionId("th-2".into()));
     }
 
     #[test]

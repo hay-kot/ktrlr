@@ -4230,6 +4230,29 @@ impl EditorShare {
     }
 }
 
+/// The mode of codex goes to a new process, which names a new thread. Neither thread has a message, so the share stays with the conversation.
+#[test]
+fn a_share_of_a_codex_with_no_message_yet_outlives_a_change_of_its_mode() {
+    let host = Host::start();
+    let mut conn = host.conn();
+    let folder = host.dir.path().join("codexwork");
+    std::fs::create_dir_all(&folder).unwrap();
+    let stub = STUB_CODEX_EDITOR.replace(r#""id":"th-1""#, r#""id":"th-'$$'""#);
+    assert_ne!(stub, STUB_CODEX_EDITOR, "each process names a thread of its own");
+    let codex = executable(&host.paths.config_home.join("bin/codex"), &stub);
+    let created = conn.call("session.create", json!({"name": "Cx", "path": folder.canonicalize().unwrap(), "agent": codex, "wait": true})).unwrap();
+    let session = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("conversation.switch", json!({"session": session, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &session, |v| v["status"] == "idle");
+    let share = conn.call("share.create", json!({"session": session})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    conn.call("conversation.mode", json!({"session": session, "mode": "read-only"})).unwrap();
+    conn.call("conversation.send", json!({"session": session, "text": "first"})).unwrap();
+    conversation_until(&mut conn, &session, |v| v["status"] == "idle" && v["agent_session_id"].is_string() && says(v, "first"));
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_ne!(view["state"], "ended", "{view}");
+}
+
 #[test]
 fn raising_an_editor_on_a_running_shared_codex_makes_the_brake_hold_once_the_shell_names_the_home() {
     let mut s = EditorShare::start_probed(false, true);

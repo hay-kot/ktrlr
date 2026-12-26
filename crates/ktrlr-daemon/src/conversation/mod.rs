@@ -250,6 +250,10 @@ pub(crate) enum Signal {
     },
     /// The conversation's id, as the agent reports it. codex picks it, so it can differ from the session's.
     SessionId(String),
+    /// The agent refused to open a conversation. Its process can take no message, so it ends, and the next message starts another.
+    NotOpened {
+        error: String,
+    },
 }
 
 /// What a running agent said about its model and effort in one record. Each fold fills it; `apply` takes it.
@@ -1961,7 +1965,7 @@ fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
 }
 
 /// Reads the conversation's earlier turns into the session's conversation, once, and starts its agent: claude's turns come from
-/// its transcript file, codex's with `thread/resume`, so there the view fails when the process does not start.
+/// its transcript file, codex's with `thread/resume`, so with a thread to resume the view fails when the process does not start.
 fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
     let (key, session) = (&slot.key, &slot.session);
     if inner.state().conversations.by_key.get(key).is_some_and(|c| c.loaded) {
@@ -3213,12 +3217,12 @@ fn end_unless_ready(inner: &Arc<Inner>, key: &ConvKey) {
     }
 }
 
-/// Ends the process of generation `generation` of conversation `key`, which does not react, and says so in `error`. The
+/// Ends the process of generation `generation` of conversation `key`, which cannot go on, and says why in `error`. The
 /// conversation stays with its items, and its next message starts the agent again.
 fn end_agent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, error: &str) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    tracing::warn!(conversation = %key.address(), "ending an agent process that does not react");
+    tracing::warn!(conversation = %key.address(), "ending an agent process that cannot go on: {error}");
     let process = conversation.take_process();
     conversation.driver = None;
     conversation.asking.clear();
@@ -4540,7 +4544,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut queue_ready = false;
     let mut stopped_late = false;
     let mut settled_for_guests = Vec::new();
+    let mut not_opened = None;
     match signal {
+        Signal::NotOpened { error } => not_opened = Some(error),
         Signal::TurnDone { error } => {
             conversation.turn_may_leave = false;
             let held = std::mem::take(&mut conversation.held_from_guests);
@@ -4722,6 +4728,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     // After the commit: a replay must read the record that handed them back before it reads that they are gone.
     note_gone(&state, key, &gone);
     drop(state);
+    if let Some(error) = not_opened {
+        return end_agent(inner, key, generation, &error);
+    }
     if watch_runs {
         watch_background_runs(inner, key);
     }
