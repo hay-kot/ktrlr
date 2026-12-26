@@ -6,6 +6,7 @@
 //   bun scripts/agent-lab.ts claude --folder <git repo> [check]...
 //   bun scripts/agent-lab.ts claude --folder <git repo> handover         needs both logins: one agent hands over to the other
 //   bun scripts/agent-lab.ts claude --folder <git repo> oldexited        needs both logins: the old agent exits while no daemon runs
+//   bun scripts/agent-lab.ts claude --folder <git repo> lostsummary      needs both logins: the new agent's terminal is not ready in time
 //   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
 //
 // By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about twelve short ones for all
@@ -59,7 +60,7 @@ const commands = {
 };
 const command = commands[agent];
 /** These run codex too, in the lab of claude. */
-const needsBoth = ["handover", "oldexited"];
+const needsBoth = ["handover", "oldexited", "lostsummary"];
 const usesCodex = agent === "codex" || args.some((name) => needsBoth.includes(name));
 
 const env: Record<string, string> = {
@@ -154,6 +155,41 @@ function freeze(core: number): () => void {
   return () => {
     process.kill(core, "SIGCONT");
     // Or it would end a later stop too early.
+    try { process.kill(-watchdog.pid, "SIGKILL"); } catch {}
+  };
+}
+/** The processes of `program` that `core` started, each without its own children of that name. */
+function startedBy(core: number, program: string): number[] {
+  const rows = ps("pid=,ppid=,comm=").flatMap((line) => {
+    const [, at, parent, name] = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/) ?? [];
+    return at ? [{ pid: Number(at), parent: Number(parent), program: basename(name!) }] : [];
+  });
+  const parentOf = new Map(rows.map((row) => [row.pid, row.parent]));
+  const under = (pid: number) => { for (let at = parentOf.get(pid); at && at > 1; at = parentOf.get(at)) if (at === core) return true; return false; };
+  const mine = rows.filter((row) => row.program === program && under(row.pid));
+  return mine.filter((row) => !mine.some((other) => other.pid === row.parent)).map((row) => row.pid);
+}
+/** Stops `pid` and what it started, as `freeze` does, and the children it starts while it is held. A launcher among them may be gone by the time the answer is called. */
+function holdTree(pid: number): () => void {
+  const held = new Set<number>();
+  const hold = () => {
+    const rows = ps("pid=,ppid=").map((line) => line.trim().split(/\s+/).map(Number));
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [at, parent] of rows) {
+        if ((at === pid || held.has(parent!)) && !held.has(at!)) {
+          try { process.kill(at!, "SIGSTOP"); held.add(at!); grew = true; } catch {}
+        }
+      }
+    }
+  };
+  hold();
+  const again = setInterval(hold, 100);
+  const watchdog = Bun.spawn(["/bin/sh", "-c", `sleep 60; kill -CONT ${pid}; for child in $(pgrep -P ${pid}); do kill -CONT $child; done`], { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  watchdog.unref();
+  return () => {
+    clearInterval(again);
+    for (const at of held) try { process.kill(at, "SIGCONT"); } catch {}
     try { process.kill(-watchdog.pid, "SIGKILL"); } catch {}
   };
 }
@@ -760,6 +796,60 @@ const checks: Record<string, () => Promise<string>> = {
     for (const s of [inTerm, inConv]) ktrl("session", "stop", s);
     assert(await nothingRuns(), `after the stop: ${JSON.stringify(processes())}`);
     return "both kept their process and their conversation";
+  },
+  /** The new agent's terminal is not ready in time after a handover, from claude to codex and back: its process is held before it draws. The summary waits in its conversation as not sent, with a notification, nothing is typed, and the person sends it from the conversation view. */
+  async lostsummary() {
+    if (agent !== "claude") throw new NotRun("run it with claude: it needs the folder that claude trusts, and runs codex too");
+    await openIn("terminal");
+    const s = create("lostsummary");
+    await inTerminal(s);
+    terminalTurn(s, "Remember the number 4127. Reply with only the word ready. Use no tools.");
+    const seen: string[] = [];
+    let from: Program = "claude";
+    for (const to of ["codex", "claude"] as const) {
+      await until("agent that is ready", () => ktrl("session", "wait", s, "--until", "ready", "--timeout", "0").timed_out === false && tops().length === 1, 60);
+      const isHandoff = (i: Item) => i.kind === "user" && !!i.text?.includes(`continues a conversation the person had with ${from}`);
+      const core = await until("core of the lab", coreOfLab, 20);
+      const before = startedBy(core, to);
+      const call = background("session", "switch", s, "--to", commands[to], "--how", "handoff");
+      // A tight poll with ps, as lsof is too slow: the agent must not get to draw its prompt, or core would see it ready.
+      let pid: number | undefined;
+      for (const end = Date.now() + 120_000; !pid; await Bun.sleep(5)) {
+        pid = startedBy(core, to).find((p) => !before.includes(p));
+        if (Date.now() > end) throw new Error(`${to} did not start: ${call.exitCode === null ? "the switch still runs" : (await answerOf(call)).text}`);
+      }
+      const go = holdTree(pid);
+      let reason = "";
+      try {
+        const answer = await answerOf(call);
+        assert(answer.ok, `the switch to ${to} failed: ${answer.text}`);
+        const unsent = await until("the summary as not sent", () => view(s).items.find((i) => isHandoff(i) && i.not_sent), 60);
+        reason = (unsent.not_sent as { reason: string }).reason;
+        assert(reason.includes("not ready"), `the reason is ${JSON.stringify(reason)}`);
+        const notes: { title: string; body?: string }[] = ktrl("notification", "list").notifications;
+        const told = notes.filter((n) => n.title.startsWith("The summary did not reach ") && n.body?.includes("not ready"));
+        assert(told.length === seen.length + 1, `the notifications are ${JSON.stringify(notes.map((n) => n.title))}`);
+      } finally {
+        go();
+      }
+      ktrl("conversation", "switch", s, "conversation");
+      // An agent that never got a message has no conversation yet: its process starts with the first one.
+      await until("agent in the view", () => show(s).agents.some((a) => a.state === "running" && a.view === "conversation") && !show(s).terminals.length && tops().length <= 1);
+      const handoffs = view(s).items.filter(isHandoff);
+      assert(handoffs.length === 1 && handoffs[0]!.not_sent, `in the conversation view the summary is there ${handoffs.length} times: ${JSON.stringify(handoffs)}`);
+      await turn(s, handoffs[0]!.text!);
+      ktrl("conversation", "switch", s, "terminal");
+      await until("agent in its terminal", () => show(s).terminals.length === 1 && tops().length === 1);
+      seen.push(`${from} to ${to}: not sent (${reason}), notified, typed nowhere, sent from the conversation view`);
+      from = to;
+    }
+    ktrl("conversation", "switch", s, "conversation");
+    await until("agent in the view", () => view(s).status === "idle" && tops().length === 1);
+    const end = await turn(s, "Reply with only the number the person asked to remember. Use no tools.");
+    assert(said(end, "assistant").at(-1)!.includes("4127"), `after two lost summaries the agent said ${JSON.stringify(said(end, "assistant").at(-1))}`);
+    ktrl("session", "delete", s, "--force");
+    assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
+    return seen.join("\n         ");
   },
 };
 
