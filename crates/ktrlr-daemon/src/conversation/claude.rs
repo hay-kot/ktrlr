@@ -18,7 +18,7 @@ use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, c
 use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, Left, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -850,6 +850,7 @@ impl Fold {
                 // such as `plan_mode_exit`. An older claude names nothing.
                 let by_command = record["trigger"].as_str().is_none_or(|trigger| trigger == "clear");
                 self.news.conversation_left = Some(if by_command { Left::ByCommand } else { Left::ByItself });
+                self.news.left_on = record["user_message_uuid"].as_str().map(message_id);
                 // A process whose first message is `/clear` never sent an init for the conversation it left.
                 if self.running.is_none() {
                     self.running = record["session_id"].as_str().map(str::to_owned);
@@ -865,6 +866,7 @@ impl Fold {
             "attachment" => (queued(items, record), Signal::None),
             "result" => {
                 self.turn_open = false;
+                self.news.answered = answered(record);
                 self.news.context_window = self.context_window(&record["modelUsage"]);
                 let error = (record["is_error"] == true || record["subtype"] != "success").then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
@@ -1305,6 +1307,18 @@ fn exit_code(summary: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// The item id of the person's message that claude names by `uuid` (`name_message`).
+fn message_id(uuid: &str) -> String {
+    format!("{MESSAGE_ID}{uuid}")
+}
+
+/// The messages of the turn that a `result` ends: the one that began it and each one claude took into it. An older claude names only the first,
+/// or none.
+fn answered(result: &Value) -> Vec<String> {
+    let all = result["user_message_uuids"].as_array().into_iter().flatten();
+    all.chain([&result["user_message_uuid"]]).filter_map(Value::as_str).map(message_id).collect()
+}
+
 /// A `user` record's text, from a plain string or its text blocks.
 fn message_text(record: &Value) -> Option<String> {
     let content = &record["message"]["content"];
@@ -1589,6 +1603,14 @@ impl FoldApi for Fold {
 
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         vec![user_message(text, attachments)]
+    }
+
+    /// claude skips a message whose `uuid` it already had, so this is safe only because each send makes a new item id, also one that sends
+    /// the same words again.
+    fn name_message(&self, record: &mut Value, id: &str) {
+        if let Some(uuid) = id.strip_prefix(MESSAGE_ID) {
+            record["uuid"] = uuid.into();
+        }
     }
 
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {
@@ -2319,6 +2341,25 @@ mod tests {
             fold.apply(&mut Transcript::default(), &json!({"type": "conversation_reset", "uuid": "c", "trigger": trigger}));
             assert_eq!(fold.news.conversation_left, Some(left), "{trigger}");
         }
+    }
+
+    #[test]
+    fn a_result_and_a_reset_name_the_persons_messages_by_their_item_ids() {
+        let id = |uuid: &str| format!("{MESSAGE_ID}{uuid}");
+        let mut fold = Fold::default();
+        let mut sent = FoldApi::send(&mut fold, "/new", &Attachments::default()).remove(0);
+        fold.name_message(&mut sent, &id("a-1"));
+        assert_eq!(sent["uuid"], "a-1");
+
+        let mut news = |record: Value| {
+            fold.apply(&mut Transcript::default(), &record);
+            FoldApi::take_news(&mut fold)
+        };
+        let folded = news(json!({"type": "result", "subtype": "success", "user_message_uuid": "a-1", "user_message_uuids": ["a-1", "a-2"]})).answered;
+        assert!(folded.contains(&id("a-1")) && folded.contains(&id("a-2")), "{folded:?}");
+        assert_eq!(news(json!({"type": "result", "subtype": "success", "user_message_uuid": "a-3"})).answered, [id("a-3")]);
+        assert!(news(json!({"type": "result", "subtype": "success"})).answered.is_empty(), "an older claude names none");
+        assert_eq!(news(json!({"type": "conversation_reset", "uuid": "c", "trigger": "clear", "user_message_uuid": "a-4"})).left_on, Some(id("a-4")));
     }
 
     #[test]

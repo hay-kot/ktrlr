@@ -283,6 +283,10 @@ pub(crate) struct ModelNews {
     pub(crate) context_cleared: bool,
     /// The agent left its conversation for a new one (`/clear`), whose id it has yet to say. A compaction empties the context and stays.
     pub(crate) conversation_left: Option<Left>,
+    /// The person's message whose command made the agent leave, by its item id, when the agent says which (`Fold::name_message`).
+    pub(crate) left_on: Option<String>,
+    /// The person's messages that the turn which ended took in, by their item ids, from an agent that says which.
+    pub(crate) answered: Vec<String>,
     /// The conversation the agent now runs, when it moved to another one (claude's first turn after `/clear`).
     pub(crate) conversation: Option<String>,
     /// The texts of the messages that still waited in the agent when it was stopped, in the order it held them.
@@ -301,6 +305,9 @@ pub(crate) enum ExtensionUi {
     Status { key: String, text: Option<String> },
     Widget { key: String, text: Option<String> },
 }
+
+/// What the item id of a person's message starts with, in front of a uuid.
+const MESSAGE_ID: &str = "local-";
 
 /// Why an agent left its conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -911,7 +918,7 @@ impl Conversation {
         self.unbegun |= back.iter().any(|pending| pending.began);
         let mut runs = Vec::new();
         for mut pending in back {
-            self.leaving.lost(&pending.id);
+            self.leaving.settled(&pending.id);
             let shown = self.transcript.get(&pending.id).cloned();
             self.transcript.retain(|item| item.id != pending.id);
             self.unread.retain(|unread| unread.id != pending.id);
@@ -2967,7 +2974,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
         // a replayed one, and the transcript kept the old item in its place.
-        let id = format!("local-{}", sessions::new_uuid());
+        let id = format!("{MESSAGE_ID}{}", sessions::new_uuid());
         let conversation = entry(&mut state, &slot.key, agent);
         if verbatim {
             conversation.approved_items.insert(id.clone());
@@ -3013,7 +3020,10 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         let mut runs = if plain { std::mem::take(&mut conversation.pending_shell) } else { Vec::new() };
         let took_runs = !runs.is_empty();
         let text = if runs.is_empty() { input.text.clone() } else { format!("{}{}", shell::for_agent(agent, &runs), input.text) };
-        let records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
+        let mut records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
+        if let Some(driver) = &conversation.driver {
+            records.iter_mut().for_each(|record| driver.name_message(record, &id));
+        }
         let draft = Draft { text: input.text.clone(), attachments: input.attachments.clone() };
         if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
             // A run that ended while no agent process ran, or in one that has ended since, is in no live log: its row goes
@@ -4337,7 +4347,7 @@ fn message_gone(inner: &Arc<Inner>, key: &ConvKey, generation: u64, id: &str) {
         return;
     }
     let began = conversation.pending.iter().any(|p| p.id == id && p.began);
-    conversation.leaving.lost(id);
+    conversation.leaving.settled(id);
     conversation.pending.retain(|p| p.id != id);
     conversation.unread.retain(|unread| unread.id != id);
     conversation.transcript.retain(|item| item.id != id);
@@ -4536,9 +4546,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     conversation.between_conversations |= left.is_some();
     if left == Some(Left::ByCommand) {
         let mut leaving = std::mem::take(&mut conversation.leaving);
-        leaving.left(|text| conversation.leaves(text));
+        leaving.left(news.left_on.as_deref(), |text| conversation.leaves(text));
         conversation.leaving = leaving;
     }
+    news.answered.iter().for_each(|message| conversation.leaving.settled(message));
     let waited = conversation.waits_to_leave();
     news.taken.iter().for_each(|text| conversation.took(text));
     let mut handed_back = if news.handed_back.is_empty() { Vec::new() } else { conversation.take_handed_back(&news.handed_back) };

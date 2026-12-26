@@ -228,6 +228,10 @@ pub(crate) trait Fold: Send {
     /// The records that send the person's text.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value>;
 
+    /// Puts the item id `id` of the person's message in `record`, one of `send`'s, for an agent that says later which messages a turn took in
+    /// (`ModelNews::answered`).
+    fn name_message(&self, _record: &mut Value, _id: &str) {}
+
     /// The person's text in `record`, one of `send`'s, as the agent got it. Only from an agent that hands back the messages it has
     /// not read when it is stopped (`ModelNews::handed_back`).
     fn message_text(&self, _record: &Value) -> Option<String> {

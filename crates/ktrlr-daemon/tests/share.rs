@@ -951,6 +951,9 @@ fn a_new_conversation_in_the_shared_slot_ends_the_share_and_the_guest_never_gets
 ///
 /// Its command list is `$0.commands` (`own_new`). During a hold it takes a new one from `$0.changed` and says so. `/new` is a turn while the
 /// list has an entry of that name, else another name of `/clear`. With `$0.slow-init` it lists nothing until `$0.go-init` exists.
+///
+/// A result names the message of its turn by the uuid it came with, and a reset names its command (captured from 2.1.350 and 2.1.357). That
+/// a result also names a message taken into the turn is from the field's description in 2.1.358.
 fn clearing_stub(late: bool) -> String {
     let named = if late { ":" } else { "init" };
     r#"#!/bin/sh
@@ -958,7 +961,8 @@ c=1
 t=0
 init() { printf '{"type":"system","subtype":"init","session_id":"c%s"}\n' "$c"; }
 say() { printf '{"type":"assistant","message":{"id":"m%s-%s","content":[{"type":"text","text":"%s"}]}}\n' "$t" "$2" "$1"; }
-result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
+uuid() { printf '%s' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p'; }
+result() { printf '{"type":"result","subtype":"success","is_error":false,"result":""%s}\n' "${u:+,\"user_message_uuid\":\"$u\",\"user_message_uuids\":[\"$u\"$folded]}"; }
 commands() { cat "$0.commands" 2>/dev/null || printf '[]'; }
 await() { while [ ! -e "$0.go$1" ]; do relist; sleep 0.05; done; }
 relist() {
@@ -967,7 +971,7 @@ relist() {
   printf '{"type":"system","subtype":"commands_changed","commands":%s}\n' "$(commands)"
 }
 reset() {
-  printf '{"type":"conversation_reset","new_conversation_id":"c-ghost%s","uuid":"c-ghost%s","trigger":"%s","session_id":"c%s"}\n' "$c" "$c" "$1" "$c"
+  printf '{"type":"conversation_reset","new_conversation_id":"c-ghost%s","uuid":"c-ghost%s","trigger":"%s"%s,"session_id":"c%s"}\n' "$c" "$c" "$1" "${u:+,\"user_message_uuid\":\"$u\"}" "$c"
   c=$((c + 1))
   NAMED
   result
@@ -975,6 +979,8 @@ reset() {
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.in"
   case "$line" in *'}') ;; *) continue ;; esac
+  u=$(uuid "$line")
+  folded=
   case "$line" in *'"/new'*) case "$(commands)" in *'"name":"new"'*) ;; *) line="$line /clear" ;; esac ;; esac
   case "$line" in *linger*) await -clear ;; esac
   case "$line" in
@@ -992,7 +998,7 @@ while IFS= read -r line; do
       case "$line" in *hold*)
         case "$line" in *'in plan mode'*) printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"plan"}' ;; esac
         say "holding $t" a
-        case "$line" in *merge*) IFS= read -r more; printf '%s\n' "$more" >> "$0.in" ;; esac
+        case "$line" in *merge*) IFS= read -r more; printf '%s\n' "$more" >> "$0.in"; m=$(uuid "$more"); folded="${m:+,\"$m\"}" ;; esac
         case "$line" in *stoppable*)
           IFS= read -r stop
           printf '%s\n' "$stop" >> "$0.in"
@@ -1211,21 +1217,92 @@ fn deleting_ones_own_new_command_while_it_waits_ends_the_share() {
     for text in ["hold", "/new"] {
         conn.call("conversation.send", json!({"session": shared, "text": text})).unwrap();
     }
-    let lists_new = |v: &Value| v["commands"].as_array().is_some_and(|commands| commands.iter().any(|c| c["name"] == "new"));
-    conversation_until(&mut conn, &shared, |v| says(v, "holding 2") && lists_new(v));
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
     let view = conn.call("share.show", json!({"share": share})).unwrap();
     assert_ne!(view["state"], "ended", "{view}");
 
-    let bin = host.paths.config_home.join("bin");
-    std::fs::write(bin.join("list"), command_list(false)).unwrap();
-    std::fs::rename(bin.join("list"), bin.join("claude.changed")).unwrap();
-    conversation_until(&mut conn, &shared, |v| !lists_new(v));
+    delete_own_new(&host, &mut conn, &shared, 2);
     let ended = share_until(&mut conn, &share, |v| v["state"] == "ended");
     assert_eq!(ended["ended"]["reason"], "conversation_closed", "{ended}");
     share_refused(&mut conn, &shared);
     go(&host, 2);
     conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && v["agent_session_id"] == "c2");
     share_that_lasts(&mut conn, &shared);
+}
+
+/// The person deletes their `/new` while the turn `hold` of number `turn` runs, and claude lists its commands again.
+fn delete_own_new(host: &Host, conn: &mut Conn, session: &str, turn: usize) {
+    let lists_new = |v: &Value| v["commands"].as_array().is_some_and(|commands| commands.iter().any(|c| c["name"] == "new"));
+    conversation_until(conn, session, |v| says(v, &format!("holding {turn}")) && lists_new(v));
+    let bin = host.paths.config_home.join("bin");
+    std::fs::write(bin.join("list"), command_list(false)).unwrap();
+    std::fs::rename(bin.join("list"), bin.join("claude.changed")).unwrap();
+    conversation_until(conn, session, |v| !lists_new(v));
+}
+
+/// The person's own `/new` already ran as a turn, so nothing waits when its file goes.
+#[test]
+fn deleting_ones_own_new_command_after_it_ran_ends_no_share() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    conn.call("conversation.send", json!({"session": shared, "text": "/new notes"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    let share = conn.call("share.create", json!({"session": shared})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.send", json!({"session": shared, "text": "hold"})).unwrap();
+    delete_own_new(&host, &mut conn, &shared, 3);
+    let view = conn.call("share.show", json!({"share": share})).unwrap();
+    assert_ne!(view["state"], "ended", "{view}");
+    go(&host, 3);
+}
+
+/// Two messages end with one result, which names both.
+#[test]
+fn ones_own_new_command_taken_into_a_running_turn_does_not_wait_after_it() {
+    let host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    conn.call("conversation.send", json!({"session": shared, "text": "hold and merge"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 2"));
+    conn.call("conversation.send", json!({"session": shared, "text": "/new notes"})).unwrap();
+    go(&host, 2);
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    conn.call("conversation.send", json!({"session": shared, "text": "hold"})).unwrap();
+    delete_own_new(&host, &mut conn, &shared, 3);
+    conn.call("share.create", json!({"session": shared})).expect("the command was taken into the turn before");
+    go(&host, 3);
+}
+
+/// The next daemon reads in the agent's log that the command ran.
+#[test]
+fn ones_own_new_command_that_ran_before_a_daemon_restart_does_not_wait_after_it() {
+    let mut host = host_with_own_new();
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    conn.call("conversation.send", json!({"session": shared, "text": "/new notes"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == 2);
+    conn.call("conversation.send", json!({"session": shared, "text": "hold"})).unwrap();
+    conversation_until(&mut conn, &shared, |v| says(v, "holding 3"));
+    host.restart();
+    let mut conn = host.conn();
+    delete_own_new(&host, &mut conn, &shared, 3);
+    wait_for("the daemon has read the log", || conn.call("share.create", json!({"session": shared})).is_ok());
+    go(&host, 3);
+}
+
+/// claude skips a message whose uuid it already had, so the same words sent again need another one.
+#[test]
+fn the_same_words_sent_twice_reach_claude_with_two_uuids() {
+    let host = Host::start_stub(true, &clearing_stub(false));
+    let mut conn = host.conn();
+    let shared = answered_chat(&mut conn);
+    for before in 1..3 {
+        conn.call("conversation.send", json!({"session": shared, "text": "again"})).unwrap();
+        conversation_until(&mut conn, &shared, |v| v["status"] == "idle" && replies(v) == before + 1);
+    }
+    let records: Vec<Value> = host.agent_input().lines().filter_map(|line| serde_json::from_str(line).ok()).filter(|r: &Value| r["type"] == "user").collect();
+    let uuids: std::collections::HashSet<&str> = records.iter().map(|r| r["uuid"].as_str().expect("each message has a uuid")).collect();
+    assert_eq!((records.len(), uuids.len()), (3, 3), "{records:?}");
 }
 
 /// claude's list names `/new` only as another name of `/clear`. With the output of a `!command` in front it would be plain words.
