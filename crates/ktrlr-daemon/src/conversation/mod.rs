@@ -274,7 +274,7 @@ pub(crate) struct ModelNews {
     pub(crate) approval: Option<codex_host::Approval>,
     /// A mode, model or effort change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
-    /// The model or effort it refused, from an agent whose refusal tells.
+    /// The model or effort it refused, when the fold knows which.
     pub(crate) refused_pick: Option<RefusedPick>,
     /// The tokens in the context as of the agent's last model call, and its model's context window.
     pub(crate) context_used: Option<u64>,
@@ -655,8 +655,6 @@ struct Conversation {
     /// Whether the host's own codex settings keep codex asking (`codex_host::check`). Computed off the state lock at the start of the process
     /// and of each turn. None until the first check.
     host_check: Option<codex_host::HostCheck>,
-    /// The model and effort before the last `set_model`, which a refusal puts back.
-    model_before: Option<String>,
     /// The process whose replay runs, when the person stopped it and only the end of the replay tells whether a turn runs.
     stop_waits: Option<u64>,
     /// The models the agent listed. They stay across a restart of its process: the list is the same.
@@ -3933,7 +3931,6 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
             stop_hook_conflict(conversation, &session.id, "a new effort", "change the effort after the hook answers")?;
         }
         conversation.error = None;
-        conversation.model_before = settings.model.map(str::to_owned);
         let (stopped, items_changed) = if restart { conversation.take_process_between_turns() } else { (None, false) };
         let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
         let records = conversation.driver.as_mut().map(|d| d.choose(model, effort)).unwrap_or_default();
@@ -4651,7 +4648,7 @@ fn requeue_held(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, held: Vec<
 /// each, and from here on they count as sent.
 fn push_released(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversation, mut records: Vec<Value>) {
     let Some(process) = conversation.process.as_ref().filter(|_| !records.is_empty()) else { return };
-    // The fold lets go of the oldest first. A refused steer it holds again counts too, so a message can read as held for longer, never as gone too early.
+    // The fold lets go of the oldest first.
     let mut held: Vec<String> = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held)).map(|p| p.id.clone()).collect();
     held.truncate(held.len().saturating_sub(conversation.driver.as_ref().map_or(held.len(), |driver| driver.held_messages())));
     let first = records.len().saturating_sub(held.len());
@@ -4742,8 +4739,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 let before = conversation.mode_before.take();
                 mode_seen = mode_seen.or(before);
             }
-            Refused::Model => undone = Some((Setting::Model, conversation.model_before.take())),
-            Refused::Effort => undone = Some((Setting::Effort, None)),
+            Refused::Model => undone = Some(Setting::Model),
+            Refused::Effort => undone = Some(Setting::Effort),
         }
         status_moved = true;
     }
@@ -4971,10 +4968,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if let Some(mode) = mode_seen {
         keep_setting(inner, key, Setting::Mode, Some(&mode));
     }
-    if let Some((setting, before)) = undone {
+    if let Some(setting) = undone {
         match refused_pick {
             Some(pick) => undo_pick(inner, key, setting, &pick),
-            None => keep_setting(inner, key, setting, before.as_deref()),
+            None => keep_setting(inner, key, setting, None),
         }
     }
     if flush {

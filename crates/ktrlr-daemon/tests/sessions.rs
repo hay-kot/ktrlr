@@ -19670,6 +19670,44 @@ fn a_claude_or_pi_that_ignores_a_stop_from_before_the_replay_showed_the_turn_is_
     }
 }
 
+/// The refusal of the first pick comes when the row has the second one already. After a restart only the row has the model that works.
+#[cfg(unix)]
+#[test]
+fn two_models_claude_refuses_in_a_row_leave_the_one_it_took_last() {
+    let refuses = r#"*'"subtype":"set_model"'*)
+      while [ -e "$0.later" ]; do sleep 0.05; done
+      if [ -e "$0.refuses" ]; then
+        model=$(printf '%s' "$line" | sed 's/.*"model":"\([^"]*\)".*/\1/')
+        printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$id\",\"error\":\"no such model $model\"}}"
+        continue
+      fi"#;
+    for restarts in [false, true] {
+        let mut h = Harness::start();
+        let mut conn = h.conn();
+        let stub = STUB_CLAUDE_MODELS.replacen(r#"*'"subtype":"set_model"'*)"#, refuses, 1);
+        let claude = executable(&h.dir.path().join("bin/claude"), &stub);
+        let id = create_id(&mut conn, json!({"name": "picks", "path": h.folder("picks"), "agent": claude.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["models"].as_array().is_some_and(|m| !m.is_empty()));
+        conn.call("conversation.model", json!({"session": id, "model": "sonnet"})).unwrap();
+        let host = only_host(&h, &id);
+        wait_until("claude to take the first pick", || std::fs::read_to_string(host.join("out")).unwrap().contains(r#""request_id":"model-"#));
+        if restarts {
+            h.restart();
+            conn = h.conn();
+            conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["model"] == "sonnet");
+            replay_ends(&mut conn, &id);
+        }
+        ["refuses", "later"].iter().for_each(|name| flag(&claude, name));
+        ["haiku", "opus"].iter().for_each(|model| drop(conn.call("conversation.model", json!({"session": id, "model": model})).unwrap()));
+        std::fs::remove_file(format!("{}.later", claude.display())).unwrap();
+        let says = |v: &Value| v["error"].as_str().is_some_and(|e| e.contains("no such model opus"));
+        conversation_until(&mut conn, &id, says);
+        let view = conversation_until(&mut conn, &id, |v| v["model"] != "opus");
+        assert_eq!(view["model"], "sonnet", "{restarts}: {view}");
+    }
+}
+
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
 #[cfg(unix)]
 const ACP_THAT_LOSES_ITS_SESSION: &str = r#"#!/bin/sh

@@ -18,7 +18,7 @@ use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, c
 use super::attachments::Attachments;
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, RefusedPick, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -558,6 +558,11 @@ pub(crate) struct Fold {
     catching_up: bool,
     /// Messages sent during the replay.
     held: Vec<(String, Attachments)>,
+    /// The model of each `set_model` claude has not answered, by request id, in the order they went out: claude's refusal does not
+    /// name the model, and a restarted daemon counts its ids from the start again.
+    picks: Vec<(String, String)>,
+    /// The model claude took last; none for its own default.
+    model: Option<String>,
 }
 
 impl Fold {
@@ -803,14 +808,22 @@ impl Fold {
         if record["type"] == "system" {
             self.news.mode = record["permissionMode"].as_str().map(str::to_owned);
         }
-        if record["type"] == "control_response" && record["response"]["subtype"] == "error" {
-            let request = record["response"]["request_id"].as_str().unwrap_or_default();
+        if record["type"] != "control_response" {
+            return;
+        }
+        let request = record["response"]["request_id"].as_str().unwrap_or_default();
+        let picked = self.picks.iter().position(|(id, _)| id == request).map(|at| self.picks.remove(at).1);
+        if record["response"]["subtype"] == "error" {
             let error = |fallback: &str| record["response"]["error"].as_str().unwrap_or(fallback).to_owned();
             if request.starts_with(MODE_REQUEST) {
                 self.news.refused = Some((Refused::Mode, error("claude refused the mode")));
             } else if request.starts_with(MODEL_REQUEST) {
                 self.news.refused = Some((Refused::Model, error("claude refused the model")));
+                // After a restart the session's own pick can be the one claude refuses.
+                self.news.refused_pick = picked.map(|value| RefusedPick { works: self.model.clone().filter(|model| *model != value), value });
             }
+        } else if picked.is_some() {
+            self.model = picked;
         }
     }
 
@@ -1502,8 +1515,8 @@ impl AgentAdapter for Adapter {
         true
     }
 
-    fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
-        Ok(Box::new(Fold { catching_up: true, ..Fold::default() }))
+    fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        Ok(Box::new(Fold { catching_up: true, model: settings.model.map(str::to_owned), ..Fold::default() }))
     }
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
@@ -1582,7 +1595,7 @@ impl AgentAdapter for Adapter {
         let (id, held) = adapter::held_id(inner, slot)?;
         let resume = held && super::has_transcript(inner, &slot.session, Agent::Claude, &id);
         let line = adapter::structured_line(self, inner, slot, settings, &id, resume, STRUCTURED_FLAGS, line)?;
-        Ok((line, Box::new(Fold::default())))
+        Ok((line, Box::new(Fold { model: settings.model.map(str::to_owned), ..Fold::default() })))
     }
 }
 
@@ -1643,6 +1656,9 @@ impl FoldApi for Fold {
     }
 
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        if let (Some("set_model"), Some(id), Some(model)) = (record["request"]["subtype"].as_str(), record["request_id"].as_str(), record["request"]["model"].as_str()) {
+            self.picks.push((id.to_owned(), model.to_owned()));
+        }
         (record["type"] == "control_response").then(|| record["response"]["request_id"].as_str().map(str::to_owned)).flatten()
     }
 
@@ -1664,7 +1680,11 @@ impl FoldApi for Fold {
 
     /// claude takes an effort only at launch, so it gets the model alone.
     fn choose(&mut self, model: Option<&str>, _effort: Option<&str>) -> Vec<Value> {
-        model.map(|m| set_model(&format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), m)).into_iter().collect()
+        let Some(model) = model else { return Vec::new() };
+        let id = format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
+        let record = set_model(&id, model);
+        self.picks.push((id, model.to_owned()));
+        vec![record]
     }
 
     fn held_for(&self, _request: &str, tool_input: Value) -> Value {
