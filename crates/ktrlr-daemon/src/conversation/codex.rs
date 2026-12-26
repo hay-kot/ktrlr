@@ -299,12 +299,14 @@ pub(crate) struct Fold {
     /// Whether this process had a thread to resume. A new thread in its place is news at once: the agent left the one its row holds.
     resumes: bool,
     turn: Option<String>,
-    /// Messages sent before the thread was known, or while its history still pages in.
+    /// Messages sent before the thread was known, while its history still pages in, or during a replay.
     queued: Vec<(String, Attachments)>,
     /// Messages sent after `turn/start` and before its reply names the turn: `turn/steer` needs the turn's id.
     steers: Vec<(String, Attachments)>,
     /// The resumed thread's history still arrives: a turn started now would land among it.
     paging: bool,
+    /// A replay is under way: what it asks for goes out only when no earlier daemon did, and a new message must not count as one of theirs.
+    catching_up: bool,
     /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
     settings: Value,
     /// The model and effort every new turn asks for; none leaves codex's own choice.
@@ -332,6 +334,7 @@ impl Fold {
             queued: Vec::new(),
             steers: Vec::new(),
             paging: false,
+            catching_up: false,
             settings,
             model,
             effort,
@@ -368,6 +371,9 @@ impl Fold {
         self.paging = false;
         for item in &mut items.items {
             settle(item);
+        }
+        if self.catching_up {
+            return Vec::new();
         }
         let mut queued = std::mem::take(&mut self.queued).into_iter();
         // One turn at a time: the rest steer it once `turn/start` names it.
@@ -639,7 +645,7 @@ impl FoldApi for Fold {
     /// A message from the person: a new turn, a steer of the turn that runs, or queued until the thread is known and its
     /// history is in. A second `turn/start` while a turn runs would fail, so a running turn is only ever steered.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        match self.thread.clone().filter(|_| !self.paging) {
+        match self.thread.clone().filter(|_| !self.paging && !self.catching_up) {
             Some(thread) => match self.turn.clone() {
                 Some(turn) => vec![self.turn_steer(&thread, &turn, text, attachments)],
                 None if self.turn_starting() => {
@@ -655,7 +661,19 @@ impl FoldApi for Fold {
         }
     }
 
+    fn caught_up(&mut self) -> Vec<Value> {
+        self.catching_up = false;
+        std::mem::take(&mut self.queued).iter().flat_map(|(text, attachments)| self.send(text, attachments)).collect()
+    }
+
+    fn drop_held(&mut self) -> bool {
+        self.catching_up && !std::mem::take(&mut self.queued).is_empty()
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
+        if self.catching_up {
+            return Vec::new();
+        }
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
         vec![self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)]
     }
@@ -758,6 +776,7 @@ impl AgentAdapter for Adapter {
         let command = self.with_settings(&super::protocol_command(inner, slot, self.name())?, settings, true);
         let mut fold = Fold::new(slot.conversation().map(str::to_owned), &session.path, &command);
         fold.next = adapter::reattach_ids();
+        fold.catching_up = true;
         Ok(Box::new(fold))
     }
 

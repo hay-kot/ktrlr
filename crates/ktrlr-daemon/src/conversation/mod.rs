@@ -275,7 +275,7 @@ pub(crate) struct ModelNews {
     /// A mode, model or effort change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
     /// The model or effort it refused, from an agent whose refusal tells.
-    pub(crate) refused_value: Option<String>,
+    pub(crate) refused_pick: Option<RefusedPick>,
     /// The tokens in the context as of the agent's last model call, and its model's context window.
     pub(crate) context_used: Option<u64>,
     pub(crate) context_window: Option<u64>,
@@ -318,6 +318,13 @@ pub(crate) enum Left {
     ByCommand,
     /// Its own doing, as a plan approved with a cleared context. A command the person sent can still wait.
     ByItself,
+}
+
+/// A model or effort the agent refused, and the pick it has instead; none when it has its own default.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RefusedPick {
+    pub(crate) value: String,
+    pub(crate) works: Option<String>,
 }
 
 /// What an agent refused to change while it runs.
@@ -650,7 +657,8 @@ struct Conversation {
     host_check: Option<codex_host::HostCheck>,
     /// The model and effort before the last `set_model`, which a refusal puts back.
     model_before: Option<String>,
-    effort_before: Option<String>,
+    /// The process whose replay runs, when the person stopped it and only the end of the replay tells whether a turn runs.
+    stop_waits: Option<u64>,
     /// The models the agent listed. They stay across a restart of its process: the list is the same.
     models: Vec<ModelChoice>,
     /// The commands and skills the agent listed, kept across a restart like the models.
@@ -3074,13 +3082,15 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
             }
             link.note_message(&item, &draft);
         }
+        let waits_for_replay = conversation.replaying && records.is_empty();
         let last = records.len().saturating_sub(1);
         let tickets: Vec<Ticket> = records.iter().enumerate().map(|(n, record)| stdin.push(record, (n == last).then_some(id.as_str()))).collect();
         if let Some(text) = conversation.driver.as_ref().and_then(|d| records.iter().find_map(|record| d.message_text(record))) {
             conversation.unread.push(Unread { id: id.clone(), draft: draft.clone(), runs: runs.clone(), verbatim, text });
         }
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
-        if began {
+        // Only the end of a replay tells whether a held message begins a turn, or waits for one behind the stop that ended it.
+        if began && !waits_for_replay {
             queue::set_stopped(&mut state, &slot.key, false);
         }
         // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
@@ -3629,9 +3639,13 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     let records = conversation.driver.as_mut().map(|d| d.interrupt()).unwrap_or_default();
     let taken = records.iter().map(|record| stdin.push(record, None)).last();
     let stops = in_turn(conversation.status) || conversation.status == ConversationStatus::Starting;
+    let waits = conversation.replaying && records.is_empty();
+    if waits {
+        conversation.stop_waits = Some(generation);
+    }
     // They would go out after the stop, once the agent is ready. They wait in the stopped queue instead.
     let held = if conversation.driver.as_mut().is_some_and(|d| d.drop_held()) { conversation.take_held() } else { Vec::new() };
-    let stops_queue = stops || !held.is_empty();
+    let stops_queue = stops || waits || !held.is_empty();
     if !held.is_empty() {
         requeue_held(inner, &mut state, &slot.key, held);
         publish_restarted(&mut state, &slot.key);
@@ -3641,15 +3655,8 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
         conversation.status = conversation.after_turn();
         conversation.end_turn();
         publish_changed(&mut state, &slot.key);
-    } else if stops && conversation.stopping.is_none() {
-        let stop = REQUESTS.fetch_add(1, Ordering::Relaxed);
-        conversation.stopping = Some(stop);
-        conversation.refresh_activity();
-        let (inner, key) = (Arc::clone(inner), slot.key.clone());
-        std::thread::Builder::new()
-            .name("conversation-stop".into())
-            .spawn(move || end_unless_stopped(&inner, &key, generation, stop, taken))
-            .map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    } else if stops && !waits && conversation.stopping.is_none() {
+        watch_stop(inner, &slot.key, conversation, generation, taken).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
         publish_changed(&mut state, &slot.key);
     }
     // Also at a second Stop: a message sent since the first one asked the queue to go on.
@@ -3657,6 +3664,15 @@ pub(crate) fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
         queue::set_stopped(&mut state, &slot.key, true);
     }
     view_of(&state, &slot.key, agent.as_str(), false)
+}
+
+/// Shows the turn as stopping, until it ends or `end_unless_stopped` ends the agent.
+fn watch_stop(inner: &Arc<Inner>, key: &ConvKey, conversation: &mut Conversation, generation: u64, taken: Option<Ticket>) -> std::io::Result<()> {
+    let stop = REQUESTS.fetch_add(1, Ordering::Relaxed);
+    conversation.stopping = Some(stop);
+    conversation.refresh_activity();
+    let (inner, key) = (Arc::clone(inner), key.clone());
+    std::thread::Builder::new().name("conversation-stop".into()).spawn(move || end_unless_stopped(&inner, &key, generation, stop, taken)).map(drop)
 }
 
 /// Sees a stop through: an agent that does not take the interrupt, or takes it and goes on, has its process ended.
@@ -3713,12 +3729,12 @@ fn keep_setting(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, value: Opti
     publish_changed(&mut inner.state(), key);
 }
 
-/// Puts `before` back as the setting whose value `refused` the agent refused. A replay brings refusals from before the person's last pick,
-/// so a setting that has another value by now stays.
-fn undo_setting(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, refused: Option<&str>, before: Option<&str>) {
-    let moved_on = |refused: &str| agent_rows::row(&inner.state(), &key.session, &key.agent).is_ok_and(|mut row| setting.field(&mut row).as_deref() != Some(refused));
-    if !refused.is_some_and(moved_on) {
-        keep_setting(inner, key, setting, before);
+/// Puts the pick that last worked back in place of the refused one. The person can have picked again before the refusal came, and a replay
+/// brings old ones, so a setting that has another value by now stays.
+fn undo_pick(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, pick: &RefusedPick) {
+    let moved_on = agent_rows::row(&inner.state(), &key.session, &key.agent).is_ok_and(|mut row| setting.field(&mut row).as_ref() != Some(&pick.value));
+    if !moved_on {
+        keep_setting(inner, key, setting, pick.works.as_deref());
     }
 }
 
@@ -3906,7 +3922,6 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         }
         conversation.error = None;
         conversation.model_before = settings.model.map(str::to_owned);
-        conversation.effort_before = settings.effort.map(str::to_owned);
         let (stopped, items_changed) = if restart { conversation.take_process_between_turns() } else { (None, false) };
         let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
         let records = conversation.driver.as_mut().map(|d| d.choose(model, effort)).unwrap_or_default();
@@ -4502,10 +4517,29 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         }
     }
     conversation.mark_subagents(conversation.calls_with_subagents());
+    let was_stopped = conversation.stop_waits.take() == Some(generation);
+    let begins = |p: &Pending| matches!(p.way, Way::Held) && p.began;
+    let turn_runs = conversation.turn_runs() && !conversation.pending.iter().any(begins);
+    let cannot_steer = |driver: &mut Box<dyn adapter::Fold>| driver.steer() == ktrlr_ops::agent::conversation::Steer::AfterTurn && driver.drop_held();
+    if turn_runs && conversation.driver.as_mut().is_some_and(cannot_steer) {
+        let held = conversation.take_held();
+        // A message from before the stop is in the queue already. Without a stop, what is there was sent after these.
+        let queued = if was_stopped { queue::put_back(inner, &mut state, key, held) } else { queue::put_back_first(inner, &mut state, key, held) };
+        note_gone(&state, key, &queued);
+    }
+    let conversation = state.conversations.by_key.get_mut(key).expect("it was there above");
+    let mut began_at = None;
     if let (true, Some(driver), false) = (conversation.process.is_some(), &mut conversation.driver, sent.loads_again()) {
         let opening = if sent.nothing() { driver.start() } else { Vec::new() };
         let owed = std::mem::take(&mut conversation.replay_requests).into_iter().filter(|(at, request)| !sent.has(*at, request)).map(|(_, request)| request);
-        let records: Vec<Value> = opening.into_iter().chain(sent.again.clone()).chain(driver.caught_up()).chain(owed).collect();
+        let records: Vec<Value> = opening.into_iter().chain(sent.again.clone()).chain(owed).chain(driver.caught_up()).collect();
+        if was_stopped && turn_runs {
+            let interrupt = driver.interrupt();
+            let taken = conversation.process.as_ref().and_then(|process| interrupt.iter().map(|record| process.stdin.push(record, None)).last());
+            if let Err(e) = watch_stop(inner, key, conversation, generation, taken) {
+                tracing::warn!(conversation = %key.address(), "cannot see the stop through: {e}");
+            }
+        }
         // The replay can end an earlier turn after the person sent these. An idle conversation would let the queue go on top of them.
         if !in_turn(conversation.status)
             && let Some(first) = conversation.pending.iter_mut().find(|p| matches!(p.way, Way::Held))
@@ -4515,12 +4549,18 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
             conversation.turn_started_at = Some(now_ms());
             conversation.status = ConversationStatus::Working;
         }
+        began_at = conversation.turn_started_at.filter(|_| conversation.pending.iter().any(begins));
         push_released(inner, key, conversation, &records);
     }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
     let gone = queue::put_back(inner, &mut state, key, handed_back);
     note_gone(&state, key, &gone);
+    if let Some(at) = began_at {
+        queue::set_stopped(&mut state, key, false);
+        // The end of an earlier turn in the replay used up the snapshot from the send.
+        turn_changes::begin_unsent(inner, &state, key, at);
+    }
     if !lost.is_empty() {
         unsent::keep(inner, &state, key);
         turn_changes::keep(inner, &state, key);
@@ -4548,6 +4588,9 @@ fn start_over(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
         let is_current = |c: &&mut Conversation| c.process.as_ref().is_some_and(|p| p.generation == generation);
         let Some(conversation) = state.conversations.by_key.get_mut(key).filter(is_current) else { return };
         let held = conversation.take_held();
+        if !held.is_empty() {
+            queue::set_stopped(&mut state, key, false);
+        }
         requeue_held(inner, &mut state, key, held);
         let taken = state.conversations.by_key.get_mut(key).and_then(|conversation| conversation.take_process_between_turns().0);
         unsent::keep(inner, &state, key);
@@ -4651,7 +4694,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut status_moved = false;
     let mut began_unsent = false;
     let mut mode_seen = news.mode.take();
-    let refused_value = news.refused_value.take();
+    let refused_pick = news.refused_pick.take();
     let mut undone = None;
     if let Some((refused, message)) = news.refused.take() {
         conversation.error = Some(message);
@@ -4662,7 +4705,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
                 mode_seen = mode_seen.or(before);
             }
             Refused::Model => undone = Some((Setting::Model, conversation.model_before.take())),
-            Refused::Effort => undone = Some((Setting::Effort, conversation.effort_before.take())),
+            Refused::Effort => undone = Some((Setting::Effort, None)),
         }
         status_moved = true;
     }
@@ -4891,7 +4934,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         keep_setting(inner, key, Setting::Mode, Some(&mode));
     }
     if let Some((setting, before)) = undone {
-        undo_setting(inner, key, setting, refused_value.as_deref(), before.as_deref());
+        match refused_pick {
+            Some(pick) => undo_pick(inner, key, setting, &pick),
+            None => keep_setting(inner, key, setting, before.as_deref()),
+        }
     }
     if flush {
         let (flusher, flush_key) = (Arc::clone(inner), key.clone());

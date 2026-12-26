@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
-use super::{ModelNews, Refused, Settings, Signal, Slot, Transcript};
+use super::{ModelNews, Refused, RefusedPick, Settings, Signal, Slot, Transcript};
 use crate::Inner;
 use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, QUESTION_TOOL, Steer, TodoStep, ToolCall, ToolKind, ToolStatus};
 
@@ -243,6 +243,8 @@ struct Options {
     effort: Option<String>,
     current_model: Option<String>,
     current_effort: Option<String>,
+    /// The options whose current value is one that a person picked. The agent's own default is not for the row.
+    taken: Vec<String>,
 }
 
 /// ktrl's MCP server for the session, when this machine's wiring turns MCP on for the agent's `driver`: ACP takes MCP
@@ -369,6 +371,11 @@ impl Fold {
             self.news.mode = None;
         }
         self.read_options(&result["configOptions"]);
+        for (id, current, wanted) in [(&self.options.model, &self.options.current_model, &self.wanted.model), (&self.options.effort, &self.options.current_effort, &self.wanted.effort)] {
+            if wanted.is_some() && current == wanted {
+                self.options.taken.extend(id.clone());
+            }
+        }
         let mut out = if self.catching_up { Vec::new() } else { self.ask_for_wanted() };
         if !self.catching_up {
             out.extend(self.prompt_queued(&session));
@@ -509,14 +516,18 @@ impl Fold {
                 self.news.refused = Some((Refused::Mode, error));
                 (Vec::new(), Signal::None, Vec::new())
             }
-            (Pending::Option { .. }, None) => {
+            (Pending::Option { id, value }, None) => {
+                let current = if self.options.effort.as_ref() == Some(&id) { &mut self.options.current_effort } else { &mut self.options.current_model };
+                *current = Some(value);
+                self.options.taken.push(id);
                 self.read_options(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
             (Pending::Option { id, value }, Some(error)) => {
-                let refused = if self.options.effort.as_ref() == Some(&id) { Refused::Effort } else { Refused::Model };
+                let (refused, current) = if self.options.effort.as_ref() == Some(&id) { (Refused::Effort, &self.options.current_effort) } else { (Refused::Model, &self.options.current_model) };
+                let works = current.clone().filter(|_| self.options.taken.contains(&id));
                 self.news.refused = Some((refused, error));
-                self.news.refused_value = Some(value);
+                self.news.refused_pick = Some(RefusedPick { value, works });
                 (Vec::new(), Signal::None, Vec::new())
             }
             // A session the agent no longer has: start a new one rather than leave the person with none.
@@ -901,7 +912,7 @@ impl FoldApi for Fold {
     /// `session/cancel`, then `cancelled` for each permission request and `cancel` for each elicitation still open, as
     /// the spec asks of the client. The agent answers the prompt with `cancelled`.
     fn interrupt(&mut self) -> Vec<Value> {
-        let Some(session) = self.session.clone() else { return Vec::new() };
+        let Some(session) = self.session.clone().filter(|_| !self.catching_up) else { return Vec::new() };
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
         std::iter::once(cancel).chain(self.asking.drain().map(|(_, reply)| reply)).collect()
     }

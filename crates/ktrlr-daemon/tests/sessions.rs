@@ -18798,7 +18798,7 @@ fn messages_sent_while_a_cut_acp_load_replays_reach_the_next_process_once() {
 #[cfg(unix)]
 const ACP_THAT_REFUSES: &str = r#"#!/bin/sh
 send() { printf '%s\n' "$1"; }
-opts() { printf '[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"%s","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"%s","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]' "$model" "$effort"; }
+opts() { printf '[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"%s","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"},{"value":"own","name":"Own"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"%s","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"max","name":"Max"}]}]' "$model" "$effort"; }
 refuses() { grep -qx "$1" "$0.refuses" 2>/dev/null; }
 model=fast
 effort=low
@@ -18817,10 +18817,12 @@ while IFS= read -r line; do
       if refuses session/set_mode; then send '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32000,"message":"no such mode"}}'
       else send '{"jsonrpc":"2.0","id":'"$id"',"result":{}}'; fi ;;
     session/set_config_option)
-      if refuses "$config"; then send '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32000,"message":"no such '"$config"'"}}'
+      while [ -e "$0.later" ]; do sleep 0.05; done
+      if refuses "$config"; then send '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32000,"message":"no such '"$config $value"'"}}'
       else
         if [ "$config" = model ]; then model=$value; else effort=$value; fi
         send '{"jsonrpc":"2.0","id":'"$id"',"result":{"configOptions":'"$(opts)"'}}'
+        printf '%s\n' "$value" >> "$0.taken"
       fi ;;
     session/prompt) send '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
   esac
@@ -19154,8 +19156,13 @@ fn a_stop_puts_a_message_that_waits_for_an_acp_agent_in_the_stopped_queue() {
 /// An ACP conversation whose first message, "one", the agent has. Its turn waits for an answer.
 #[cfg(unix)]
 fn acp_asks_in_its_first_turn(h: &Harness) -> (String, PathBuf) {
+    stub_asks_in_its_first_turn(h, STUB_ACP)
+}
+
+#[cfg(unix)]
+fn stub_asks_in_its_first_turn(h: &Harness, stub: &str) -> (String, PathBuf) {
     let mut conn = h.conn();
-    let gemini = executable(&h.dir.path().join("bin/gemini"), STUB_ACP);
+    let gemini = executable(&h.dir.path().join("bin/gemini"), stub);
     let id = create_id(&mut conn, json!({"name": "early", "path": h.folder("early"), "agent": gemini.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
@@ -19188,7 +19195,7 @@ fn a_stop_keeps_a_message_sent_before_the_replay_reached_an_earlier_one() {
         let stopped = conn.call("conversation.interrupt", json!({"session": id})).unwrap();
         assert!(!running || stopped["status"] != "idle", "the earlier turn still runs: {stopped}");
         release.send(()).unwrap();
-        wait_until("the replay to end", || conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).is_err_and(|e| kind(&e) == "not_found"));
+        replay_ends(&mut conn, &id);
         let view = conn.call("conversation.show", json!({"session": id})).unwrap();
         assert_eq!((queued_texts(&view), user_rows(&view)), (vec!["two".to_owned()], vec!["one".to_owned()]), "{running}: {view}");
     }
@@ -19210,6 +19217,251 @@ fn a_queued_prompt_waits_for_a_message_sent_before_the_replay_ended_an_earlier_t
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     assert_eq!(queued_texts(&view), ["later"], "{view}");
     assert_eq!(acp_asked(&gemini, "session/prompt"), 2, "{}", beside(&gemini, "lines"));
+}
+
+/// A codex whose turns end at once, or never while $0.slow exists. It takes a steer only in a turn that runs.
+#[cfg(unix)]
+const CODEX_WITH_QUICK_TURNS: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-r","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu-%s"}}}\n{"method":"turn/started","params":{"turn":{"id":"tu-%s"}}}\n' "$id" "$id" "$id"
+      [ -e "$0.slow" ] || printf '{"method":"turn/completed","params":{"turn":{"id":"tu-%s","status":"completed"}}}\n' "$id" ;;
+    *'"method":"turn/steer"'*) if [ -e "$0.slow" ]; then printf '{"id":%s,"result":{}}\n' "$id"; else printf '{"id":%s,"error":{"code":-32600,"message":"no active turn to steer"}}\n' "$id"; fi ;;
+  esac
+done
+"#;
+
+/// A codex conversation whose first message, "one", the agent has. Its turn ended, unless `slow`.
+#[cfg(unix)]
+fn codex_after_its_first_message(h: &Harness, slow: bool) -> (String, PathBuf) {
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), CODEX_WITH_QUICK_TURNS);
+    if slow {
+        flag(&codex, "slow");
+    }
+    let id = create_id(&mut conn, json!({"name": "quick", "path": h.folder("quick"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    let host = only_host(h, &id);
+    wait_until("the message to be noted as written", || std::fs::read_to_string(host.join("noted")).unwrap().contains(r#""wrote":true,"message":"#));
+    let log = || std::fs::read_to_string(host.join("out")).unwrap();
+    wait_until("the turn", || log().contains(if slow { "turn/started" } else { "turn/completed" }));
+    if !slow {
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle" && user_rows(v) == ["one"]);
+    }
+    (id, codex)
+}
+
+/// The texts codex got with `method`.
+#[cfg(unix)]
+fn codex_got(codex: &Path, method: &str) -> Vec<String> {
+    let lines = beside(codex, "lines");
+    let records = lines.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|r| r["method"] == method);
+    records.map(|r| r["params"]["input"][0]["text"].as_str().unwrap().to_owned()).collect()
+}
+
+/// Sends `texts` before the replay reaches the end of an earlier turn. Each must start a turn of its own, once.
+#[cfg(unix)]
+fn codex_gets_messages_sent_before_the_replay_reached_an_earlier_turn(texts: &[&str]) {
+    let mut h = Harness::start();
+    let (id, codex) = codex_after_its_first_message(&h, false);
+    let held = restart_into_a_held_replay(&mut h, |r| r["id"] == 1 && r["result"].is_object(), || {});
+    let mut conn = h.conn();
+    texts.iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    held.send(()).unwrap();
+    let all: Vec<String> = std::iter::once(&"one").chain(texts).map(|text| (*text).to_owned()).collect();
+    wait_until("every message", || codex_got(&codex, "turn/start").len() >= all.len());
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!((codex_got(&codex, "turn/start"), unsent(&view).len()), (all, 0), "{view}");
+}
+
+/// The earlier daemon's own turn/start must not count as the one for a message that the person sent since.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_to_codex_before_the_replay_reached_an_earlier_turn_starts_one() {
+    codex_gets_messages_sent_before_the_replay_reached_an_earlier_turn(&["two"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_messages_sent_to_codex_before_the_replay_reached_an_earlier_turn_both_reach_it() {
+    codex_gets_messages_sent_before_the_replay_reached_an_earlier_turn(&["two", "three"]);
+}
+
+/// codex takes a message into a turn that runs, and it must not start a second one beside it.
+#[cfg(unix)]
+#[test]
+fn messages_sent_to_codex_during_a_replay_join_the_turn_that_still_runs() {
+    let mut h = Harness::start();
+    let (id, codex) = codex_after_its_first_message(&h, true);
+    let held = restart_into_a_held_replay(&mut h, |r| r["id"] == 1 && r["result"].is_object(), || {});
+    let mut conn = h.conn();
+    ["two", "three"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    held.send(()).unwrap();
+    wait_until("both messages", || codex_got(&codex, "turn/steer").len() >= 2);
+    assert_eq!((codex_got(&codex, "turn/steer"), codex_got(&codex, "turn/start")), (vec!["two".to_owned(), "three".to_owned()], vec!["one".to_owned()]));
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["status"], "working");
+}
+
+/// codex would get the message at the end of the replay, after the stop.
+#[cfg(unix)]
+#[test]
+fn a_stop_during_a_codex_replay_puts_the_message_that_waits_for_its_end_in_the_stopped_queue() {
+    let mut h = Harness::start();
+    let (id, codex) = codex_after_its_first_message(&h, false);
+    let held = restart_into_a_held_replay(&mut h, |r| r["id"] == 1 && r["result"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((view["status"].as_str(), queued_texts(&view), codex_got(&codex, "turn/start")), (Some("idle"), vec!["two".to_owned()], vec!["one".to_owned()]), "{view}");
+}
+
+/// Waits until the daemon has caught up with the agent: it refuses an answer with another error while it replays.
+#[cfg(unix)]
+fn replay_ends(conn: &mut Conn, session: &str) {
+    wait_until("the replay to end", || conn.call("conversation.answer", json!({"session": session, "request": "0", "allow": true})).is_err_and(|e| kind(&e) == "not_found"));
+}
+
+/// The texts of the prompts an ACP agent got.
+#[cfg(unix)]
+fn acp_prompts(agent: &Path) -> Vec<String> {
+    let lines = beside(agent, "lines");
+    let records = lines.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|r| r["method"] == "session/prompt");
+    records.map(|r| r["params"]["prompt"][0]["text"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A second session/prompt in a turn that runs is not for the agent to sort out. The queue has the message until the turn ends.
+#[cfg(unix)]
+#[test]
+fn messages_sent_during_an_acp_replay_wait_first_in_the_queue_for_the_turn_that_still_runs() {
+    let mut h = Harness::start();
+    let (id, gemini) = acp_asks_in_its_first_turn(&h);
+    queue_up(&mut h.conn(), &id, "q-later", "later");
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    ["two", "three"].iter().for_each(|text| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap()));
+    held.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((view["status"].as_str(), queued_texts(&view), user_rows(&view)), (Some("blocked"), ["two", "three", "later"].map(str::to_owned).to_vec(), vec!["one".to_owned()]), "{view}");
+    for got in 1..=4 {
+        wait_until("the next prompt", || acp_prompts(&gemini).len() >= got);
+        conversation_until(&mut conn, &id, |v| v["status"] == "blocked" && queued_texts(v).len() == 4 - got);
+        assert_eq!(acp_prompts(&gemini), ["one", "two", "three", "later"][..got], "one prompt for each turn");
+        conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    }
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+}
+
+/// The person stopped the turn before the restart, and it has not ended yet. Their next message waits then, as it does without a restart.
+#[cfg(unix)]
+#[test]
+fn a_message_sent_during_an_acp_replay_leaves_the_queue_stopped_while_the_stopped_turn_ends() {
+    let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, NEVER, NEVER));
+    let ends_late = r#"    *'"outcome":"cancelled"'*)
+      while [ ! -e "$0.ends" ]; do sleep 0.05; done
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"cancelled\"}}" ;;
+  esac
+done"#;
+    let (id, gemini) = stub_asks_in_its_first_turn(&h, &STUB_ACP.replacen("  esac\ndone", ends_late, 1));
+    queue_up(&mut h.conn(), &id, "q-later", "later");
+    h.conn().call("conversation.interrupt", json!({"session": id})).unwrap();
+    wait_until("the cancel", || beside(&gemini, "lines").contains(r#""outcome":"cancelled""#));
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    held.send(()).unwrap();
+    replay_ends(&mut conn, &id);
+    flag(&gemini, "ends");
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!((queued_texts(&view), acp_prompts(&gemini)), (vec!["two".to_owned(), "later".to_owned()], vec!["one".to_owned()]), "{view}");
+}
+
+/// The replay has not shown the turn when the person stops it. With and without a message sent just before.
+#[cfg(unix)]
+#[test]
+fn a_stop_before_an_acp_replay_reached_the_turn_that_runs_cancels_it_once() {
+    for sends in [true, false] {
+        let mut h = Harness::start_seeded(|paths, _| patience(paths, NEVER, NEVER, 1_000, 1_000));
+        let (id, gemini) = acp_asks_in_its_first_turn(&h);
+        queue_up(&mut h.conn(), &id, "q-later", "later");
+        let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+        let mut conn = h.conn();
+        if sends {
+            conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+        }
+        conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        // The person's next message waits behind the one from before the stop, and the queue stays stopped.
+        conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+        held.send(()).unwrap();
+        wait_until("the cancel", || acp_asked(&gemini, "session/cancel") == 1);
+        wait_until("the answer to its request", || beside(&gemini, "lines").contains(r#""outcome":"cancelled""#));
+        // The stub does not end a cancelled turn, so its process ends.
+        let view = conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+        let queued: Vec<&str> = ["two", "three", "later"].into_iter().filter(|text| sends || *text != "two").collect();
+        assert_eq!((queued_texts(&view), acp_prompts(&gemini)), (queued.iter().map(|t| (*t).to_owned()).collect(), vec!["one".to_owned()]), "{sends}: {view}");
+        assert_eq!(acp_asked(&gemini, "session/cancel"), 1, "{sends}");
+    }
+}
+
+/// The refusal of the first pick comes when the row has the second one already, and must not cost it the value from before both.
+#[cfg(unix)]
+#[test]
+fn two_efforts_an_acp_agent_refuses_in_a_row_leave_the_one_it_took_last() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let gemini = executable(&h.dir.path().join("bin/gemini"), ACP_THAT_REFUSES);
+    let id = create_id(&mut conn, json!({"name": "picks", "path": h.folder("picks"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["effort"] == "low");
+    conn.call("conversation.model", json!({"session": id, "effort": "medium"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["effort"] == "medium");
+    wait_until("the first pick", || beside(&gemini, "taken").lines().count() == 1);
+    std::fs::write(format!("{}.refuses", gemini.display()), "effort\n").unwrap();
+    flag(&gemini, "later");
+    ["high", "max"].iter().for_each(|effort| drop(conn.call("conversation.model", json!({"session": id, "effort": effort})).unwrap()));
+    std::fs::remove_file(format!("{}.later", gemini.display())).unwrap();
+    conversation_until(&mut conn, &id, |v| v["effort"] == "medium" && v["error"].as_str().is_some_and(|e| e.contains("no such effort max")));
+    start_acp_again_and_send(&h, &id, &gemini);
+    let lines = beside(&gemini, "lines");
+    assert!(lines.contains(r#""value":"medium""#), "the row has the effort that worked: {lines}");
+}
+
+/// The turn that the end of the replay begins needs a snapshot of its own: the end of the earlier turn used up the one from the send.
+#[cfg(unix)]
+#[test]
+fn a_turn_that_begins_at_the_end_of_an_acp_replay_lists_what_it_changed() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let stub = STUB_ACP.replacen("*'\"id\":100'*'\"optionId\":\"ok\"'*)", "*'\"id\":100'*'\"optionId\":\"ok\"'*) echo made > \"made-$prompt.txt\"", 1);
+    let gemini = executable(&h.dir.path().join("bin/gemini"), &stub);
+    let id = create_id(&mut conn, json!({"name": "cards", "path": h.folder("cards"), "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let allow = |conn: &mut Conn| drop(conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap());
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    allow(&mut conn);
+    conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 1));
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    held.send(()).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let kept = h.paths.data_home.join("turn-changes").join(bare(&id)).join("gemini.json");
+    wait_until("the snapshot the turn begins from", || std::fs::read_to_string(&kept).is_ok_and(|turns| turns.contains(r#""open":"#)));
+    allow(&mut conn);
+    let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(view["turns"][1]["files"].as_array().unwrap().len(), 1, "only its own file: {view}");
 }
 
 /// An ACP agent that holds the answer to session/new and session/load while $0.hold exists, and refuses session/load while $0.gone exists.
