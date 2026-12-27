@@ -743,33 +743,31 @@ mod tests {
     }
 
     #[test]
-    fn the_inbox_is_an_experimental_feature_that_is_off_by_default() {
+    fn the_inbox_is_on_by_default_and_takes_its_parts_with_it_when_off() {
         reset_for_test();
         let inbox = feature("inbox").expect("an inbox feature");
-        assert!(inbox.experimental && !inbox.default);
-        assert!(!enabled("inbox") && !node_enabled("inbox") && !command_enabled("inbox.open") && !command_enabled("inbox.refresh"));
-        assert!(!views().iter().any(|v| v.kind == "inbox"), "no view kind while it is off");
-        let listed = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "inbox").cloned().unwrap();
-        assert_eq!(listed["experimental"], json!(true));
-        install(parse(r#"{ "inbox": true }"#).unwrap());
+        assert!(inbox.default && !inbox.experimental);
         assert!(node_enabled("inbox") && command_enabled("inbox.open"));
         assert!(views().iter().any(|v| v.kind == "inbox" && v.places == ["commands"]));
-        let tasks = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "tasks").cloned().unwrap();
-        assert_eq!(tasks["experimental"], json!(false));
+        install(parse(r#"{ "inbox": false }"#).unwrap());
+        assert!(!enabled("inbox") && !node_enabled("inbox") && !command_enabled("inbox.open") && !command_enabled("inbox.refresh"));
+        assert!(!views().iter().any(|v| v.kind == "inbox"), "no view kind while it is off");
+        let listed = |id: &str| snapshot().as_array().unwrap().iter().find(|f| f["id"] == id).cloned().unwrap();
+        assert_eq!((&listed("inbox")["experimental"], &listed("conversation")["experimental"]), (&json!(false), &json!(true)));
     }
 
     #[test]
-    fn the_inbox_section_is_in_codes_sidebar_hidden_until_the_swap_and_gone_with_the_flag_off() {
+    fn the_inbox_section_is_in_codes_sidebar_and_gone_with_the_flag_off() {
         reset_for_test();
         let mut code: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/code.json")).unwrap();
         let section = code.find("inbox").expect("Code's sidebar has an inbox section");
-        assert!(section.hidden && section.title.as_deref() == Some("Inbox"), "it shows only after the swap");
+        assert!(!section.hidden && section.title.as_deref() == Some("Inbox"));
         assert!(matches!(section.content(), Some(crate::layout::Content::View { view, .. }) if view == "inbox-panel"));
         // The flag off: the feature owns the node, so the sections menu (nodeEnabled) never lists it.
+        install(parse(r#"{ "inbox": false }"#).unwrap());
         assert!(!node_enabled("inbox"));
-        code.find_mut("inbox").unwrap().hidden = false;
         let off = code.hide_features(&|_| false, &|id| !node_enabled(id)).expect("a copy without the section");
-        assert!(off.find("inbox").unwrap().hidden, "a layout that shows it still loses it while the flag is off");
+        assert!(off.find("inbox").unwrap().hidden, "the layout loses it while the flag is off");
         install(parse(r#"{ "inbox": true }"#).unwrap());
         assert!(code.hide_features(&|_| false, &|id| !node_enabled(id)).is_none_or(|on| !on.find("inbox").unwrap().hidden));
     }

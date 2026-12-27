@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Features
+
+- The Inbox is a feed of cards. An inbox shows its cards in one column, and a click opens a card in a side panel that you can resize, with its full text and its updates. A card is a note, a release, a pull request, a chart or an image, and shows whether something went well, failed or is urgent. This view replaces the old list with its detail pane. J, K and the other keys work as before.
+- Each inbox has one notify setting, behind the gear in its bar: every card, urgent only (the default) or muted. A posted card and one that a workflow delivers follow the same rule. An update notifies only when the card turns urgent, fails, or when what was urgent worked out. A click on the notification opens the card.
+- `ktrl inbox item post` posts every kind of card, with `--level`, `--urgent`, `--kind`, `--data` and `--image <file>`. A post with the same `--key` updates the card. A pull request card needs only its link: Ktrlr reads its state, checks and size from GitHub and keeps them current.
+
+#### Improvements
+
+- The Inbox is on by default and no longer experimental, and its section shows in the Code sidebar. If you already use Ktrlr, your saved choice stays: turn it on in **Settings > Features**.
+- An inbox item can carry `level`, `urgent` and, for a release or a chart, `data` when a workflow's command or script delivers it.
+- [CLI only] **Breaking:** `inbox_item.list` and `inbox_item.show` no longer answer `payload`. Its fields are now the card's own: `title`, `body`, `level`, `urgent`, `url`, `kind`, `state` and `data`. A posted item has the kind `note` instead of `post`. A post with a key replaces the whole card, so a field you leave out goes back to its default, and it brings back a card that a person archived. The items you have move to the new form once, on the first start. Update Ktrlr on all your machines together.
+
 ## [0.1.345] - 2026-12-27
 
 ### Chats

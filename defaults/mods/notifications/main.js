@@ -56,6 +56,7 @@ const inScope = (n) => {
 function targetKey(n) {
   if (n.session) return `${n.machine}|s|${n.session}`;
   if (n.terminal) return `${n.machine}|t|${n.terminal}`;
+  if (n.inbox) return `${n.machine}|i|${n.inbox}|${n.item ?? ""}`;
   return null;
 }
 
@@ -125,6 +126,7 @@ export default class Notifications extends View {
     // With its session, a row whose terminal has gone since goes to the session.
     if (n.terminal) run("nav.go", n.session ? { terminal: address(n, n.terminal), session: address(n, n.session) } : { terminal: address(n, n.terminal) });
     else if (n.session) run("nav.go", { session: address(n, n.session) });
+    else if (n.inbox) run("inbox.open", n.item ? { inbox: address(n, n.inbox), item: address(n, n.item) } : { inbox: address(n, n.inbox) });
     const ids = entry.rows.filter(m => !m.read_at).map(m => m.id);
     if (ids.length > 0) daemonCall("notification.read", { ids });
     closeOverlay(props().overlay);

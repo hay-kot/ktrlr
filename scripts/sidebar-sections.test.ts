@@ -25,9 +25,9 @@ async function page(name: string) {
   return JSON.parse(await readFile(new URL(`../defaults/layouts/${name}.json`, import.meta.url), "utf8"));
 }
 
-test("the Code page's sidebar sections are its titled blocks, without the ones a feature hides (Inbox, Workflows and Tasks are off by default, Schedules, Runs and Drive start hidden)", async () => {
-  const s = await sections(await page("code"), ["inbox", "workflows", "tasks", "schedules", "runs", "drive"]);
-  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "agents", "terminals", "sessions", "chats"]);
+test("the Code page's sidebar sections are its titled blocks, without the hidden ones (Tasks is off by default, Workflows, Schedules, Runs and Drive start hidden)", async () => {
+  const s = await sections(await page("code"), ["workflows", "tasks", "schedules", "runs", "drive"]);
+  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "agents", "terminals", "sessions", "inbox", "chats"]);
   expect(s.sidebarSections().every((x: { shown: boolean }) => x.shown)).toBe(true);
   expect(s.sidebarSections()[0]).toMatchObject({ id: "pinned", title: "Pinned", icon: "pin" });
 });

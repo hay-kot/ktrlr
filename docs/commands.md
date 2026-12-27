@@ -865,11 +865,12 @@ Show the Runs page: every run the daemon has, newest first, with a status and a 
 
 ## `inbox.open`
 
-Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.
+Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel and the column scrolls to it, as a click on its notification does. A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `inbox` | no |
+| `item` | no |
 
 ## `workflow.open`
 
@@ -1064,7 +1065,7 @@ Run a session or status bar action of `actions.yml` on a session (`action.run` o
 
 ## `inbox.start_session`
 
-Open the New Session dialog for an inbox item: on the item's machine, with its repository, the head branch of a pull request, a name from its title and a first prompt that carries its title, link and a summary of its body. The session records the item it came from (`source_item`), and the item's detail lists it. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab). A person's call only: an agent calls `session.create` with source_item, and branch for a pull request's head. The `s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.
+Open the New Session dialog for an inbox item: on the item's machine, with its repository, the head branch of a pull request, a name from its title and a first prompt that carries its title, link and a summary of its body. The session records the item it came from (`source_item`), and the opened card lists it. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab). A person's call only: an agent calls `session.create` with source_item, and branch for a pull request's head. The `s` key in an inbox tab, the item's ⋮ menu and the opened card do the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
@@ -1072,7 +1073,7 @@ Open the New Session dialog for an inbox item: on the item's machine, with its r
 
 ## `inbox.send`
 
-Send an inbox item to a running session or chat: types its title, link and a summary of its body into the agent with enter pressed (`session.send`), never forced, so an agent waiting on a prompt refuses. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab); session is a session or chat id from the sessions list (box/s-1a2b on another machine). A person's call without session opens the Send to session dialog, which lists the running sessions and chats of every machine; an agent's call needs session. Answers { item, session } once the agent has the text. The `shift-s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.
+Send an inbox item to a running session or chat: types its title, link and a summary of its body into the agent with enter pressed (`session.send`), never forced, so an agent waiting on a prompt refuses. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab); session is a session or chat id from the sessions list (box/s-1a2b on another machine). A person's call without session opens the Send to session dialog, which lists the running sessions and chats of every machine; an agent's call needs session. Answers { item, session } once the agent has the text. The `shift-s` key in an inbox tab, the item's ⋮ menu and the opened card do the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
@@ -1081,7 +1082,7 @@ Send an inbox item to a running session or chat: types its title, link and a sum
 
 ## `inbox.next`
 
-In an inbox tab, select the next item of the open list as the rows show it (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it.
+In an inbox tab, select the next card of the open ones as the column shows them (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it.
 
 | Argument | Required |
 |---|---|
@@ -1089,7 +1090,7 @@ In an inbox tab, select the next item of the open list as the rows show it (afte
 
 ## `inbox.prev`
 
-In an inbox tab, select the previous item of the open list. It stops at the first. The `k` and up keys do it.
+In an inbox tab, select the previous open card. It stops at the first. The `k` and up keys do it.
 
 | Argument | Required |
 |---|---|
@@ -1097,7 +1098,7 @@ In an inbox tab, select the previous item of the open list. It stops at the firs
 
 ## `inbox.open_url`
 
-In an inbox tab, open the selected item's link in the browser. The `o` and Enter keys do it.
+In an inbox tab, open the selected card's link in the browser. The `o` and Enter keys do it.
 
 | Argument | Required |
 |---|---|
@@ -1123,7 +1124,7 @@ In an inbox tab, put the keyboard in the search box, or with query set the searc
 
 ## `inbox.sort`
 
-In an inbox tab, order the open list: order is newest (default), oldest or unread (newest first, unread ahead of read inside each day divider). Without order it goes to the next one. The tab keeps it.
+In an inbox tab, order the open cards: order is newest (default), oldest or unread (newest first, unread ahead of read inside each day divider). Without order it goes to the next one. The tab keeps it.
 
 | Argument | Required |
 |---|---|
@@ -1132,7 +1133,7 @@ In an inbox tab, order the open list: order is newest (default), oldest or unrea
 
 ## `inbox.details`
 
-In an inbox tab, show or hide the detail pane: show true or false, without it the pane flips. Hidden, the list takes the whole tab. The tab keeps it. The `p` key does it.
+In an inbox tab, open or close the selected card in the side panel: show true or false, without it the panel flips. Closed, the cards take the whole tab. A click on a card opens it. The tab keeps it. The `p` key does it.
 
 | Argument | Required |
 |---|---|

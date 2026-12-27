@@ -58,6 +58,8 @@ pub enum Icon {
     Issue,
     Inbox,
     ExternalLink,
+    Chart,
+    Settings,
     Archive,
     Info,
     Lightbulb,
@@ -132,6 +134,8 @@ fn body(icon: Icon) -> &'static str {
         }
         Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
         Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
+        Icon::Chart => r#"<path d="M2.5 2.5v11h11"/><path d="M5 10l2.5-3 2 1.8L13 4.5"/>"#,
+        Icon::Settings => r#"<path d="M2.5 5h5.8M11.7 5h1.8M2.5 11h1.8M7.7 11h5.8"/><circle cx="10" cy="5" r="1.7"/><circle cx="6" cy="11" r="1.7"/>"#,
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::Paperclip => r#"<path d="M13 7.4 8 12.4a3 3 0 0 1-4.3-4.2l5.4-5.4a2 2 0 0 1 2.9 2.8L6.7 10.9a1 1 0 0 1-1.4-1.4l4.7-4.7"/>"#,
@@ -165,7 +169,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 66] = [
+const ALL: [Icon; 68] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -214,6 +218,8 @@ const ALL: [Icon; 66] = [
     Icon::Issue,
     Icon::Inbox,
     Icon::ExternalLink,
+    Icon::Chart,
+    Icon::Settings,
     Icon::Archive,
     Icon::Info,
     Icon::Lightbulb,

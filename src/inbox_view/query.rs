@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 
 use super::Item;
-use crate::run_view::text;
 use crate::sessions::filter::toggle_among;
 use crate::ui::query_field::Grammar;
 use crate::ui::{FilterField, FilterValue, Icon};
@@ -72,9 +71,9 @@ impl Query {
     pub fn matches(&self, item: &Item, unread: bool) -> bool {
         let rules = self.rules.iter().all(|(negated, key, values)| {
             let hit = match key {
-                Key::Author => values.contains(&text(&item.payload, "author").to_lowercase()),
+                Key::Author => values.contains(&item.field("author").to_lowercase()),
                 Key::Repo => {
-                    let repo = text(&item.payload, "repo").to_lowercase();
+                    let repo = item.field("repo").to_lowercase();
                     values.iter().any(|v| repo == *v || repo.ends_with(&format!("/{v}")))
                 }
                 Key::Kind => values.contains(&item.kind.to_lowercase()),
@@ -121,7 +120,7 @@ pub fn fields(items: &[&Item], text: &str) -> Vec<FilterField> {
 }
 
 fn text_of(item: &Item, key: &str) -> String {
-    text(&item.payload, key).to_owned()
+    item.field(key).to_owned()
 }
 
 #[cfg(test)]
@@ -132,19 +131,7 @@ mod tests {
     use crate::inbox_view::Item;
 
     fn item(title: &str, kind: &str, state: &str, repo: &str, num: u64, author: &str) -> Item {
-        Item {
-            id: format!("local/{title}"),
-            title: title.into(),
-            url: String::new(),
-            kind: kind.into(),
-            state: state.into(),
-            last_event_at: 0,
-            unread: false,
-            archived_at: None,
-            archived_reason: None,
-            tags: Vec::new(),
-            payload: json!({"repo": repo, "num": num, "author": author}),
-        }
+        Item::from_row(&json!({"id": format!("local/{title}"), "title": title, "kind": kind, "state": state, "data": {"repo": repo, "num": num, "author": author}})).unwrap()
     }
 
     fn passes(q: &str, i: &Item, unread: bool) -> bool {

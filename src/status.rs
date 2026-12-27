@@ -135,6 +135,15 @@ impl Level {
         }
     }
 
+    /// How a card says it went well or wrong. The other levels say nothing about an outcome.
+    pub fn outcome(self) -> Option<&'static str> {
+        match self {
+            Level::Error => Some("Problem"),
+            Level::Success => Some("Done"),
+            Level::NeedsYou | Level::Warning | Level::Info => None,
+        }
+    }
+
     pub fn tone(self) -> Tone {
         match self {
             Level::NeedsYou => Tone::Warm,

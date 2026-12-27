@@ -110,7 +110,9 @@ features:
   - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#see-a-projects-memories, status: verified, media: shot, since: 0.1.122 }
 
   # Inbox and automation
-  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: verified, media: shot, since: 0.1.81 }
+  - { id: inbox, area: Inbox, title: Inbox, folders and cards, page: guides/inbox.md, status: page, media: none, since: 0.1.81 }
+  - { id: inbox-cards, area: Inbox, title: Post cards (note, release, pull request, chart, image), page: guides/inbox.md#post-a-card, status: page, media: none, since: 0.1.346 }
+  - { id: inbox-notify, area: Inbox, title: Choose which cards of an inbox notify, page: guides/inbox.md#choose-what-notifies-you, status: page, media: none, since: 0.1.346 }
   - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: verified, media: none, since: 0.1.120 }
   - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: shot, since: 0.1.99 }
   - { id: workflow-change, area: Workflows, title: Change a workflow's nodes from the CLI, page: guides/workflows.md#from-an-agent-or-the-cli, status: page, media: none, since: 0.1.264 }

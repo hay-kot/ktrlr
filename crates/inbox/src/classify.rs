@@ -104,7 +104,7 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
     let Some(previous) = previous else {
         out.kind = "observed";
         out.attention = Attention::Activity;
-        out.summary = "Added to workspace".to_owned();
+        out.summary = "Added".to_owned();
         out.occurrence_key = Some(occurrence_key(current));
         out.detail = detail(None, current);
         return out;
@@ -158,7 +158,7 @@ pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Class
         None => {
             out.kind = "observed";
             out.attention = Attention::Activity;
-            out.summary = "Added to workspace".to_owned();
+            out.summary = "Added".to_owned();
         }
         Some(previous) => {
             let (was_ended, is_ended) = (lifecycle(previous) == Lifecycle::Terminal, out.lifecycle == Lifecycle::Terminal);

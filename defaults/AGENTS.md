@@ -2031,10 +2031,10 @@ Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default),
 `runs` (the Runs page with every background job the daemon runs, and
 `runs.open`; on by default), `drive` (the Drive page and pane for `.hive`
-documents, and `drive.open`; off by default), `inbox` (off by
-default and experimental: Settings > Features shows an Experimental badge, as
-`experimental: true` in the registry does for any feature; see "The inbox")
-and `conversation` (off by default and experimental; see "The conversation view").
+documents, and `drive.open`; off by default), `inbox` (the Inbox and Workflows
+sections and the feeds of cards; on by default, see "The inbox") and `conversation`
+(off by default and experimental: Settings > Features shows an Experimental badge, as
+`experimental: true` in the registry does for any feature; see "The conversation view").
 Pages need no feature to be hidden: the bar shows only what was opened (see Pages).
 
 ### The conversation view
@@ -4830,7 +4830,10 @@ The command prints a JSON array of objects, or JSON lines: one object per line
 read as the array. Each object needs a unique
 top-level `id` (text or a number; a number becomes text) and is the message
 as it is. `title`, `url`, `kind`, `state` and `updatedAt` (RFC 3339) are read
-as for any item, and `state` defaults to `open`. Empty output, an element or line that is
+as for any item, and `state` defaults to `open`. In an inbox it is a card, so `body`
+(Markdown), `level` (`info`, `success`, `error`) and `urgent` (true) count too, and with
+`kind` `release` or `chart` so does `data`, as for `ktrl inbox item post`; a kind the card
+does not know, or `data` that does not fit it, shows as a note. Empty output, an element or line that is
 not an object, bad JSON, a missing or repeated `id`, an exit code
 other than 0, a timeout (on macOS and Linux it also stops every process the
 command started) or more than 1 MiB of output fails the run: the source
@@ -5118,8 +5121,9 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   and answers its generated id. `ktrl inbox update <inbox> [--title ..]
   [--folder <id> | --folder ""] [--position n | --before <inbox> | --before ""] [--notify every|urgent|muted]`
   renames it, moves it or takes it out of its folder; the id stays. `--notify` says which
-  cards raise a notification: every new or changed card, only urgent ones (the default), or
-  none. The setting is the person's: change it only when they ask. `--before`
+  cards raise a notification: every new card, only urgent ones (the default), or none. An
+  update raises one only when the card turns urgent, turns into an error, or when what was
+  urgent worked out (level `success`). The setting is the person's: change it only when they ask. `--before`
   puts it ahead of a sibling inbox of the folder it ends up in (`""`: last) and
   renumbers that folder's inboxes; it refuses a non-sibling and `--position`
   with it. `ktrl inbox delete <inbox> [--force]` refuses
@@ -5256,24 +5260,26 @@ a filter shows every match whatever is folded. A person drags an inbox or a fold
 row's folder, or onto a folder to put it last inside (the daemon keeps the order: `inbox.update` and `inbox_folder.update` take
 `before`, an `<id>` of a sibling or an empty text for last; a drop never crosses machines). When the app knows other machines, a create asks which one in the same dialog as the
 name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
-space, beside the sessions and never inside the active one: items
-newest first under Today, Yesterday, This week and Older, an unread mark on
-each new item, an Archived group below the list (closed by default, read when
-it opens; its rows say Merged, Closed or Archived, and an archived item is never
-unread), and the selected item's title, repository and number, state,
-review and CI, author, branch, changed lines, labels, an Archive or Unarchive button, an Open in browser button, and an
-Activity timeline of the item's events (newest first, with how long ago; events
-that finished or reopened the item are marked, and activity reads stronger than
-trivial changes). An inbox counts as read after its tab has been open for about two
+space, beside the sessions and never inside the active one: its cards in one
+column, newest first under Today, Yesterday, This week and Older, a dot on each
+unread one, and an Archived group below them (closed by default, read when it
+opens; its cards say Merged, Closed or Archived, and an archived card is never
+unread). A card shows whole: its level and Urgent, its kind and age, its title, and
+the body, highlights, chart or picture. A long body is cut with More, and a pull
+request or issue keeps to its facts (state, repository and number, CI, review,
+changed lines). A click opens the card in a side panel, which resizes from its
+edge, with everything it has and its updates. The gear in the bar sets which cards
+notify: every card, urgent only or none (`inbox.update --notify`). A click on a
+card's notification opens the card. An inbox counts as read after its tab has been open for about two
 seconds. When a machine does not answer, its label dims and the
 connection strip at the bottom of the section names it with the reason; the
 other machines stay as they are. A workflow file the daemon refused shows its
 error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 
-- `inbox.open {inbox?}` opens an inbox (`<machine>/<id>`) as a tab
+- `inbox.open {inbox?, item?}` opens an inbox (`<machine>/<id>`) as a tab
   in its own space (`inbox:<inbox>`), and the active session keeps its tabs
   (default: the selected one in the section, else the first). A tab that shows it already
-  is shown instead.
+  is shown instead. `item` is a card's id: it opens in the side panel.
 - `inbox.refresh {inbox?, workflow?}` polls sources now and answers at once:
   those of the workflows that deliver to `inbox`, or those of `workflow`
   (both `<machine>/<id>`). Without a target it polls the inbox of the focused
@@ -5287,10 +5293,10 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `inbox.start_session {item?}` opens the New Session dialog for an item on
   its machine: its repository, a pull request's head branch, a name from its
   title, and a first prompt with its title, link and a summary of its body. The
-  session keeps the item as `source_item`, and the item's detail lists the
+  session keeps the item as `source_item`, and the opened card lists the
   sessions started from it. A person's call only: an agent calls
   `session.create` with `source_item` (and `branch` for a pull request's head).
-  `s` in an inbox tab, the item's ⋮ and its detail pane do the same.
+  `s` in an inbox tab, the item's ⋮ and the opened card do the same.
 - `inbox.send {item?, session?}` types the item's title, link and body summary
   into a running session's or chat's agent (`session.send`, never forced) and
   answers `{item, session}`. A person's call without `session` opens the Send
@@ -5299,11 +5305,11 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `session.action {session, action}` runs a session or statusbar action of the session's machine's `actions.yml` on that session, through its dialog when it has inputs (see "Actions on inbox items and sessions")
 - The reading keys of an inbox tab (`view:inbox` in keys.json) work while the
   search box does not have the keyboard: `j`/`k` or down/up
-  (`inbox.next`, `inbox.prev`) move the selection through the open list as the
-  rows show it and scroll to it (the first press takes the first row, and the
+  (`inbox.next`, `inbox.prev`) move the selection through the open cards as the
+  column shows them and scroll to it (the first press takes the first card, and the
   ends hold); `o` or Enter (`inbox.open_url`) opens the item's link in the
   browser; `e` archives; `r` refreshes the inbox; `p` (`inbox.details
-  {show?}`) hides or shows the detail pane; `shift-a` (`inbox.seen
+  {show?}`) opens or closes the selected card in the side panel; `shift-a` (`inbox.seen
   {inbox?}`) marks the inbox seen now; `/` (`inbox.search {query?}`) puts the
   keyboard in the search box, or sets the search with `query`; Esc
   (`inbox.escape`) clears the search, then the selection. Each takes `pane` to
@@ -5316,19 +5322,19 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   `tag:` matches its inbox's, that inbox's folder's and its repository's tags
   on the machine that keeps the inbox. Its Filter dropdown lists the authors,
   repositories, kinds, states and tags of the loaded items with counts, and ticking
-  one writes its token. `inbox.sort {order?}` orders the open list: `newest`
+  one writes its token, and All and Unread beside it write `is:unread`. `inbox.sort {order?}` orders the open cards: `newest`
   (default), `oldest`, or `unread` (newest first, with unread ahead of read
   inside each Today, Yesterday, This week and Older divider); without `order`
   it goes to the next one, and the sort button next to the search box does the
-  same. The tab keeps its search, sort and detail pane with its other state, so
+  same. The tab keeps its search, sort and side panel with its other state, so
   they come back after a restart.
-- The detail pane shows the selected item: its source (GitHub, or Command for an
-  exec source), kind, state, review and CI, author, branch, size, labels and
-  description, and for a GitHub pull request its reviewers with where each
-  stands and every check with its state (`inbox_item.pr` of the item's
-  machine, asked once the selection rests; a check with a link opens it), then
-  the item's activity. Its top line, and a list row under the pointer or
-  selected with the keys, carry Open in browser, Copy link and Archive.
+- The side panel shows the opened card: all of its body, chart or picture, the
+  sessions started from it, for a GitHub pull request also its branch, labels,
+  reviewers with where each stands and every check with its state
+  (`inbox_item.pr` of the item's machine, asked while the panel is open; a check
+  with a link opens it), then its updates, newest first. Its top line has Start
+  session, Send to session, Open in browser, Copy link and Archive; a card under
+  the pointer or selected with the keys has the last three.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips. `inbox.go` (`cmd-shift-i`, `ctrl-shift-i` off macOS)
   goes there from any page: the Code page, its Inbox panel and the selected inbox's tab.

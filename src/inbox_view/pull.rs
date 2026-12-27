@@ -1,6 +1,6 @@
-//! What the detail pane shows of a GitHub pull request beyond its row: who reviews it and each of its checks. The poll's search
-//! leaves these out (GitHub times out resolving every check for a page of results), so the pane asks `inbox_item.pr` for the
-//! selected pull request only, on the item's own machine.
+//! What an opened pull request card shows beyond its facts: who reviews it and each of its checks. The poll's search
+//! leaves these out (GitHub times out resolving every check for a page of results), so the view asks `inbox_item.pr` for the
+//! opened pull request only, on the item's own machine.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -51,23 +51,6 @@ impl PullDetail {
             })
             .collect::<Vec<_>>()
             .join(", ")
-    }
-}
-
-/// Whether the pane asks about an item at all: only GitHub pull requests have reviewers and checks to show.
-pub fn applies(source_kind: &str, item_kind: &str) -> bool {
-    source_kind == "github" && item_kind == "pr"
-}
-
-/// Words for the source an item came from, for the badge in the detail pane: the host only when it is not github.com.
-pub fn source_label(kind: &str, scope: &str) -> String {
-    match kind {
-        "github" if scope.is_empty() || scope == "github.com" => "GitHub".to_owned(),
-        "github" => format!("GitHub · {scope}"),
-        "exec" => "Command".to_owned(),
-        "cron" => "Schedule".to_owned(),
-        "" => String::new(),
-        other => other.to_owned(),
     }
 }
 
@@ -145,7 +128,7 @@ fn check_row(index: usize, row: &CheckRow, open_url: impl Fn(String, &mut App) +
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckRow, PullDetail, Reviewer, applies, source_label};
+    use super::{CheckRow, PullDetail, Reviewer};
     use crate::status::{Check, Review};
     use serde_json::json;
 
@@ -166,14 +149,5 @@ mod tests {
         let detail = PullDetail { reviewers: vec![], checks: vec![row(Check::Failing), row(Check::Passing), row(Check::Passing), row(Check::Skipped)] };
         assert_eq!(detail.check_summary(), "1 failing, 2 passing, 1 skipped");
         assert_eq!(PullDetail::default().check_summary(), "");
-    }
-
-    #[test]
-    fn only_github_pull_requests_ask_and_the_badge_names_a_host_other_than_github_com() {
-        assert!(applies("github", "pr") && !applies("github", "issue") && !applies("exec", "pr"));
-        assert_eq!(source_label("github", "github.com"), "GitHub");
-        assert_eq!(source_label("github", "ghe.acme.io"), "GitHub · ghe.acme.io");
-        assert_eq!(source_label("exec", "work/feed"), "Command");
-        assert_eq!(source_label("cron", "work/morning"), "Schedule");
     }
 }

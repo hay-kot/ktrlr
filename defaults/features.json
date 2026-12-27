@@ -44,9 +44,8 @@
     {
       "id": "inbox",
       "title": "Inbox",
-      "about": "Pull requests and issues from GitHub searches, collected on one home machine into inboxes you read. A side panel in Code lists them, and each opens as a tab with an item list and detail.",
-      "default": false,
-      "experimental": true,
+      "about": "Feeds of cards from your agents, workflows and GitHub searches: notes, releases, pull requests, charts and images. A section in Code's sidebar lists them, and each opens as a tab.",
+      "default": true,
       "adds": {
         "sections": ["inbox", "workflows"],
         "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"], "own_header": true, "new": "inbox.new" }, { "kind": "workflow", "title": "Workflow", "icon": "flow", "view": "workflow", "where": ["commands"], "own_header": true, "new": "workflow.new" }],

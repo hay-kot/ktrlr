@@ -1,26 +1,24 @@
 ---
 title: Inbox
-description: Read the pull requests, issues and other items that workflows and agents collect, in inboxes and folders on every machine.
+description: Read what agents and workflows report as cards, in inboxes and folders on every machine, and choose which cards notify you.
 ---
 
 # Inbox
 
-An inbox is a list of items to read. Items are pull requests and issues from a GitHub search, lines a command prints, or notes an agent posts. [Workflows](workflows.md) fill inboxes. Read items in the Inbox section of the Code sidebar or in an inbox tab.
-
-![The Inbox section with the inboxes Incidents and Builds and a Team folder holding Pull requests and Releases. The Pull requests tab lists five items under Today, and the selected acme/api#412 shows its description and activity on the right.](../assets/shots/shot-inbox-view.webp)
+An inbox is a feed of cards to read. A card is a note, a release, a pull request, an issue, a chart or an image. Agents and scripts post cards, and [workflows](workflows.md) deliver them. Read them in the Inbox section of the Code sidebar or in an inbox tab.
 
 ## Turn it on
 
-The inbox is experimental and off by default. Open **Settings > Features** and turn on **Inbox**. This adds the **Inbox** and **Workflows** sections to the Code sidebar. The `ktrl inbox` and `ktrl workflow` commands work without it.
+The inbox is on by default. If you used ktrlr before it was, your saved choice stays: open **Settings > Features** and turn on **Inbox**. This adds the **Inbox** section to the Code sidebar, and the **Workflows** section to the list of sections you can show. The `ktrl inbox` and `ktrl workflow` commands work without it.
 
 To show or hide the sections, click **Sidebar sections** (the layers button) in the Code sidebar.
 
 ## How inboxes fit together
 
 - An **inbox** lives on one machine and has a title, an id such as `box/in-3k9x0abq` and an optional folder.
-- A **workflow** delivers items into inboxes. See [Workflows](workflows.md).
-- An **item** is unread until you see it. It keeps a history of updates, merges, closes and reopens.
-- A merged or closed item **archives** itself. A reopened one comes back. You can also archive by hand. The daemon deletes an archived item after 90 days.
+- A **workflow** delivers cards into inboxes. See [Workflows](workflows.md).
+- A **card** is unread until you see it. It keeps a history of updates, merges, closes and reopens.
+- A card of a merged or closed pull request or issue **archives** itself. A reopened one comes back. You can also archive by hand. The daemon deletes an archived item after 90 days.
 - Every machine keeps its own inboxes, items and workflows.
 
 ## Make inboxes and folders
@@ -56,23 +54,55 @@ Replace `<inbox>` and `<folder>` with the ids that the create commands print, su
 ## Where items come from
 
 - **Workflows**: a GitHub search, a command that prints JSON, or a schedule, through a workflow's `deliver` node. See [Workflows](workflows.md).
-- **Agents and scripts**: `ktrl inbox item post` adds one item:
+- **Agents and scripts**: `ktrl inbox item post` posts one card.
+
+## Post a card
 
 ```sh
-ktrl inbox item post <inbox> "Nightly summary" --body "Two builds failed overnight." --key nightly
+ktrl inbox item post <inbox> "Two nightly builds failed" --level error --body "Both stop at the same test." --key nightly
 ```
 
-The title is one line. `--url` takes an http or https link. `--body` takes Markdown. A post with a `--key` that the inbox already holds replaces that item's title, link and body. The item shows as unread when one of them changed. Without `--key`, every post adds an item.
+The title is one line that says the outcome. `--body` takes Markdown, and `--url` an http or https link.
+
+- `--level` says what happened: `info` (the default), `success` or `error`.
+- `--urgent` says the card is worth interrupting you for.
+- `--key` names the card. A post with a key that the inbox already holds replaces the whole card and moves it to the top. Without a key, every post adds a card.
+
+`--kind` picks what the card shows:
+
+| Kind | What to pass |
+| --- | --- |
+| `note` | Nothing more. This is the default. |
+| `release` | `--data '{"version": "v2.14.0", "highlights": ["Faster search"]}'`, with at most three highlights. The full notes go in `--body`. |
+| `pr` | `--url` with the pull request. ktrlr reads its state, checks and size from GitHub. |
+| `chart` | `--data` with the fields of a [`ktrlr-chart`](drive-markdown.md) block, as JSON. |
+| An image | `--image <file>` in place of `--kind`: a PNG, JPEG, GIF or WebP file of at most 2 MiB. `--data '{"alt": "..."}'` describes it. |
+
+Post what you want to read hours later: something shipped, broke or needs a decision. Leave out progress and plans.
+
+## Choose what notifies you
+
+Click the gear (**Feed settings**) in the inbox's bar and pick one:
+
+- **Every card**: each new card notifies.
+- **Urgent only**: only urgent cards do. This is the default.
+- **Muted**: none do. Cards still arrive and count as unread.
+
+An update notifies only when the card turns urgent, turns into an error, or when what was urgent worked out. More than three cards from one poll become one notification. Click a notification to open its card. [Notifications](notifications.md) has the settings for sounds, toasts and quiet hours.
+
+From a terminal, use `ktrl inbox update <inbox> --notify every` (or `urgent`, `muted`).
 
 ## Read an inbox
 
 Click an inbox in the section to open it as a tab in its own space, beside your sessions. <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> on Linux) goes to the inbox from any page.
 
-The list shows items newest first under **Today**, **Yesterday**, **This week** and **Older**. New items have an unread mark. The **Archived** group below the list is closed until you open it. An inbox counts as read after its tab is open for about two seconds.
+The cards show in one column, newest first, under **Today**, **Yesterday**, **This week** and **Older**. A dot marks an unread one. The **Archived** group below them is closed until you open it. An inbox counts as read after its tab is open for about two seconds.
 
-Select an item to see its detail: source (**GitHub** or **Command**), kind, state, review and CI, author, branch, size, labels and description. A GitHub pull request also lists its reviewers and checks. **Activity** lists the item's history, newest first.
+Click a card to open it in the side panel, with its full text and its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it.
 
-The detail's top line, and a row under the pointer, carry **Open in browser**, **Copy link** and Archive.
+The panel's top line, and a card under the pointer, carry **Open in browser**, **Copy link** and Archive.
+
+When a machine cannot be reached, a line at the bottom says so and the cards you had stay, faded.
 
 ### Keys
 
@@ -80,20 +110,20 @@ These keys work in an inbox tab when the search box does not have the keyboard:
 
 | Key | What it does |
 | --- | --- |
-| <kbd>J</kbd> / <kbd>K</kbd>, <kbd>Down</kbd> / <kbd>Up</kbd> | Move to the next or previous item. |
-| <kbd>O</kbd> or <kbd>Enter</kbd> | Open the item's link in the browser. |
-| <kbd>E</kbd> | Archive the item, or bring an archived one back. |
+| <kbd>J</kbd> / <kbd>K</kbd>, <kbd>Down</kbd> / <kbd>Up</kbd> | Move to the next or previous card. |
+| <kbd>O</kbd> or <kbd>Enter</kbd> | Open the card's link in the browser. |
+| <kbd>E</kbd> | Archive the card, or bring an archived one back. |
 | <kbd>S</kbd> | Start a session from the item. |
 | <kbd>Shift</kbd>+<kbd>S</kbd> | Send the item to a running session or chat. |
 | <kbd>R</kbd> | Poll the inbox's sources now. |
-| <kbd>P</kbd> | Hide or show the detail pane. |
+| <kbd>P</kbd> | Open or close the card in the side panel. |
 | <kbd>Shift</kbd>+<kbd>A</kbd> | Mark the whole inbox seen. |
 | <kbd>/</kbd> | Put the keyboard in the search box. |
 | <kbd>Esc</kbd> | Clear the search, then the selection. |
 
 ### Search and sort
 
-The search box filters the loaded items, open and archived:
+The search box filters the loaded cards, open and archived. **All** and **Unread** beside it are a short way to `is:unread`.
 
 | Query | Matches |
 | --- | --- |
@@ -107,11 +137,11 @@ The search box filters the loaded items, open and archived:
 
 Other words match the title or `repo#num`. **Filter** beside the box lists the authors, repositories, kinds, states and tags of the loaded items with counts. Tick one to write its query.
 
-The sort button cycles **Newest**, **Oldest** and **Unread first**. The tab keeps its search, sort and detail pane across restarts.
+The sort button cycles **Newest**, **Oldest** and **Unread first**. The tab keeps its search, sort and side panel across restarts.
 
 ## Start a session from an item
 
-Press <kbd>S</kbd>, or pick **Start session...** in the item's **⋮** menu. New Session opens on the item's machine. It fills in the repository, a pull request's head branch, a name from the title, and a first prompt. The prompt has the title, the link and a summary of the body. The session keeps the item, and the item's detail lists its sessions.
+Press <kbd>S</kbd>, or pick **Start session...** in the item's **⋮** menu. New Session opens on the item's machine. It fills in the repository, a pull request's head branch, a name from the title, and a first prompt. The prompt has the title, the link and a summary of the body. The session keeps the item, and the opened card lists its sessions.
 
 To hand the item to a running agent, press <kbd>Shift</kbd>+<kbd>S</kbd> or pick **Send to session...**. Then pick a session or chat. ktrlr types the item's title, link and summary into its agent.
 
@@ -125,14 +155,15 @@ The item's **⋮** menu also lists the actions in `actions.yml` that apply to it
 | --- | --- |
 | `ktrl inbox list` | Folders and inboxes of every machine, with `unread` and `open` counts. |
 | `ktrl inbox create <title>` | Make an inbox. `--folder` and `--machine` place it. |
-| `ktrl inbox update <inbox>` | Rename it (`--title`), move it (`--folder`) or reorder it (`--before`). |
+| `ktrl inbox update <inbox>` | Rename it (`--title`), move it (`--folder`), reorder it (`--before`) or choose what notifies (`--notify`). |
 | `ktrl inbox delete <inbox>` | Delete it. `--force` while a workflow still delivers to it. |
 | `ktrl inbox folder create` / `update` / `delete` | Manage folders. `--parent` nests one. |
 | `ktrl inbox seen <inbox>` | Mark the inbox seen now. |
 | `ktrl inbox item list <inbox>` | Open items, newest first. `--archived` for the archived ones. |
 | `ktrl inbox item show <item>` | One item with its inboxes and its events. |
 | `ktrl inbox item archive <item>` | Archive an item. `--archived false` brings it back. |
-| `ktrl inbox item post <inbox> <title>` | Post an item. |
+| `ktrl inbox item post <inbox> <title>` | Post a card, or update one by its `--key`. |
+| `ktrl inbox item image <item>` | The picture of an image card. |
 | `ktrl inbox item pr <item>` | A pull request item's reviewers and checks. |
 
 Every command takes `--machine`. An id with a machine part, such as `box/in-3k9x0abq`, picks that machine. The full input of each op is in the [protocol reference](../docs/ktrl-protocol.md#op-index).
@@ -141,8 +172,8 @@ Every command takes `--machine`. An id with a machine part, such as `box/in-3k9x
 
 | Setting or file | What it does |
 | --- | --- |
-| **Settings > Features > Inbox** (`features.json` `inbox`) | Shows the Inbox and Workflows sections and their views. Off by default. |
-| **Settings > Look > Markdown text size > Inbox items** (`settings.json` `markdown.inbox`) | The text size of item descriptions. Default 13. |
+| **Settings > Features > Inbox** (`features.json` `inbox`) | Shows the Inbox and Workflows sections and their views. On by default. |
+| **Settings > Look > Markdown text size > Inbox items** (`settings.json` `markdown.inbox`) | The text size of card bodies. Default 13. |
 | `inbox.db` in the data folder | Where a machine keeps its inboxes, folders, items and read marks (`ktrl daemon paths` shows the folder). |
 
 ## Related

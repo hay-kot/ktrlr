@@ -233,6 +233,15 @@ fn session_nav_args(session: &str, row: &Value) -> Value {
     args
 }
 
+/// `inbox.open`'s args for a notification about a card, or about several of them when it names none.
+fn card_open_args(inbox: &str, item: Option<&str>, machine: Option<&str>) -> Value {
+    let mut args = json!({ "inbox": crate::mirror::qualify(inbox, machine) });
+    if let Some(item) = item {
+        args["item"] = json!(crate::mirror::qualify(item, machine));
+    }
+    args
+}
+
 /// A toast from a history row alone: the daemon's title and body, for a terminal the window no longer holds and for rows no agent raised.
 fn row_notification(row: &Value, level: &str) -> Value {
     json!({ "title": row["title"], "body": row["body"], "level": level })
@@ -2735,6 +2744,10 @@ impl AppWindow {
                 InboxViewEvent::Archive { item, archived } => this.run("inbox.archive", json!({ "item": item, "archived": archived }), window, cx),
                 InboxViewEvent::Actions { item, actions, anchor } => this.open_item_actions_menu(item, actions, *anchor, window, cx),
                 InboxViewEvent::Command(name, args) => this.run(name, args.clone(), window, cx),
+                InboxViewEvent::Notify(notify) => {
+                    let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
+                    this.daemon_write("inbox.update", json!({ "inbox": inbox, "notify": notify }), window, cx);
+                }
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
@@ -2810,7 +2823,7 @@ impl AppWindow {
     /// the session that was active stays as it was. It goes around `view_content`, as the workspace editor does, because the
     /// kind is for its own commands and fits no session.
     fn open_inbox(&mut self, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        crate::inbox_view::check_inbox(inbox)?;
+        let inbox = &crate::inbox_view::normalize_inbox(inbox)?;
         if let Some((panel, _)) = &self.inbox_panel {
             panel.update(cx, |p, cx| p.select(Some(inbox.to_owned()), cx));
         }
@@ -6823,7 +6836,9 @@ impl AppWindow {
             (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "nav.go", "args": nav_args(addr, row) }),
             (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "nav.go", "args": session_nav_args(&id, row) }),
             (_, session) => {
-                if let Some(url) = row["target_url"].as_str() {
+                if let Some(inbox) = row["inbox"].as_str() {
+                    notification["action"] = json!({ "name": "inbox.open", "args": card_open_args(inbox, row["item"].as_str(), machine) });
+                } else if let Some(url) = row["target_url"].as_str() {
                     notification["action"] = json!({ "name": "url.open", "args": { "url": url } });
                 } else if let Some(id) = session.filter(|id| self.session_item(id).is_some()) {
                     // A session with no tab open here: nav.go opens it as its sidebar row would.
@@ -10128,7 +10143,13 @@ impl AppWindow {
                 let Some((panel, _)) = self.inbox_panel.as_ref() else { return self.fail("the inbox is not ready yet") };
                 let default_inbox = panel.read_with(cx, |p, _| p.default_inbox());
                 let Some(inbox) = Self::owned(a, "inbox").or(default_inbox) else { return self.fail("no inbox to open: `ktrl inbox list` shows them") };
-                let r = self.open_inbox(&inbox, window, cx);
+                let r = self.open_inbox(&inbox, window, cx).and_then(|opened| {
+                    let Some(item) = a["item"].as_str() else { return Ok(opened) };
+                    self.sync_pane_views(window, cx);
+                    let view = opened["pane"].as_str().and_then(|pane| self.inbox_views.get(pane)).map(|(v, _)| v.clone()).ok_or("the inbox did not open")?;
+                    view.update(cx, |v, cx| v.open_card(item, cx));
+                    Ok(opened)
+                });
                 self.answer(r);
             }
             n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape" | "inbox.details") => {
@@ -23681,8 +23702,13 @@ mod tests {
             assert_eq!(session_tabs(this), before);
             let other = this.run_as("inbox.open", json!({ "inbox": "box/in-team" }), false, window, cx);
             assert_ne!(other["tab"], json!(tab));
-            assert!(this.run_as("inbox.open", json!({ "inbox": "in-mine" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("inbox.open", json!({ "inbox": "box/in/mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
+            let on_card = this.run_as("inbox.open", json!({ "inbox": "box/in-mine", "item": "box/i-1" }), false, window, cx);
+            assert_eq!(on_card["tab"], json!(tab), "a card opens in its inbox's tab");
+            let pane = on_card["pane"].as_str().unwrap();
+            assert_eq!(this.inbox_views[pane].0.read(cx).selected(), Some("box/i-1"));
+            this.inbox_views[pane].0.clone().update(cx, |v, cx| v.act("inbox.escape", &json!({}), window, cx)).unwrap();
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
             let error = |this: &mut super::AppWindow, args: serde_json::Value, person: bool, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
                 let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -28392,6 +28418,18 @@ export default class Probe extends View {
             this.deliver_notifications(window, cx);
         });
         assert_eq!(seen(cx)["action"], json!({ "name": "nav.go", "args": { "terminal": "t1" } }));
+        // A card's notification opens the card, not its link.
+        view.update_in(cx, |this, window, cx| {
+            let mut row = notification_row(7, "raised", "", "box");
+            row["kind"] = json!("inbox");
+            row["terminal"] = json!(null);
+            row["target_url"] = json!("https://example.com/pr/9");
+            row["inbox"] = json!("in-1");
+            row["item"] = json!("i-1");
+            crate::daemon::push_notification_for_test(row);
+            this.deliver_notifications(window, cx);
+        });
+        assert_eq!(seen(cx)["action"], json!({ "name": "inbox.open", "args": { "inbox": "box/in-1", "item": "box/i-1" } }));
     }
 
     /// A history row as the daemon lists it.

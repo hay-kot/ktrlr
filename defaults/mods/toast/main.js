@@ -36,6 +36,7 @@ function actionLabel(action) {
     case "space.select": return "Open session";
     case "nav.go": return action.args?.terminal ? "Go to agent" : "Open session";
     case "url.open": return "Open link";
+    case "inbox.open": return action.args?.item ? "Open card" : "Open inbox";
     default: return "Open";
   }
 }

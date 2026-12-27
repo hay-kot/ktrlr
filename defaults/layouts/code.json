@@ -148,7 +148,6 @@
                   "title": "Inbox",
                   "type": "block",
                   "background": "section_body",
-                  "hidden": true,
                   "size": {
                     "weight": 1
                   },

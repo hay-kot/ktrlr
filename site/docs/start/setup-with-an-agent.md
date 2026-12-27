@@ -24,7 +24,7 @@ In the chat, type `/setup` and send it. The agent runs read-only `ktrl` commands
 3. **Repo folders**: the folders that hold your repos.
 4. **Other machines**: a computer or server you reach over ssh.
 5. **Where things live**: your config folder, data folder, Drive and plugins.
-6. **Features**: Tasks, Drive, Inbox and the Conversation view start off. It turns on the ones you want.
+6. **Features**: Tasks, Drive and the Conversation view start off. It turns on the ones you want.
 7. **Keys and look**: theme, font, zoom and keys.
 8. **A first useful thing**: a coding session, an agent workspace or a plugin.
 
