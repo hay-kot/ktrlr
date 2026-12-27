@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.346] - 2026-12-27
+
 ### Inbox
 
 #### Features
