@@ -114,6 +114,7 @@ pub(crate) struct Transcript {
     /// The subagents that go on after their call.
     runs: pi::background::Runs,
     shell_stops: pi::shells::StopCommands,
+    shell_ends: pi::shells::EarlyEnds,
     /// `restart` emptied it or an item moved since the runtime last looked: clients must take the whole list for the items they hold.
     restarted: bool,
     /// The calls that other calls made since the runtime last looked, and whether each went in before other items.

@@ -12947,7 +12947,7 @@ fn a_pi_status_that_follows_another_at_once_reaches_an_open_view() {
 }
 
 /// A `pi --mode rpc` with an extension that runs shells in the background. A prompt starts one, whose output is in `$0.log<run>`, and settles.
-/// `/shells kill <id>` ends it, or throws while the file `$0.stuck` exists. It keeps every record it reads in `$0.in`.
+/// `/shells kill <id>` ends it, or throws while the file `$0.stuck` exists. While `$0.counts` exists its status text still counts the shell. It keeps every record it reads in `$0.in`.
 #[cfg(unix)]
 const SHELLS_PI: &str = r#"#!/bin/sh
 status() { printf '{"type":"extension_ui_request","id":"s","method":"setStatus","statusKey":"%s","statusText":"%s"}\n' "$1" "$2"; }
@@ -12963,7 +12963,7 @@ while IFS= read -r line; do
       if [ -e "$0.stuck" ]; then
         printf '{"type":"extension_error","extensionPath":"command:shells","event":"command","error":"Unknown shell job: shell-1"}\n'
       else
-        status shells ''
+        [ -e "$0.counts" ] || status shells ''
         printf '{"type":"message_end","message":{"role":"custom","customType":"shell-complete","content":"done","timestamp":50,"details":{"jobs":[{"id":"shell-1","status":"killed","path":"%s","summary":"shell-1 killed 2s (exit 143): npm run dev"}]}}}\n' "$log"
       fi
       printf '{"id":"%s","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id" ;;
@@ -13025,6 +13025,20 @@ fn a_background_shell_of_pi_shows_its_output_and_stops_also_after_a_daemon_resta
     conn.call("conversation.task_stop", json!({"session": id, "call": "c1"})).unwrap();
     let sent = std::fs::read_to_string(format!("{}.in", pi.display())).unwrap();
     assert_eq!(sent.matches("/shells kill").count(), 1, "a shell that ended is not stopped again");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_status_text_that_counts_more_shells_than_run_reaches_an_open_view_when_one_ends() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, pi) = shells_pi(&h, &mut conn, "pi-shell-count");
+    std::fs::write(format!("{}.counts", pi.display()), "").unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    conn.call("conversation.task_stop", json!({"session": id, "call": "c1"})).unwrap();
+    sub.event_matching(|kind, data| kind == "conversation.changed" && data["extension_statuses"].as_array().is_some_and(|s| s.iter().any(|s| s["text"] == "shells (1)")));
     conn.call("session.stop", json!({"session": id})).unwrap();
 }
 

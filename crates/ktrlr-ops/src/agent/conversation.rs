@@ -413,7 +413,8 @@ pub struct BackgroundTask {
     /// How it exited, when the agent said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.
+    /// When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can
+    /// lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
     /// How long it ran, once it ended and the agent said.

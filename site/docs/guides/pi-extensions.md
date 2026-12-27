@@ -209,6 +209,7 @@ Send a message with `pi.sendMessage()`. Its `details` have one entry for each sh
 - The fields of a single shell can also stand in `details` without `jobs`.
 - A message can wait until the turn ends, and the shell shows as running until then. To report the end at once, call `pi.appendEntry("shell-end", { jobs })` too. It starts no turn, and the model does not see it.
 - When pi ends, ktrlr shows the shells that still run as ended with pi.
+- When pi reloads its extensions, its process goes on. Report the shells that your extension stops then, with `pi.appendEntry()`.
 
 ### Let ktrlr stop a shell
 

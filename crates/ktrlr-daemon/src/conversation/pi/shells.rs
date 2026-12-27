@@ -21,6 +21,11 @@ const MAX_SUMMARY: usize = 400;
 /// The stop commands that extensions named, by the call that started the shell.
 pub(in crate::conversation) type StopCommands = BTreeMap<String, String>;
 
+/// Reports of shells that no call has started yet, by output file. pi holds back the results of calls that ran at once until the last one is
+/// done, so a shell can end in pi's file before its call says that it runs on.
+pub(in crate::conversation) type EarlyEnds = BTreeMap<String, Value>;
+const MAX_EARLY_ENDS: usize = 64;
+
 /// How a report says a shell ended.
 struct End {
     status: BackgroundStatus,
@@ -74,6 +79,9 @@ fn start(items: &mut Transcript, id: &str, job: &str, path: &str, details: &Valu
     let started_at = details["startedAt"].as_u64().or(item.started_at);
     let task = BackgroundTask { id: job.to_owned(), started_at, output_file: Some(path.to_owned()), ..BackgroundTask::default() };
     item.tool.get_or_insert_default().background = Some(task);
+    if let Some(early) = items.shell_ends.remove(path) {
+        changed.extend(notice(items, &early).into_iter().filter(|other| other != id));
+    }
     changed
 }
 
@@ -84,7 +92,12 @@ pub(super) fn notice(items: &mut Transcript, details: &Value) -> Vec<String> {
     let mut changed = Vec::new();
     for job in jobs {
         let (Some(end), Some(path)) = (job["status"].as_str().and_then(End::of), job["path"].as_str()) else { continue };
-        let Some(call) = ended(items, path, &end, job) else { continue };
+        let Some(call) = ended(items, path, &end, job) else {
+            if items.shell_ends.len() < MAX_EARLY_ENDS {
+                items.shell_ends.insert(path.to_owned(), job.clone());
+            }
+            continue;
+        };
         changed.push(end_row(items, &call, path, &end));
         changed.push(call);
     }
@@ -159,11 +172,14 @@ pub(in crate::conversation) fn lose(items: &mut Transcript) -> bool {
 }
 
 /// Whether an extension's status `text` only counts the shells that the conversation shows itself: `shells (2)`. The extension says it a
-/// moment before the result of the call does, so a call at work can be one of them.
+/// moment before the result of the call does, so a call at work can be one of them. That holds only for an extension that reports its shells:
+/// the count of another one shows nowhere else.
 pub(in crate::conversation) fn repeats(items: &Transcript, text: &str) -> bool {
     let Some(count) = text.strip_prefix("shells (").and_then(|rest| rest.strip_suffix(')')).and_then(|count| count.parse::<usize>().ok()) else { return false };
-    let open_calls = items.items.iter().filter(|item| item.tool.as_ref().is_some_and(|tool| tool.status == ToolStatus::Running)).count();
-    count <= running(items).count() + open_calls
+    let tools = || items.items.iter().filter_map(|item| item.tool.as_ref());
+    let reported = tools().any(|tool| tool.background.is_some());
+    let open_calls = tools().filter(|tool| tool.status == ToolStatus::Running).count();
+    count <= running(items).count() + if reported { open_calls } else { 0 }
 }
 
 /// An id that can stand in a command line.
@@ -282,6 +298,50 @@ mod tests {
 
         let file = filed(&[call("a", "one", 1), started("a", "shell-1", &path(1))]) + &format!("{}\n", json!({"type": "custom", "id": "x", "parentId": "e1", "data": jobs}));
         assert_eq!(task(&load(&file), "a").status, BackgroundStatus::Stopped);
+    }
+
+    #[test]
+    fn a_result_that_comes_again_does_not_start_an_ended_shell_again() {
+        let result = started("a", "shell-1", &path(1));
+        let ended = json!({"type": "custom", "id": "x", "customType": "shell-end", "data": {"jobs": [job("shell-1", "completed", &path(1), "1s (exit 0)")]}});
+        let (mut fold, mut items) = (Fold::default(), Transcript::default());
+        for record in [
+            json!({"type": "message_end", "message": call("a", "one", 1)}),
+            json!({"type": "tool_execution_end", "toolCallId": "a", "toolName": "bash", "isError": false, "result": {"content": result["content"], "details": result["details"]}}),
+            json!({"type": "entry_appended", "entry": ended}),
+            json!({"type": "message_end", "message": result}),
+        ] {
+            fold.apply(&mut items, &record);
+        }
+        assert_eq!(task(&items, "a").status, BackgroundStatus::Completed);
+    }
+
+    #[test]
+    fn an_end_said_only_as_the_turn_settles_ends_the_shell() {
+        let (mut fold, mut items) = (Fold::default(), live(&[call("a", "one", 1), started("a", "shell-1", &path(1))]));
+        let settled = json!({"type": "custom_message", "id": "y", "customType": "shell-complete", "details": {"jobs": [job("shell-1", "completed", &path(1), "1s (exit 0)")]}});
+        fold.apply(&mut items, &json!({"type": "entry_appended", "entry": settled}));
+        assert_eq!(task(&items, "a").status, BackgroundStatus::Completed);
+    }
+
+    #[test]
+    fn an_end_entry_before_the_result_of_the_call_counts_from_the_file() {
+        let jobs = json!({"jobs": [job("shell-1", "failed", &path(1), "12s (exit 3)")]});
+        let entries = [
+            json!({"type": "message", "id": "e0", "parentId": null, "message": call("a", "one", 1)}),
+            json!({"type": "custom", "id": "e1", "parentId": "e0", "customType": "shell-end", "data": jobs}),
+            json!({"type": "message", "id": "e2", "parentId": "e1", "message": started("a", "shell-1", &path(1))}),
+        ];
+        let file: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+        assert_eq!(stands(&load(&file), "a"), (BackgroundStatus::Failed, Some(3), Some(12_000)));
+    }
+
+    #[test]
+    fn an_unrelated_open_call_does_not_hide_a_count_the_list_does_not_show() {
+        let items = live(&[call("a", "ls", 1)]);
+        assert_eq!(items.get("a").unwrap().tool.as_ref().unwrap().status, ToolStatus::Running);
+        assert!(!at_work(&items));
+        assert!(!repeats(&items, "shells (1)"), "the list shows no shell, so the text must stay");
     }
 
     #[test]

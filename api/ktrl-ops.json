@@ -4020,7 +4020,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -5349,7 +5349,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -6599,7 +6599,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -8167,7 +8167,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -9417,7 +9417,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -10676,7 +10676,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -11925,7 +11925,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -13363,7 +13363,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -14616,7 +14616,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -15866,7 +15866,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -17121,7 +17121,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -18389,7 +18389,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -19639,7 +19639,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -20884,7 +20884,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -22138,7 +22138,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -22867,7 +22867,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -24138,7 +24138,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -25473,7 +25473,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -84792,7 +84792,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -85855,7 +85855,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -86923,7 +86923,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -88104,7 +88104,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -89204,7 +89204,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -91083,7 +91083,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -97267,7 +97267,7 @@
                 ]
               },
               "started_at": {
-                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "description": "When it started (ms since the Unix epoch): as the agent said, else when the daemon saw it. One read back from the agent's history can\nlack it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
