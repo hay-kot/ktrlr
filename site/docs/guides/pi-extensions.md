@@ -165,7 +165,7 @@ A person can read a subagent's messages and tool calls when it is a pi of its ow
 
 ## Report background shells
 
-A tool can return while its command still runs, such as a dev server. ktrlr then shows the command in the [shells list](conversation-view.md#watch-background-shells), with its output, web addresses and **Stop**. ktrlr reads the fields, not the name of the tool or the extension.
+A tool can return while its command still runs, such as a dev server. The [shells list](conversation-view.md#watch-background-shells) then shows the command. It also shows the output, the web addresses and **Stop**. ktrlr reads the fields, not the name of the tool or the extension.
 
 ### Say that a shell runs on
 
