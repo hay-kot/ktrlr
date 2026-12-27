@@ -12,6 +12,7 @@ use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Open,
 use ::inbox::context::{Context, MachineContext, PrContext, RepoContext, SessionContext};
 use ::inbox::template;
 use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn, ActionRunOut};
+use ktrlr_ops::core::inbox::InboxItemShowOut;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::{Links, StepStatus};
@@ -240,9 +241,10 @@ struct ItemFacts {
 
 fn read_item(inner: &Arc<Inner>, item: &str) -> Result<ItemFacts, RpcError> {
     // Through the router, so an item of another machine is read there.
-    let shown = crate::call(inner, None, "inbox_item.show", json!({ "item": item }))?;
-    let text = |key: &str| shown[key].as_str().unwrap_or_default().to_owned();
-    Ok(ItemFacts { qualified_id: qualified(item), title: text("title"), kind: text("kind"), message: shown["payload"].clone() })
+    let shown: InboxItemShowOut = serde_json::from_value(crate::call(inner, None, "inbox_item.show", json!({ "item": item }))?).map_err(|e| internal("an inbox item did not read", e))?;
+    let message = ::inbox::card::Card::from(shown.card).to_message(&shown.key_id);
+    let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
+    Ok(ItemFacts { qualified_id: qualified(item), title: text("title"), kind: text("kind"), message })
 }
 
 /// What the action acts on, read from the machine that holds it.

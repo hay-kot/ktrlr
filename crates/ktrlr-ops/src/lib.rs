@@ -237,6 +237,7 @@ impl Catalog {
                 info::<core::inbox::InboxItemArchive>(),
                 info::<core::inbox::InboxItemPost>(),
                 info::<core::inbox::InboxItemPr>(),
+                info::<core::inbox::InboxItemImage>(),
                 info::<core::inbox::InboxSeen>(),
                 info::<agent::actions::ActionList>(),
                 info::<agent::actions::ActionRun>(),

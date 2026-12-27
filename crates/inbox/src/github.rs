@@ -1,11 +1,9 @@
-//! What a GitHub search asks about each item, and the mapping of the items it returns to observations. `github_client` sends the
+//! What a GitHub search asks about each item, and the mapping of the items it returns to messages. `github_client` sends the
 //! searches; nothing here starts a process.
 
 use std::str::FromStr;
 
 use serde_json::{Value, json};
-
-use crate::Observation;
 
 pub const DEFAULT_HOST: &str = "github.com";
 
@@ -27,11 +25,12 @@ pub const NODE_FIELDS: &str = "__typename
 
 /// The items among a search's `nodes`. A node of another type (a search can return others), a null node (one the token may not
 /// read, such as a pull request in an organization that enforces SAML SSO) and a node missing its number or repository are skipped.
-pub fn parse_nodes(nodes: &[Value], scope: &str) -> Vec<Observation> {
-    nodes.iter().filter_map(|node| observation(node, scope)).collect()
+pub fn parse_nodes(nodes: &[Value]) -> Vec<Value> {
+    nodes.iter().filter_map(message).collect()
 }
 
-fn observation(node: &Value, scope: &str) -> Option<Observation> {
+/// The message of one item, or None for a node that is none.
+pub fn message(node: &Value) -> Option<Value> {
     let kind = match node["__typename"].as_str()? {
         "PullRequest" => "pr",
         "Issue" => "issue",
@@ -45,9 +44,8 @@ fn observation(node: &Value, scope: &str) -> Option<Observation> {
     let updated = node["updatedAt"].as_str().unwrap_or_default();
     let labels: Vec<&str> = node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|label| label["name"].as_str()).collect();
     let is_pr = kind == "pr";
-    let id = format!("{repo}#{num}");
-    let payload = json!({
-        "id": id,
+    Some(json!({
+        "id": format!("{repo}#{num}"),
         "kind": kind,
         "repo": repo,
         "num": num,
@@ -63,21 +61,10 @@ fn observation(node: &Value, scope: &str) -> Option<Observation> {
         "deletions": node["deletions"].as_u64().unwrap_or(0),
         "url": url,
         "body": body(node),
-    });
-    Some(Observation {
-        key_kind: "github".into(),
-        key_scope: scope.to_owned(),
-        key_id: id,
-        title: title.to_owned(),
-        url: url.to_owned(),
-        kind: kind.to_owned(),
-        state,
-        updated_at: millis(updated),
-        payload,
-    })
+    }))
 }
 
-/// The longest description an item keeps: a list read carries every item's payload.
+/// The longest description an item keeps: a list read carries every item's body.
 const BODY_LIMIT: usize = 6000;
 
 fn body(node: &Value) -> String {
@@ -130,20 +117,18 @@ mod tests {
     #[test]
     fn a_search_answer_becomes_items_with_hives_fields() {
         let root: Value = serde_json::from_str(&answer()).unwrap();
-        let items = parse_nodes(root["data"]["search"]["nodes"].as_array().unwrap(), "github.com");
+        let items = parse_nodes(root["data"]["search"]["nodes"].as_array().unwrap());
         assert_eq!(items.len(), 3, "other node types are skipped");
         let pr = &items[0];
-        assert_eq!((pr.key_kind.as_str(), pr.key_scope.as_str(), pr.key_id.as_str(), pr.kind.as_str(), pr.state.as_str()), ("github", "github.com", "acme/app#7", "pr", "open"));
-        assert_eq!(pr.updated_at, 1_796_464_800_000);
         assert_eq!(
-            pr.payload,
+            *pr,
             json!({"id": "acme/app#7", "kind": "pr", "repo": "acme/app", "num": 7, "title": "Add inbox", "author": "hay", "state": "open", "updatedAt": "2026-12-05T10:00:00Z", "labels": ["bug"], "branch": "feat/inbox",
                    "ci": "passing", "review": "approved", "additions": 12, "deletions": 3, "url": "https://github.com/acme/app/pull/7", "body": "## Why\n\n- one"})
         );
         let merged = &items[1];
-        assert_eq!((merged.state.as_str(), merged.payload["review"].as_str(), merged.payload["ci"].as_str(), merged.payload["author"].as_str()), ("merged", Some("draft"), Some("none"), Some("")));
+        assert_eq!((merged["state"].as_str(), merged["review"].as_str(), merged["ci"].as_str(), merged["author"].as_str()), (Some("merged"), Some("draft"), Some("none"), Some("")));
         let issue = &items[2];
-        assert_eq!((issue.kind.as_str(), issue.state.as_str(), issue.payload["ci"].as_str(), issue.payload["review"].as_str()), ("issue", "closed", Some("none"), Some("open")));
+        assert_eq!((issue["kind"].as_str(), issue["state"].as_str(), issue["ci"].as_str(), issue["review"].as_str()), (Some("issue"), Some("closed"), Some("none"), Some("open")));
     }
 
     #[test]
@@ -162,6 +147,6 @@ mod tests {
     fn a_node_forbidden_by_saml_is_skipped_and_the_rest_of_the_answer_counts() {
         let pr = json!({"__typename": "PullRequest", "number": 7, "title": "Open", "url": "u", "state": "OPEN", "updatedAt": "2026-12-05T10:00:00Z", "repository": {"nameWithOwner": "acme/app"}});
         let nodes = [pr, Value::Null];
-        assert_eq!(parse_nodes(&nodes, "github.com").iter().map(|item| item.key_id.as_str()).collect::<Vec<_>>(), ["acme/app#7"]);
+        assert_eq!(parse_nodes(&nodes).iter().map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>(), ["acme/app#7"]);
     }
 }

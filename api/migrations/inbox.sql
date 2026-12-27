@@ -102,3 +102,24 @@ ALTER TABLE item_events_next RENAME TO item_events;
 CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
 CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
 
+-- ktrlr migration 11
+
+ALTER TABLE items ADD COLUMN body TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN level TEXT NOT NULL DEFAULT 'info';
+ALTER TABLE items ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN data TEXT NOT NULL DEFAULT '{}';
+UPDATE items SET data = json_remove(payload, '$.id');
+UPDATE items SET body = data ->> '$.body', data = json_remove(data, '$.body') WHERE json_type(data, '$.body') = 'text';
+UPDATE items SET level = data ->> '$.level', data = json_remove(data, '$.level') WHERE json_type(data, '$.level') = 'text' AND data ->> '$.level' IN ('info', 'success', 'error');
+UPDATE items SET urgent = data ->> '$.urgent', data = json_remove(data, '$.urgent') WHERE json_type(data, '$.urgent') IN ('true', 'false');
+UPDATE items SET data = json_remove(data, '$.title') WHERE json_type(data, '$.title') = 'text';
+UPDATE items SET data = json_remove(data, '$.url') WHERE json_type(data, '$.url') = 'text';
+UPDATE items SET data = json_remove(data, '$.state') WHERE json_type(data, '$.state') = 'text';
+UPDATE items SET data = json_remove(data, '$.kind') WHERE json_type(data, '$.kind') = 'text' AND data ->> '$.kind' IN ('', 'note', 'pr', 'issue');
+UPDATE items SET kind = 'note' WHERE kind NOT IN ('note', 'pr', 'issue');
+UPDATE items SET state = '' WHERE key_kind = 'post';
+ALTER TABLE items DROP COLUMN payload;
+CREATE TABLE item_images (
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, media_type TEXT NOT NULL, bytes BLOB NOT NULL);
+ALTER TABLE inboxes ADD COLUMN notify TEXT NOT NULL DEFAULT 'urgent';
+

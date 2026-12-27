@@ -5111,13 +5111,15 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 `--machine` says otherwise. A `--machine` that disagrees with the id is `invalid`.
 
 - `ktrl inbox list [--machine <name>]` shows the folders and inboxes of every
-  machine, each inbox with `unread` and `open` counts, its `folder`, `tags` and
+  machine, each inbox with `unread` and `open` counts, its `folder`, `notify`, `tags` and
   `folder_tags`. Each row has a `machine`, and `machines` says which machine
   answered; one that is offline has no rows. Workflows are `ktrl workflow list`.
 - `ktrl inbox create <title> [--folder <id>] [--machine <name>]` makes an inbox
   and answers its generated id. `ktrl inbox update <inbox> [--title ..]
-  [--folder <id> | --folder ""] [--position n | --before <inbox> | --before ""]`
-  renames it, moves it or takes it out of its folder; the id stays. `--before`
+  [--folder <id> | --folder ""] [--position n | --before <inbox> | --before ""] [--notify every|urgent|muted]`
+  renames it, moves it or takes it out of its folder; the id stays. `--notify` says which
+  cards raise a notification: every new or changed card, only urgent ones (the default), or
+  none. The setting is the person's: change it only when they ask. `--before`
   puts it ahead of a sibling inbox of the folder it ends up in (`""`: last) and
   renumbers that folder's inboxes; it refuses a non-sibling and `--position`
   with it. `ktrl inbox delete <inbox> [--force]` refuses
@@ -5128,7 +5130,8 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   [--parent <folder> | --parent ""] [--position n] [--before <folder> | --before ""] [--collapsed true|false]` and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
   one moves its inboxes out of it.
 - `ktrl inbox item list <machine>/<inbox> [--limit 100] [--before <cursor>]`
-  lists open items newest first, each with `unread` and the source's `payload`;
+  lists open items newest first, each with `unread` and its card: `title`, `body`, `level`,
+  `urgent`, `url`, `kind`, `state` and `data` (the kind's own fields);
   `next` in the answer is the cursor for the next page. `--archived` lists the
   archived items instead, newest archived first, each with `archived_at`,
   `archived_actor` and `archived_reason`.
@@ -5136,15 +5139,26 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
-- `ktrl inbox item post <machine>/<inbox> <title> [--url ..] [--body ..]
-  [--key ..]` posts an item to an inbox: for a line you report, such as a
-  summary you wrote. A post with a `--key` the inbox already holds replaces that
-  item's title, url and body instead of adding a second item, and the item
-  shows as unread when one of them changed. A key names an item in its own
-  inbox only. Without `--key` every post adds an item. The answer has the item's
-  `id`, its `key` and `created` (false for an update). The title is one line of
-  at most 500 characters, `--url` is http or https, and the body is Markdown of
-  at most 64 KiB. Posted items have kind `post` and leave like any item.
+- `ktrl inbox item post <machine>/<inbox> <title> [--body ..] [--level info|success|error]
+  [--urgent] [--url ..] [--key ..] [--kind note|release|pr|chart] [--data '{..}'] [--image <file>]`
+  posts a card. Post a result a person would want hours later: something shipped, broke or
+  needs a decision. Do not post progress, plans or that work started. The title says the
+  outcome in one line (at most 500 characters), and the body is Markdown of at most 64 KiB.
+  `--level` says what happened, and `--urgent` that it is worth interrupting someone for, so
+  most cards are not urgent. Keep one card per thing: a post with a `--key` the inbox holds
+  replaces that whole card, moves it to the top and makes it unread when something changed, and
+  brings it back when a person had archived it. The same card again changes nothing. A key names
+  a card in its own inbox only; without one every post adds a card. The answer has `id`, `key`
+  and `created` (false for an update). The kinds:
+  - `note` (the default) takes no `--data`.
+  - `release`: `{"version": "2.14.0", "highlights": ["Faster search"]}`, with up to three highlights.
+  - `pr`: `--url` is the pull request, and it is the key too. The daemon reads its state, checks,
+    review and size from GitHub, keeps them current, and archives the card when it is merged or
+    closed. It takes no `--data`.
+  - `chart`: the fields of a `ktrlr-chart` fence, as JSON.
+  - an image: `--image <file>` (PNG, JPEG, GIF or WebP, at most 2 MiB) with `--data '{"alt": "what
+    it shows"}'`. Over MCP it is `kind` `image` with `data.base64`.
+- `ktrl inbox item image <item>` answers the picture of an image card: its `media_type` and `base64`.
 - `ktrl inbox item pr <item>` asks GitHub for a pull request item's reviewers
   (`approved`, `changes_requested`, `commented`, `dismissed`, `requested`) and
   each check (`failing`, `pending`, `passing`, `skipped`, failing first, each

@@ -1,15 +1,17 @@
-//! The inbox: items that sources bring in (GitHub searches so far), the inboxes they land in, and a "seen up to" mark per inbox.
+//! The inbox: cards that agents post and workflows deliver, the inboxes they land in, and a "seen up to" mark per inbox. An item of an
+//! inbox is one card, whoever sent it.
 //! An inbox is a destination with a generated id (`in-3k9x0abq`) and a title, optionally in a folder, and it exists with or without a
 //! workflow (`workflow.rs`) that delivers to it. Every machine runs its own inbox: its daemon keeps its own items. Nothing moves
 //! between machines. A client reads them all like sessions: `inbox.list` merges the machines, and every other op goes to the machine
 //! its id names (`machine` input, else `local`).
 
 use crate::invalid;
-use clap::Args;
+use ::inbox::card;
+use clap::{Args, ValueEnum};
 use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::core::machines::MachineStatus;
 use crate::core::runs::check_limit;
@@ -42,6 +44,131 @@ fn check_id(id: &str) -> Result<(), ()> {
     if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) { Ok(()) } else { Err(()) }
 }
 
+/// Which cards of an inbox notify, in the bell and on the desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum InboxNotify {
+    /// Every new card, and an update that changes what you should know: it turned urgent, it became an error, or the urgent thing worked out.
+    Every,
+    /// The same, for urgent cards only.
+    #[default]
+    Urgent,
+    /// None. Cards still arrive and count as unread.
+    Muted,
+}
+
+impl From<InboxNotify> for card::FeedNotify {
+    fn from(notify: InboxNotify) -> Self {
+        match notify {
+            InboxNotify::Every => card::FeedNotify::Every,
+            InboxNotify::Urgent => card::FeedNotify::Urgent,
+            InboxNotify::Muted => card::FeedNotify::Muted,
+        }
+    }
+}
+
+impl From<card::FeedNotify> for InboxNotify {
+    fn from(notify: card::FeedNotify) -> Self {
+        match notify {
+            card::FeedNotify::Every => InboxNotify::Every,
+            card::FeedNotify::Urgent => InboxNotify::Urgent,
+            card::FeedNotify::Muted => InboxNotify::Muted,
+        }
+    }
+}
+
+/// What happened: it sets the card's word and colour. How loud a card is, is `urgent`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum CardLevel {
+    #[default]
+    Info,
+    Success,
+    Error,
+}
+
+impl From<CardLevel> for card::Level {
+    fn from(level: CardLevel) -> Self {
+        match level {
+            CardLevel::Info => card::Level::Info,
+            CardLevel::Success => card::Level::Success,
+            CardLevel::Error => card::Level::Error,
+        }
+    }
+}
+
+impl From<card::Level> for CardLevel {
+    fn from(level: card::Level) -> Self {
+        match level {
+            card::Level::Info => CardLevel::Info,
+            card::Level::Success => CardLevel::Success,
+            card::Level::Error => CardLevel::Error,
+        }
+    }
+}
+
+/// The kind of a card a caller posts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum CardKind {
+    /// The title and body. No data.
+    #[default]
+    Note,
+    /// data: {"version": "v2.14.0", "highlights": ["..."]}, at most 3 highlights. The full notes go in the body.
+    Release,
+    /// No data: url is the pull request, and the daemon reads its state, checks and size from GitHub.
+    Pr,
+    /// data: the keys of a `ktrlr-chart` as JSON.
+    Chart,
+    /// data: {"base64": "...", "alt": "..."}: a PNG, JPEG, GIF or WebP of at most 2 MiB. `ktrl inbox item post --image <FILE>` reads the file.
+    Image,
+}
+
+impl From<CardKind> for card::Kind {
+    fn from(kind: CardKind) -> Self {
+        match kind {
+            CardKind::Note => card::Kind::Note,
+            CardKind::Release => card::Kind::Release,
+            CardKind::Pr => card::Kind::Pr,
+            CardKind::Chart => card::Kind::Chart,
+            CardKind::Image => card::Kind::Image,
+        }
+    }
+}
+
+/// What a card shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxCard {
+    pub title: String,
+    /// The link the card opens, or an empty string.
+    pub url: String,
+    /// Markdown, or an empty string.
+    pub body: String,
+    pub level: CardLevel,
+    /// Worth an interruption.
+    pub urgent: bool,
+    /// `note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.
+    pub kind: String,
+    /// What the source says of the thing, lowercase: `open`, `closed` or `merged` for GitHub. An empty string for a card nobody follows.
+    pub state: String,
+    /// The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.
+    /// image: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.
+    pub data: Map<String, Value>,
+}
+
+impl From<card::Card> for InboxCard {
+    fn from(card: card::Card) -> Self {
+        InboxCard { title: card.title, url: card.url, body: card.body, level: card.level.into(), urgent: card.urgent, kind: card.kind.as_str().to_owned(), state: card.state, data: card.data }
+    }
+}
+
+impl From<InboxCard> for card::Card {
+    fn from(card: InboxCard) -> Self {
+        let kind = card::Kind::parse(&card.kind).unwrap_or_default();
+        card::Card { title: card.title, url: card.url, body: card.body, level: card.level.into(), urgent: card.urgent, kind, state: card.state, data: card.data }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxListIn {
     /// Only this machine's inboxes. Default: every linked machine, and this one.
@@ -71,6 +198,7 @@ pub struct InboxRow {
     pub unread: u64,
     /// Items that are not archived.
     pub open: u64,
+    pub notify: InboxNotify,
     /// The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.
     pub tags: Vec<String>,
     /// The tags of the inbox's folder and of the folders around it, each once, empty when it sits in none.
@@ -151,6 +279,7 @@ pub struct InboxCreateOut {
     pub machine: String,
     pub title: String,
     pub folder: Option<String>,
+    pub notify: InboxNotify,
 }
 
 pub struct InboxCreate;
@@ -162,7 +291,7 @@ impl Op for InboxCreate {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Make an inbox with a generated id",
-        guidance: "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and other producers can post into it. Answers the id.",
+        guidance: "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and agents and scripts post into it with inbox_item.post. Its urgent cards notify: inbox.update changes that. Answers the id.",
     };
     type In = InboxCreateIn;
     type Out = InboxCreateOut;
@@ -190,6 +319,10 @@ pub struct InboxUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub before: Option<String>,
+    /// Which of its cards notify, in the bell and on the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub notify: Option<InboxNotify>,
     /// The machine that holds the inbox. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -200,8 +333,8 @@ impl Validate for InboxUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_inbox(&self.inbox)?;
-        if self.title.is_none() && self.folder.is_none() && self.position.is_none() && self.before.is_none() {
-            return Err(invalid("give a title, a folder, a position or before"));
+        if self.title.is_none() && self.folder.is_none() && self.position.is_none() && self.before.is_none() && self.notify.is_none() {
+            return Err(invalid("give a title, a folder, a position, before or notify"));
         }
         if self.before.is_some() && self.position.is_some() {
             return Err(invalid("give a position or before, not both"));
@@ -227,8 +360,8 @@ impl Op for InboxUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox, move it to a folder or change its position or place",
-        guidance: "Only the title, folder and place change (position, or before to put it ahead of a sibling). The id never does. A folder must be on the same machine as the inbox.",
+        summary: "Rename an inbox, move it, or set which of its cards notify",
+        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling) and notify (every, urgent or muted; a new inbox is on urgent). The id never changes. A folder must be on the same machine as the inbox.",
     };
     type In = InboxUpdateIn;
     type Out = InboxCreateOut;
@@ -478,12 +611,8 @@ pub struct InboxItemRow {
     /// The item's id: `local/i-1a2b3c4d` for the hub's own, `box/i-1a2b3c4d` for another machine's.
     pub id: String,
     pub machine: String,
-    pub title: String,
-    pub url: String,
-    /// `pr` or `issue`.
-    pub kind: String,
-    /// The state at the source, lowercase: `open`, `closed` or `merged`.
-    pub state: String,
+    #[serde(flatten)]
+    pub card: InboxCard,
     /// When the item last changed at its source, in milliseconds since the Unix epoch.
     pub last_event_at: i64,
     /// Newer than the inbox's seen mark. An archived item is never unread.
@@ -497,8 +626,6 @@ pub struct InboxItemRow {
     /// The tags the item gets from the listed inbox, its folder and the item's repository on the machine that keeps the inbox. Items have no tags of their own.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// The source's fields. For GitHub: id, kind, repo, num, title, author, state, updatedAt, labels, branch, ci, review, additions, deletions, url.
-    pub payload: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -553,17 +680,14 @@ impl Validate for InboxItemShowIn {
 pub struct InboxItemShowOut {
     pub id: String,
     pub machine: String,
-    pub title: String,
-    pub url: String,
-    pub kind: String,
-    pub state: String,
-    /// What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`).
+    #[serde(flatten)]
+    pub card: InboxCard,
+    /// What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox and the key.
     pub key_kind: String,
     pub key_scope: String,
     pub key_id: String,
     pub first_seen_at: i64,
     pub last_event_at: i64,
-    pub payload: Value,
     /// The inboxes the item is in, as `<machine>/<id>`.
     pub inboxes: Vec<String>,
     pub archived_at: Option<i64>,
@@ -596,7 +720,7 @@ impl Op for InboxItemShow {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Show one inbox item with its payload, its archive and its recent events",
+        summary: "Show one inbox item: its card, its archive and its recent events",
         guidance: "The events say what changed: it was observed, updated, relabeled, merged, closed or reopened. Merging or closing archives the item; reopening brings it back.",
     };
     type In = InboxItemShowIn;
@@ -659,8 +783,8 @@ impl Op for InboxItemPr {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Ask GitHub for a pull request item's reviewers and checks",
-        guidance: "The item must be a GitHub pull request (key_kind github, kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; \
+        summary: "Ask GitHub for a pull request card's reviewers and checks",
+        guidance: "The item must be a pull request card (kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; \
                    an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
     };
     type In = InboxItemPrIn;
@@ -726,33 +850,96 @@ fn archive_default() -> bool {
 pub const MAX_POST_TITLE: usize = 500;
 /// The longest body `inbox_item.post` takes, in bytes.
 pub const MAX_POST_BODY: usize = 64 * 1024;
+/// The largest data `inbox_item.post` takes, in bytes of JSON. An image has its own limit.
+pub const MAX_POST_DATA: usize = 64 * 1024;
+/// The largest image `inbox_item.post` takes, in bytes.
+pub const MAX_POST_IMAGE: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_ALT: usize = 500;
 /// The longest key `inbox_item.post` takes, in bytes.
 pub const MAX_POST_KEY: usize = 512;
+
+fn parse_data(text: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => Err("data is a JSON object".to_owned()),
+        Err(e) => Err(format!("data is not valid JSON: {e}")),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxItemPostIn {
     /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
-    /// The item's title: one line.
+    /// The card's title: one line that says the outcome.
     #[arg(index = 2)]
     pub title: String,
-    /// A link the item opens: http or https.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub url: Option<String>,
     /// More text, as Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub body: Option<String>,
-    /// Names the item within the inbox: a post with a key the inbox holds updates that item instead of adding one. Default: a new key, so every post adds an item.
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t)]
+    pub level: CardLevel,
+    /// Worth interrupting someone for: an urgent card notifies unless its inbox is muted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub urgent: bool,
+    /// The link the card opens: http or https. A pr card needs one, to the pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub url: Option<String>,
+    /// Names the card within the inbox: a post with a key the inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub key: Option<String>,
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t)]
+    pub kind: CardKind,
+    /// The kind's fields, as a JSON object. A release and a chart need them, and a note and a pr take none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_data)]
+    pub data: Option<Map<String, Value>>,
     /// The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
+}
+
+impl InboxItemPostIn {
+    fn check_kind(&self) -> Result<(), RpcError> {
+        let empty = Map::new();
+        let data = self.data.as_ref().unwrap_or(&empty);
+        if self.kind == CardKind::Image {
+            return check_image(data);
+        }
+        if self.kind == CardKind::Pr && self.url.as_deref().and_then(card::pull_of_url).is_none() {
+            return Err(invalid("a pr card needs url: the pull request, as https://github.com/<owner>/<repo>/pull/<number>"));
+        }
+        card::check_data(self.kind.into(), data).map_err(invalid)?;
+        if Value::Object(data.clone()).to_string().len() > MAX_POST_DATA {
+            return Err(invalid(format!("the data is at most {} KiB", MAX_POST_DATA / 1024)));
+        }
+        Ok(())
+    }
+}
+
+/// The shape of an image's data. The daemon checks that the bytes are an image when it decodes them.
+fn check_image(data: &Map<String, Value>) -> Result<(), RpcError> {
+    if let Some(unknown) = data.keys().find(|key| !["base64", "alt"].contains(&key.as_str())) {
+        return Err(invalid(format!("an image card's data has base64 and alt, not {unknown:?}")));
+    }
+    let Some(bytes) = data.get("base64").and_then(Value::as_str).filter(|text| !text.is_empty()) else {
+        return Err(invalid("an image card needs data.base64: the file's bytes. ktrl inbox item post --image <FILE> reads them from a file"));
+    };
+    if bytes.len() > MAX_POST_IMAGE.div_ceil(3) * 4 {
+        return Err(invalid(format!("the image is at most {} MiB", MAX_POST_IMAGE >> 20)));
+    }
+    match data.get("alt") {
+        None => Ok(()),
+        Some(Value::String(alt)) if alt.chars().count() <= MAX_IMAGE_ALT => Ok(()),
+        Some(_) => Err(invalid(format!("alt is text of at most {MAX_IMAGE_ALT} characters"))),
+    }
 }
 
 impl Validate for InboxItemPostIn {
@@ -761,7 +948,7 @@ impl Validate for InboxItemPostIn {
         check_machine(&self.machine)?;
         let title = self.title.trim();
         if title.is_empty() {
-            return Err(invalid("give the item a title"));
+            return Err(invalid("give the card a title"));
         }
         if title.chars().count() > MAX_POST_TITLE || title.contains('\n') {
             return Err(invalid(format!("the title is one line of at most {MAX_POST_TITLE} characters")));
@@ -779,7 +966,7 @@ impl Validate for InboxItemPostIn {
         {
             return Err(invalid(format!("a key is text of 1 to {MAX_POST_KEY} bytes")));
         }
-        Ok(())
+        self.check_kind()
     }
 }
 
@@ -789,9 +976,9 @@ pub struct InboxItemPostOut {
     pub id: String,
     pub machine: String,
     pub inbox: String,
-    /// The key the item has in the inbox: the one given, or the generated one.
+    /// The key the card has in the inbox: post with it again to update the card.
     pub key: String,
-    /// True when the post added the item, false when it updated the item with this key.
+    /// True when the post added the card, false when it updated the one with this key.
     pub created: bool,
 }
 
@@ -803,12 +990,58 @@ impl Op for InboxItemPost {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Post an item to an inbox",
-        guidance: "For a line an agent or a script reports, such as a summary it wrote. Give key to post the same thing again without a second item: a post with a key the inbox holds replaces that item's title, url and body, and the item shows as unread when one of them changed. \
-                   A key names the item in that inbox only. Without key every post adds an item. The item is open, has kind post, and leaves like any item: archive it, or it goes 90 days after it is archived.",
+        summary: "Post a card to an inbox, or update one by its key",
+        guidance: "Post a result a person would want hours later: something shipped, broke, or needs a decision. Do not post progress, plans, or that work started. Put the outcome in the title (\"v2.14.0 is live\"). \
+                   Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when a person had archived it. \
+                   level says what happened. urgent says whether to interrupt, so most cards are not urgent. Post to an inbox the user or the workspace named.",
     };
     type In = InboxItemPostIn;
     type Out = InboxItemPostOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxItemImageIn {
+    /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.
+    #[arg(index = 1)]
+    pub item: String,
+    /// The machine that holds the item. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxItemImageIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.item.trim().is_empty() {
+            return Err(invalid("give the item's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemImageOut {
+    pub id: String,
+    pub machine: String,
+    pub media_type: String,
+    /// The image's bytes, base64.
+    pub base64: String,
+}
+
+pub struct InboxItemImage;
+
+impl Op for InboxItemImage {
+    const SPEC: Spec = Spec {
+        name: "inbox_item.image",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read the image of an image card",
+        guidance: "Answers the bytes (base64) and media type. The card's data has its size and alt text. Fails with kind not_found when the card has no image.",
+    };
+    type In = InboxItemImageIn;
+    type Out = InboxItemImageOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -901,13 +1134,14 @@ mod tests {
                 check::<InboxItemPrIn>(json!({"item": "i-1", "machine": machine})),
                 check::<InboxSeenIn>(json!({"inbox": "in-1", "machine": machine})),
                 check::<InboxItemPostIn>(json!({"inbox": "in-1", "title": "t", "machine": machine})),
+                check::<InboxItemImageIn>(json!({"item": "i-1", "machine": machine})),
                 check::<InboxItemArchiveIn>(json!({"item": "i-1", "machine": machine})),
             ]
             .map(|r| r.is_ok())
         };
-        assert_eq!(ok(json!("box")), [true; 13]);
-        assert_eq!(ok(Value::Null), [true; 13]);
-        assert_eq!(ok(json!(" ")), [false; 13]);
+        assert_eq!(ok(json!("box")), [true; 14]);
+        assert_eq!(ok(Value::Null), [true; 14]);
+        assert_eq!(ok(json!(" ")), [false; 14]);
     }
 
     #[test]
@@ -920,7 +1154,7 @@ mod tests {
         assert!(check::<InboxItemListIn>(json!({"inbox": "a/b/c"})).is_err());
         assert!(check::<InboxItemListIn>(json!({"inbox": "in-1", "limit": MAX_ITEM_LIMIT})).is_ok());
         assert!(check::<InboxItemListIn>(json!({"inbox": "in-1", "limit": 0})).is_err());
-        for item in [check::<InboxItemShowIn>, check::<InboxItemPrIn>, check::<InboxItemArchiveIn>] {
+        for item in [check::<InboxItemShowIn>, check::<InboxItemPrIn>, check::<InboxItemImageIn>, check::<InboxItemArchiveIn>] {
             assert!(item(json!({"item": "box/i-1"})).is_ok());
             assert!(item(json!({"item": " "})).is_err());
         }
@@ -929,7 +1163,7 @@ mod tests {
     #[test]
     fn an_inbox_update_changes_something_and_places_it_one_way() {
         let update = |v: Value| check::<InboxUpdateIn>(v);
-        for change in [json!({"title": "PRs"}), json!({"folder": ""}), json!({"folder": "f-1"}), json!({"position": 2}), json!({"before": ""}), json!({"before": "in-2"})] {
+        for change in [json!({"title": "PRs"}), json!({"folder": ""}), json!({"folder": "f-1"}), json!({"position": 2}), json!({"before": ""}), json!({"before": "in-2"}), json!({"notify": "muted"})] {
             let mut v = json!({"inbox": "in-1"});
             v.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
             assert!(update(v).is_ok(), "{change}");
@@ -989,5 +1223,28 @@ mod tests {
         assert!(post(json!({"key": "k".repeat(MAX_POST_KEY)})).is_ok());
         assert!(post(json!({"key": "k".repeat(MAX_POST_KEY + 1)})).is_err());
         assert!(post(json!({"key": " "})).is_err());
+    }
+
+    #[test]
+    fn a_post_checks_the_data_its_kind_needs() {
+        let post = |extra: Value| {
+            let mut v = json!({"inbox": "in-1", "title": "T"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            check::<InboxItemPostIn>(v).map_err(|e| e.message)
+        };
+        assert!(post(json!({"kind": "release", "data": {"version": "v2"}, "level": "success", "urgent": true})).is_ok());
+        assert!(post(json!({"kind": "release"})).unwrap_err().contains("version"));
+        assert!(post(json!({"data": {"any": 1}})).unwrap_err().contains("no data"));
+        assert!(post(json!({"kind": "pr", "url": "https://github.com/acme/app/pull/7"})).is_ok());
+        assert!(post(json!({"kind": "pr", "url": "https://github.com/acme/app"})).unwrap_err().contains("pull request"));
+        assert!(post(json!({"kind": "pr", "url": "https://github.com/acme/app/pull/7", "data": {"ci": "passing"}})).is_err());
+        let chart = |values: usize| json!({"kind": "chart", "data": {"title": "p95", "start": 0, "step": 60, "series": [{"name": "a", "values": vec![1; values]}]}});
+        assert!(post(chart(3)).is_ok());
+        assert!(post(json!({"kind": "chart", "data": {"title": "p95"}})).unwrap_err().contains("series"));
+        assert!(post(json!({"kind": "image", "data": {"base64": "AAAA", "alt": "A graph"}})).is_ok());
+        assert!(post(json!({"kind": "image"})).unwrap_err().contains("--image"));
+        assert!(post(json!({"kind": "image", "data": {"base64": "AAAA", "url": "https://example.com/a.png"}})).is_err(), "never a remote image");
+        assert!(post(json!({"kind": "image", "data": {"base64": "A".repeat(MAX_POST_IMAGE.div_ceil(3) * 4)}})).is_ok());
+        assert!(post(json!({"kind": "image", "data": {"base64": "A".repeat(MAX_POST_IMAGE.div_ceil(3) * 4 + 4)}})).unwrap_err().contains("2 MiB"));
     }
 }

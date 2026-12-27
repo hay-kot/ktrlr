@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::card::{Card, FeedNotify, Kind, Level};
 use crate::classify::{self, Classification, Transition};
 
 /// The machine every record of this store names. The home daemon only keeps its own data, so the value is fixed here and
@@ -108,6 +109,27 @@ ALTER TABLE item_events_next RENAME TO item_events;
 CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
 CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
 ",
+    // Splits an item's payload into the card's columns, by the rules of `Card::from_message`, so the next poll finds nothing changed.
+    "
+ALTER TABLE items ADD COLUMN body TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN level TEXT NOT NULL DEFAULT 'info';
+ALTER TABLE items ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN data TEXT NOT NULL DEFAULT '{}';
+UPDATE items SET data = json_remove(payload, '$.id');
+UPDATE items SET body = data ->> '$.body', data = json_remove(data, '$.body') WHERE json_type(data, '$.body') = 'text';
+UPDATE items SET level = data ->> '$.level', data = json_remove(data, '$.level') WHERE json_type(data, '$.level') = 'text' AND data ->> '$.level' IN ('info', 'success', 'error');
+UPDATE items SET urgent = data ->> '$.urgent', data = json_remove(data, '$.urgent') WHERE json_type(data, '$.urgent') IN ('true', 'false');
+UPDATE items SET data = json_remove(data, '$.title') WHERE json_type(data, '$.title') = 'text';
+UPDATE items SET data = json_remove(data, '$.url') WHERE json_type(data, '$.url') = 'text';
+UPDATE items SET data = json_remove(data, '$.state') WHERE json_type(data, '$.state') = 'text';
+UPDATE items SET data = json_remove(data, '$.kind') WHERE json_type(data, '$.kind') = 'text' AND data ->> '$.kind' IN ('', 'note', 'pr', 'issue');
+UPDATE items SET kind = 'note' WHERE kind NOT IN ('note', 'pr', 'issue');
+UPDATE items SET state = '' WHERE key_kind = 'post';
+ALTER TABLE items DROP COLUMN payload;
+CREATE TABLE item_images (
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, media_type TEXT NOT NULL, bytes BLOB NOT NULL);
+ALTER TABLE inboxes ADD COLUMN notify TEXT NOT NULL DEFAULT 'urgent';
+",
 ];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -137,13 +159,9 @@ pub struct Observation {
     pub key_kind: String,
     pub key_scope: String,
     pub key_id: String,
-    pub title: String,
-    pub url: String,
-    pub kind: String,
-    pub state: String,
     /// When the thing last changed at its source, in ms. It becomes the item's `last_event_at`, which the seen mark compares with.
     pub updated_at: i64,
-    pub payload: Value,
+    pub card: Card,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,11 +178,7 @@ pub struct Item {
     pub key_kind: String,
     pub key_scope: String,
     pub key_id: String,
-    pub title: String,
-    pub url: String,
-    pub kind: String,
-    pub state: String,
-    pub payload: Value,
+    pub card: Card,
     pub first_seen_at: i64,
     pub last_event_at: i64,
     /// `active`, `terminal` or `unknown`, from the state.
@@ -198,6 +212,21 @@ pub struct InboxRecord {
     pub folder: Option<String>,
     pub position: i64,
     pub created_at: i64,
+    /// Which of its cards notify.
+    pub notify: FeedNotify,
+}
+
+/// The fields of an inbox to change. A `None` field stays as it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InboxPatch<'a> {
+    pub title: Option<&'a str>,
+    /// `Some(None)` takes the inbox out of its folder.
+    pub folder: Option<Option<&'a str>>,
+    pub position: Option<i64>,
+    /// Renumbers the inboxes of the folder the inbox ends up in, with this one before the named sibling (`Some(None)`: last).
+    /// Not together with `position`.
+    pub before: Option<Option<&'a str>>,
+    pub notify: Option<FeedNotify>,
 }
 
 /// `siblings` in their current order, with `moving` taken out and put before `before` (`None`: last).
@@ -358,7 +387,8 @@ pub struct InboxStore {
     wiring_changes: u64,
 }
 
-const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at, lifecycle, archived_at, archived_actor, archived_reason";
+const ITEM_COLUMNS: &str =
+    "id, machine, key_kind, key_scope, key_id, title, url, body, level, urgent, kind, state, data, first_seen_at, last_event_at, lifecycle, archived_at, archived_actor, archived_reason";
 
 impl InboxStore {
     pub fn open(path: &Path) -> Result<Self, InboxError> {
@@ -377,39 +407,37 @@ impl InboxStore {
         self.wiring_changes
     }
 
-    /// Writes what a source saw and classifies the change against what was stored. A thing whose title, link, kind, state and payload are
+    /// Writes what a source saw and classifies the change against what was stored. A thing whose card is
     /// the same as stored writes nothing, so a poll that finds no change leaves every row (and the `last_event_at` the unread count
     /// reads) as it was. A change that is a state change or activity adds an event; entering a terminal state archives the item as
     /// `system` and leaving it clears the archive, whoever made it. Returns the item's id.
     pub fn upsert(&mut self, observation: &Observation, now: i64) -> Result<(String, Outcome), InboxError> {
-        let payload = observation.payload.to_string();
+        let card = &observation.card;
+        let data = Value::Object(card.data.clone()).to_string();
         let seen_at = if observation.updated_at > 0 { observation.updated_at } else { now };
         let tx = self.conn.transaction()?;
-        let stored = tx
-            .query_row(
-                &format!("SELECT {ITEM_COLUMNS} FROM items WHERE machine = ? AND key_kind = ? AND key_scope = ? AND key_id = ?"),
-                params![LOCAL, observation.key_kind, observation.key_scope, observation.key_id],
-                row_to_item,
-            )
-            .optional()?;
+        let stored = find_item(&tx, &observation.key_kind, &observation.key_scope, &observation.key_id)?;
         let result = match stored {
             None => {
                 let id = new_id();
                 let classed = Observation { updated_at: seen_at, ..observation.clone() };
                 let class = classify::classify(None, &classed);
                 tx.execute(
-                    &format!("INSERT INTO items ({ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)"),
+                    &format!("INSERT INTO items ({ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)"),
                     params![
                         id,
                         LOCAL,
                         observation.key_kind,
                         observation.key_scope,
                         observation.key_id,
-                        observation.title,
-                        observation.url,
-                        observation.kind,
-                        observation.state,
-                        payload,
+                        card.title,
+                        card.url,
+                        card.body,
+                        card.level.as_str(),
+                        card.urgent,
+                        card.kind.as_str(),
+                        card.state,
+                        data,
                         now,
                         seen_at,
                         class.lifecycle.as_str()
@@ -420,8 +448,7 @@ impl InboxStore {
             }
             Some(item) => {
                 // An older `updated_at` never moves the item back: a source that serves a stale copy must not make it unread again.
-                let content_same =
-                    item.title == observation.title && item.url == observation.url && item.kind == observation.kind && item.state == observation.state && item.payload == observation.payload;
+                let content_same = item.card == *card;
                 // A source with no time of its own (`updated_at` 0) moves an item's time only when its content changes, so an
                 // unchanged poll does not make the item unread again.
                 let event_at = if observation.updated_at > 0 || !content_same { item.last_event_at.max(seen_at) } else { item.last_event_at };
@@ -429,23 +456,29 @@ impl InboxStore {
                 if same {
                     (item.id, Outcome::Unchanged)
                 } else {
-                    let before = Observation {
-                        key_kind: item.key_kind.clone(),
-                        key_scope: item.key_scope.clone(),
-                        key_id: item.key_id.clone(),
-                        title: item.title.clone(),
-                        url: item.url.clone(),
-                        kind: item.kind.clone(),
-                        state: item.state.clone(),
-                        updated_at: item.last_event_at,
-                        payload: item.payload.clone(),
-                    };
+                    let before =
+                        Observation { key_kind: item.key_kind.clone(), key_scope: item.key_scope.clone(), key_id: item.key_id.clone(), updated_at: item.last_event_at, card: item.card.clone() };
                     let classed = Observation { updated_at: if observation.updated_at > 0 { observation.updated_at } else { event_at }, ..observation.clone() };
                     let class = classify::classify(Some(&before), &classed);
                     let (archived_at, actor, reason) = archive_after(&item, &class, now);
                     tx.execute(
-                        "UPDATE items SET title = ?, url = ?, kind = ?, state = ?, payload = ?, last_event_at = ?, lifecycle = ?, archived_at = ?, archived_actor = ?, archived_reason = ? WHERE id = ?",
-                        params![observation.title, observation.url, observation.kind, observation.state, payload, event_at, class.lifecycle.as_str(), archived_at, actor, reason, item.id],
+                        "UPDATE items SET title = ?, url = ?, body = ?, level = ?, urgent = ?, kind = ?, state = ?, data = ?, last_event_at = ?, lifecycle = ?, archived_at = ?, archived_actor = ?, archived_reason = ? WHERE id = ?",
+                        params![
+                            card.title,
+                            card.url,
+                            card.body,
+                            card.level.as_str(),
+                            card.urgent,
+                            card.kind.as_str(),
+                            card.state,
+                            data,
+                            event_at,
+                            class.lifecycle.as_str(),
+                            archived_at,
+                            actor,
+                            reason,
+                            item.id
+                        ],
                     )?;
                     write_event(&tx, &item.id, &class, now)?;
                     (item.id, Outcome::Updated)
@@ -467,23 +500,48 @@ impl InboxStore {
     /// An item that already has the state writes nothing.
     pub fn confirm_state(&mut self, id: &str, state: &str, now: i64) -> Result<Outcome, InboxError> {
         let item = self.get(id)?;
-        if item.state == state {
+        if item.card.state == state {
             return Ok(Outcome::Unchanged);
         }
-        let mut payload = item.payload.clone();
-        payload["state"] = Value::String(state.to_owned());
-        let observation = Observation {
-            key_kind: item.key_kind,
-            key_scope: item.key_scope,
-            key_id: item.key_id,
-            title: item.title,
-            url: item.url,
-            kind: item.kind,
-            state: state.to_owned(),
-            updated_at: now,
-            payload,
-        };
+        let observation = Observation { key_kind: item.key_kind, key_scope: item.key_scope, key_id: item.key_id, updated_at: now, card: Card { state: state.to_owned(), ..item.card } };
         Ok(self.upsert(&observation, now)?.1)
+    }
+
+    /// Writes what was learned about the thing a card points at, without a new event: the card stays read and in its place.
+    pub fn set_data(&mut self, id: &str, data: &Map<String, Value>) -> Result<Outcome, InboxError> {
+        if self.get(id)?.card.data == *data {
+            return Ok(Outcome::Unchanged);
+        }
+        self.conn.execute("UPDATE items SET data = ? WHERE id = ?", params![Value::Object(data.clone()).to_string(), id])?;
+        Ok(Outcome::Updated)
+    }
+
+    /// Keeps the bytes of an image card, in place of the ones it had. `None` drops them: the card is of another kind now.
+    pub fn set_image(&mut self, id: &str, image: Option<(&str, &[u8])>) -> Result<(), InboxError> {
+        match image {
+            Some((media_type, bytes)) => self.conn.execute("INSERT OR REPLACE INTO item_images (item_id, media_type, bytes) VALUES (?, ?, ?)", params![id, media_type, bytes])?,
+            None => self.conn.execute("DELETE FROM item_images WHERE item_id = ?", params![id])?,
+        };
+        Ok(())
+    }
+
+    /// The media type and bytes of an image card.
+    pub fn image(&self, id: &str) -> Result<(String, Vec<u8>), InboxError> {
+        self.conn
+            .query_row("SELECT media_type, bytes FROM item_images WHERE item_id = ?", params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .ok_or_else(|| InboxError::NotFound(format!("inbox item {id} has no image")))
+    }
+
+    /// The item a key names, if there is one.
+    pub fn find(&self, key_kind: &str, key_scope: &str, key_id: &str) -> Result<Option<Item>, InboxError> {
+        find_item(&self.conn, key_kind, key_scope, key_id)
+    }
+
+    /// The pull request cards that were posted and are not archived. No source polls these, so the daemon asks GitHub about them itself.
+    pub fn posted_pulls(&self, key_kind: &str) -> Result<Vec<Item>, InboxError> {
+        let mut statement = self.conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE key_kind = ? AND kind = 'pr' AND archived_at IS NULL ORDER BY id"))?;
+        Ok(statement.query_map(params![key_kind], row_to_item)?.collect::<Result<_, _>>()?)
     }
 
     /// Archives an item by hand, or brings it back. An item that is archived already keeps its actor and reason.
@@ -677,8 +735,11 @@ impl InboxStore {
 
     /// The inboxes of this machine, in the order people put them.
     pub fn inboxes(&self) -> Result<Vec<InboxRecord>, InboxError> {
-        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
-        let rows = statement.query_map(params![LOCAL], |row| Ok(InboxRecord { id: row.get(0)?, title: row.get(1)?, folder: row.get(2)?, position: row.get(3)?, created_at: row.get(4)? }))?;
+        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at, notify FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            let notify: String = row.get(5)?;
+            Ok(InboxRecord { id: row.get(0)?, title: row.get(1)?, folder: row.get(2)?, position: row.get(3)?, created_at: row.get(4)?, notify: FeedNotify::parse(&notify).unwrap_or_default() })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -704,13 +765,12 @@ impl InboxStore {
         let id = new_inbox_id();
         let position: i64 = self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM inboxes WHERE machine = ?", params![LOCAL], |row| row.get(0))?;
         self.conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![LOCAL, id, title, folder, position, now])?;
-        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now })
+        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now, notify: FeedNotify::default() })
     }
 
-    /// Changes an inbox's title, folder (`Some(None)` takes it out of its folder) or position. The id stays.
-    /// `before` renumbers the inboxes of the folder it ends up in, with this one before the named sibling (`Some(None)`: last).
-    /// It cannot go with `position`.
-    pub fn update_inbox(&mut self, id: &str, title: Option<&str>, folder: Option<Option<&str>>, position: Option<i64>, before: Option<Option<&str>>) -> Result<InboxRecord, InboxError> {
+    /// Applies `patch` to an inbox. The id stays.
+    pub fn update_inbox(&mut self, id: &str, patch: InboxPatch<'_>) -> Result<InboxRecord, InboxError> {
+        let InboxPatch { title, folder, position, before, notify } = patch;
         if before.is_some() && position.is_some() {
             return Err(InboxError::Invalid("give a position or before, not both".into()));
         }
@@ -733,13 +793,14 @@ impl InboxStore {
             }
         };
         let mut position = position.unwrap_or(current.position);
+        let notify = notify.unwrap_or(current.notify);
         let tx = self.conn.transaction()?;
-        tx.execute("UPDATE inboxes SET title = ?, folder = ?, position = ? WHERE machine = ? AND id = ?", params![title, folder, position, LOCAL, id])?;
+        tx.execute("UPDATE inboxes SET title = ?, folder = ?, position = ?, notify = ? WHERE machine = ? AND id = ?", params![title, folder, position, notify.as_str(), LOCAL, id])?;
         if let Some(order) = order {
             position = renumber(&tx, "inboxes", &order, id)?;
         }
         tx.commit()?;
-        Ok(InboxRecord { title, folder, position, ..current })
+        Ok(InboxRecord { title, folder, position, notify, ..current })
     }
 
     /// Deletes an inbox with its memberships and its seen mark, in one transaction. The items stay in the store: other inboxes may hold
@@ -1089,25 +1150,35 @@ fn note(list: &mut Vec<String>, inbox: &str) {
     }
 }
 
+fn find_item(conn: &Connection, key_kind: &str, key_scope: &str, key_id: &str) -> Result<Option<Item>, InboxError> {
+    let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE machine = ? AND key_kind = ? AND key_scope = ? AND key_id = ?");
+    Ok(conn.query_row(&sql, params![LOCAL, key_kind, key_scope, key_id], row_to_item).optional()?)
+}
+
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
-    let payload: String = row.get(9)?;
+    let (level, kind, data): (String, String, String) = (row.get(8)?, row.get(10)?, row.get(12)?);
     Ok(Item {
         id: row.get(0)?,
         machine: row.get(1)?,
         key_kind: row.get(2)?,
         key_scope: row.get(3)?,
         key_id: row.get(4)?,
-        title: row.get(5)?,
-        url: row.get(6)?,
-        kind: row.get(7)?,
-        state: row.get(8)?,
-        payload: serde_json::from_str(&payload).map_err(|e| rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e)))?,
-        first_seen_at: row.get(10)?,
-        last_event_at: row.get(11)?,
-        lifecycle: row.get(12)?,
-        archived_at: row.get(13)?,
-        archived_actor: row.get(14)?,
-        archived_reason: row.get(15)?,
+        card: Card {
+            title: row.get(5)?,
+            url: row.get(6)?,
+            body: row.get(7)?,
+            level: Level::parse(&level).unwrap_or_default(),
+            urgent: row.get(9)?,
+            kind: Kind::parse(&kind).unwrap_or_default(),
+            state: row.get(11)?,
+            data: serde_json::from_str(&data).map_err(|e| rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e)))?,
+        },
+        first_seen_at: row.get(13)?,
+        last_event_at: row.get(14)?,
+        lifecycle: row.get(15)?,
+        archived_at: row.get(16)?,
+        archived_actor: row.get(17)?,
+        archived_reason: row.get(18)?,
     })
 }
 
@@ -1186,17 +1257,115 @@ mod tests {
         assert_eq!(count(&store.conn, "SELECT count(*) FROM memberships") + count(&store.conn, "SELECT count(*) FROM item_events"), 0, "and cascades");
     }
 
+    /// A database as it was before the card columns, with one row of every shape an item had: from GitHub, from a command, from a cron
+    /// source, and posted.
+    #[test]
+    fn the_card_migration_keeps_every_item_and_the_next_poll_finds_it_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        let pull = json!({"id": "acme/app#7", "kind": "pr", "repo": "acme/app", "num": 7, "title": "Add inbox", "author": "sam", "state": "open", "updatedAt": "2026-12-05T10:00:00Z", "labels": ["bug"],
+            "branch": "feat/inbox", "ci": "passing", "review": "approved", "additions": 12, "deletions": 3, "url": "https://github.com/acme/app/pull/7", "body": "## Why"});
+        let alert = json!({"id": "a1", "title": "Disk full", "kind": "alert", "state": "Firing", "level": "error", "urgent": true, "severity": 1.5, "tags": {"host": "db"}});
+        let plain = json!({"id": "b1", "title": "Build", "url": 5, "body": null, "level": "loud"});
+        let due = json!({"id": "2026-12-05", "title": "Standup", "due": "2026-12-05T09:00:00Z", "schedule": "0 9 * * *"});
+        let posted = json!({"id": "post-1", "title": "Summary", "url": "https://example.com", "body": "- one"});
+        let old = [
+            ("i1", "github", "github.com", "acme/app#7", "Add inbox", "https://github.com/acme/app/pull/7", "pr", "open", &pull),
+            ("i2", "exec", "w/e", "a1", "Disk full", "", "alert", "firing", &alert),
+            ("i3", "exec", "w/e", "b1", "Build", "", "", "open", &plain),
+            ("i4", "cron", "w/c", "2026-12-05", "Standup", "", "", "open", &due),
+            ("i5", "post", "in-1", "post-1", "Summary", "https://example.com", "post", "open", &posted),
+        ];
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before_cards = 10;
+            for (index, sql) in MIGRATIONS[..before_cards].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            for (id, key_kind, scope, key, title, url, kind, state, payload) in old {
+                conn.execute(
+                    "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at, lifecycle, archived_at, archived_actor, archived_reason)
+                       VALUES (?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, 10, 1796464800000, 'active', NULL, NULL, NULL)",
+                    params![id, key_kind, scope, key, title, url, kind, state, payload.to_string()],
+                )
+                .unwrap();
+                conn.execute("INSERT INTO memberships (inbox, item_id, source) VALUES ('in-1', ?, 'w/s')", params![id]).unwrap();
+                conn.execute(
+                    "INSERT INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at) VALUES (?, 'observed', 'none', 'activity', 'k', 'Added', '{}', 10)",
+                    params![id],
+                )
+                .unwrap();
+            }
+            conn.execute("UPDATE items SET archived_at = 20, archived_actor = 'manual', archived_reason = 'manual' WHERE id = 'i3'", []).unwrap();
+            conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES ('local', 'in-1', 'Mine', NULL, 0, 5)", []).unwrap();
+            conn.execute("INSERT INTO marks (machine, inbox, seen_up_to) VALUES ('local', 'in-1', 1796464800000)", []).unwrap();
+        }
+        let mut store = InboxStore::open(&path).unwrap();
+        assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent }]);
+        assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 4 }, "the seen mark and the archive stay");
+        for (id, key_kind, scope, key, _, _, _, _, payload) in &old[..4] {
+            let item = store.get(id).unwrap();
+            assert_eq!(item.card, Card::from_message(payload), "{id}");
+            assert_eq!(store.events(id, 10).unwrap().len(), 1, "{id} keeps its history");
+            let polled = Observation { key_kind: (*key_kind).into(), key_scope: (*scope).into(), key_id: (*key).into(), updated_at: 0, card: Card::from_message(payload) };
+            assert_eq!(store.upsert(&polled, 99).unwrap(), ((*id).to_owned(), Outcome::Unchanged), "{id}");
+        }
+        assert_eq!(store.get("i3").unwrap().archived_at, Some(20));
+        let card = store.get("i5").unwrap().card;
+        assert_eq!(card, Card { title: "Summary".into(), url: "https://example.com".into(), body: "- one".into(), ..Card::default() });
+    }
+
+    #[test]
+    fn an_image_is_kept_beside_its_card_and_goes_with_it() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
+        assert!(matches!(store.image(&id), Err(InboxError::NotFound(_))));
+        store.set_image(&id, Some(("image/png", b"one"))).unwrap();
+        store.set_image(&id, Some(("image/gif", b"two"))).unwrap();
+        assert_eq!(store.image(&id).unwrap(), ("image/gif".to_owned(), b"two".to_vec()));
+        store.set_archived(&id, true, 5).unwrap();
+        store.prune(10, 1, 100).unwrap();
+        assert_eq!(store.conn.query_row("SELECT count(*) FROM item_images", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let (id, _) = store.upsert(&observation("a/b#2", "Two", 1000), 1).unwrap();
+        store.set_image(&id, Some(("image/png", b"one"))).unwrap();
+        store.set_image(&id, None).unwrap();
+        assert!(store.image(&id).is_err());
+    }
+
+    #[test]
+    fn data_learned_about_a_card_leaves_it_read_and_in_place() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let mut pull = observation("k", "PR", 0);
+        pull.key_kind = "post".into();
+        let (id, _) = store.upsert(&pull, 1000).unwrap();
+        let checks = json!({"ci": "failing"}).as_object().unwrap().clone();
+        assert_eq!(store.set_data(&id, &checks).unwrap(), Outcome::Updated);
+        assert_eq!(store.set_data(&id, &checks).unwrap(), Outcome::Unchanged);
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.card.data, item.last_event_at, store.events(&id, 10).unwrap().len()), (checks, 1000, 1));
+        assert_eq!(store.posted_pulls("post").unwrap().len(), 1);
+        store.confirm_state(&id, "merged", 2000).unwrap();
+        assert!(store.posted_pulls("post").unwrap().is_empty(), "a merged pull request archives, wherever its card came from");
+    }
+
+    #[test]
+    fn a_feed_keeps_its_notify_setting() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let id = store.create_inbox("Mine", None, 1).unwrap().id;
+        assert_eq!(store.inbox(&id).unwrap().notify, FeedNotify::Urgent);
+        assert_eq!(store.update_inbox(&id, InboxPatch { notify: Some(FeedNotify::Muted), ..InboxPatch::default() }).unwrap().notify, FeedNotify::Muted);
+        store.update_inbox(&id, InboxPatch { title: Some("Ours"), ..InboxPatch::default() }).unwrap();
+        assert_eq!(store.inbox(&id).unwrap().notify, FeedNotify::Muted);
+    }
+
     fn observation(key: &str, title: &str, updated_at: i64) -> Observation {
         Observation {
             key_kind: "github".into(),
             key_scope: "github.com".into(),
             key_id: key.into(),
-            title: title.into(),
-            url: format!("https://github.com/{key}"),
-            kind: "pr".into(),
-            state: "open".into(),
             updated_at,
-            payload: json!({"title": title}),
+            card: Card { title: title.into(), url: format!("https://github.com/{key}"), kind: Kind::Pr, state: "open".into(), ..Card::default() },
         }
     }
 
@@ -1208,7 +1377,7 @@ mod tests {
     fn renaming_a_workflow_moves_its_items_memberships_and_node_state_and_nothing_else() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let rows = [
-            "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at) VALUES
+            "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, data, first_seen_at, last_event_at) VALUES
                ('i1', 'local', 'exec', 'ci/builds', 'b1', 'B1', '', 'x', 'open', '{}', 1, 1),
                ('i2', 'local', 'cron', 'ci/morning', 'm', 'M', '', 'x', 'open', '{}', 1, 1),
                ('i3', 'local', 'exec', 'cio/builds', 'b1', 'B1', '', 'x', 'open', '{}', 1, 1),
@@ -1248,7 +1417,7 @@ mod tests {
 
         assert_eq!(store.upsert(&observation("a/b#1", "One, renamed", 2000), 7000).unwrap(), (id.clone(), Outcome::Updated));
         let shown = store.get(&id).unwrap();
-        assert_eq!((shown.title.as_str(), shown.first_seen_at, shown.last_event_at), ("One, renamed", 5000, 2000));
+        assert_eq!((shown.card.title.as_str(), shown.first_seen_at, shown.last_event_at), ("One, renamed", 5000, 2000));
 
         let (other, outcome) = store.upsert(&observation("a/b#2", "Two", 1500), 7000).unwrap();
         assert_eq!((outcome, other == id), (Outcome::Created, false));
@@ -1302,25 +1471,25 @@ mod tests {
         let loose = store.create_inbox("Loose", None, 4).unwrap();
         let titles = |store: &InboxStore, folder: Option<&str>| -> Vec<String> { store.inboxes().unwrap().into_iter().filter(|i| i.folder.as_deref() == folder).map(|i| i.title).collect() };
 
-        let moved = store.update_inbox(&c.id, None, None, None, Some(Some(&a.id))).unwrap();
+        let moved = store.update_inbox(&c.id, InboxPatch { before: Some(Some(&a.id)), ..InboxPatch::default() }).unwrap();
         assert_eq!(moved.position, 0);
         assert_eq!(titles(&store, Some(&work.id)), ["C", "A", "B"]);
         let positions: Vec<_> = store.inboxes().unwrap().into_iter().filter(|i| i.folder.as_deref() == Some(work.id.as_str())).map(|i| i.position).collect();
         assert_eq!(positions, [0, 1, 2], "the whole sibling list is renumbered");
 
-        store.update_inbox(&c.id, None, None, None, Some(None)).unwrap();
+        store.update_inbox(&c.id, InboxPatch { before: Some(None), ..InboxPatch::default() }).unwrap();
         assert_eq!(titles(&store, Some(&work.id)), ["A", "B", "C"], "None before puts it last");
 
-        store.update_inbox(&loose.id, None, Some(Some(&work.id)), None, Some(Some(&b.id))).unwrap();
+        store.update_inbox(&loose.id, InboxPatch { folder: Some(Some(&work.id)), before: Some(Some(&b.id)), ..InboxPatch::default() }).unwrap();
         assert_eq!(titles(&store, Some(&work.id)), ["A", "Loose", "B", "C"], "a folder change and before apply together");
         assert_eq!(titles(&store, None), Vec::<String>::new());
 
         let refused = |result: Result<InboxRecord, InboxError>| assert!(matches!(result, Err(InboxError::Invalid(_))), "{result:?}");
         let before_other = store.create_inbox("Else", Some(&other.id), 5).unwrap();
-        refused(store.update_inbox(&a.id, Some("Renamed"), None, None, Some(Some(&before_other.id))));
-        refused(store.update_inbox(&a.id, None, None, None, Some(Some(&a.id))));
-        refused(store.update_inbox(&a.id, None, None, None, Some(Some("in-nope"))));
-        refused(store.update_inbox(&a.id, None, None, Some(3), Some(None)));
+        refused(store.update_inbox(&a.id, InboxPatch { title: Some("Renamed"), before: Some(Some(&before_other.id)), ..InboxPatch::default() }));
+        refused(store.update_inbox(&a.id, InboxPatch { before: Some(Some(&a.id)), ..InboxPatch::default() }));
+        refused(store.update_inbox(&a.id, InboxPatch { before: Some(Some("in-nope")), ..InboxPatch::default() }));
+        refused(store.update_inbox(&a.id, InboxPatch { position: Some(3), before: Some(None), ..InboxPatch::default() }));
         assert_eq!(store.inbox(&a.id).unwrap().title, "A", "a refused call writes nothing");
         assert_eq!(titles(&store, Some(&work.id)), ["A", "Loose", "B", "C"]);
 
@@ -1382,9 +1551,9 @@ mod tests {
         assert!(matches!(store.create_inbox(" ", None, 1), Err(InboxError::Invalid(_))));
         assert_eq!(store.inboxes().unwrap().iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Mine", "Loose"]);
 
-        let renamed = store.update_inbox(&mine.id, Some("Mine now"), Some(None), None, None).unwrap();
+        let renamed = store.update_inbox(&mine.id, InboxPatch { title: Some("Mine now"), folder: Some(None), ..InboxPatch::default() }).unwrap();
         assert_eq!((renamed.id.as_str(), renamed.title.as_str(), renamed.folder.as_deref()), (mine.id.as_str(), "Mine now", None), "a rename keeps the id");
-        store.update_inbox(&mine.id, None, Some(Some(&folder.id)), Some(5), None).unwrap();
+        store.update_inbox(&mine.id, InboxPatch { folder: Some(Some(&folder.id)), position: Some(5), ..InboxPatch::default() }).unwrap();
         assert_eq!(store.delete_folder(&folder.id).unwrap().inboxes, [mine.id.clone()]);
         assert_eq!(store.inbox(&mine.id).unwrap().folder, None, "a folder's inboxes move out with it");
 
@@ -1434,7 +1603,10 @@ mod tests {
         assert_eq!(store.get(&one).unwrap().key_scope, "github.com", "a github item's scope is its host");
         assert_eq!(store.kv_get("wf-aaaaaaaa", "split", "k", 0).unwrap().as_deref(), Some("1"));
         assert_eq!(store.absent_members("wf-aaaaaaaa/builds", &[]).unwrap().len(), 1);
-        assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()), position: 0, created_at: 99 }]);
+        assert_eq!(
+            store.inboxes().unwrap(),
+            [InboxRecord { id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()), position: 0, created_at: 99, notify: FeedNotify::Urgent }]
+        );
         assert_eq!(store.count_migration(&migration).unwrap(), MigrationCounts::default());
     }
 
@@ -1468,7 +1640,7 @@ mod tests {
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 1, open: 2 }, "an item at the mark is read");
         assert_eq!(store.counts("w/other").unwrap().unread, 2, "each inbox has its own mark");
         let rows = store.list("w/in", false, 10, None).unwrap();
-        assert_eq!(rows.iter().map(|r| (r.item.title.as_str(), r.unread)).collect::<Vec<_>>(), [("Two", true), ("One", false)]);
+        assert_eq!(rows.iter().map(|r| (r.item.card.title.as_str(), r.unread)).collect::<Vec<_>>(), [("Two", true), ("One", false)]);
 
         store.upsert(&observation("a/b#1", "One again", 3000), 5).unwrap();
         assert_eq!(store.counts("w/in").unwrap().unread, 2, "a change after the mark is unread again");
@@ -1541,7 +1713,7 @@ mod tests {
             store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
         }
         let reopened = InboxStore::open(&path).unwrap();
-        assert_eq!(reopened.get(&reopened.conn.query_row("SELECT id FROM items", [], |r| r.get::<_, String>(0)).unwrap()).unwrap().title, "One");
+        assert_eq!(reopened.get(&reopened.conn.query_row("SELECT id FROM items", [], |r| r.get::<_, String>(0)).unwrap()).unwrap().card.title, "One");
         drop(reopened);
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99u32).unwrap();
         assert!(matches!(InboxStore::open(&path), Err(InboxError::Open(ktrlr_kernel::db::OpenError::TooNew { .. }))));
@@ -1549,8 +1721,8 @@ mod tests {
 
     fn with_state(key: &str, state: &str, updated_at: i64, labels: &[&str]) -> Observation {
         let mut o = observation(key, "T", updated_at);
-        o.state = state.into();
-        o.payload = json!({"title": "T", "state": state, "labels": labels});
+        o.card.state = state.into();
+        o.card.data = json!({"labels": labels}).as_object().unwrap().clone();
         o
     }
 
@@ -1621,9 +1793,9 @@ mod tests {
         store.upsert(&with_state("a/b#1", "open", 2000, &["bug"]), 7000).unwrap();
         assert_eq!(event_kinds(&store, &id), ["updated", "labels", "observed"]);
 
-        // The same occurrence seen again (state and time as before, but another payload) adds nothing.
+        // The same occurrence seen again (state and time as before, but other data) adds nothing.
         let mut again = with_state("a/b#1", "open", 2000, &["bug"]);
-        again.payload["extra"] = json!(1);
+        again.card.data.insert("extra".into(), json!(1));
         assert_eq!(store.upsert(&again, 8000).unwrap().1, Outcome::Updated);
         assert_eq!(event_kinds(&store, &id).len(), 3);
         store.conn.execute("INSERT OR IGNORE INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at) VALUES (?, 'x', 'none', 'activity', 'a/b#1:open:2000', '', 'null', 1)", params![id]).unwrap();
@@ -1631,17 +1803,7 @@ mod tests {
     }
 
     fn exec_item(key: &str, state: &str) -> Observation {
-        Observation {
-            key_kind: "exec".into(),
-            key_scope: "w/e".into(),
-            key_id: key.into(),
-            title: "T".into(),
-            url: String::new(),
-            kind: String::new(),
-            state: state.into(),
-            updated_at: 0,
-            payload: json!({"id": key, "state": state}),
-        }
+        Observation { key_kind: "exec".into(), key_scope: "w/e".into(), key_id: key.into(), updated_at: 0, card: Card { title: "T".into(), state: state.into(), ..Card::default() } }
     }
 
     #[test]
@@ -1669,7 +1831,7 @@ mod tests {
         assert_eq!(store.confirm_state(&id, "open", 6000).unwrap(), Outcome::Unchanged);
         assert_eq!(store.confirm_state(&id, "merged", 7000).unwrap(), Outcome::Updated);
         let item = store.get(&id).unwrap();
-        assert_eq!((item.state.as_str(), item.payload["state"].as_str(), item.archived_reason.as_deref(), item.title.as_str()), ("merged", Some("merged"), Some("merged"), "T"));
+        assert_eq!((item.card.state.as_str(), item.archived_reason.as_deref(), item.card.title.as_str()), ("merged", Some("merged"), "T"));
         assert_eq!(event_kinds(&store, &id), ["merged", "observed"]);
     }
 

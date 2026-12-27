@@ -10,6 +10,7 @@ edition.workspace = true
 ktrlr-kernel = { path = "../kernel" }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ktrlr-gitdiff = { path = "../gitdiff" }
+ktrlr-inbox = { path = "../inbox" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-memories = { path = "../memories" }
 ktrlr-reviews = { path = "../reviews" }

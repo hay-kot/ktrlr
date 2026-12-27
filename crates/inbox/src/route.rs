@@ -1,6 +1,6 @@
 //! Runs a workflow's graph: the messages a source returned go through script nodes, port by port, to deliver nodes.
 //!
-//! A message is a JSON object: a source's observation payload, which carries the item's `id`. Nodes run in topological order, and
+//! A message is a JSON object: what a source says of one item, which carries the item's `id`. Nodes run in topological order, and
 //! each takes its messages in the order they arrived. A wire clones the message into its target, so branches never share one, and
 //! a port with no wire drops what it gets.
 
@@ -11,6 +11,7 @@ use flows::{Kv, KvWrite, ScriptRuntime, ScriptSpec};
 use serde_json::Value;
 
 use crate::Observation;
+use crate::card::Card;
 use crate::workflow::{NodeKind, Workflow};
 
 /// The most sample messages a port report carries.
@@ -114,32 +115,16 @@ pub fn run(workflow: &Workflow, scripts: &ScriptRuntime, sources: &BTreeMap<Stri
     run
 }
 
-/// The item a message that reached an inbox stands for. `id` is the item's key within `key_scope`; the other fields are what a
-/// source's observation draws from its payload, so a message a script left alone makes the observation the source made.
+/// The item a message that reached an inbox stands for. `id` is the item's key within `key_scope`; the other fields are its
+/// card's.
 pub fn observation(message: &Value, key_kind: &str, key_scope: &str) -> Result<Observation, String> {
     let id = match message.get("id") {
         Some(Value::String(id)) if !id.is_empty() => id.clone(),
         _ => return Err("a message that reaches an inbox needs an id (a non-empty string)".into()),
     };
-    let text = |field: &str| message.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let state = match text("state") {
-        state if state.is_empty() => "open".to_owned(),
-        state => state.to_lowercase(),
-    };
-    let updated_at = jiff::Timestamp::from_str(&text("updatedAt")).map_or(0, |at| at.as_millisecond());
-    Ok(Observation {
-        key_kind: key_kind.to_owned(),
-        key_scope: key_scope.to_owned(),
-        key_id: id,
-        title: text("title"),
-        url: text("url"),
-        kind: text("kind"),
-        state,
-        updated_at,
-        payload: message.clone(),
-    })
+    let updated_at = message.get("updatedAt").and_then(Value::as_str).and_then(|at| jiff::Timestamp::from_str(at).ok()).map_or(0, |at| at.as_millisecond());
+    Ok(Observation { key_kind: key_kind.to_owned(), key_scope: key_scope.to_owned(), key_id: id, updated_at, card: Card::from_message(message) })
 }
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -246,10 +231,9 @@ wires:
     fn a_message_is_an_item_when_it_has_an_id_and_otherwise_an_error() {
         let message = json!({"id": "acme/app#7", "title": "T", "url": "u", "kind": "pr", "state": "MERGED", "updatedAt": "2026-12-05T10:00:00Z"});
         let observation = observation(&message, "github", "github.com").unwrap();
-        assert_eq!((observation.key_id.as_str(), observation.title.as_str(), observation.state.as_str()), ("acme/app#7", "T", "merged"));
+        assert_eq!((observation.key_id.as_str(), observation.card.title.as_str(), observation.card.state.as_str()), ("acme/app#7", "T", "merged"));
         assert_eq!(observation.updated_at, crate::github::millis("2026-12-05T10:00:00Z"));
         assert!(observation.updated_at > 0);
-        assert_eq!(observation.payload, message);
         assert!(super::observation(&json!({"title": "x"}), "github", "h").is_err());
         assert!(super::observation(&json!({"id": 5}), "github", "h").is_err());
     }

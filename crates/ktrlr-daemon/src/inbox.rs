@@ -17,19 +17,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::plugin_bindings::{FillError, INPUT_PIECE};
+use ::inbox::card::{self, Card, FeedNotify, Kind};
 use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
 use ::inbox::notify as rules;
 use ::inbox::route::{self, NodeReport};
 use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
-use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
+use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxPatch, InboxStore, Item, Observation, Outcome};
+use base64::Engine as _;
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
 use ktrlr_config_watch::{LookPace, Running, start_in_turn};
 use ktrlr_ops::core::inbox::{
     DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete, InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
-    InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList,
-    InboxItemListIn, InboxItemListOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut, InboxItemPr, InboxItemPrCheck, InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow,
-    InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn,
+    InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemImage,
+    InboxItemImageIn, InboxItemImageOut, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut, InboxItemPr, InboxItemPrCheck, InboxItemPrIn,
+    InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut,
+    InboxUpdate, InboxUpdateIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
@@ -40,9 +43,9 @@ use ktrlr_ops::core::workflow::{
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget};
+use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
 
 use crate::contain::contain;
 use crate::errors::store_error;
@@ -62,6 +65,10 @@ const LONGEST_NAP: Duration = Duration::from_secs(1);
 const SHORTEST_NAP: Duration = Duration::from_millis(50);
 /// How often the poller deletes expired archived items and surplus events.
 const RETENTION_EVERY_MS: i64 = 5 * 60 * 1000;
+/// How often the daemon asks GitHub about the pull request cards that were posted.
+const PULLS_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The characters of a card's body its notification shows.
+const NOTIFY_BODY_CHARS: usize = 200;
 /// The events `inbox_item.show` returns.
 const SHOWN_EVENTS: usize = 100;
 
@@ -74,8 +81,9 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxItemList>(|ctx: &mut Ctx, input| item_list(ctx.state, &input));
     router.bind::<InboxItemShow>(|ctx: &mut Ctx, input| item_show(ctx.state, &input));
     router.bind::<InboxItemArchive>(|ctx: &mut Ctx, input| archive(ctx.state, &input));
-    router.bind::<InboxItemPost>(|ctx: &mut Ctx, input| post(ctx.state, &input));
-    // Free: it waits for GitHub, and the state lock must not be held meanwhile.
+    router.bind::<InboxItemImage>(|ctx: &mut Ctx, input| item_image(ctx.state, &input));
+    // Free: they wait for GitHub, and the state lock must not be held meanwhile.
+    router.bind_free::<InboxItemPost>(|inner, _, input| post(inner, &input));
     router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     // Free: the rows ask the plugin view, which the state lock does not cover.
@@ -407,6 +415,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             position: inbox.position,
             unread: counts.unread,
             open: counts.open,
+            notify: inbox.notify.into(),
             tags,
             folder_tags,
         });
@@ -415,13 +424,17 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
 }
 
 fn inbox_out(inbox: ::inbox::InboxRecord) -> InboxCreateOut {
-    InboxCreateOut { id: inbox.id, machine: LOCAL.to_owned(), title: inbox.title, folder: inbox.folder }
+    InboxCreateOut { id: inbox.id, machine: LOCAL.to_owned(), title: inbox.title, folder: inbox.folder, notify: inbox.notify.into() }
 }
 
 /// Tells subscribers an inbox was made or changed, with its counts and where it sits.
 fn publish_inbox(state: &mut State, inbox: &::inbox::InboxRecord) {
     let counts = state.inbox.store.counts(&inbox.id).unwrap_or_default();
-    state.hub.publish(Topic::Inbox, "inbox.changed", json!({ "machine": LOCAL, "inbox": inbox.id, "unread": counts.unread, "open": counts.open, "title": inbox.title, "folder": inbox.folder }));
+    state.hub.publish(
+        Topic::Inbox,
+        "inbox.changed",
+        json!({ "machine": LOCAL, "inbox": inbox.id, "unread": counts.unread, "open": counts.open, "title": inbox.title, "folder": inbox.folder, "notify": inbox.notify.as_str() }),
+    );
 }
 
 fn create_inbox(inner: &Arc<Inner>, input: &InboxCreateIn) -> Result<InboxCreateOut, RpcError> {
@@ -466,7 +479,8 @@ pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -
 
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
     let folder = input.folder.as_deref().map(own_id).map(|id| if id.is_empty() { None } else { Some(id) });
-    let updated = state.inbox.store.update_inbox(own_id(&input.inbox), input.title.as_deref(), folder, input.position, own_parent(input.before.as_deref())).map_err(store_error)?;
+    let patch = InboxPatch { title: input.title.as_deref(), folder, position: input.position, before: own_parent(input.before.as_deref()), notify: input.notify.map(Into::into) };
+    let updated = state.inbox.store.update_inbox(own_id(&input.inbox), patch).map_err(store_error)?;
     publish_inbox(state, &updated);
     Ok(inbox_out(updated))
 }
@@ -578,21 +592,17 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
     let items = rows
         .into_iter()
         .map(|row| {
-            let tags = reach.tags(row.item.payload["repo"].as_str());
+            let tags = reach.tags(row.item.card.data.get("repo").and_then(Value::as_str));
             InboxItemRow {
                 id: row.item.id,
                 machine: LOCAL.to_owned(),
-                title: row.item.title,
-                url: row.item.url,
-                kind: row.item.kind,
-                state: row.item.state,
+                card: row.item.card.into(),
                 last_event_at: row.item.last_event_at,
                 unread: row.unread,
                 archived_at: row.item.archived_at,
                 archived_actor: row.item.archived_actor,
                 archived_reason: row.item.archived_reason,
                 tags,
-                payload: row.item.payload,
             }
         })
         .collect();
@@ -637,16 +647,12 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
     Ok(InboxItemShowOut {
         id: item.id,
         machine: LOCAL.to_owned(),
-        title: item.title,
-        url: item.url,
-        kind: item.kind,
-        state: item.state,
+        card: item.card.into(),
         key_kind: item.key_kind,
         key_scope: item.key_scope,
         key_id: item.key_id,
         first_seen_at: item.first_seen_at,
         last_event_at: item.last_event_at,
-        payload: item.payload,
         inboxes,
         archived_at: item.archived_at,
         archived_actor: item.archived_actor,
@@ -655,14 +661,25 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
     })
 }
 
+/// The host and pull request a card is about: what a GitHub source keyed it by, else what its link names.
+fn pull_of(item: &Item) -> Option<(String, ItemRef)> {
+    if item.card.kind != Kind::Pr {
+        return None;
+    }
+    if item.key_kind == "github" { ItemRef::parse(&item.key_id).map(|pull| (item.key_scope.clone(), pull)) } else { card::pull_of_url(&item.card.url) }
+}
+
+/// The host as the GitHub client takes it: None for github.com.
+fn account(host: &str) -> Option<&str> {
+    (host != ::inbox::github::DEFAULT_HOST).then_some(host)
+}
+
 fn item_pr(inner: &Arc<Inner>, input: &InboxItemPrIn) -> Result<InboxItemPrOut, RpcError> {
     let item = inner.state().inbox.store.get(&input.item).map_err(store_error)?;
-    let pull = (item.key_kind == "github" && item.kind == "pr").then(|| ItemRef::parse(&item.key_id)).flatten();
-    let Some(pull) = pull else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a GitHub pull request", input.item)));
+    let Some((host, pull)) = pull_of(&item) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a pull request card", input.item)));
     };
-    let host = (item.key_scope != ::inbox::github::DEFAULT_HOST).then_some(item.key_scope.as_str());
-    let detail = inner.github.pull_detail(&inner.options.gh_program, host, &pull).map_err(|error| RpcError::new(ErrorKind::Unavailable, error))?;
+    let detail = inner.github.pull_detail(&inner.options.gh_program, account(&host), &pull).map_err(|error| RpcError::new(ErrorKind::Unavailable, error))?;
     Ok(InboxItemPrOut {
         id: item.id,
         machine: LOCAL.to_owned(),
@@ -696,24 +713,179 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
 /// replace only their own memberships.
 const POST_SOURCE: &str = "post";
 
-/// Posts one item to an inbox. The item's key is (`post`, the inbox's id, the key), so a key dedupes within its inbox.
-fn post(state: &mut State, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
+/// Posts one card to an inbox. The item's key is (`post`, the inbox's id, the key), so a key names one card within its inbox.
+fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
+    if !inner.state().inbox.has_inbox(&input.inbox) {
+        return Err(no_inbox(&input.inbox));
+    }
+    let url = input.url.as_deref().map(str::trim).unwrap_or_default().to_owned();
+    let mut card = Card {
+        title: input.title.trim().to_owned(),
+        url: url.clone(),
+        body: input.body.clone().filter(|body| !body.trim().is_empty()).unwrap_or_default(),
+        level: input.level.into(),
+        urgent: input.urgent,
+        kind: input.kind.into(),
+        state: String::new(),
+        data: input.data.clone().unwrap_or_default(),
+    };
+    let image = if card.kind == Kind::Image { Some(crate::inbox_image::read(&mut card.data)?) } else { None };
+    // None when GitHub did not answer: the card keeps what it knew and the next look at the posted pull requests fills it in.
+    let facts = if card.kind == Kind::Pr { pull_facts(inner, &url)? } else { None };
+    let key = match &input.key {
+        Some(key) => key.clone(),
+        None if card.kind == Kind::Pr => url,
+        None => ktrlr_kernel::random_id("post-"),
+    };
+
+    let mut state = inner.state();
+    // Asked again: the inbox can go while GitHub answers.
     if !state.inbox.has_inbox(&input.inbox) {
         return Err(no_inbox(&input.inbox));
     }
-    let key = input.key.clone().unwrap_or_else(|| ktrlr_kernel::random_id("post-"));
-    let url = input.url.as_deref().map(str::trim).unwrap_or_default().to_owned();
-    let title = input.title.trim().to_owned();
-    let mut payload = json!({ "id": key, "title": title, "url": url });
-    if let Some(body) = input.body.as_deref().filter(|body| !body.trim().is_empty()) {
-        payload["body"] = json!(body);
+    let before = state.inbox.store.find(POST_SOURCE, &input.inbox, &key).map_err(store_error)?;
+    if card.kind == Kind::Pr {
+        (card.state, card.data) = match (facts, &before) {
+            (Some(facts), _) => facts,
+            (None, Some(before)) if before.card.kind == Kind::Pr && before.card.url == card.url => (before.card.state.clone(), before.card.data.clone()),
+            (None, _) => ("open".to_owned(), Map::new()),
+        };
     }
-    let observation =
-        Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), title, url, kind: "post".to_owned(), state: "open".to_owned(), updated_at: 0, payload };
-    let (id, outcome) = state.inbox.store.upsert(&observation, now_ms()).map_err(store_error)?;
+    let observation = Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), updated_at: 0, card };
+    let now = now_ms();
+    let (id, outcome) = state.inbox.store.upsert(&observation, now).map_err(store_error)?;
+    state.inbox.store.set_image(&id, image.as_ref().map(|image| (image.media_type, image.bytes.as_slice()))).map_err(store_error)?;
+    if outcome == Outcome::Updated && before.as_ref().is_some_and(|before| before.archived_actor.as_deref() == Some("manual")) {
+        state.inbox.store.set_archived(&id, false, now).map_err(store_error)?;
+    }
     state.inbox.store.add_member(&input.inbox, &id, POST_SOURCE).map_err(store_error)?;
-    announce_item(state, &id).map_err(store_error)?;
+    announce_item(&mut state, &id).map_err(store_error)?;
+    if outcome != Outcome::Unchanged {
+        let changed = [CardChange { item: id.clone(), before: before.map(|before| before.card), now: observation.card }];
+        // The card is in the inbox: a notification that fails must not make the caller post it again.
+        if let Err(error) = notify_cards(&mut state, &changed) {
+            tracing::warn!(item = %id, %error, "a posted card did not notify");
+        }
+    }
     Ok(InboxItemPostOut { id, machine: LOCAL.to_owned(), inbox: input.inbox.clone(), key, created: outcome == Outcome::Created })
+}
+
+/// What GitHub says of the pull request `url` names, as the card's state and data. None when GitHub did not answer.
+fn pull_facts(inner: &Inner, url: &str) -> Result<Option<(String, Map<String, Value>)>, RpcError> {
+    let Some((host, pull)) = card::pull_of_url(url) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{url:?} is not a pull request")));
+    };
+    let mut pulls = inner.github.pulls(&inner.options.gh_program, account(&host), std::slice::from_ref(&pull));
+    if let Some(error) = &pulls.error {
+        tracing::info!(%host, %error, "GitHub did not answer for a posted pull request; it is asked again later");
+    }
+    match pulls.messages.remove(&pull) {
+        None => Ok(None),
+        Some(Some(message)) => Ok(Some(facts_of(&message))),
+        Some(None) => Err(RpcError::new(ErrorKind::Invalid, format!("GitHub shows this machine no pull request at {url}")).hint("check the link, and that gh on this machine may read the repository")),
+    }
+}
+
+fn facts_of(message: &Value) -> (String, Map<String, Value>) {
+    let card = Card::from_message(message);
+    (card.state, card.data)
+}
+
+/// Asks GitHub about the posted pull request cards, once per host, and writes what changed. A card whose pull request was merged or
+/// closed archives, as one a workflow delivered does.
+fn refresh_pulls(inner: &Inner) {
+    let posted = match inner.state().inbox.store.posted_pulls(POST_SOURCE) {
+        Ok(posted) => posted,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the posted pull requests");
+            return;
+        }
+    };
+    let mut by_host: BTreeMap<String, Vec<(String, ItemRef)>> = BTreeMap::new();
+    for item in &posted {
+        if let Some((host, pull)) = pull_of(item) {
+            by_host.entry(host).or_default().push((item.id.clone(), pull));
+        }
+    }
+    for (host, cards) in by_host {
+        let refs: Vec<ItemRef> = cards.iter().map(|(_, pull)| pull.clone()).collect();
+        let pulls = inner.github.pulls(&inner.options.gh_program, account(&host), &refs);
+        if let Some(error) = &pulls.error {
+            tracing::info!(%host, %error, "GitHub did not answer for the posted pull requests; they are asked again later");
+        }
+        let mut state = inner.state();
+        for (id, pull) in &cards {
+            let Some(Some(message)) = pulls.messages.get(pull) else { continue };
+            let (now_state, data) = facts_of(message);
+            let store = &mut state.inbox.store;
+            let written = store.set_data(id, &data).and_then(|data| Ok((data, store.confirm_state(id, &now_state, now_ms())?)));
+            let announced = match written {
+                Ok((Outcome::Unchanged, Outcome::Unchanged)) => Ok(()),
+                Ok(_) => announce_item(&mut state, id),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = announced {
+                tracing::warn!(item = %id, %error, "cannot update a posted pull request");
+            }
+        }
+    }
+}
+
+fn item_image(state: &mut State, input: &InboxItemImageIn) -> Result<InboxItemImageOut, RpcError> {
+    let (media_type, bytes) = state.inbox.store.image(&input.item).map_err(store_error)?;
+    Ok(InboxItemImageOut { id: input.item.clone(), machine: LOCAL.to_owned(), media_type, base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
+}
+
+/// A card that is new (`before` is None) or changed.
+struct CardChange {
+    item: String,
+    before: Option<Card>,
+    now: Card,
+}
+
+/// Raises a notification for the cards whose inbox says so (`FeedNotify::alerts`): one each, or one that counts them when an inbox got
+/// more than `MAX_SEPARATE` at once. A card in several inboxes notifies once, for the first that asks.
+fn notify_cards(state: &mut State, changes: &[CardChange]) -> Result<(), String> {
+    let settings: BTreeMap<String, (String, FeedNotify)> = state.inbox.store.inboxes().map_err(|e| e.to_string())?.into_iter().map(|inbox| (inbox.id, (inbox.title, inbox.notify))).collect();
+    let mut by_inbox: BTreeMap<String, Vec<&CardChange>> = BTreeMap::new();
+    for change in changes {
+        let inboxes = state.inbox.store.inboxes_of(&change.item).map_err(|e| e.to_string())?;
+        if let Some(inbox) = inboxes.into_iter().find(|inbox| settings.get(inbox).is_some_and(|(_, notify)| notify.alerts(change.before.as_ref(), &change.now))) {
+            by_inbox.entry(inbox).or_default().push(change);
+        }
+    }
+    for (inbox, changes) in by_inbox {
+        let source = &settings[&inbox].0;
+        let target = |item: Option<&str>| NotificationTarget { inbox: Some(inbox.clone()), item: item.map(str::to_owned), ..NotificationTarget::default() };
+        if changes.len() > rules::MAX_SEPARATE {
+            let level = if changes.iter().any(|change| change.now.level == card::Level::Error) { NotificationLevel::Error } else { NotificationLevel::Info };
+            let first: Vec<&str> = changes.iter().take(rules::MAX_SEPARATE).map(|change| change.now.title.as_str()).collect();
+            raise_inbox(
+                state,
+                NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, format!("{} new in {source}", changes.len()), Some(first.join("\n")), Some(source.clone()), target(None)),
+            )?;
+            continue;
+        }
+        for CardChange { item, now, .. } in changes {
+            let level = match now.level {
+                card::Level::Info => NotificationLevel::Info,
+                card::Level::Success => NotificationLevel::Success,
+                card::Level::Error => NotificationLevel::Error,
+            };
+            let body = now.body.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| crate::conversation::clip_words(line, NOTIFY_BODY_CHARS));
+            raise_inbox(state, NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &now.title, body, Some(source.clone()), target(Some(item))))?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps a notification for the app the person used last and tells subscribers.
+fn raise_inbox(state: &mut State, new: NewNotification) -> Result<(), String> {
+    let new = new.delivered_to(crate::notifications::most_recent_app(state));
+    let row = crate::notifications::append(state, &new).map_err(|e| e.message)?;
+    // A hub that links to this machine appends its own row from this event, since only the hub's apps are the person's.
+    state.hub.publish(Topic::Inbox, "inbox.notify", notify_data(&row));
+    Ok(())
 }
 
 /// Tells subscribers an item changed and what the counts of its inboxes are now. Published under the state lock, like every
@@ -732,8 +904,15 @@ fn seen(state: &mut State, input: &InboxSeenIn) -> Result<InboxSeenOut, RpcError
     let up_to = input.up_to.unwrap_or_else(now_ms);
     state.inbox.store.set_seen(&input.inbox, up_to).map_err(store_error)?;
     publish_changed(state, &input.inbox);
+    read_card_notifications(state, LOCAL_MACHINE, &input.inbox)?;
     let counts = state.inbox.store.counts(&input.inbox).map_err(store_error)?;
     Ok(InboxSeenOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), seen_up_to: up_to, unread: counts.unread, open: counts.open })
+}
+
+/// Whoever saw an inbox saw what its cards' notifications said.
+pub(crate) fn read_card_notifications(state: &mut State, machine: &str, inbox: &str) -> Result<(), RpcError> {
+    let target = NotificationTarget { inbox: Some(inbox.to_owned()), ..NotificationTarget::default() };
+    crate::notifications::mark_read(state, ReadWhich::Target { machine, target: &target }).map(drop)
 }
 
 fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefreshOut, RpcError> {
@@ -1899,6 +2078,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("inbox-poll".into()).spawn(move || {
         let mut next_retention = i64::MIN;
+        let mut pulls_asked: Option<Instant> = None;
         // Script runtimes cannot leave the thread that made them, so the poller keeps them: one per workflow, made again when the workflow
         // loads again, which also resets the `state` of its nodes.
         let mut runtimes: HashMap<String, (u64, ScriptRuntime)> = HashMap::new();
@@ -1909,7 +2089,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
                 return;
             }
             // Each job is contained in `poll`; this catches the rest of a turn, so the poller never stops.
-            let wait = contain("an inbox poll", || turn(&inner, &mut runtimes, &mut exec, &mut next_retention)).unwrap_or_else(|_| {
+            let wait = contain("an inbox poll", || turn(&inner, &mut runtimes, &mut exec, &mut next_retention, &mut pulls_asked)).unwrap_or_else(|_| {
                 runtimes.clear();
                 LONGEST_NAP
             });
@@ -1925,10 +2105,14 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 }
 
 /// One turn of the poller: the due sources, and the exec runs that ended. Returns how long until the next source is due.
-fn turn(inner: &Arc<Inner>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, exec: &mut ExecRuns, next_retention: &mut i64) -> Duration {
+fn turn(inner: &Arc<Inner>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, exec: &mut ExecRuns, next_retention: &mut i64, pulls_asked: &mut Option<Instant>) -> Duration {
     follow_folder(inner);
     expire(inner, next_retention);
     let tick = Instant::now();
+    if pulls_asked.is_none_or(|asked| tick.duration_since(asked) >= PULLS_EVERY) {
+        *pulls_asked = Some(tick);
+        refresh_pulls(inner);
+    }
     let (jobs, wait) = due(&mut inner.state(), &|id| runs(inner, id));
     let here = exec.start(inner, jobs);
     prefetch(inner, &here, tick);
@@ -2121,7 +2305,7 @@ impl KvBackend for StoreKv {
 }
 
 /// What a poll's answer becomes after the workflow's graph: the items that reach an inbox, once each (when two branches send one id,
-/// the message that arrived last decides its payload), and the item keys each inbox takes. Deliver nodes that name one inbox add up.
+/// the message that arrived last decides its card), and the item keys each inbox takes. Deliver nodes that name one inbox add up.
 struct Routed {
     items: Vec<Observation>,
     routes: Vec<(String, Vec<String>)>,
@@ -2340,19 +2524,14 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
         NotifyLevel::Success => NotificationLevel::Success,
     };
     for raise in rules::compose(notify, &workflow.name, &fired) {
-        let deliver_to = crate::notifications::most_recent_app(state);
-        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default())
-            .delivered_to(deliver_to)
-            .opening(raise.url.clone());
-        let row = crate::notifications::append(state, &new).map_err(|e| e.message)?;
-        // A hub that links to this machine appends its own row from this event, since only the hub's apps are the person's.
-        state.hub.publish(Topic::Inbox, "inbox.notify", notify_data(&row));
+        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default());
+        raise_inbox(state, new.opening(raise.url.clone()))?;
     }
     Ok(())
 }
 
 fn notify_data(row: &Notification) -> Value {
-    json!({ "machine": LOCAL, "title": row.title, "body": row.body, "level": row.level.as_str(), "source": row.source, "deliver_to": row.deliver_to, "target_url": row.target_url, "notification": row.id })
+    json!({ "machine": LOCAL, "title": row.title, "body": row.body, "level": row.level.as_str(), "source": row.source, "deliver_to": row.deliver_to, "target_url": row.target_url, "inbox": row.target.inbox, "item": row.target.item, "notification": row.id })
 }
 
 /// What the unread notifications may take of a snapshot. On a machine nobody sits at they stay unread and pile up, and a line over the
@@ -2464,10 +2643,7 @@ fn verdicts(job: &Job, observed: &Observed, looked_up: &HashMap<Option<String>, 
 /// for any source, is not asked again.
 fn fetch(inner: &Inner, workflow: &str, node: &str, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
     match source {
-        Source::Github(github) => {
-            let answer = inner.github.search(&inner.options.gh_program, &SearchKey::of(github), max_age, now)?;
-            Ok(answer.into_iter().map(|observation| observation.payload).collect())
-        }
+        Source::Github(github) => inner.github.search(&inner.options.gh_program, &SearchKey::of(github), max_age, now),
         Source::Exec(exec) => fetch_exec(exec, &plugin_process(inner, workflow)),
         Source::Cron(cron) => Ok(cron.message(node, &(inner.options.clock)()).into_iter().collect()),
     }
@@ -2550,7 +2726,9 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
     let mut ids: Vec<String> = Vec::new();
     let mut key_ids: HashMap<&str, String> = HashMap::new();
     let mut changed: Vec<String> = Vec::new();
+    let mut cards: Vec<CardChange> = Vec::new();
     for observation in &routed.items {
+        let before = state.inbox.store.find(&observation.key_kind, &observation.key_scope, &observation.key_id).map_err(store_failed)?;
         let (id, outcome) = state.inbox.store.upsert(observation, now).map_err(store_failed)?;
         key_ids.insert(&observation.key_id, id.clone());
         if ids.contains(&id) {
@@ -2558,6 +2736,7 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
         }
         if outcome != Outcome::Unchanged {
             changed.push(id.clone());
+            cards.push(CardChange { item: id.clone(), before: before.map(|before| before.card), now: observation.card.clone() });
         }
         ids.push(id);
     }
@@ -2590,7 +2769,7 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
         state.hub.publish(Topic::Inbox, "inbox.item", json!({ "machine": LOCAL, "item": id, "inboxes": inboxes }));
     }
     touched.iter().for_each(|inbox| publish_changed(state, inbox));
-    Ok(())
+    notify_cards(state, &cards)
 }
 
 #[cfg(test)]
@@ -2653,6 +2832,66 @@ mod tests {
         inbox.store.delete_inbox(&other).unwrap();
         assert!(sync_sources(&mut inbox).is_empty());
         assert!(inbox.sources.is_empty());
+    }
+
+    /// A `gh` that prints `gh-answer.json`, and fails while there is none.
+    #[cfg(unix)]
+    fn fake_gh(inner: &Inner) -> impl Fn(Option<&str>) + use<> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (program, answer) = (inner.options.gh_program.clone(), inner.options.paths.data_home.join("gh-answer.json"));
+        std::fs::write(&program, "#!/bin/sh\ncat \"$(dirname \"$0\")/gh-answer.json\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        move |state| match state {
+            None => drop(std::fs::remove_file(&answer)),
+            Some(state) => {
+                let node = json!({"__typename": "PullRequest", "number": 482, "title": "GitHub's title", "url": "https://github.com/acme/recipes/pull/482", "state": state, "isDraft": false,
+                    "updatedAt": "2026-12-05T10:00:00Z", "additions": 214, "deletions": 38, "headRefName": "feat/units", "reviewDecision": "APPROVED", "author": {"login": "robin"},
+                    "repository": {"nameWithOwner": "acme/recipes"}, "labels": {"nodes": []}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}});
+                std::fs::write(&answer, json!({"data": {"a0": {"issueOrPullRequest": node}}}).to_string()).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_posted_pull_request_keeps_the_agents_words_and_follows_github() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let answer = fake_gh(inner);
+        let inbox = inner.state().inbox.store.create_inbox("PRs", None, 1).unwrap().id;
+        let input: InboxItemPostIn =
+            serde_json::from_value(json!({"inbox": inbox, "title": "Recipes convert units", "body": "Ready to merge.", "kind": "pr", "url": "https://github.com/acme/recipes/pull/482"})).unwrap();
+        let card = |id: &str| {
+            let state = inner.state();
+            let item = state.inbox.store.get(id).unwrap();
+            (item.card, item.archived_at.is_some())
+        };
+
+        // GitHub does not answer: the card is posted all the same.
+        let made = post(inner, &input).unwrap();
+        assert_eq!((made.key.as_str(), card(&made.id).0.state.as_str()), ("https://github.com/acme/recipes/pull/482", "open"));
+
+        answer(Some("OPEN"));
+        refresh_pulls(inner);
+        let (open, _) = card(&made.id);
+        assert_eq!((open.title.as_str(), open.body.as_str(), open.state.as_str()), ("Recipes convert units", "Ready to merge.", "open"));
+        assert_eq!((open.data["repo"].as_str(), open.data["ci"].as_str(), open.data["additions"].as_u64()), (Some("acme/recipes"), Some("passing"), Some(214)), "{:?}", open.data);
+
+        // A repost while GitHub is away keeps what it said last.
+        answer(None);
+        let again = post(inner, &InboxItemPostIn { body: Some("Merge it today.".into()), ..input.clone() }).unwrap();
+        assert_eq!((again.id.as_str(), again.created), (made.id.as_str(), false));
+        assert_eq!(card(&made.id).0.data, open.data);
+
+        answer(Some("MERGED"));
+        refresh_pulls(inner);
+        let (merged, archived) = card(&made.id);
+        assert_eq!((merged.state.as_str(), archived), ("merged", true));
+
+        std::fs::write(inner.options.paths.data_home.join("gh-answer.json"), json!({"data": {"a0": null}}).to_string()).unwrap();
+        let unknown = InboxItemPostIn { url: Some("https://github.com/acme/recipes/pull/9".into()), ..input };
+        assert_eq!(post(inner, &unknown).unwrap_err().kind(), ErrorKind::Invalid);
     }
 
     #[test]

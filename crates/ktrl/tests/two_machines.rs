@@ -4052,6 +4052,10 @@ fn two_machines_port_listening() {
 }
 
 // ---- inbox and workflows -----------------------------------------------------
+
+/// A GIF of one pixel.
+const DOT_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
 //
 // Every machine runs its own inboxes and workflows. Both hold the workflow `work`, its inbox `in-same0001` and an item with the id `i-same0001` for the
 // same pull request, with different titles. Each runs a stub `gh` that answers its own title, so no daemon polls GitHub.
@@ -4081,8 +4085,12 @@ fn seed_inbox(scratch: &Scratch, title: &str) {
         let mut store = inbox::InboxStore::open(&database).unwrap();
         let made = store.create_inbox("My PRs", None, 1).unwrap();
         let root: Value = serde_json::from_str(&answer).unwrap();
-        let seen = inbox::github::parse_nodes(root["data"]["s0"]["nodes"].as_array().unwrap(), "github.com");
-        let (id, _) = store.upsert(&seen[0], 1).unwrap();
+        let seen = inbox::github::parse_nodes(root["data"]["s0"]["nodes"].as_array().unwrap());
+        // The `updatedAt` of the answer, so the first poll changes nothing.
+        let updated_at = 1_796_465_220_000;
+        let card = inbox::card::Card::from_message(&seen[0]);
+        let pull = inbox::Observation { key_kind: "github".into(), key_scope: "github.com".into(), key_id: "acme/app#7".into(), updated_at, card };
+        let (id, _) = store.upsert(&pull, 1).unwrap();
         store.replace_source("personal:work/prs", std::slice::from_ref(&made.id), &[id], &[]).unwrap();
     }
     // Ids are random, and the point is two machines that hold the same one.
@@ -4134,8 +4142,8 @@ fn two_machines_inbox_list() {
     assert_eq!(
         all["inboxes"],
         json!([
-            {"id": "local/in-same0001", "machine": "local", "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "tags": [], "folder_tags": []},
-            {"id": "box/in-same0001", "machine": REMOTE, "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "tags": [], "folder_tags": []}
+            {"id": "local/in-same0001", "machine": "local", "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "tags": [], "folder_tags": []},
+            {"id": "box/in-same0001", "machine": REMOTE, "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "tags": [], "folder_tags": []}
         ])
     );
     let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
@@ -4851,6 +4859,46 @@ fn two_machines_inbox_item_post() {
     on_box.sort();
     assert_eq!(on_box, ["Box PR", "Swept a session, again"], "one item for one key, on box");
     assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "in-same0001"])), ["Local PR"], "the local inbox with the same id is untouched");
+}
+
+#[test]
+fn two_machines_inbox_item_image() {
+    use base64::Engine as _;
+    let machines = inbox_machines();
+    let picture = machines.local.path("dot.gif");
+    std::fs::write(&picture, DOT_GIF).unwrap();
+    let posted = machines.local.json(&["inbox", "item", "post", "box/in-same0001", "Latency", "--image", picture.to_str().unwrap(), "--data", r#"{"alt": "A dot"}"#]);
+    let id = posted["id"].as_str().unwrap();
+    assert!(id.starts_with("box/i-"), "{posted}");
+    let shown = machines.local.json(&["inbox", "item", "show", id]);
+    assert_eq!(
+        (shown["kind"].as_str(), shown["data"]["media_type"].as_str(), shown["data"]["width"].as_u64(), shown["data"]["alt"].as_str()),
+        (Some("image"), Some("image/gif"), Some(1), Some("A dot")),
+        "the file was read here and kept on box: {shown}"
+    );
+    let image = machines.local.json(&["inbox", "item", "image", id]);
+    assert_eq!((image["id"].as_str(), image["machine"].as_str(), image["media_type"].as_str()), (Some(id), Some(REMOTE), Some("image/gif")), "{image}");
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(image["base64"].as_str().unwrap()).unwrap(), DOT_GIF);
+    let none = machines.local.run(&["inbox", "item", "image", "box/i-same0001"]);
+    assert_eq!(none.status.code(), Some(3), "a pull request card has no image: {}", stderr(&none));
+    let missing = machines.local.run(&["inbox", "item", "post", "box/in-same0001", "x", "--image", "/nowhere/x.png"]);
+    assert!(!missing.status.success() && stderr(&missing).contains("cannot read /nowhere/x.png"), "{}", stderr(&missing));
+}
+
+/// A card on a linked machine reaches this machine's bell with that machine's name, and seeing the inbox there reads the row here.
+#[test]
+fn two_machines_a_card_notifies_the_hub_and_seeing_its_inbox_reads_the_row() {
+    let machines = inbox_machines();
+    let set = machines.local.json(&["inbox", "update", "box/in-same0001", "--notify", "every"]);
+    assert_eq!((set["id"].as_str(), set["notify"].as_str()), (Some("box/in-same0001"), Some("every")), "{set}");
+    let posted = machines.local.json(&["inbox", "item", "post", "box/in-same0001", "Backup failed", "--level", "error"]);
+    let rows = || machines.local.json(&["notification", "list", "--kind", "inbox"])["notifications"].as_array().unwrap().clone();
+    let row = test_support::poll("the card's row on the hub", Duration::from_millis(100), || rows().into_iter().next());
+    let bare = |id: &Value| id.as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert_eq!((row["machine"].as_str(), row["title"].as_str(), row["level"].as_str(), row["source"].as_str()), (Some(REMOTE), Some("Backup failed"), Some("error"), Some("My PRs")), "{row}");
+    assert_eq!((bare(&row["inbox"]), bare(&row["item"])), ("in-same0001".to_owned(), bare(&posted["id"])), "{row}");
+    machines.local.json(&["inbox", "seen", "box/in-same0001"]);
+    assert!(rows()[0]["read_at"].is_string(), "{:?}", rows());
 }
 
 #[test]

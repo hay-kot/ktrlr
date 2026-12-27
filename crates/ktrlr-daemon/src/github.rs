@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ::inbox::Observation;
-use ::inbox::github_client::{BranchRef, Client, DETAIL_MAX_AGE, ItemRef, Lookup, PullDetail, PullLookup, Request, SearchKey};
+use ::inbox::github_client::{BranchRef, Client, DETAIL_MAX_AGE, ItemRef, Lookup, PullDetail, PullLookup, Pulls, Request, SearchKey};
+use serde_json::Value;
 
 use crate::lock;
 use crate::machines::capture_command_capped;
@@ -38,7 +38,7 @@ impl Github {
     }
 
     /// One search's answer, asked again when it is older than `max_age` at `now`.
-    pub(crate) fn search(&self, gh: &Path, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Observation>, String> {
+    pub(crate) fn search(&self, gh: &Path, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
         let mut client = lock(&self.client);
         client.prefetch(&[(key.clone(), max_age)], now, &mut |request: &Request| graphql(gh, request.gh_args()));
         log_pauses(&mut client);
@@ -51,6 +51,14 @@ impl Github {
         let lookup = client.lookup(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()));
         log_pauses(&mut client);
         lookup
+    }
+
+    /// What GitHub says of each pull request on one host (`Client::pulls`).
+    pub(crate) fn pulls(&self, gh: &Path, host: Option<&str>, refs: &[ItemRef]) -> Pulls {
+        let mut client = lock(&self.client);
+        let pulls = client.pulls(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()));
+        log_pauses(&mut client);
+        pulls
     }
 }
 

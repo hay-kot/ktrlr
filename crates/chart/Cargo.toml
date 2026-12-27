@@ -1,0 +1,12 @@
+[package]
+name = "ktrlr-chart"
+version = "0.1.0"
+description = "The ktrlr-chart schema: what a chart of data says, checked, with its scales and units. The app draws it and the daemon checks a chart card with it."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"

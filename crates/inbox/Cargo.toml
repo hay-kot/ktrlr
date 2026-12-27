@@ -10,6 +10,7 @@ edition.workspace = true
 name = "inbox"
 
 [dependencies]
+ktrlr-chart = { path = "../chart" }
 ktrlr-flows = { path = "../flows" }
 jiff = "1.0"
 ktrlr-kernel = { path = "../kernel" }

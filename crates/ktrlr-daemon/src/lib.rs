@@ -48,6 +48,7 @@ mod github;
 mod hang_watch;
 mod herdr_labels;
 mod inbox;
+mod inbox_image;
 mod inbox_migrate;
 mod item_tags;
 mod jobs;

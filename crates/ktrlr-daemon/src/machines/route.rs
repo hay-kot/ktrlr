@@ -190,6 +190,7 @@ const READS: &[&str] = &[
     "inbox_item.list",
     "inbox_item.show",
     "inbox_item.pr",
+    "inbox_item.image",
     "action.list",
     "daemon.paths",
     "debug.stats",
@@ -763,7 +764,16 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
             params[*key] = json!(format!("{LOCAL}/{rest}"));
         }
     }
-    Routed::Done(forward(inner, &machine, method, params, Duration::ZERO))
+    let seen = (method == "inbox.seen").then(|| params["inbox"].as_str().and_then(|id| id.strip_prefix(&format!("{LOCAL}/"))).map(str::to_owned)).flatten();
+    let answer = forward(inner, &machine, method, params, Duration::ZERO);
+    // This daemon keeps its own rows for the machine's cards (`remote::append_notify_row`), so it reads them too.
+    if answer.is_ok()
+        && let Some(inbox) = seen
+        && let Err(error) = crate::inbox::read_card_notifications(&mut inner.state(), &machine, &inbox)
+    {
+        tracing::warn!(%machine, error = %error.message, "cannot mark the notifications of a linked machine's inbox read");
+    }
+    Routed::Done(answer)
 }
 
 /// The inputs of the inbox and workflow ops that name a record by id.

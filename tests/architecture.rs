@@ -115,7 +115,7 @@ const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
-    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ktrlr-spawn", "ghostty-sys", "ktrlr-vt"]),
+    ("ktrlr", &["ktrlr-chart", "ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ktrlr-spawn", "ghostty-sys", "ktrlr-vt"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
     (
         "ktrlr-daemon",
@@ -173,6 +173,8 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-kernel", &[]),
     ("ktrlr-tasks", &["ktrlr-kernel"]),
     ("ktrlr-flows", &[]),
+    // What a chart says, checked: the app draws it and the inbox checks a chart card with it.
+    ("ktrlr-chart", &[]),
     // Delimited text tables read in place: a leaf the daemon's Drive ops use.
     ("ktrlr-table", &[]),
     ("ktrlr-drive", DOMAIN),
@@ -183,7 +185,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-runs", DOMAIN),
     ("ktrlr-sessions", DOMAIN),
     // Inbox items come from flows: the one domain-to-domain edge.
-    ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
+    ("ktrlr-inbox", &["ktrlr-chart", "ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
     // Ktrlr Cloud: a separate server the daemon calls over HTTP. It may link shared leaf crates, never the daemon,
     // ops or a domain store (.hive/design-docs/2026-12-07-ktrlr-cloud.md, "Crate placement").
     ("ktrlr-cloud-proto", &[]),

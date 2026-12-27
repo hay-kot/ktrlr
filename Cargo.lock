@@ -5319,6 +5319,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "gpui-pre-windows",
  "image",
+ "ktrlr-chart",
  "ktrlr-client",
  "ktrlr-core-client",
  "ktrlr-proto",
@@ -5359,6 +5360,15 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "ktrlr-chart"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -5543,6 +5553,7 @@ name = "ktrlr-inbox"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "ktrlr-chart",
  "ktrlr-flows",
  "ktrlr-kernel",
  "ktrlr-proto",
@@ -5591,6 +5602,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ktrlr-gitdiff",
+ "ktrlr-inbox",
  "ktrlr-kernel",
  "ktrlr-memories",
  "ktrlr-proto",

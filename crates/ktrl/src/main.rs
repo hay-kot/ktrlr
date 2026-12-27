@@ -128,6 +128,7 @@ fn root() -> Command {
         .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
         .mut_subcommand("review", |review| review.mut_subcommand("put", input::add_review_input_flag))
         .mut_subcommand("ask", |ask| ask.mut_subcommand("create", input::add_ask_input_flag))
+        .mut_subcommand("inbox", |inbox| inbox.mut_subcommand("item", |item| item.mut_subcommand("post", input::add_image_flag)))
         .mut_subcommand("drive", |drive| {
             drive.mut_subcommand("path", |path| path.arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the whole answer as JSON (default: the folder's path alone)")))
         })
@@ -350,6 +351,14 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         let input = input::ask_create(create, source)?;
         return call_and_wait_for_answer(&mut connect(&paths, caller)?, "ask.create", input, matches).map(Some);
+    }
+    if let Some(("inbox", inbox)) = matches.subcommand()
+        && let Some(("item", item)) = inbox.subcommand()
+        && let Some(("post", post)) = item.subcommand()
+        && let Some(path) = post.get_one::<String>("image")
+    {
+        let input = with_key(input::image_post(post, path)?, matches);
+        return connect(&paths, caller)?.call("inbox_item.post", input).map(Some);
     }
     let (op, mut input) = cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     if op.spec.name == "cloud.login" {

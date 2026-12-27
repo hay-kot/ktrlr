@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Observation;
-use crate::github::{DEFAULT_HOST, NODE_FIELDS, parse_nodes};
+use crate::github::{NODE_FIELDS, message, parse_nodes};
 use crate::workflow::Github;
 
 /// Items per search page.
@@ -60,10 +59,6 @@ impl SearchKey {
         SearchKey::new(github.account.as_deref(), &github.query, github.limit)
     }
 
-    fn scope(&self) -> &str {
-        self.host.as_deref().unwrap_or(DEFAULT_HOST)
-    }
-
     /// The text GitHub gets: newest updated first, so a limit keeps the most recent items, unless the query picks its own order.
     fn search_text(&self) -> String {
         if self.query.split_whitespace().any(|term| term.starts_with("sort:")) { self.query.clone() } else { format!("{} sort:updated-desc", self.query) }
@@ -93,6 +88,14 @@ impl ItemRef {
 #[derive(Debug, Default, PartialEq)]
 pub struct Lookup {
     pub states: HashMap<ItemRef, Option<String>>,
+    pub error: Option<String>,
+}
+
+/// What `Client::pulls` learned: the message of each pull request GitHub answered for, None for one it has none for (deleted, or no
+/// access). One whose request failed has no entry, and `error` says why.
+#[derive(Debug, Default, PartialEq)]
+pub struct Pulls {
+    pub messages: HashMap<ItemRef, Option<Value>>,
     pub error: Option<String>,
 }
 
@@ -206,7 +209,7 @@ pub type Transport<'a> = dyn FnMut(&Request) -> Result<String, String> + 'a;
 
 struct Cached {
     at: Instant,
-    answer: Result<Vec<Observation>, String>,
+    answer: Result<Vec<Value>, String>,
 }
 
 struct CachedDetail {
@@ -318,7 +321,7 @@ impl Client {
 
     /// The answer to a search as of `now`: the last one if it is no older than `max_age`, else the pause that keeps the host from
     /// asking, else the last answer, if the search was ever asked.
-    pub fn answer(&self, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Observation>, String> {
+    pub fn answer(&self, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
         let cached = self.searches.get(key);
         if let Some(cached) = cached.filter(|cached| now.saturating_duration_since(cached.at) <= max_age) {
             return cached.answer.clone();
@@ -338,6 +341,24 @@ impl Client {
         self.hosts.get(host)?.pause.as_ref().filter(|pause| now < pause.until)
     }
 
+    /// What a search would say of each pull request on one host, `PAGE_SIZE` to a request: each asks for its checks.
+    pub fn pulls(&mut self, host: Option<&str>, refs: &[ItemRef], transport: &mut Transport) -> Pulls {
+        let mut pulls = Pulls::default();
+        let now = Instant::now();
+        let state = self.hosts.entry(host.map(str::to_owned)).or_default();
+        for chunk in refs.chunks(PAGE_SIZE) {
+            let asked: Vec<&ItemRef> = chunk.iter().collect();
+            match send(state, &mut self.new_pauses, &items_request(host, &asked, NODE_FIELDS), now, transport) {
+                Ok(root) => pulls.messages.extend(chunk.iter().enumerate().map(|(alias, item)| {
+                    let node = &root["data"][format!("a{alias}")]["issueOrPullRequest"];
+                    (item.clone(), message(node).filter(|message| message["kind"] == "pr"))
+                })),
+                Err(error) => pulls.error = Some(error),
+            }
+        }
+        pulls
+    }
+
     /// The state of each item on one host, asked once per item, `LOOKUPS_PER_REQUEST` to a request.
     pub fn lookup(&mut self, host: Option<&str>, refs: &[ItemRef], transport: &mut Transport) -> Lookup {
         let mut unique: Vec<&ItemRef> = Vec::new();
@@ -350,7 +371,7 @@ impl Client {
         let now = Instant::now();
         let state = self.hosts.entry(host.map(str::to_owned)).or_default();
         for chunk in unique.chunks(LOOKUPS_PER_REQUEST) {
-            let answer = send(state, &mut self.new_pauses, &lookup_request(host, chunk), now, transport).map(|root| parse_lookup(&root, chunk.len()));
+            let answer = send(state, &mut self.new_pauses, &items_request(host, chunk, STATE_FIELDS), now, transport).map(|root| parse_lookup(&root, chunk.len()));
             match answer {
                 Ok(states) => lookup.states.extend(chunk.iter().map(|item| (*item).clone()).zip(states)),
                 Err(error) => lookup.error = Some(error),
@@ -470,7 +491,7 @@ impl<'a> Response<'a> {
 
 /// A search on its way through its pages.
 struct Paging {
-    items: Vec<Observation>,
+    items: Vec<Value>,
     after: Option<String>,
     done: bool,
     error: Option<String>,
@@ -479,7 +500,7 @@ struct Paging {
 /// Runs searches on one host: up to `SEARCHES_PER_REQUEST` aliases per request, each page `PAGE_SIZE` items, and the next pages of
 /// the searches that have more in further rounds until each reaches its limit. A failed request fails the searches it carried; an
 /// error on one alias fails that search only.
-fn search_batch(keys: &[SearchKey], send: &mut dyn FnMut(&Request) -> Result<Value, String>) -> Vec<Result<Vec<Observation>, String>> {
+fn search_batch(keys: &[SearchKey], send: &mut dyn FnMut(&Request) -> Result<Value, String>) -> Vec<Result<Vec<Value>, String>> {
     let mut paging: Vec<Paging> = keys.iter().map(|_| Paging { items: Vec::new(), after: None, done: false, error: None }).collect();
     loop {
         let pending: Vec<usize> = (0..keys.len()).filter(|&index| !paging[index].done).collect();
@@ -495,7 +516,7 @@ fn search_batch(keys: &[SearchKey], send: &mut dyn FnMut(&Request) -> Result<Val
                 let page = answer.as_ref().map_err(Clone::clone).and_then(|root| alias_page(root, alias));
                 match page {
                     Ok((nodes, next)) => {
-                        state.items.extend(parse_nodes(&nodes, keys[index].scope()));
+                        state.items.extend(parse_nodes(&nodes));
                         let full = state.items.len() >= keys[index].limit;
                         state.after = next.filter(|_| !full && nodes.len() >= first);
                         state.done = state.after.is_none();
@@ -558,15 +579,16 @@ fn alias_error(root: &Value, alias: &str) -> Option<String> {
     errors.iter().find(about).or_else(|| errors.iter().find(general)).and_then(|error| error["message"].as_str()).map(str::to_owned)
 }
 
-fn lookup_request(host: Option<&str>, refs: &[&ItemRef]) -> Request {
+/// What a state lookup asks of each item.
+const STATE_FIELDS: &str = "... on PullRequest { state } ... on Issue { state }";
+
+fn items_request(host: Option<&str>, refs: &[&ItemRef], ask: &str) -> Request {
     let mut declarations = Vec::new();
     let mut fields = String::new();
     let mut variables = Vec::new();
     for (alias, item) in refs.iter().enumerate() {
         declarations.push(format!("$o{alias}: String!, $n{alias}: String!, $i{alias}: Int!"));
-        fields.push_str(&format!(
-            "  a{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ issueOrPullRequest(number: $i{alias}) {{ ... on PullRequest {{ state }} ... on Issue {{ state }} }} }}\n"
-        ));
+        fields.push_str(&format!("  a{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ issueOrPullRequest(number: $i{alias}) {{ {ask} }} }}\n"));
         variables.extend([(format!("o{alias}"), Variable::String(item.owner.clone())), (format!("n{alias}"), Variable::String(item.name.clone())), (format!("i{alias}"), Variable::Int(item.number))]);
     }
     Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
@@ -773,7 +795,7 @@ mod tests {
         assert_eq!(requests.borrow().len(), 3);
         assert!(requests.borrow()[2].document.contains("first: 10"), "the last page asks only for what the limit leaves");
         let items = client.answer(&big, Duration::MAX, Instant::now()).unwrap();
-        assert_eq!((items.len(), items[0].key_id.as_str(), items[59].key_id.as_str()), (60, "acme/app#1", "acme/app#60"));
+        assert_eq!((items.len(), items[0]["id"].as_str(), items[59]["id"].as_str()), (60, Some("acme/app#1"), Some("acme/app#60")));
         assert_eq!(client.answer(&small, Duration::MAX, Instant::now()).unwrap().len(), 30);
     }
 

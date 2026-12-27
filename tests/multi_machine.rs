@@ -250,6 +250,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("api_tokens", "Ktrlr Cloud API tokens of an account"),
     ("web_sessions", "Ktrlr Cloud browser sessions of an account"),
     ("item_events", "what happened to an inbox item"),
+    ("item_images", "the picture of an inbox item"),
     ("log_lines", "lines of a run"),
     ("memberships", "the inboxes an inbox item is in"),
     ("memory_cites", "lines of code a memory rests on"),

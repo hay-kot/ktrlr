@@ -55,11 +55,17 @@ pub struct NotificationTarget {
     pub terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The inbox a card arrived in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<String>,
+    /// The card in `inbox`. None for a row about several cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 impl NotificationTarget {
     pub fn is_empty(&self) -> bool {
-        self.session.is_none() && self.agent.is_none() && self.terminal.is_none() && self.task.is_none()
+        self.session.is_none() && self.agent.is_none() && self.terminal.is_none() && self.task.is_none() && self.inbox.is_none() && self.item.is_none()
     }
 
     pub fn session(id: impl Into<String>) -> Self {

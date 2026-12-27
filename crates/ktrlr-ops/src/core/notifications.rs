@@ -109,7 +109,7 @@ pub fn resolve_target(machine: &str, session: &Option<String>, agent: &Option<St
         }
         Ok(Some(bare.to_owned()))
     };
-    let target = NotificationTarget { session: split(session, "session")?, agent: None, terminal: split(terminal, "terminal")?, task: split(task, "task")? };
+    let target = NotificationTarget { session: split(session, "session")?, agent: None, terminal: split(terminal, "terminal")?, task: split(task, "task")?, ..NotificationTarget::default() };
     let agent = match agent.as_deref().map(str::trim) {
         None => None,
         Some(name) if name.is_empty() || name.contains('/') => return Err(invalid(format!("agent is a name in the session, such as claude or pi; got {name:?}"))),
@@ -431,7 +431,7 @@ mod tests {
     fn a_qualified_id_names_its_machine_and_must_agree_with_the_rest() {
         assert_eq!(
             resolve("local", Some("box/s-1"), Some("box/t7")).unwrap(),
-            ("box".into(), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t7".into()), task: None })
+            ("box".into(), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t7".into()), task: None, ..NotificationTarget::default() })
         );
         assert_eq!(resolve("box", Some("s-1"), None).unwrap().0, "box");
         assert_eq!(resolve("local", Some("local/s-1"), None).unwrap().0, "local");
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn an_agent_is_a_bare_name_that_needs_its_session() {
         let target = |session: Option<&str>, agent: &str| resolve_target("local", &session.map(str::to_owned), &Some(agent.to_owned()), &None, &None);
-        assert_eq!(target(Some("s-1"), " pi ").unwrap().1, NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None });
+        assert_eq!(target(Some("s-1"), " pi ").unwrap().1, NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: None, task: None, ..NotificationTarget::default() });
         assert!(target(None, "pi").is_err(), "an agent belongs to a session");
         for bad in ["", "  ", "box/pi"] {
             assert!(target(Some("s-1"), bad).is_err(), "{bad:?}");

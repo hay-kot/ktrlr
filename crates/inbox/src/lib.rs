@@ -3,6 +3,7 @@
 //! It starts no processes: the daemon polls the sources and writes what they return here.
 
 pub mod actions;
+pub mod card;
 pub mod classify;
 pub mod context;
 pub mod cron;
@@ -19,6 +20,6 @@ pub mod template;
 pub mod workflow;
 
 pub use store::{
-    ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderDelete, FolderPatch, FolderRecord, InboxError, InboxMove, InboxRecord, InboxStore, Item, ItemEvent, ItemRow, Migration,
-    MigrationCounts, NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, SheetMove, StartHistory, new_folder_id, new_id, new_inbox_id, new_workflow_id,
+    ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderDelete, FolderPatch, FolderRecord, InboxError, InboxMove, InboxPatch, InboxRecord, InboxStore, Item, ItemEvent, ItemRow,
+    Migration, MigrationCounts, NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, SheetMove, StartHistory, new_folder_id, new_id, new_inbox_id, new_workflow_id,
 };

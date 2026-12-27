@@ -7053,7 +7053,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert_eq!(listed["machines"][0]["name"], "local");
     assert_eq!(
         listed["inboxes"],
-        json!([{"id": qualified, "machine": "local", "title": "My PRs", "folder": folder["id"], "position": 0, "unread": 2, "open": 2, "tags": [], "folder_tags": []}]),
+        json!([{"id": qualified, "machine": "local", "title": "My PRs", "folder": folder["id"], "position": 0, "unread": 2, "open": 2, "notify": "urgent", "tags": [], "folder_tags": []}]),
         "{listed}"
     );
     assert_eq!(listed["folders"][0]["name"], "Pull requests");
@@ -7076,8 +7076,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let first = &rows[0];
     let id = first["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("local/i-") && first["unread"] == true && first["machine"] == "local" && first["kind"] == "pr" && first["state"] == "open", "{first}");
-    assert_eq!(first["payload"]["id"], "acme/app#8");
-    assert_eq!((first["payload"]["ci"].as_str(), first["payload"]["review"].as_str(), first["payload"]["branch"].as_str()), (Some("pending"), Some("review_required"), Some("feat/8")));
+    assert_eq!((first["data"]["ci"].as_str(), first["data"]["review"].as_str(), first["data"]["branch"].as_str()), (Some("pending"), Some("review_required"), Some("feat/8")));
     assert_eq!(items["next"], Value::Null);
     assert_eq!(first["tags"], json!([]), "{first}");
     conn.call("tag.set", json!({"kind": "inbox", "id": qualified, "tags": ["work"]})).unwrap();
@@ -7339,7 +7338,7 @@ fn an_inbox_pull_request_item_answers_its_reviewers_and_checks_and_any_other_ite
 
     let refused = conn.call("inbox_item.pr", json!({"item": issue})).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
-    assert!(format!("{refused:?}").contains("is not a GitHub pull request"), "{refused:?}");
+    assert!(format!("{refused:?}").contains("is not a pull request card"), "{refused:?}");
     assert_eq!(kind(&conn.call("inbox_item.pr", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 }
 
@@ -7690,12 +7689,8 @@ fn seed_old_sheet(paths: &Paths, store: &mut sessions::SessionStore) {
         key_kind: "github".into(),
         key_scope: "github.com".into(),
         key_id: key.into(),
-        title: key.into(),
-        url: format!("https://github.com/{key}"),
-        kind: "pr".into(),
-        state: "open".into(),
         updated_at: at,
-        payload: json!({"id": key}),
+        card: inbox::card::Card::from_message(&json!({"id": key, "title": key, "url": format!("https://github.com/{key}"), "kind": "pr", "state": "open"})),
     };
     let (one, _) = inbox.upsert(&item("acme/app#1", 1000), 1).unwrap();
     let (two, _) = inbox.upsert(&item("acme/app#2", 2000), 1).unwrap();
@@ -7886,13 +7881,13 @@ fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once
     let script = listed["sources"].as_array().unwrap().iter().find(|row| row["kind"] == "script").unwrap();
     assert_eq!((script["id"].as_str(), script["error"].clone()), (Some("local/personal:work/by-repo"), Value::Null), "{listed}");
 
-    // A script may change the payload an inbox stores, and set a new id, which makes another item of the same source kind.
+    // A script may change the card an inbox stores, and set a new id, which makes another item of the same source kind.
     let renamed = split_workflow(&app, &other, "msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];");
     let put = conn.call("workflow.put", json!({"workflow": "personal:work", "text": renamed})).unwrap();
     assert_eq!((put["id"].as_str(), put["created"].clone()), (Some("local/personal:work"), json!(false)), "{put}");
     wait_until("the edit to reroute", || inbox_count(&mut conn, &other) == 0 && item_titles(&mut conn, &app).contains(&"T: Add inbox".to_owned()));
     let rows = conn.call("inbox_item.list", json!({"inbox": &app})).unwrap();
-    let copy = rows["items"].as_array().unwrap().iter().find(|row| row["payload"]["id"] == "acme/app#7-copy").unwrap_or_else(|| panic!("{rows}"));
+    let copy = rows["items"].as_array().unwrap().iter().find(|row| row["data"]["num"] == 7).unwrap_or_else(|| panic!("{rows}"));
     let shown = conn.call("inbox_item.show", json!({"item": copy["id"]})).unwrap();
     assert_eq!((shown["key_kind"].as_str(), shown["key_scope"].as_str(), shown["key_id"].as_str()), (Some("github"), Some("github.com"), Some("acme/app#7-copy")), "{shown}");
 }
@@ -8128,11 +8123,7 @@ fn a_post_twice_with_one_key_leaves_one_item_and_a_post_without_a_key_adds_one_e
     assert_eq!(first["id"], again["id"], "one key is one item");
     assert_eq!(item_titles(&mut conn, &log), ["Swept fix-menu again"], "the repost updates the item");
     let shown = conn.call("inbox_item.show", json!({"item": first["id"]})).unwrap();
-    assert_eq!(
-        (shown["kind"].as_str(), shown["payload"]["body"].as_str(), shown["url"].as_str()),
-        (Some("post"), Some("It was **stale**."), Some("")),
-        "a repost replaces title, url and body: {shown}"
-    );
+    assert_eq!((shown["kind"].as_str(), shown["body"].as_str(), shown["url"].as_str()), (Some("note"), Some("It was **stale**."), Some("")), "a repost replaces title, url and body: {shown}");
 
     let elsewhere = post(&mut conn, json!({"inbox": other, "title": "Swept fix-menu", "key": "s-1"}));
     assert_ne!(elsewhere["id"], first["id"], "a key names an item in its own inbox");
@@ -8148,6 +8139,102 @@ fn a_post_twice_with_one_key_leaves_one_item_and_a_post_without_a_key_adds_one_e
         let refused = conn.call("inbox_item.post", bad.clone()).unwrap_err();
         assert!(matches!(kind(&refused), "invalid" | "invalid_params"), "{bad}: {refused}");
     }
+}
+
+#[test]
+fn a_card_keeps_its_level_kind_and_data_and_a_repost_replaces_the_whole_card() {
+    use base64::Engine as _;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let feed = new_inbox(&mut conn, "Releases");
+    let mut post = |params: Value| {
+        let mut full = json!({"inbox": feed, "key": "app"});
+        full.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        let made = conn.call("inbox_item.post", full).unwrap();
+        conn.call("inbox_item.show", json!({"item": made["id"]})).unwrap()
+    };
+    let release = post(json!({"title": "v2.14.0 is live", "level": "success", "urgent": true, "kind": "release", "data": {"version": "2.14.0", "highlights": ["Faster search"]}}));
+    assert_eq!(
+        (release["kind"].as_str(), release["level"].as_str(), release["urgent"].clone(), release["data"]["version"].as_str(), release["state"].as_str()),
+        (Some("release"), Some("success"), json!(true), Some("2.14.0"), Some("")),
+        "{release}"
+    );
+    let bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let image = post(json!({"title": "Traffic", "kind": "image", "data": {"base64": base64::engine::general_purpose::STANDARD.encode(bytes)}}));
+    assert_eq!((image["id"].clone(), image["level"].as_str(), image["urgent"].clone()), (release["id"].clone(), Some("info"), json!(false)), "{image}");
+    assert!(image["data"].get("version").is_none() && image["data"].get("base64").is_none(), "{image}");
+    let item = image["id"].clone();
+    let note = post(json!({"title": "Traffic is back"}));
+    assert_eq!((note["kind"].as_str(), note["data"].clone()), (Some("note"), json!({})), "{note}");
+    assert_eq!(kind(&conn.call("inbox_item.image", json!({"item": item})).unwrap_err()), "not_found", "the picture went with the card that had it");
+    let refused = conn.call("inbox_item.post", json!({"inbox": feed, "title": "x", "kind": "image", "data": {"base64": "bm90IGFuIGltYWdl"}})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    assert_eq!(item_titles(&mut conn, &feed), ["Traffic is back"], "a refused card adds nothing");
+}
+
+#[test]
+fn a_repost_that_says_something_new_brings_an_archived_card_back() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let feed = new_inbox(&mut conn, "Backups");
+    let post = |conn: &mut Conn, title: &str| conn.call("inbox_item.post", json!({"inbox": feed, "title": title, "key": "nightly"})).unwrap()["id"].clone();
+    let id = post(&mut conn, "Backup failed");
+    conn.call("inbox_item.archive", json!({"item": id})).unwrap();
+    post(&mut conn, "Backup failed");
+    assert!(item_titles(&mut conn, &feed).is_empty(), "the same card again changes nothing");
+    assert_eq!(post(&mut conn, "Backup works again"), id);
+    assert_eq!(item_titles(&mut conn, &feed), ["Backup works again"]);
+}
+
+#[test]
+fn the_notify_setting_of_an_inbox_decides_which_cards_reach_the_bell() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let feed = new_inbox(&mut conn, "Lab");
+    let post = |conn: &mut Conn, title: &str, more: Value| {
+        let mut params = json!({"inbox": feed, "title": title, "key": title});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        conn.call("inbox_item.post", params).unwrap()
+    };
+    let titles = |conn: &mut Conn| notify_rows(conn).iter().map(|row| row["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    post(&mut conn, "Quiet", json!({}));
+    assert!(titles(&mut conn).is_empty(), "urgent only is the default");
+    let urgent = post(&mut conn, "Disk full", json!({"urgent": true, "level": "error", "body": "\n**/srv** has 1 GB left.\nMore."}));
+    let rows = notify_rows(&mut conn);
+    let bare = |id: &Value| id.as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert_eq!(
+        (rows.len(), rows[0]["title"].as_str(), rows[0]["body"].as_str(), rows[0]["level"].as_str(), rows[0]["source"].as_str()),
+        (1, Some("Disk full"), Some("**/srv** has 1 GB left."), Some("error"), Some("Lab")),
+        "{rows:?}"
+    );
+    assert_eq!((bare(&rows[0]["item"]), bare(&rows[0]["inbox"])), (bare(&urgent["id"]), feed.clone()), "{rows:?}");
+    post(&mut conn, "Disk full", json!({"urgent": true, "level": "error", "body": "\n**/srv** has 1 GB left.\nMore."}));
+    assert_eq!(titles(&mut conn).len(), 1, "the same card again says nothing");
+
+    conn.call("inbox.update", json!({"inbox": feed, "notify": "every"})).unwrap();
+    post(&mut conn, "Told", json!({}));
+    assert_eq!(titles(&mut conn), ["Told", "Disk full"]);
+    let muted = conn.call("inbox.update", json!({"inbox": feed, "notify": "muted"})).unwrap();
+    assert_eq!(muted["notify"], "muted", "{muted}");
+    post(&mut conn, "Silent", json!({"urgent": true}));
+    assert_eq!(titles(&mut conn).len(), 2);
+
+    conn.call("inbox.seen", json!({"inbox": feed})).unwrap();
+    assert!(notify_rows(&mut conn).iter().all(|row| row["read_at"].is_string()), "seeing the inbox reads its rows");
+}
+
+#[test]
+fn a_workflow_that_delivers_many_cards_at_once_raises_one_row_that_counts_them() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    let builds: Vec<Value> = (1..=5).map(|n| json!({"id": format!("b{n}"), "title": format!("Build {n}"), "urgent": true})).collect();
+    set_listing(&h, &Value::Array(builds).to_string());
+    write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
+    wait_until("the cards to land and notify", || !notify_rows(&mut conn).is_empty());
+    let rows = notify_rows(&mut conn);
+    assert_eq!((rows.len(), rows[0]["title"].as_str(), rows[0]["item"].clone()), (1, Some("5 new in Builds"), Value::Null), "{rows:?}");
 }
 
 // ---- cron sources ---------------------------------------------------------------
@@ -9298,9 +9385,9 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
     assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/personal:ci/builds"), Some("exec"), Value::Null), "{listed}");
     let items = conn.call("inbox_item.list", json!({"inbox": &ci})).unwrap();
     let two = items["items"].as_array().unwrap().iter().find(|i| i["title"] == "Build 2").unwrap();
-    assert_eq!((two["payload"]["id"].as_str(), two["url"].as_str(), two["state"].as_str()), (Some("2"), Some("https://ci.example/2"), Some("open")), "a number id becomes text: {two}");
+    assert_eq!((two["url"].as_str(), two["state"].as_str()), (Some("https://ci.example/2"), Some("open")), "{two}");
     let shown = conn.call("inbox_item.show", json!({"item": two["id"]})).unwrap();
-    assert_eq!(shown["key_id"], "2", "{shown}");
+    assert_eq!(shown["key_id"], "2", "a number id becomes text: {shown}");
 
     // An item the command stops printing is resolved, and archived by the system.
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#);

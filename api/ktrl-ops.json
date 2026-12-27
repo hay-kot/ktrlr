@@ -35205,7 +35205,7 @@
     },
     {
       "effect": "write",
-      "guidance": "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and other producers can post into it. Answers the id.",
+      "guidance": "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and agents and scripts post into it with inbox_item.post. Its urgent cards notify: inbox.update changes that. Answers the id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -35237,6 +35237,28 @@
       "layer": "core",
       "name": "inbox.create",
       "output_schema": {
+        "$defs": {
+          "InboxNotify": {
+            "description": "Which cards of an inbox notify, in the bell and on the desktop.",
+            "oneOf": [
+              {
+                "const": "every",
+                "description": "Every new card, and an update that changes what you should know: it turned urgent, it became an error, or the urgent thing worked out.",
+                "type": "string"
+              },
+              {
+                "const": "urgent",
+                "description": "The same, for urgent cards only.",
+                "type": "string"
+              },
+              {
+                "const": "muted",
+                "description": "None. Cards still arrive and count as unread.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "folder": {
@@ -35252,6 +35274,9 @@
           "machine": {
             "type": "string"
           },
+          "notify": {
+            "$ref": "#/$defs/InboxNotify"
+          },
           "title": {
             "type": "string"
           }
@@ -35259,7 +35284,8 @@
         "required": [
           "id",
           "machine",
-          "title"
+          "title",
+          "notify"
         ],
         "title": "InboxCreateOut",
         "type": "object"
@@ -35384,6 +35410,26 @@
             ],
             "type": "object"
           },
+          "InboxNotify": {
+            "description": "Which cards of an inbox notify, in the bell and on the desktop.",
+            "oneOf": [
+              {
+                "const": "every",
+                "description": "Every new card, and an update that changes what you should know: it turned urgent, it became an error, or the urgent thing worked out.",
+                "type": "string"
+              },
+              {
+                "const": "urgent",
+                "description": "The same, for urgent cards only.",
+                "type": "string"
+              },
+              {
+                "const": "muted",
+                "description": "None. Cards still arrive and count as unread.",
+                "type": "string"
+              }
+            ]
+          },
           "InboxRow": {
             "properties": {
               "folder": {
@@ -35406,6 +35452,9 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "notify": {
+                "$ref": "#/$defs/InboxNotify"
               },
               "open": {
                 "description": "Items that are not archived.",
@@ -35443,6 +35492,7 @@
               "position",
               "unread",
               "open",
+              "notify",
               "tags",
               "folder_tags"
             ],
@@ -35644,8 +35694,30 @@
     },
     {
       "effect": "write",
-      "guidance": "Only the title, folder and place change (position, or before to put it ahead of a sibling). The id never does. A folder must be on the same machine as the inbox.",
+      "guidance": "Changes the title, the folder, the place (position, or before to put it ahead of a sibling) and notify (every, urgent or muted; a new inbox is on urgent). The id never changes. A folder must be on the same machine as the inbox.",
       "input_schema": {
+        "$defs": {
+          "InboxNotify": {
+            "description": "Which cards of an inbox notify, in the bell and on the desktop.",
+            "oneOf": [
+              {
+                "const": "every",
+                "description": "Every new card, and an update that changes what you should know: it turned urgent, it became an error, or the urgent thing worked out.",
+                "type": "string"
+              },
+              {
+                "const": "urgent",
+                "description": "The same, for urgent cards only.",
+                "type": "string"
+              },
+              {
+                "const": "muted",
+                "description": "None. Cards still arrive and count as unread.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "before": {
@@ -35673,6 +35745,17 @@
               "null"
             ]
           },
+          "notify": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InboxNotify"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which of its cards notify, in the bell and on the desktop."
+          },
           "position": {
             "description": "Where it sits among the inboxes: lower first.",
             "format": "int64",
@@ -35698,6 +35781,28 @@
       "layer": "core",
       "name": "inbox.update",
       "output_schema": {
+        "$defs": {
+          "InboxNotify": {
+            "description": "Which cards of an inbox notify, in the bell and on the desktop.",
+            "oneOf": [
+              {
+                "const": "every",
+                "description": "Every new card, and an update that changes what you should know: it turned urgent, it became an error, or the urgent thing worked out.",
+                "type": "string"
+              },
+              {
+                "const": "urgent",
+                "description": "The same, for urgent cards only.",
+                "type": "string"
+              },
+              {
+                "const": "muted",
+                "description": "None. Cards still arrive and count as unread.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "folder": {
@@ -35713,6 +35818,9 @@
           "machine": {
             "type": "string"
           },
+          "notify": {
+            "$ref": "#/$defs/InboxNotify"
+          },
           "title": {
             "type": "string"
           }
@@ -35720,12 +35828,13 @@
         "required": [
           "id",
           "machine",
-          "title"
+          "title",
+          "notify"
         ],
         "title": "InboxCreateOut",
         "type": "object"
       },
-      "summary": "Rename an inbox, move it to a folder or change its position or place",
+      "summary": "Rename an inbox, move it, or set which of its cards notify",
       "toolset": "inbox"
     },
     {
@@ -36044,6 +36153,61 @@
     },
     {
       "effect": "read",
+      "guidance": "Answers the bytes (base64) and media type. The card's data has its size and alt text. Fails with kind not_found when the card has no image.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "item": {
+            "description": "The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "InboxItemImageIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.image",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "base64": {
+            "description": "The image's bytes, base64.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "media_type",
+          "base64"
+        ],
+        "title": "InboxItemImageOut",
+        "type": "object"
+      },
+      "summary": "Read the image of an image card",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
       "guidance": "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). Page with limit and the next cursor of the answer.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -36090,7 +36254,17 @@
       "name": "inbox_item.list",
       "output_schema": {
         "$defs": {
+          "CardLevel": {
+            "description": "What happened: it sets the card's word and colour. How loud a card is, is `urgent`.",
+            "enum": [
+              "info",
+              "success",
+              "error"
+            ],
+            "type": "string"
+          },
           "InboxItemRow": {
+            "description": "What a card shows.",
             "properties": {
               "archived_actor": {
                 "description": "Who archived it: `system` when it ended at its source (merged or closed), `manual` for `inbox_item.archive`. Null for an open item.",
@@ -36114,12 +36288,21 @@
                   "null"
                 ]
               },
+              "body": {
+                "description": "Markdown, or an empty string.",
+                "type": "string"
+              },
+              "data": {
+                "additionalProperties": true,
+                "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.",
+                "type": "object"
+              },
               "id": {
                 "description": "The item's id: `local/i-1a2b3c4d` for the hub's own, `box/i-1a2b3c4d` for another machine's.",
                 "type": "string"
               },
               "kind": {
-                "description": "`pr` or `issue`.",
+                "description": "`note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.",
                 "type": "string"
               },
               "last_event_at": {
@@ -36127,14 +36310,14 @@
                 "format": "int64",
                 "type": "integer"
               },
+              "level": {
+                "$ref": "#/$defs/CardLevel"
+              },
               "machine": {
                 "type": "string"
               },
-              "payload": {
-                "description": "The source's fields. For GitHub: id, kind, repo, num, title, author, state, updatedAt, labels, branch, ci, review, additions, deletions, url."
-              },
               "state": {
-                "description": "The state at the source, lowercase: `open`, `closed` or `merged`.",
+                "description": "What the source says of the thing, lowercase: `open`, `closed` or `merged` for GitHub. An empty string for a card nobody follows.",
                 "type": "string"
               },
               "tags": {
@@ -36152,7 +36335,12 @@
                 "description": "Newer than the inbox's seen mark. An archived item is never unread.",
                 "type": "boolean"
               },
+              "urgent": {
+                "description": "Worth an interruption.",
+                "type": "boolean"
+              },
               "url": {
+                "description": "The link the card opens, or an empty string.",
                 "type": "string"
               }
             },
@@ -36161,11 +36349,14 @@
               "machine",
               "title",
               "url",
+              "body",
+              "level",
+              "urgent",
               "kind",
               "state",
+              "data",
               "last_event_at",
-              "unread",
-              "payload"
+              "unread"
             ],
             "type": "object"
           }
@@ -36206,8 +36397,49 @@
     },
     {
       "effect": "write",
-      "guidance": "For a line an agent or a script reports, such as a summary it wrote. Give key to post the same thing again without a second item: a post with a key the inbox holds replaces that item's title, url and body, and the item shows as unread when one of them changed. A key names the item in that inbox only. Without key every post adds an item. The item is open, has kind post, and leaves like any item: archive it, or it goes 90 days after it is archived.",
+      "guidance": "Post a result a person would want hours later: something shipped, broke, or needs a decision. Do not post progress, plans, or that work started. Put the outcome in the title (\"v2.14.0 is live\"). Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when a person had archived it. level says what happened. urgent says whether to interrupt, so most cards are not urgent. Post to an inbox the user or the workspace named.",
       "input_schema": {
+        "$defs": {
+          "CardKind": {
+            "description": "The kind of a card a caller posts.",
+            "oneOf": [
+              {
+                "const": "note",
+                "description": "The title and body. No data.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "data: {\"version\": \"v2.14.0\", \"highlights\": [\"...\"]}, at most 3 highlights. The full notes go in the body.",
+                "type": "string"
+              },
+              {
+                "const": "pr",
+                "description": "No data: url is the pull request, and the daemon reads its state, checks and size from GitHub.",
+                "type": "string"
+              },
+              {
+                "const": "chart",
+                "description": "data: the keys of a `ktrlr-chart` as JSON.",
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "data: {\"base64\": \"...\", \"alt\": \"...\"}: a PNG, JPEG, GIF or WebP of at most 2 MiB. `ktrl inbox item post --image <FILE>` reads the file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CardLevel": {
+            "description": "What happened: it sets the card's word and colour. How loud a card is, is `urgent`.",
+            "enum": [
+              "info",
+              "success",
+              "error"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "body": {
@@ -36217,16 +36449,32 @@
               "null"
             ]
           },
+          "data": {
+            "additionalProperties": true,
+            "description": "The kind's fields, as a JSON object. A release and a chart need them, and a note and a pr take none.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "inbox": {
             "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
             "type": "string"
           },
           "key": {
-            "description": "Names the item within the inbox: a post with a key the inbox holds updates that item instead of adding one. Default: a new key, so every post adds an item.",
+            "description": "Names the card within the inbox: a post with a key the inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "kind": {
+            "$ref": "#/$defs/CardKind",
+            "default": "note"
+          },
+          "level": {
+            "$ref": "#/$defs/CardLevel",
+            "default": "info"
           },
           "machine": {
             "description": "The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.",
@@ -36236,11 +36484,15 @@
             ]
           },
           "title": {
-            "description": "The item's title: one line.",
+            "description": "The card's title: one line that says the outcome.",
             "type": "string"
           },
+          "urgent": {
+            "description": "Worth interrupting someone for: an urgent card notifies unless its inbox is muted.",
+            "type": "boolean"
+          },
           "url": {
-            "description": "A link the item opens: http or https.",
+            "description": "The link the card opens: http or https. A pr card needs one, to the pull request.",
             "type": [
               "string",
               "null"
@@ -36260,7 +36512,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "created": {
-            "description": "True when the post added the item, false when it updated the item with this key.",
+            "description": "True when the post added the card, false when it updated the one with this key.",
             "type": "boolean"
           },
           "id": {
@@ -36271,7 +36523,7 @@
             "type": "string"
           },
           "key": {
-            "description": "The key the item has in the inbox: the one given, or the generated one.",
+            "description": "The key the card has in the inbox: post with it again to update the card.",
             "type": "string"
           },
           "machine": {
@@ -36288,12 +36540,12 @@
         "title": "InboxItemPostOut",
         "type": "object"
       },
-      "summary": "Post an item to an inbox",
+      "summary": "Post a card to an inbox, or update one by its key",
       "toolset": "inbox"
     },
     {
       "effect": "read",
-      "guidance": "The item must be a GitHub pull request (key_kind github, kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
+      "guidance": "The item must be a pull request card (kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -36390,7 +36642,7 @@
         "title": "InboxItemPrOut",
         "type": "object"
       },
-      "summary": "Ask GitHub for a pull request item's reviewers and checks",
+      "summary": "Ask GitHub for a pull request card's reviewers and checks",
       "toolset": "inbox"
     },
     {
@@ -36421,6 +36673,15 @@
       "name": "inbox_item.show",
       "output_schema": {
         "$defs": {
+          "CardLevel": {
+            "description": "What happened: it sets the card's word and colour. How loud a card is, is `urgent`.",
+            "enum": [
+              "info",
+              "success",
+              "error"
+            ],
+            "type": "string"
+          },
           "InboxItemEvent": {
             "properties": {
               "attention": {
@@ -36459,6 +36720,7 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a card shows.",
         "properties": {
           "archived_actor": {
             "type": [
@@ -36478,6 +36740,15 @@
               "string",
               "null"
             ]
+          },
+          "body": {
+            "description": "Markdown, or an empty string.",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": true,
+            "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.",
+            "type": "object"
           },
           "events": {
             "description": "What happened to the item, newest first, at most 100.",
@@ -36504,30 +36775,39 @@
             "type": "string"
           },
           "key_kind": {
-            "description": "What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`).",
+            "description": "What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox and the key.",
             "type": "string"
           },
           "key_scope": {
             "type": "string"
           },
           "kind": {
+            "description": "`note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.",
             "type": "string"
           },
           "last_event_at": {
             "format": "int64",
             "type": "integer"
           },
+          "level": {
+            "$ref": "#/$defs/CardLevel"
+          },
           "machine": {
             "type": "string"
           },
-          "payload": true,
           "state": {
+            "description": "What the source says of the thing, lowercase: `open`, `closed` or `merged` for GitHub. An empty string for a card nobody follows.",
             "type": "string"
           },
           "title": {
             "type": "string"
           },
+          "urgent": {
+            "description": "Worth an interruption.",
+            "type": "boolean"
+          },
           "url": {
+            "description": "The link the card opens, or an empty string.",
             "type": "string"
           }
         },
@@ -36536,21 +36816,24 @@
           "machine",
           "title",
           "url",
+          "body",
+          "level",
+          "urgent",
           "kind",
           "state",
+          "data",
           "key_kind",
           "key_scope",
           "key_id",
           "first_seen_at",
           "last_event_at",
-          "payload",
           "inboxes",
           "events"
         ],
         "title": "InboxItemShowOut",
         "type": "object"
       },
-      "summary": "Show one inbox item with its payload, its archive and its recent events",
+      "summary": "Show one inbox item: its card, its archive and its recent events",
       "toolset": "inbox"
     },
     {
@@ -43738,6 +44021,20 @@
                 "format": "int64",
                 "type": "integer"
               },
+              "inbox": {
+                "description": "The inbox a card arrived in.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "item": {
+                "description": "The card in `inbox`. None for a row about several cards.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "$ref": "#/$defs/NotificationKind"
               },
@@ -44071,6 +44368,20 @@
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "inbox": {
+            "description": "The inbox a card arrived in.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item": {
+            "description": "The card in `inbox`. None for a row about several cards.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kind": {
             "$ref": "#/$defs/NotificationKind"

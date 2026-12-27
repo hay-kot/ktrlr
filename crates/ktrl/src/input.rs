@@ -1,11 +1,14 @@
 //! `ktrl session create --input`, `ktrl task create --input`, `ktrl ask create --input` and `ktrl review put --input`: an op's JSON input from a file or stdin.
+//! `ktrl inbox item post --image`: the picture of a card from a file.
 
+use base64::Engine as _;
 use clap::parser::ValueSource;
-use clap::{Arg, ArgMatches, Command};
+use clap::{Arg, ArgMatches, Command, FromArgMatches as _};
 use ktrlr_ops::Validate;
 use ktrlr_ops::agent::asks::AskCreateIn;
 use ktrlr_ops::agent::reviews::ReviewPutIn;
 use ktrlr_ops::agent::sessions::{SessionCreateIn, validate_entries};
+use ktrlr_ops::core::inbox::{CardKind, InboxItemPostIn, MAX_POST_IMAGE};
 use ktrlr_ops::core::tasks::TaskCreateIn;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
@@ -107,6 +110,31 @@ pub fn review_put(put: &ArgMatches, source: &str) -> Result<Value, RpcError> {
     let typed: ReviewPutIn = serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?;
     typed.validate()?;
     Ok(input)
+}
+
+/// Adds `--image` to `inbox item post`. The file is read here, on the machine of the caller, so the post can go to any machine.
+pub fn add_image_flag(post: Command) -> Command {
+    post.arg(
+        Arg::new("image")
+            .long("image")
+            .value_name("FILE")
+            .conflicts_with("kind")
+            .help("Post an image card: a PNG, JPEG, GIF or WebP file of at most 2 MiB. --data '{\"alt\": \"...\"}' describes it for someone who cannot see it"),
+    )
+}
+
+/// The `inbox_item.post` input with the picture at `path`. Validated once the picture is in it: the flags alone are no whole card.
+pub fn image_post(post: &ArgMatches, path: &str) -> Result<Value, RpcError> {
+    let mut input = InboxItemPostIn::from_arg_matches(post).map_err(|e| invalid(e.to_string()))?;
+    let size = std::fs::metadata(path).map_err(|e| invalid(format!("cannot read {path}: {e}")))?.len();
+    if size > MAX_POST_IMAGE as u64 {
+        return Err(invalid(format!("{path} is {} KiB; an image is at most {} MiB", size.div_ceil(1024), MAX_POST_IMAGE >> 20)));
+    }
+    let bytes = std::fs::read(path).map_err(|e| invalid(format!("cannot read {path}: {e}")))?;
+    input.kind = CardKind::Image;
+    input.data.get_or_insert_default().insert("base64".to_owned(), json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    input.validate()?;
+    serde_json::to_value(&input).map_err(|e| invalid(e.to_string()))
 }
 
 fn read_source(source: &str) -> Result<String, RpcError> {

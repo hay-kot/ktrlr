@@ -31,7 +31,7 @@ pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>
         .items_center()
         .gap(z(8.0))
         .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(chart.title.clone()))
-        .when_some(chart.as_of.clone(), |d, as_of| d.child(caption(as_of)))
+        .when_some(chart.as_of.as_deref().map(super::as_of_label), |d, as_of| d.child(caption(as_of)))
         .child(div().flex_1())
         .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url, machine)));
     let tiles = chart.series.iter().enumerate().map(|(i, series)| tile(chart, series, i, spark));

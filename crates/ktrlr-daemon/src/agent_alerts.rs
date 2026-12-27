@@ -240,7 +240,7 @@ fn clean(text: &str) -> String {
 /// The history row for an alert. `session_name` is the session's name when the daemon knows it.
 pub(crate) fn notification(raised: &Raised, session_name: Option<&str>) -> NewNotification {
     let name = session_name.or(raised.agent.as_deref()).filter(|n| !n.is_empty()).unwrap_or("An agent");
-    let target = NotificationTarget { session: raised.session.clone(), agent: raised.agent_name.clone(), terminal: raised.terminal.clone(), task: None };
+    let target = NotificationTarget { session: raised.session.clone(), agent: raised.agent_name.clone(), terminal: raised.terminal.clone(), task: None, ..NotificationTarget::default() };
     let (mut row, detail) = match raised.alert {
         Alert::NeedsYou => (NewNotification::needs_you(&raised.machine, name, target), &raised.msg),
         Alert::Finished => (NewNotification::finished(&raised.machine, name, target), &raised.title),
@@ -779,8 +779,8 @@ mod tests {
             let raised = tracker.apply(&report(address, Some("blocked")));
             notification(&raised[0], Some("fix-menu")).target
         };
-        assert_eq!(target("t1"), NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: Some("t1".into()), task: None });
-        assert_eq!(target("t2"), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t2".into()), task: None });
+        assert_eq!(target("t1"), NotificationTarget { session: Some("s-1".into()), agent: Some("pi".into()), terminal: Some("t1".into()), task: None, ..NotificationTarget::default() });
+        assert_eq!(target("t2"), NotificationTarget { session: Some("s-1".into()), agent: None, terminal: Some("t2".into()), task: None, ..NotificationTarget::default() });
         let mut renamed = labelled("t3", "agent", "pi");
         renamed.labels.remove(SESSION_LABEL);
         let mut tracker = primed(vec![renamed]);

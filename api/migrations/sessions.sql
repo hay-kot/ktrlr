@@ -315,3 +315,8 @@ CREATE TABLE push_phones (
 ALTER TABLE notifications ADD COLUMN wait TEXT;
 ALTER TABLE notifications ADD COLUMN push_owed INTEGER NOT NULL DEFAULT 0;
 
+-- ktrlr migration 33
+
+ALTER TABLE notifications ADD COLUMN target_inbox TEXT;
+ALTER TABLE notifications ADD COLUMN target_item TEXT;
+

@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::Observation;
+use crate::card::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifecycle {
@@ -83,9 +84,9 @@ impl Classification {
     }
 }
 
-/// Classifies by the source the item came from: GitHub has its own rules, every other source the canonical ones.
+/// Classifies by what the item is: a pull request, and anything else GitHub sent, has its own rules, and the rest the canonical ones.
 pub fn classify(previous: Option<&Observation>, current: &Observation) -> Classification {
-    if current.key_kind == "github" { github(previous, current) } else { canonical(previous, current) }
+    if current.key_kind == "github" || current.card.kind == Kind::Pr { github(previous, current) } else { canonical(previous, current) }
 }
 
 /// Classifies `current` against what was stored. `previous` is None for a thing never seen.
@@ -94,7 +95,7 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
         kind: "updated",
         transition: Transition::None,
         attention: Attention::Trivial,
-        lifecycle: Lifecycle::of(&current.state),
+        lifecycle: Lifecycle::of(&current.card.state),
         archived_reason: None,
         occurrence_key: None,
         summary: String::new(),
@@ -108,16 +109,16 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
         out.detail = detail(None, current);
         return out;
     };
-    let was_terminal = Lifecycle::of(&previous.state) == Lifecycle::Terminal;
+    let was_terminal = Lifecycle::of(&previous.card.state) == Lifecycle::Terminal;
     let is_terminal = out.lifecycle == Lifecycle::Terminal;
     let (before, after) = (labels(previous), labels(current));
     if !was_terminal && is_terminal {
-        out.kind = if current.state == "merged" { "merged" } else { "closed" };
-        out.summary = if current.state == "merged" { "Merged" } else { "Closed" }.to_owned();
+        out.kind = if current.card.state == "merged" { "merged" } else { "closed" };
+        out.summary = if current.card.state == "merged" { "Merged" } else { "Closed" }.to_owned();
         out.transition = Transition::EnteredTerminal;
         out.attention = Attention::Activity;
-        out.archived_reason = Some(current.state.clone());
-    } else if was_terminal && current.state == "open" {
+        out.archived_reason = Some(current.card.state.clone());
+    } else if was_terminal && current.card.state == "open" {
         out.kind = "reopened";
         out.summary = "Reopened".to_owned();
         out.transition = Transition::LeftTerminal;
@@ -142,7 +143,7 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
 /// GitHub; other changes are activity only when `updated_at` moves forward. An observation with no time of its own has the
 /// time it was seen as `updated_at` (the store sets it), which makes the occurrence key `<id>@<updated_at>` unique per change.
 pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Classification {
-    let lifecycle = |observation: &Observation| if is_ended(&observation.state) { Lifecycle::Terminal } else { Lifecycle::Active };
+    let lifecycle = |observation: &Observation| if is_ended(&observation.card.state) { Lifecycle::Terminal } else { Lifecycle::Active };
     let mut out = Classification {
         kind: "updated",
         transition: Transition::None,
@@ -166,7 +167,7 @@ pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Class
                 out.summary = "Resolved".to_owned();
                 out.transition = Transition::EnteredTerminal;
                 out.attention = Attention::Activity;
-                out.archived_reason = Some(current.state.to_lowercase());
+                out.archived_reason = Some(current.card.state.to_lowercase());
             } else if was_ended && !is_ended {
                 out.kind = "reopened";
                 out.summary = "Reopened".to_owned();
@@ -180,9 +181,9 @@ pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Class
     }
     if out.is_event() {
         out.occurrence_key = Some(format!("{}@{}", current.key_id, current.updated_at));
-        out.detail = json!({ "state": current.state, "updatedAt": current.updated_at });
+        out.detail = json!({ "state": current.card.state, "updatedAt": current.updated_at });
         if let Some(previous) = previous {
-            out.detail["previousState"] = json!(previous.state);
+            out.detail["previousState"] = json!(previous.card.state);
         }
     }
     out
@@ -193,20 +194,20 @@ fn is_ended(state: &str) -> bool {
 }
 
 fn occurrence_key(current: &Observation) -> String {
-    format!("{}:{}:{}", current.key_id, current.state, current.updated_at)
+    format!("{}:{}:{}", current.key_id, current.card.state, current.updated_at)
 }
 
-/// The label names of a payload, sorted, so the order GitHub lists them in is no change.
+/// The label names of an item, sorted, so the order GitHub lists them in is no change.
 fn labels(observation: &Observation) -> Vec<String> {
-    let mut names: Vec<String> = observation.payload["labels"].as_array().into_iter().flatten().filter_map(|label| label.as_str().map(str::to_owned)).collect();
+    let mut names: Vec<String> = observation.card.data.get("labels").and_then(Value::as_array).into_iter().flatten().filter_map(|label| label.as_str().map(str::to_owned)).collect();
     names.sort();
     names
 }
 
 fn detail(previous: Option<&Observation>, current: &Observation) -> Value {
-    let mut detail = json!({ "state": current.state, "updatedAt": current.updated_at, "labels": labels(current) });
+    let mut detail = json!({ "state": current.card.state, "updatedAt": current.updated_at, "labels": labels(current) });
     if let Some(previous) = previous {
-        detail["previousState"] = json!(previous.state);
+        detail["previousState"] = json!(previous.card.state);
         detail["previousLabels"] = json!(labels(previous));
     }
     detail
@@ -225,18 +226,15 @@ fn label_change_summary(before: &[String], after: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::Card;
 
     fn observation(state: &str, updated_at: i64, labels: &[&str]) -> Observation {
         Observation {
             key_kind: "github".into(),
             key_scope: "github.com".into(),
             key_id: "a/b#1".into(),
-            title: "T".into(),
-            url: "u".into(),
-            kind: "pr".into(),
-            state: state.into(),
             updated_at,
-            payload: json!({"state": state, "labels": labels}),
+            card: Card::from_message(&json!({"title": "T", "url": "u", "kind": "pr", "state": state, "labels": labels})),
         }
     }
 

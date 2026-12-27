@@ -382,7 +382,7 @@ fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, machine: Option<
         .gap(z(8.0))
         .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(chart.title.clone()))
         .when_some(chart.unit.label().map(str::to_owned), |d, unit| d.child(caption(unit)))
-        .when_some(chart.as_of.clone(), |d, as_of| d.child(caption(as_of)))
+        .when_some(chart.as_of.as_deref().map(super::as_of_label), |d, as_of| d.child(caption(as_of)))
         .when(zoomed, |d| d.child(caption("Zoomed: double-click or Esc shows all".to_owned()).debug_selector(|| "chart-zoomed".into())))
         .child(div().flex_1())
         .child(table_button(key, table, state))

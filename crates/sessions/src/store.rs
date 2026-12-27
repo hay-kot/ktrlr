@@ -344,6 +344,11 @@ CREATE TABLE push_phones (
 ALTER TABLE notifications ADD COLUMN wait TEXT;
 ALTER TABLE notifications ADD COLUMN push_owed INTEGER NOT NULL DEFAULT 0;
 ",
+    // The inbox and card a notification is about, so a click opens the card. Other rows have none.
+    "
+ALTER TABLE notifications ADD COLUMN target_inbox TEXT;
+ALTER TABLE notifications ADD COLUMN target_item TEXT;
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
