@@ -984,12 +984,22 @@ impl InboxView {
     fn sync_rows(&mut self) {
         let rows = self.layout();
         if let Some((range, count)) = changed_rows(&self.rows, &rows) {
+            let top = self.list.logical_scroll_top();
             self.list.splice(range, count);
             self.rows = rows;
+            // The list holds on to the row at its top, so cards that land above it would open the feed at its end.
+            if top.item_ix == 0 && top.offset_in_item == px(0.0) {
+                self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
+            }
         }
         if let Some(at) = self.scroll_to.as_ref().and_then(|id| self.rows.iter().position(|row| matches!(row, Row::Card(card) if card == id))) {
             self.scroll_to = None;
-            self.list.scroll_to_reveal_item(at);
+            // A row that was never laid out has no height to reveal it by, so the feed goes right to it.
+            if self.list.bounds_for_item(at).is_some() {
+                self.list.scroll_to_reveal_item(at);
+            } else {
+                self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.0) });
+            }
         }
     }
 
@@ -1599,6 +1609,19 @@ mod tests {
         let card = visual.debug_bounds("inbox-card-i-150").expect("the card is drawn");
         let feed = visual.debug_bounds("inbox-feed").unwrap();
         assert!(card.top() >= feed.top() && card.top() < feed.bottom(), "{card:?} starts inside {feed:?}");
+    }
+
+    #[gpui::test]
+    fn a_feed_opens_at_its_newest_card_and_stays_there_as_cards_come(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        draw(visual);
+        for newest in [50, 51] {
+            view.update(visual, |v, cx| v.apply(read((0..=newest).map(|n| note(&format!("i-{n}"), n * DAY, false)).collect()), cx));
+            draw(visual);
+            let top = view.read_with(visual, |v, _| v.list.logical_scroll_top());
+            assert_eq!((top.item_ix, top.offset_in_item), (0, gpui::px(0.0)), "with {newest} as the newest");
+        }
     }
 
     #[gpui::test]
