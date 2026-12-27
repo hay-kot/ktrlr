@@ -12946,6 +12946,108 @@ fn a_pi_status_that_follows_another_at_once_reaches_an_open_view() {
     conn.call("session.stop", json!({"session": id})).unwrap();
 }
 
+/// A `pi --mode rpc` with an extension that runs shells in the background. A prompt starts one, whose output is in `$0.log<run>`, and settles.
+/// `/shells kill <id>` ends it, or throws while the file `$0.stuck` exists. It keeps every record it reads in `$0.in`.
+#[cfg(unix)]
+const SHELLS_PI: &str = r#"#!/bin/sh
+status() { printf '{"type":"extension_ui_request","id":"s","method":"setStatus","statusKey":"%s","statusText":"%s"}\n' "$1" "$2"; }
+echo run >> "$0.runs"
+log="$0.log$(wc -l < "$0.runs" | tr -d ' ')"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"id":"%s","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"shells","source":"extension"}]}}\n' "$id" ;;
+    *'/shells kill shell-1"'*)
+      if [ -e "$0.stuck" ]; then
+        printf '{"type":"extension_error","extensionPath":"command:shells","event":"command","error":"Unknown shell job: shell-1"}\n'
+      else
+        status shells ''
+        printf '{"type":"message_end","message":{"role":"custom","customType":"shell-complete","content":"done","timestamp":50,"details":{"jobs":[{"id":"shell-1","status":"killed","path":"%s","summary":"shell-1 killed 2s (exit 143): npm run dev"}]}}}\n' "$log"
+      fi
+      printf '{"id":"%s","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id" ;;
+    *'"type":"prompt"'*)
+      echo 'Local: http://localhost:5173/' > "$log"
+      printf '{"id":"%s","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}\n{"type":"agent_start"}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"npm run dev"}}],"stopReason":"toolUse","timestamp":11}}\n'
+      printf '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"npm run dev"}}\n'
+      status ci green
+      status shells 'shells (1)'
+      printf '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"goes on"}],"details":{"jobId":"shell-1","status":"running","fullOutputPath":"%s"}},"isError":false}\n' "$log"
+      printf '{"type":"agent_settled","aborted":false}\n' ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn shells_pi(h: &Harness, conn: &mut Conn, name: &str) -> (String, std::path::PathBuf) {
+    let pi = executable(&h.dir.path().join("bin/pi"), SHELLS_PI);
+    let view = create(conn, json!({"name": name, "path": h.folder(name), "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "serve it"})).unwrap();
+    conversation_until(conn, &id, |v| v["status"] == "idle" && shell_of(v)["status"] == "running" && v["commands"].as_array().is_some_and(|c| !c.is_empty()));
+    (id, pi)
+}
+
+#[cfg(unix)]
+fn shell_of(view: &Value) -> Value {
+    view["items"].as_array().unwrap().iter().find(|item| item["id"] == "c1").map_or(Value::Null, |item| item["tool"]["background"].clone())
+}
+
+/// t-82sj1s0y: a shell that a pi extension runs in the background is claude's kind of shell, also for the next daemon.
+#[cfg(unix)]
+#[test]
+fn a_background_shell_of_pi_shows_its_output_and_stops_also_after_a_daemon_restart() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let mut conn = h.conn();
+    let (id, pi) = shells_pi(&h, &mut conn, "pi-shell");
+    let view = conversation_until(&mut conn, &id, |v| v["extension_statuses"].is_array());
+    assert_eq!(view["extension_statuses"], json!([{"key": "ci", "text": "green"}]), "the count of shells repeats the chip: {view}");
+    let started_at = shell_of(&view)["started_at"].clone();
+    assert!(started_at.is_u64(), "{view}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && shell_of(v)["status"] == "running");
+    assert_eq!((shell_of(&view)["started_at"].clone(), view["extension_statuses"].clone()), (started_at, json!([{"key": "ci", "text": "green"}])));
+    let read = conn.call("conversation.task_output", json!({"session": id, "call": "c1"})).unwrap();
+    assert_eq!((read["output"].as_str(), read["urls"].clone()), (Some("Local: http://localhost:5173/"), json!(["http://localhost:5173/"])));
+
+    conn.call("conversation.task_stop", json!({"session": id, "call": "c1"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| shell_of(v)["status"] == "stopped");
+    assert_eq!((shell_of(&view)["duration_ms"].as_u64(), view["status"].as_str()), (Some(2000), Some("idle")), "{view}");
+    let items = view["items"].as_array().unwrap();
+    assert_eq!(items.iter().filter(|item| item["kind"] == "user").count(), 1, "the stop is no message: {view}");
+    let rows: Vec<&str> = items.iter().filter_map(|item| item["event"]["summary"].as_str()).collect();
+    assert_eq!(rows, ["Background command \"npm run dev\" was stopped"]);
+    conn.call("conversation.task_stop", json!({"session": id, "call": "c1"})).unwrap();
+    let sent = std::fs::read_to_string(format!("{}.in", pi.display())).unwrap();
+    assert_eq!(sent.matches("/shells kill").count(), 1, "a shell that ended is not stopped again");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_background_shell_that_pi_does_not_stop_says_so_and_ends_with_pi() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (id, pi) = shells_pi(&h, &mut conn, "pi-stuck");
+    std::fs::write(format!("{}.stuck", pi.display()), "").unwrap();
+    conn.call("conversation.task_stop", json!({"session": id, "call": "c1"})).unwrap();
+    let said = "notice: pi did not stop the background shell: Unknown shell job: shell-1".to_owned();
+    let view = conversation_until(&mut conn, &id, |v| texts(v).contains(&said));
+    assert_eq!((shell_of(&view)["status"].as_str(), view["status"].as_str()), (Some("running"), Some("idle")));
+
+    // The next pi counts from shell-1 again. The shell of the last one is over, and no stop may reach the new one through it.
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| shell_of(v)["status"] == "lost");
+    let _ = conn.call("conversation.task_stop", json!({"session": id, "call": "c1"}));
+    let sent = std::fs::read_to_string(format!("{}.in", pi.display())).unwrap();
+    assert_eq!(sent.matches("/shells kill").count(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn what_pi_extensions_show_outlives_a_moved_replay_start() {

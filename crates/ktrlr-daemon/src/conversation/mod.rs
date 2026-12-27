@@ -113,6 +113,7 @@ pub(crate) struct Transcript {
     pub(crate) recorded_at: HashMap<String, u64>,
     /// The subagents that go on after their call.
     runs: pi::background::Runs,
+    shell_stops: pi::shells::StopCommands,
     /// `restart` emptied it or an item moved since the runtime last looked: clients must take the whole list for the items they hold.
     restarted: bool,
     /// The calls that other calls made since the runtime last looked, and whether each went in before other items.
@@ -711,6 +712,8 @@ struct Conversation {
     /// When a change of those last went out, and whether one waits for `flush_unsent`: an extension can animate them.
     extension_ui_sent: Option<Instant>,
     extension_ui_due: bool,
+    /// The status texts as of the last record. One can show or go when a shell does, with no word from the extension.
+    statuses_seen: Vec<ExtensionText>,
     /// The agent left its conversation (`ModelNews::conversation_left`) and has not named the next one, so the slot still holds the id
     /// of the one it left.
     between_conversations: bool,
@@ -1001,6 +1004,13 @@ impl Conversation {
         moved
     }
 
+    /// The status texts of the agent's extensions, without one that only counts the background shells the conversation shows itself.
+    fn shown_statuses(&self) -> Vec<ExtensionText> {
+        let mut texts = extension_texts(&self.statuses);
+        texts.retain(|status| !pi::shells::repeats(&self.transcript, &status.text));
+        texts
+    }
+
     /// Tells the fold of `record`, which goes to the agent past it. An approval it answers is no longer open.
     fn follow_sent(&mut self, record: &Value) {
         let Some(answered) = self.driver.as_mut().and_then(|driver| driver.replay_sent(record)) else { return };
@@ -1176,6 +1186,7 @@ impl Conversation {
             changed = true;
         }
         changed |= pi::background::agent_gone(&mut self.transcript);
+        changed |= pi::shells::lose(&mut self.transcript);
         changed |= !self.mark_subagents(self.calls_with_subagents()).is_empty();
         if in_turn(was) {
             let id = format!("cut-off-{now}");
@@ -2066,7 +2077,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         shell_waiting: conversation.map_or(0, Conversation::shell_waiting),
         steer: conversation.and_then(|c| c.driver.as_ref()).map(|d| d.steer()),
         turns: conversation.map(|c| c.turns.done.clone()).unwrap_or_default(),
-        extension_statuses: conversation.map(|c| extension_texts(&c.statuses)).unwrap_or_default(),
+        extension_statuses: conversation.map(Conversation::shown_statuses).unwrap_or_default(),
         extension_widgets: conversation.map(|c| extension_texts(&c.widgets)).unwrap_or_default(),
     }
 }
@@ -4463,8 +4474,11 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
 /// turn's end: by now the agent has written the last turn to its transcript, which the reattach reads up to here. Not while
 /// the agent may be leaving its conversation: the replay would start after what says so.
 fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Conversation) {
-    let at_rest =
-        conversation.status == ConversationStatus::Idle && !conversation.unsettled() && conversation.driver.as_ref().is_some_and(|d| d.at_rest()) && !pi::background::at_work(&conversation.transcript);
+    let at_rest = conversation.status == ConversationStatus::Idle
+        && !conversation.unsettled()
+        && conversation.driver.as_ref().is_some_and(|d| d.at_rest())
+        && !pi::background::at_work(&conversation.transcript)
+        && !pi::shells::at_work(&conversation.transcript);
     // The note of a `!command` row sits where the command started, and the agent's transcript has the run only once a message carried it
     // there: a replay start moved past a running or unsent run would drop its row.
     let runs_wait = conversation.shell.is_some() || !conversation.pending_shell.is_empty();
@@ -5208,7 +5222,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         conversation.unsent.remove(&item.id);
     }
     conversation.unsent.extend(held);
-    let extension_ui_moved = conversation.show_extension_ui(extension_ui);
+    let mut extension_ui_moved = conversation.show_extension_ui(extension_ui);
+    if !conversation.statuses.is_empty() || !conversation.statuses_seen.is_empty() {
+        let shown = conversation.shown_statuses();
+        extension_ui_moved |= shown != conversation.statuses_seen;
+        conversation.statuses_seen = shown;
+    }
     let paced = conversation.extension_ui_sent.is_none_or(|at| now.duration_since(at) >= STREAM_PUBLISH);
     conversation.extension_ui_due |= extension_ui_moved && !replaying;
     let view_moved = status_moved || conversation.extension_ui_due && paced;
@@ -5435,13 +5454,12 @@ fn task_stop(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<Conversati
     let (stdin, records) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
+        replay_conflict(conversation, &slot.session.id, "stop the shell again")?;
         let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
         let stdin = stdin.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "the agent's process is not running, so its background task ended with it"))?;
-        (stdin, conversation.driver.as_mut().map(|d| d.stop_task(&task.id)).unwrap_or_default())
+        let Conversation { driver, transcript, .. } = conversation;
+        (stdin, driver.as_mut().map_or(Ok(Vec::new()), |driver| driver.stop_task(transcript, &input.call)).map_err(|why| RpcError::new(ErrorKind::Invalid, why))?)
     };
-    if records.is_empty() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} cannot stop a background task", agent.as_str())));
-    }
     for record in &records {
         stdin.write(record)?;
     }

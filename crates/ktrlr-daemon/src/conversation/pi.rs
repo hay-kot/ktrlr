@@ -6,6 +6,7 @@
 //! `confirm`, `input` and `editor` dialogs (`docs/rpc-extension-ui.md`) show as the question card, as an `ask_person` tool
 //! item. Their notices are notice items, and their status texts and widgets go in the view (`ui`).
 
+pub(super) mod shells;
 mod subagents;
 mod ui;
 
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::workspaces::driver::{self, Conversation, Driver};
-use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{BackgroundTask, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, QUESTION_TOOL, Steer, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -317,6 +318,8 @@ pub(super) fn load(text: &str) -> Transcript {
 fn load_entries(entries: Vec<Value>) -> Transcript {
     let mut items = branch_of(entries);
     items.items.iter_mut().for_each(settle);
+    // The pi that wrote the file is gone, and its shells with it.
+    shells::lose(&mut items);
     items
 }
 
@@ -351,7 +354,9 @@ fn branch_of(entries: Vec<Value>) -> Transcript {
             Some("custom_message") => {
                 background::slash_result(&mut items, entry);
                 background::notice(&mut items, entry);
+                shells::notice(&mut items, &entry["details"]);
             }
+            Some("custom") => drop(shells::notice(&mut items, &entry["data"])),
             _ => {}
         }
     }
@@ -477,7 +482,8 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
             subagents::report(tool, &message["details"]);
             tool.output = clip(&text_of(&message["content"]), MAX_OUTPUT);
             tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
-            let adopted = background::call_ended(items, id, &message["details"], aborted);
+            let mut adopted = background::call_ended(items, id, &message["details"], aborted);
+            adopted.extend(shells::call_ended(items, id, &message["details"]));
             let images = images_of(items, &message["content"]);
             if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
                 item.images = images;
@@ -487,7 +493,11 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
             changed.extend(nested_calls(items, id, &message["nestedCalls"]));
             changed
         }
-        "custom" => background::notice(items, message),
+        "custom" => {
+            let mut changed = background::notice(items, message);
+            changed.extend(shells::notice(items, &message["details"]));
+            changed
+        }
         _ => Vec::new(),
     }
 }
@@ -559,8 +569,8 @@ pub(crate) struct Fold {
     pub(crate) news: ModelNews,
     /// The slash commands of pi's extensions, once pi has listed them. A command that no extension has goes to the model as a paid turn.
     extension_commands: Option<BTreeSet<String>>,
-    /// The stops of subagents that are not over: pi has not answered, or the subagent still shows as open.
-    subagent_stops: Vec<SubagentStop>,
+    /// The stops of subagents and background shells that are not over: pi has not answered, or what it stops still shows as open.
+    stops: Vec<SentStop>,
     /// A replay is under way, and only its end tells whether a run goes that a message would have to steer.
     catching_up: bool,
     /// Messages sent during the replay, or after a stop that pi has not answered: pi queues a steer that comes while it aborts, and then
@@ -568,10 +578,11 @@ pub(crate) struct Fold {
     held: Vec<(String, Attachments)>,
 }
 
-struct SubagentStop {
+struct SentStop {
     id: String,
     message: String,
     call: String,
+    /// The subagents it stops; none for the background shell of the call.
     children: Vec<String>,
     answered: bool,
     /// Something failed while pi ran it. pi says so right before it answers the stop, and names no stop: all that wait count as refused,
@@ -584,18 +595,21 @@ struct SubagentStop {
 /// still come to nothing.
 const STOP_WAIT: Duration = Duration::from_secs(15);
 
-/// The ids of the prompts that stop a subagent start with this. They are the daemon's own: no answer to one ends a turn, counts as the
+/// The ids of the prompts that stop a subagent or a background shell start with this. They are the daemon's own: no answer to one ends a turn, counts as the
 /// person's message or lets the queue go on.
 const STOP_REQUEST: &str = "stop-";
+/// What those of a background shell start with. The id is all that a replay or an answer has to tell what the stop was for.
+const SHELL_STOP_REQUEST: &str = "stop-shell-";
 
-fn stops_subagent(record: &Value) -> bool {
+fn is_stop(record: &Value) -> bool {
     record["id"].as_str().is_some_and(|id| id.starts_with(STOP_REQUEST))
 }
 
 /// Says in the conversation why the stop `stop` failed. Answers the item's id.
 fn not_stopped(items: &mut Transcript, stop: &str, record: &Value) -> String {
     let id = format!("notice-{stop}");
-    let text = format!("pi did not stop the subagent: {}", record["error"].as_str().unwrap_or("it gave no reason"));
+    let what = if stop.starts_with(SHELL_STOP_REQUEST) { "background shell" } else { "subagent" };
+    let text = format!("pi did not stop the {what}: {}", record["error"].as_str().unwrap_or("it gave no reason"));
     items.entry(&id, || Item { text, ..new_item(&id, ItemKind::Notice) });
     id
 }
@@ -626,11 +640,11 @@ impl Fold {
     /// pi answered a stop. One that was refused can be sent again. Answers the ids of the items that changed.
     fn stop_answered(&mut self, items: &mut Transcript, record: &Value) -> Vec<String> {
         let failed = record["success"] == false;
-        if let Some(at) = self.subagent_stops.iter().position(|stop| record["id"] == stop.id.as_str()) {
-            if failed || self.subagent_stops[at].refused {
-                self.subagent_stops.remove(at);
+        if let Some(at) = self.stops.iter().position(|stop| record["id"] == stop.id.as_str()) {
+            if failed || self.stops[at].refused {
+                self.stops.remove(at);
             } else {
-                self.subagent_stops[at].answered = true;
+                self.stops[at].answered = true;
             }
         }
         if !failed {
@@ -640,26 +654,40 @@ impl Fold {
     }
 
     fn refuse_waiting_stops(&mut self) {
-        self.subagent_stops.iter_mut().filter(|stop| !stop.answered).for_each(|stop| stop.refused = true);
+        self.stops.iter_mut().filter(|stop| !stop.answered).for_each(|stop| stop.refused = true);
     }
 
     /// An extension's command threw. pi answers it as handled all the same. Answers the ids of the items that changed.
     fn command_threw(&mut self, items: &mut Transcript, record: &Value) -> Vec<String> {
         let Some(command) = record["extensionPath"].as_str().and_then(|path| path.strip_prefix("command:")) else { return Vec::new() };
-        let ran = |stop: &&SubagentStop| !stop.answered && stop.message.strip_prefix('/').and_then(|line| line.split(' ').next()) == Some(command);
-        let unsaid = |stop: &&SubagentStop| items.get(&format!("notice-{}", stop.id)).is_none();
-        let Some(id) = self.subagent_stops.iter().filter(ran).find(unsaid).map(|stop| stop.id.clone()) else { return Vec::new() };
+        let ran = |stop: &&SentStop| !stop.answered && stop.message.strip_prefix('/').and_then(|line| line.split(' ').next()) == Some(command);
+        let unsaid = |stop: &&SentStop| items.get(&format!("notice-{}", stop.id)).is_none();
+        let Some(id) = self.stops.iter().filter(ran).find(unsaid).map(|stop| stop.id.clone()) else { return Vec::new() };
         self.refuse_waiting_stops();
         vec![not_stopped(items, &id, record)]
     }
 
-    /// Forgets the stops whose subagents have all ended, so one that goes on again can be stopped again, and those that have had their time.
+    /// Forgets the stops whose subagents or shell have ended, so one that goes on again can be stopped again, and those that have had their time.
     fn drop_done_stops(&mut self, items: &Transcript) {
-        self.subagent_stops.retain(|stop| {
+        self.stops.retain(|stop| {
             let tool = items.get(&stop.call).and_then(|item| item.tool.as_ref());
             let open = || tool.is_some_and(|tool| tool.subagents.iter().any(|child| child.status.open() && stop.children.contains(&child.id)));
-            stop.asked_at.elapsed() < STOP_WAIT && (!stop.answered || open())
+            let runs = || stop.children.is_empty() && tool.and_then(|tool| tool.background.as_ref()).is_some_and(BackgroundTask::running);
+            stop.asked_at.elapsed() < STOP_WAIT && (!stop.answered || open() || runs())
         });
+    }
+
+    /// The prompt that runs the stop command `message`, whose id starts with `request`.
+    fn stop(&mut self, items: &Transcript, request: &str, message: String, call: &str, children: Vec<String>) -> Value {
+        self.requests += 1;
+        // A pi that starts again counts from the start, and the notice of an earlier stop would stand in for this one's.
+        while items.get(&format!("notice-{request}{}", self.requests)).is_some() {
+            self.requests += 1;
+        }
+        let id = format!("{request}{}", self.requests);
+        let prompt = json!({ "id": id, "type": "prompt", "message": message });
+        self.stops.push(SentStop { id, message, call: call.to_owned(), children, answered: false, refused: false, asked_at: Instant::now() });
+        prompt
     }
 
     fn note_prompt(&mut self, record: &Value) {
@@ -825,11 +853,11 @@ impl FoldApi for Fold {
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();
-        if !self.subagent_stops.is_empty() {
+        if !self.stops.is_empty() {
             self.drop_done_stops(items);
         }
         if record["type"] == "response" && record["command"] == "prompt" {
-            if stops_subagent(record) {
+            if is_stop(record) {
                 return (self.stop_answered(items, record), Signal::None, replies);
             }
             replies.extend(self.prompt_answered(record));
@@ -897,6 +925,9 @@ impl FoldApi for Fold {
             }
             // An extension's own compaction has no `compaction_end`, only the entry pi wrote to its file.
             "entry_appended" if record["entry"]["type"] == "compaction" => (compacted(items, &record["entry"]), Signal::None),
+            // What an extension adds as a turn settles is no message on the wire, only the entry in pi's file.
+            "entry_appended" if record["entry"]["type"] == "custom_message" => (shells::notice(items, &record["entry"]["details"]), Signal::None),
+            "entry_appended" if record["entry"]["type"] == "custom" => (shells::notice(items, &record["entry"]["data"]), Signal::None),
             "response" if record["success"] == true && record["command"] == "get_session_stats" => {
                 let usage = &record["data"]["contextUsage"];
                 self.news.context_window = usage["contextWindow"].as_u64();
@@ -998,7 +1029,7 @@ impl FoldApi for Fold {
     }
 
     fn message_text(&self, record: &Value) -> Option<String> {
-        record["message"].as_str().filter(|_| record["type"] == "prompt" && !stops_subagent(record)).map(str::to_owned)
+        record["message"].as_str().filter(|_| record["type"] == "prompt" && !is_stop(record)).map(str::to_owned)
     }
 
     fn can_stop_subagent(&self, items: &Transcript, call: &str, child: &str) -> Result<(), String> {
@@ -1012,20 +1043,29 @@ impl FoldApi for Fold {
         let mut out = Vec::new();
         for background::Stop { command, arguments, children } in stops {
             let message = format!("/{command} {arguments}");
-            let covers = |sent: &SubagentStop| sent.message == message || child.is_some_and(|child| sent.call == call && sent.children.iter().any(|id| id == child));
-            if self.subagent_stops.iter().any(covers) {
+            let covers = |sent: &SentStop| sent.message == message || child.is_some_and(|child| sent.call == call && sent.children.iter().any(|id| id == child));
+            if self.stops.iter().any(covers) {
                 continue;
             }
-            self.requests += 1;
-            // A pi that starts again counts from the start, and the notice of an earlier stop would stand in for this one's.
-            while items.get(&format!("notice-{STOP_REQUEST}{}", self.requests)).is_some() {
-                self.requests += 1;
-            }
-            let id = format!("{STOP_REQUEST}{}", self.requests);
-            out.push(json!({ "id": id, "type": "prompt", "message": message }));
-            self.subagent_stops.push(SubagentStop { id, message, call: call.to_owned(), children, answered: false, refused: false, asked_at: Instant::now() });
+            out.push(self.stop(items, STOP_REQUEST, message, call, children));
         }
         Ok(out)
+    }
+
+    fn stop_task(&mut self, items: &Transcript, call: &str) -> Result<Vec<Value>, String> {
+        let Some(line) = shells::stop_line(items, call) else { return Ok(Vec::new()) };
+        let command = line.split(' ').next().unwrap_or_default();
+        match &self.extension_commands {
+            None => return Err("pi has not listed its commands yet. Try again in a moment.".to_owned()),
+            Some(commands) if !commands.contains(command) => return Err(format!("pi has no /{command} command, so this shell cannot be stopped from here.")),
+            Some(_) => {}
+        }
+        self.drop_done_stops(items);
+        let message = format!("/{line}");
+        if self.stops.iter().any(|sent| sent.message == message) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![self.stop(items, SHELL_STOP_REQUEST, message, call, Vec::new())])
     }
 
     fn held_messages(&self) -> usize {
@@ -1131,7 +1171,7 @@ impl FoldApi for Fold {
         if record["type"] == "abort" {
             self.aborts += 1;
         }
-        if let Some(n) = record["id"].as_str().and_then(|id| id.strip_prefix("prompt-").or_else(|| id.strip_prefix(STOP_REQUEST))?.parse().ok()) {
+        if let Some(n) = record["id"].as_str().and_then(|id| ["prompt-", SHELL_STOP_REQUEST, STOP_REQUEST].iter().find_map(|start| id.strip_prefix(start))?.parse().ok()) {
             self.requests = self.requests.max(n);
         }
         let answered = record["id"].as_str().filter(|_| record["type"] == "extension_ui_response")?;
@@ -1477,6 +1517,7 @@ fn tool_execution(items: &mut Transcript, record: &Value, aborted: bool) -> Vec<
             tool.output = clip(&text_of(&record["result"]["content"]), MAX_OUTPUT);
             tool.status = if record["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
             changed.extend(background::call_ended(items, id, &record["result"]["details"], aborted));
+            changed.extend(shells::call_ended(items, id, &record["result"]["details"]));
         }
         _ => tool.status = ToolStatus::Running,
     }
@@ -2281,7 +2322,7 @@ mod tests {
                 fold.apply(&mut items, &answer);
             }
             assert!(fold.stop_subagents(&items, "c", None).unwrap().is_empty(), "it can still be on its way");
-            fold.subagent_stops[0].asked_at = Instant::now().checked_sub(STOP_WAIT).unwrap();
+            fold.stops[0].asked_at = Instant::now().checked_sub(STOP_WAIT).unwrap();
             let second = fold.stop_subagents(&items, "c", Some("0")).unwrap();
             assert_eq!(second.len(), 1, "answered: {answered}");
             assert_ne!(first[0]["id"], second[0]["id"]);

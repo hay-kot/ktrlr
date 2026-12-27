@@ -1711,8 +1711,9 @@ impl FoldApi for Fold {
         vec![interrupt(&format!("{INTERRUPT_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
     }
 
-    fn stop_task(&mut self, task: &str) -> Vec<Value> {
-        vec![stop_task(&format!("stop-task-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), task)]
+    fn stop_task(&mut self, items: &Transcript, call: &str) -> Result<Vec<Value>, String> {
+        let task = items.get(call).and_then(|item| item.tool.as_ref()?.background.as_ref());
+        Ok(task.map(|task| stop_task(&format!("stop-task-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), &task.id)).into_iter().collect())
     }
 
     fn take_news(&mut self) -> ModelNews {

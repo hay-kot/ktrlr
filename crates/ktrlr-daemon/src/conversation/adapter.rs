@@ -284,9 +284,10 @@ pub(crate) trait Fold: Send {
         Vec::new()
     }
 
-    /// The records that stop background task `task` (a `tool.background` id); none from an agent that cannot.
-    fn stop_task(&mut self, _task: &str) -> Vec<Value> {
-        Vec::new()
+    /// The records that stop the background task that the call `call` started. None when that was asked already and the task has not ended
+    /// yet. Fails with the reason when it cannot be stopped.
+    fn stop_task(&mut self, _items: &Transcript, _call: &str) -> Result<Vec<Value>, String> {
+        Err("This agent has no way to stop a background shell.".to_owned())
     }
 
     /// Whether `stop_subagents` can stop the subagent `child` of the call `call`, else why not, in words for the person.

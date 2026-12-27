@@ -2493,8 +2493,16 @@ doesn't show.
   popover. The daemon's `conversation.task_output {session, terminal?, call}`
   answers the last lines and the addresses from the output file on the
   session's machine; `conversation.task_stop {session, terminal?, call}`
-  stops the shell through claude (`stop_task`). codex, pi and ACP agents
+  stops the shell through claude (`stop_task`) or pi. codex and ACP agents
   report no background shells yet.
+- A pi extension that runs shells in the background gets the same row, chip
+  and ops when its tool result has `details` with `jobId`, `status: "running"`
+  and `fullOutputPath`, and a later message has `details.jobs[]` with `id`,
+  `status` (`completed`, `failed`, `killed`, `timed_out`), `path` and
+  `summary` (https://ktrlr.app/guides/pi-extensions/). The stop runs its
+  `/shells kill <id>` command, and a stop pi did not take is a notice in the
+  conversation. A shell still running when pi ends is `lost`. The extension's
+  status text `shells (n)` is hidden while the chip shows those shells.
 - A skill's loaded Markdown (SKILL.md) is never a message. A Skill tool call
   is one card ("Skill  review") that opens to it. A skill the person ran with
   its command (`/review 12`, pi's `/skill:wrap`) is an `event` item of kind

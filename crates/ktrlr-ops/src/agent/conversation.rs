@@ -1722,7 +1722,7 @@ impl Op for ConversationTaskStop {
         summary: "Stop a shell an agent runs in the background (experimental)",
         guidance: "Ask the agent to stop the background shell or monitor that a call started; the agent's turn, if one runs, keeps going. \
                    The call's tool.background turns stopped when the agent reports it. Does nothing when the task already ended. \
-                   Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one (only claude can so far). \
+                   Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one: claude can, and pi can when the extension that runs the shell has a stop command. \
                    Answers the conversation view without items.",
     };
     type In = ConversationTaskIn;

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- A shell that a pi extension runs in the background now shows as Claude's do: in the shells list with its command, status, run time, output, web addresses and **Stop**, and with a row that says how it ended. Any pi extension can report its shells this way.
+
 ## [0.1.344] - 2026-12-26
 
 ### Chats

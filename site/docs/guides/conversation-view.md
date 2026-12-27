@@ -285,7 +285,7 @@ pi has no subagents of its own. They come from extensions, and ktrlr shows the o
 
 - Subagents of [pi-subagents](https://www.npmjs.com/package/pi-subagents) show in the chip, the list and the card. This is tested with version 0.90.0.
 - So do subagents of the `subagent` example that comes with pi. This is tested with pi 1.8.0. A copy that you changed shows too, while its results keep their shape.
-- So do subagents of any extension that reports them to ktrlr. See [Show a pi extension's subagents](pi-extensions.md).
+- So do subagents of any extension that reports them to ktrlr. See [Show a pi extension's subagents and shells](pi-extensions.md).
 - When pi waits for several subagents of one call, `pi-subagents` does not report what each one does. The list then shows no last step for them, and their tokens only at the end.
 - Subagents of any other extension show as ordinary tool calls.
 - **Stop** ends the turn and every subagent pi waits for. It does not end one in the background. To stop only one, see [Stop a pi subagent](#stop-a-pi-subagent).
@@ -363,7 +363,7 @@ ktrlr leaves out terminal colours, and widgets that hold data for programs. It d
 
 ## Watch background shells
 
-Claude can start a shell in the background, such as a preview server or a watcher. Its call ends at once, and its row says **Running in the background**.
+Claude can start a shell in the background, such as a preview server or a watcher. So can pi, with an extension that [reports its shells](pi-extensions.md#report-background-shells). Its call ends at once, and its row says **Running in the background**.
 
 The line under the box then has a shells chip, such as "1 shell running". Click it, or the row's **Running in the background**, to list each shell:
 
@@ -374,7 +374,7 @@ The line under the box then has a shells chip, such as "1 shell running". Click 
 
 An ended shell stays in the list until your next message, as an ended subagent does.
 
-Click the shell's description to go to its call. Only Claude reports background shells. Codex, Pi and ACP agents do not.
+Click the shell's description to go to its call. **Stop** needs an extension with a stop command in pi. Codex and ACP agents report no background shells.
 
 ## Start a new conversation
 

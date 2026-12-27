@@ -1,11 +1,11 @@
 ---
-title: Show a pi extension's subagents
-description: Report the subagents of your own pi extension, so ktrlr shows each one in the conversation view.
+title: Show a pi extension's subagents and shells
+description: Report the subagents and background shells of your own pi extension, so ktrlr shows each one in the conversation view.
 ---
 
-# Show a pi extension's subagents
+# Show a pi extension's subagents and shells
 
-pi has no subagents of its own, so ktrlr knows only those that an extension reports. This page is for extension authors. Add one object to your tool's `details`, and each subagent shows in the [Conversation View](conversation-view.md#follow-subagents). In a terminal, pi looks the same as before.
+pi has no subagents or background shells of its own, so ktrlr knows only those that an extension reports. This page is for extension authors. Add an object to your tool's `details`, and each subagent or [background shell](#report-background-shells) shows in the [Conversation View](conversation-view.md#follow-subagents). In a terminal, pi looks the same as before.
 
 ## Report subagents
 
@@ -162,6 +162,65 @@ A person can read a subagent's messages and tool calls when it is a pi of its ow
 - Put the file in pi's sessions folder. ktrlr opens no file outside it, also not through a symlink.
 - Send `session_file` in the result of your tool too. ktrlr then finds the file when it opens an old conversation.
 - The path stays on the machine of the session. ktrlr does not show it.
+
+## Report background shells
+
+A tool can return while its command still runs, such as a dev server. ktrlr then shows the command in the [shells list](conversation-view.md#watch-background-shells), with its output, web addresses and **Stop**. ktrlr reads the fields, not the name of the tool or the extension.
+
+### Say that a shell runs on
+
+Return these `details` from the tool that started the command:
+
+```json
+{ "jobId": "shell-1", "status": "running", "fullOutputPath": "/tmp/my-shells-x7/shell-1.log" }
+```
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `jobId` | string, required | Your id for the shell, without spaces. 200 bytes at most. Two shells that run at the same time need different ids. |
+| `status` | string, required | `running`. |
+| `fullOutputPath` | string, required | The full path of the file that gets the output. Use a new file for each shell, also after pi starts again. |
+| `startedAt` | whole number | When it started, in milliseconds since 1970. Without it, the run time counts from the start of the call. |
+| `stopCommand` | string | The slash command that stops it, such as `jobs stop`. Without it, ktrlr uses `shells kill`. |
+
+The list shows the `command` argument of your tool.
+
+### Say how a shell ended
+
+Send a message with `pi.sendMessage()`. Its `details` have one entry for each shell that ended:
+
+```json
+{
+  "jobs": [
+    { "id": "shell-1", "status": "failed", "path": "/tmp/my-shells-x7/shell-1.log", "summary": "shell-1 failed 12s (exit 3): npm run dev" }
+  ]
+}
+```
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `path` | string, required | The `fullOutputPath` of the shell. ktrlr finds the shell by this path. |
+| `status` | string, required | `completed`, `failed`, `killed` or `timed_out`. |
+| `id` | string | The `jobId` of the shell. |
+| `summary` | string | One line about the end. In the form of the example, ktrlr reads the run time and the exit code from it. |
+| `exitCode` | whole number | The exit code. It wins over the one in `summary`. |
+| `startedAt`, `endedAt` | whole number | The times in milliseconds since 1970. They win over the time in `summary`. |
+
+- The fields of a single shell can also stand in `details` without `jobs`.
+- A message can wait until the turn ends, and the shell shows as running until then. To report the end at once, call `pi.appendEntry("shell-end", { jobs })` too. It starts no turn, and the model does not see it.
+- When pi ends, ktrlr shows the shells that still run as ended with pi.
+
+### Let ktrlr stop a shell
+
+Register a slash command that takes the id. ktrlr runs `/shells kill <id>`, or your `stopCommand` with the id after it.
+
+- Report the shell as `killed` after the stop. ktrlr does not change the row before that.
+- Send that report with `triggerTurn: false`. If you do not, the stop starts a turn.
+- When the command cannot stop the shell, throw an error. ktrlr shows it in the conversation.
+
+### Status text
+
+ktrlr hides a status text such as `shells (2)` while its list has those shells. Every other status text stays.
 
 ## Related
 

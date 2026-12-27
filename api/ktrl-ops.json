@@ -25364,7 +25364,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Ask the agent to stop the background shell or monitor that a call started; the agent's turn, if one runs, keeps going. The call's tool.background turns stopped when the agent reports it. Does nothing when the task already ended. Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one (only claude can so far). Answers the conversation view without items.",
+      "guidance": "Ask the agent to stop the background shell or monitor that a call started; the agent's turn, if one runs, keeps going. The call's tool.background turns stopped when the agent reports it. Does nothing when the task already ended. Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one: claude can, and pi can when the extension that runs the shell has a stop command. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
