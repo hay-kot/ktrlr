@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use crate::Observation;
-use crate::card::Kind;
+use crate::POST;
+use crate::card::{Card, Kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifecycle {
@@ -84,9 +85,11 @@ impl Classification {
     }
 }
 
-/// Classifies by what the item is: a pull request, and anything else GitHub sent, has its own rules, and the rest the canonical ones.
+/// Classifies by where the state comes from: GitHub's has its own rules, also for a pull request someone posted, and the rest the
+/// canonical ones.
 pub fn classify(previous: Option<&Observation>, current: &Observation) -> Classification {
-    if current.key_kind == "github" || current.card.kind == Kind::Pr { github(previous, current) } else { canonical(previous, current) }
+    let posted_pull = current.key_kind == POST && current.card.kind == Kind::Pr;
+    if current.key_kind == "github" || posted_pull { github(previous, current) } else { canonical(previous, current) }
 }
 
 /// Classifies `current` against what was stored. `previous` is None for a thing never seen.
@@ -128,7 +131,7 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
         out.summary = label_change_summary(&before, &after);
         out.attention = Attention::Activity;
     } else if current.updated_at > previous.updated_at {
-        out.summary = "Updated on GitHub".to_owned();
+        out.summary = if current.key_kind == POST { change_summary(&previous.card, &current.card) } else { "Updated on GitHub".to_owned() };
         out.attention = Attention::Activity;
     }
     if out.is_event() {
@@ -174,7 +177,7 @@ pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Class
                 out.transition = Transition::LeftTerminal;
                 out.attention = Attention::Activity;
             } else if current.updated_at > previous.updated_at {
-                out.summary = "Updated".to_owned();
+                out.summary = change_summary(&previous.card, &current.card);
                 out.attention = Attention::Activity;
             }
         }
@@ -187,6 +190,27 @@ pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Class
         }
     }
     out
+}
+
+/// What an update changed, in the words of the card.
+fn change_summary(before: &Card, now: &Card) -> String {
+    let changed: Vec<&str> = [
+        ("title", before.title != now.title),
+        ("text", before.body != now.body),
+        ("level", before.level != now.level),
+        ("urgency", before.urgent != now.urgent),
+        ("link", before.url != now.url),
+        (if now.kind == Kind::Note { "data" } else { now.kind.as_str() }, before.kind != now.kind || before.data != now.data),
+    ]
+    .into_iter()
+    .filter_map(|(word, changed)| changed.then_some(word))
+    .collect();
+    if changed.is_empty() { "Updated".to_owned() } else { format!("Updated: {}", changed.join(", ")) }
+}
+
+/// Whether the thing behind a card in this state is over, whatever source said so.
+pub fn is_over(state: &str) -> bool {
+    is_ended(state) || Lifecycle::of(state) == Lifecycle::Terminal
 }
 
 fn is_ended(state: &str) -> bool {
@@ -226,7 +250,24 @@ fn label_change_summary(before: &[String], after: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::Card;
+    use crate::card::Level;
+
+    #[test]
+    fn an_update_says_what_it_changed_and_a_commands_pull_request_ends_by_the_commands_words() {
+        let posted = |level, title: &str, updated_at| Observation {
+            key_kind: POST.into(),
+            key_scope: "in-1".into(),
+            key_id: "k".into(),
+            updated_at,
+            card: Card { level, title: title.into(), ..Card::default() },
+        };
+        let (before, now) = (posted(Level::Info, "Backup", 1), posted(Level::Error, "Backup failed", 2));
+        assert_eq!(classify(Some(&before), &now).summary, "Updated: title, level");
+        let run = |state: &str| Observation { key_kind: "exec".into(), card: Card { kind: Kind::Pr, state: state.into(), ..Card::default() }, ..before.clone() };
+        assert_eq!(classify(Some(&run("open")), &run("done")).archived_reason.as_deref(), Some("done"));
+        let pull = |state: &str| Observation { card: run(state).card, ..before.clone() };
+        assert_eq!(classify(Some(&pull("open")), &pull("merged")).archived_reason.as_deref(), Some("merged"));
+    }
 
     fn observation(state: &str, updated_at: i64, labels: &[&str]) -> Observation {
         Observation {

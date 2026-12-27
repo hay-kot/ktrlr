@@ -19,6 +19,10 @@ mod store;
 pub mod template;
 pub mod workflow;
 
+/// The key kind of a posted card, and the source of its place in an inbox. It has no `/`, so it never matches a workflow source
+/// (`<workflow>/<node>`), whose polls replace only their own memberships.
+pub const POST: &str = "post";
+
 pub use store::{
     ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderDelete, FolderPatch, FolderRecord, InboxError, InboxMove, InboxPatch, InboxRecord, InboxStore, Item, ItemEvent, ItemRow,
     Migration, MigrationCounts, NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, SheetMove, StartHistory, new_folder_id, new_id, new_inbox_id, new_workflow_id,

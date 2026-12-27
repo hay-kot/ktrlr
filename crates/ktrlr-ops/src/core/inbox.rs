@@ -649,7 +649,7 @@ impl Op for InboxItemList {
         summary: "List the items of one inbox, newest first",
         guidance: "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. \
                    Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). \
-                   Page with limit and the next cursor of the answer.",
+                   Page with limit and the next cursor of the answer; one with large cards holds fewer than limit.",
     };
     type In = InboxItemListIn;
     type Out = InboxItemListOut;
@@ -992,7 +992,7 @@ impl Op for InboxItemPost {
         toolset: TOOLSET,
         summary: "Post a card to an inbox, or update one by its key",
         guidance: "Post a result a person would want hours later: something shipped, broke, or needs a decision. Do not post progress, plans, or that work started. Put the outcome in the title (\"v2.14.0 is live\"). \
-                   Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when a person had archived it. \
+                   Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when it was archived. \
                    level says what happened. urgent says whether to interrupt, so most cards are not urgent. Post to an inbox the user or the workspace named.",
     };
     type In = InboxItemPostIn;

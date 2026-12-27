@@ -8211,6 +8211,8 @@ fn the_notify_setting_of_an_inbox_decides_which_cards_reach_the_bell() {
     assert_eq!((bare(&rows[0]["item"]), bare(&rows[0]["inbox"])), (bare(&urgent["id"]), feed.clone()), "{rows:?}");
     post(&mut conn, "Disk full", json!({"urgent": true, "level": "error", "body": "\n**/srv** has 1 GB left.\nMore."}));
     assert_eq!(titles(&mut conn).len(), 1, "the same card again says nothing");
+    post(&mut conn, "Disk full", json!({"urgent": true, "level": "error", "body": "**/srv** has 0.9 GB left."}));
+    assert_eq!(titles(&mut conn).len(), 1, "nor does an update while the trouble goes on");
 
     conn.call("inbox.update", json!({"inbox": feed, "notify": "every"})).unwrap();
     post(&mut conn, "Told", json!({}));
@@ -8235,6 +8237,24 @@ fn a_workflow_that_delivers_many_cards_at_once_raises_one_row_that_counts_them()
     wait_until("the cards to land and notify", || !notify_rows(&mut conn).is_empty());
     let rows = notify_rows(&mut conn);
     assert_eq!((rows.len(), rows[0]["title"].as_str(), rows[0]["item"].clone()), (1, Some("5 new in Builds"), Value::Null), "{rows:?}");
+}
+
+#[test]
+fn a_workflow_alert_that_cleared_and_fires_again_notifies_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Alerts");
+    let alert = r#"[{"id": "a", "title": "Disk full", "level": "error", "urgent": true}]"#;
+    set_listing(&h, alert);
+    write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
+    wait_until("the alert to notify", || notify_rows(&mut conn).len() == 1);
+    set_listing(&h, "[]");
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the alert to clear", || archived_titles(&mut conn, &ci) == ["Disk full"]);
+    assert_eq!(notify_rows(&mut conn).len(), 1);
+    set_listing(&h, alert);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the alert to notify again", || notify_rows(&mut conn).len() == 2);
 }
 
 // ---- cron sources ---------------------------------------------------------------

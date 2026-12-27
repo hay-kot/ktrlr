@@ -418,6 +418,7 @@ fn table_button(key: usize, table: bool, state: &Entity<ChartState>) -> Stateful
     header_button(format!("fence-chart-{key}-table"), "chart-table-toggle".into())
         .tooltip(ui::tip(tip))
         .on_click(move |_, _, cx| {
+            cx.stop_propagation();
             state.update(cx, |s, cx| {
                 s.table = !s.table;
                 s.index = None;
@@ -432,7 +433,10 @@ pub(super) fn link_button(key: usize, index: usize, label: &str, url: &str, mach
     let (open, machine) = (url.to_owned(), machine.map(str::to_owned));
     header_button(format!("fence-chart-{key}-link-{index}"), format!("chart-link-{index}"))
         .tooltip(ui::tip(url.to_owned()))
-        .on_click(move |_, _, cx| crate::links::open_url_from(&open, machine.as_deref(), cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            crate::links::open_url_from(&open, machine.as_deref(), cx);
+        })
         .child(label.to_owned())
         .child(ui::icon(Icon::ExternalLink, 11.0, c("dim")))
 }
@@ -461,6 +465,7 @@ fn legend(chart: &Chart, key: usize, colors: &[Hsla], hidden: &[bool], state: &E
                 .hover(|s| s.bg(c("hover")))
                 .when(off, |d| d.opacity(tokens::fade::INACTIVE))
                 .on_click(move |event, _, cx| {
+                    cx.stop_propagation();
                     let alt = event.modifiers().alt;
                     state.update(cx, |s, cx| {
                         interact::click_legend(&mut s.hidden, count, i, alt);

@@ -5151,7 +5151,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   `--level` says what happened, and `--urgent` that it is worth interrupting someone for, so
   most cards are not urgent. Keep one card per thing: a post with a `--key` the inbox holds
   replaces that whole card, moves it to the top and makes it unread when something changed, and
-  brings it back when a person had archived it. The same card again changes nothing. A key names
+  brings it back when it was archived. The same card again changes nothing. A key names
   a card in its own inbox only; without one every post adds a card. The answer has `id`, `key`
   and `created` (false for an update). The kinds:
   - `note` (the default) takes no `--data`.

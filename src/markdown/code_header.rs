@@ -33,7 +33,8 @@ fn wrap_button(block: &CodeBlock) -> Stateful<Div> {
         .when(wrapped, |d| d.bg(c("hover")))
         .hover(|s| s.bg(c("hover")))
         .tooltip(move |_, cx| cx.new(|_| ui::Tip(if wrapped { "Don't wrap lines" } else { "Wrap lines" }.into())).into())
-        .on_click(move |_, window, _| {
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
             block.set_wrapped(!wrapped);
             window.refresh();
         })

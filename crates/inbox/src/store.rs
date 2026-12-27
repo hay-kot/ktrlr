@@ -538,9 +538,10 @@ impl InboxStore {
         find_item(&self.conn, key_kind, key_scope, key_id)
     }
 
-    /// The pull request cards that were posted and are not archived. No source polls these, so the daemon asks GitHub about them itself.
+    /// The open pull request cards that were posted to an inbox that still exists. No source polls these, so the daemon asks GitHub about
+    /// them itself. One that is merged or closed and still shows was posted after that, and has nothing more to learn.
     pub fn posted_pulls(&self, key_kind: &str) -> Result<Vec<Item>, InboxError> {
-        let mut statement = self.conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE key_kind = ? AND kind = 'pr' AND archived_at IS NULL ORDER BY id"))?;
+        let mut statement = self.conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE key_kind = ? AND kind = 'pr' AND archived_at IS NULL AND state NOT IN ('merged', 'closed') AND EXISTS (SELECT 1 FROM memberships WHERE item_id = items.id) ORDER BY id"))?;
         Ok(statement.query_map(params![key_kind], row_to_item)?.collect::<Result<_, _>>()?)
     }
 
@@ -1207,6 +1208,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::POST;
 
     #[test]
     fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
@@ -1268,12 +1270,15 @@ mod tests {
         let alert = json!({"id": "a1", "title": "Disk full", "kind": "alert", "state": "Firing", "level": "error", "urgent": true, "severity": 1.5, "tags": {"host": "db"}});
         let plain = json!({"id": "b1", "title": "Build", "url": 5, "body": null, "level": "loud"});
         let due = json!({"id": "2026-12-05", "title": "Standup", "due": "2026-12-05T09:00:00Z", "schedule": "0 9 * * *"});
+        let issue = json!({"id": "acme/app#8", "kind": "issue", "repo": "acme/app", "num": 8, "title": "Search is slow", "author": "robin", "state": "open", "updatedAt": "2026-12-05T10:00:00Z", "labels": [],
+            "url": "https://github.com/acme/app/issues/8", "body": ""});
         let posted = json!({"id": "post-1", "title": "Summary", "url": "https://example.com", "body": "- one"});
         let old = [
             ("i1", "github", "github.com", "acme/app#7", "Add inbox", "https://github.com/acme/app/pull/7", "pr", "open", &pull),
             ("i2", "exec", "w/e", "a1", "Disk full", "", "alert", "firing", &alert),
             ("i3", "exec", "w/e", "b1", "Build", "", "", "open", &plain),
             ("i4", "cron", "w/c", "2026-12-05", "Standup", "", "", "open", &due),
+            ("i6", "github", "github.com", "acme/app#8", "Search is slow", "https://github.com/acme/app/issues/8", "issue", "open", &issue),
             ("i5", "post", "in-1", "post-1", "Summary", "https://example.com", "post", "open", &posted),
         ];
         {
@@ -1303,8 +1308,8 @@ mod tests {
         }
         let mut store = InboxStore::open(&path).unwrap();
         assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent }]);
-        assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 4 }, "the seen mark and the archive stay");
-        for (id, key_kind, scope, key, _, _, _, _, payload) in &old[..4] {
+        assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 5 }, "the seen mark and the archive stay");
+        for (id, key_kind, scope, key, _, _, _, _, payload) in &old[..5] {
             let item = store.get(id).unwrap();
             assert_eq!(item.card, Card::from_message(payload), "{id}");
             assert_eq!(store.events(id, 10).unwrap().len(), 1, "{id} keeps its history");
@@ -1337,16 +1342,18 @@ mod tests {
     fn data_learned_about_a_card_leaves_it_read_and_in_place() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let mut pull = observation("k", "PR", 0);
-        pull.key_kind = "post".into();
+        pull.key_kind = POST.into();
         let (id, _) = store.upsert(&pull, 1000).unwrap();
+        assert!(store.posted_pulls(POST).unwrap().is_empty(), "a card in no inbox is not asked about");
+        store.add_member("in-1", &id, POST).unwrap();
         let checks = json!({"ci": "failing"}).as_object().unwrap().clone();
         assert_eq!(store.set_data(&id, &checks).unwrap(), Outcome::Updated);
         assert_eq!(store.set_data(&id, &checks).unwrap(), Outcome::Unchanged);
         let item = store.get(&id).unwrap();
         assert_eq!((item.card.data, item.last_event_at, store.events(&id, 10).unwrap().len()), (checks, 1000, 1));
-        assert_eq!(store.posted_pulls("post").unwrap().len(), 1);
+        assert_eq!(store.posted_pulls(POST).unwrap().len(), 1);
         store.confirm_state(&id, "merged", 2000).unwrap();
-        assert!(store.posted_pulls("post").unwrap().is_empty(), "a merged pull request archives, wherever its card came from");
+        assert!(store.posted_pulls(POST).unwrap().is_empty(), "a merged pull request archives, wherever its card came from");
     }
 
     #[test]

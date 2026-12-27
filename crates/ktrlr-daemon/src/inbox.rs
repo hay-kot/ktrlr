@@ -574,6 +574,9 @@ fn delete_folder(state: &mut State, input: &InboxFolderDeleteIn) -> Result<Inbox
     Ok(InboxFolderDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned(), moved: moved.inboxes, moved_folders: moved.folders })
 }
 
+/// What the cards of one answer hold at most, well under the longest line the socket takes. The next page has the rest.
+const MAX_LIST_BYTES: usize = 6 << 20;
+
 fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemListOut, RpcError> {
     if !state.inbox.has_inbox(&input.inbox) {
         return Err(no_inbox(&input.inbox));
@@ -584,6 +587,11 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
         Some(text) => Some(Cursor::parse(text).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("before {text:?} is not a cursor")).hint("pass the next of the previous answer"))?),
     };
     let mut rows = state.inbox.store.list(&input.inbox, input.archived, limit + 1, before.as_ref()).map_err(store_error)?;
+    let fit = rows.iter().scan(0, |bytes, row| {
+        *bytes += row.item.card.body.len() + serde_json::to_string(&row.item.card.data).map_or(0, |data| data.len());
+        Some(*bytes)
+    });
+    let limit = limit.min(fit.take_while(|bytes| *bytes <= MAX_LIST_BYTES).count().max(1));
     let more = rows.len() > limit;
     rows.truncate(limit);
     let sort_key = |item: &Item| if input.archived { item.archived_at.unwrap_or_default() } else { item.last_event_at };
@@ -709,10 +717,6 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
     })
 }
 
-/// The membership source of posted items. It has no `/`, so it never matches a workflow source (`<workflow>/<node>`), whose polls
-/// replace only their own memberships.
-const POST_SOURCE: &str = "post";
-
 /// Posts one card to an inbox. The item's key is (`post`, the inbox's id, the key), so a key names one card within its inbox.
 fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
     if !inner.state().inbox.has_inbox(&input.inbox) {
@@ -743,7 +747,7 @@ fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut,
     if !state.inbox.has_inbox(&input.inbox) {
         return Err(no_inbox(&input.inbox));
     }
-    let before = state.inbox.store.find(POST_SOURCE, &input.inbox, &key).map_err(store_error)?;
+    let before = state.inbox.store.find(::inbox::POST, &input.inbox, &key).map_err(store_error)?;
     if card.kind == Kind::Pr {
         (card.state, card.data) = match (facts, &before) {
             (Some(facts), _) => facts,
@@ -751,14 +755,15 @@ fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut,
             (None, _) => ("open".to_owned(), Map::new()),
         };
     }
-    let observation = Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), updated_at: 0, card };
+    let observation = Observation { key_kind: ::inbox::POST.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), updated_at: 0, card };
     let now = now_ms();
     let (id, outcome) = state.inbox.store.upsert(&observation, now).map_err(store_error)?;
     state.inbox.store.set_image(&id, image.as_ref().map(|image| (image.media_type, image.bytes.as_slice()))).map_err(store_error)?;
-    if outcome == Outcome::Updated && before.as_ref().is_some_and(|before| before.archived_actor.as_deref() == Some("manual")) {
+    // Whoever archived it, also GitHub's answer to this very post: "Merged and deployed" is there to be read.
+    if before.as_ref().is_some_and(|before| says_something_new(&before.card, &observation.card)) {
         state.inbox.store.set_archived(&id, false, now).map_err(store_error)?;
     }
-    state.inbox.store.add_member(&input.inbox, &id, POST_SOURCE).map_err(store_error)?;
+    state.inbox.store.add_member(&input.inbox, &id, ::inbox::POST).map_err(store_error)?;
     announce_item(&mut state, &id).map_err(store_error)?;
     if outcome != Outcome::Unchanged {
         let changed = [CardChange { item: id.clone(), before: before.map(|before| before.card), now: observation.card }];
@@ -768,6 +773,19 @@ fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut,
         }
     }
     Ok(InboxItemPostOut { id, machine: LOCAL.to_owned(), inbox: input.inbox.clone(), key, created: outcome == Outcome::Created })
+}
+
+/// Whether the caller changed the card. What GitHub says of a pull request is not the caller's news.
+fn says_something_new(before: &Card, now: &Card) -> bool {
+    let words = |card: &Card| {
+        let mut card = card.clone();
+        if card.kind == Kind::Pr {
+            card.state.clear();
+            card.data.clear();
+        }
+        card
+    };
+    words(before) != words(now)
 }
 
 /// What GitHub says of the pull request `url` names, as the card's state and data. None when GitHub did not answer.
@@ -794,7 +812,7 @@ fn facts_of(message: &Value) -> (String, Map<String, Value>) {
 /// Asks GitHub about the posted pull request cards, once per host, and writes what changed. A card whose pull request was merged or
 /// closed archives, as one a workflow delivered does.
 fn refresh_pulls(inner: &Inner) {
-    let posted = match inner.state().inbox.store.posted_pulls(POST_SOURCE) {
+    let posted = match inner.state().inbox.store.posted_pulls(::inbox::POST) {
         Ok(posted) => posted,
         Err(error) => {
             tracing::warn!(%error, "cannot read the posted pull requests");
@@ -818,6 +836,10 @@ fn refresh_pulls(inner: &Inner) {
             let Some(Some(message)) = pulls.messages.get(pull) else { continue };
             let (now_state, data) = facts_of(message);
             let store = &mut state.inbox.store;
+            // Someone may have posted another card under this key while GitHub answered.
+            if !store.get(id).is_ok_and(|item| pull_of(&item).is_some_and(|(_, now)| now == *pull)) {
+                continue;
+            }
             let written = store.set_data(id, &data).and_then(|data| Ok((data, store.confirm_state(id, &now_state, now_ms())?)));
             let announced = match written {
                 Ok((Outcome::Unchanged, Outcome::Unchanged)) => Ok(()),
@@ -2847,7 +2869,7 @@ mod tests {
                 let node = json!({"__typename": "PullRequest", "number": 482, "title": "GitHub's title", "url": "https://github.com/acme/recipes/pull/482", "state": state, "isDraft": false,
                     "updatedAt": "2026-12-05T10:00:00Z", "additions": 214, "deletions": 38, "headRefName": "feat/units", "reviewDecision": "APPROVED", "author": {"login": "robin"},
                     "repository": {"nameWithOwner": "acme/recipes"}, "labels": {"nodes": []}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}});
-                std::fs::write(&answer, json!({"data": {"a0": {"issueOrPullRequest": node}}}).to_string()).unwrap();
+                std::fs::write(&answer, json!({"data": {"a0": {"issueOrPullRequest": node}, "a1": {"issueOrPullRequest": node}}}).to_string()).unwrap();
             }
         }
     }
@@ -2889,9 +2911,108 @@ mod tests {
         let (merged, archived) = card(&made.id);
         assert_eq!((merged.state.as_str(), archived), ("merged", true));
 
+        // The same words again leave it archived; the news that it shipped shows, and GitHub is not asked about it any more.
+        let last = InboxItemPostIn { body: Some("Merge it today.".into()), ..input.clone() };
+        post(inner, &last).unwrap();
+        assert!(card(&made.id).1);
+        post(inner, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..input.clone() }).unwrap();
+        assert!(!card(&made.id).1, "news brings the card back");
+        assert!(inner.state().inbox.store.posted_pulls(::inbox::POST).unwrap().is_empty());
+
+        answer(Some("OPEN"));
+        let next = InboxItemPostIn { url: Some("https://github.com/acme/recipes/pull/483".into()), ..input.clone() };
+        let shipped = post(inner, &next).unwrap();
+        answer(Some("MERGED"));
+        post(inner, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..next }).unwrap();
+        assert_eq!((card(&shipped.id).0.state.as_str(), card(&shipped.id).1), ("merged", false), "the post that brings the merge is there to be read");
+
         std::fs::write(inner.options.paths.data_home.join("gh-answer.json"), json!({"data": {"a0": null}}).to_string()).unwrap();
         let unknown = InboxItemPostIn { url: Some("https://github.com/acme/recipes/pull/9".into()), ..input };
         assert_eq!(post(inner, &unknown).unwrap_err().kind(), ErrorKind::Invalid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_poller_asks_about_every_posted_pull_request_when_it_is_time() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let answer = fake_gh(inner);
+        let inbox = inner.state().inbox.store.create_inbox("PRs", None, 1).unwrap().id;
+        let made: Vec<String> = [482, 483]
+            .map(|number| {
+                let input = json!({"inbox": inbox, "title": "T", "kind": "pr", "url": format!("https://github.com/acme/recipes/pull/{number}")});
+                post(inner, &serde_json::from_value(input).unwrap()).unwrap().id
+            })
+            .to_vec();
+        answer(Some("OPEN"));
+        let known = || made.iter().map(|id| inner.state().inbox.store.get(id).unwrap().card.data.contains_key("ci")).collect::<Vec<_>>();
+        let mut asked = Some(Instant::now());
+        let mut look = |asked: &mut Option<Instant>| drop(turn(inner, &mut HashMap::new(), &mut ExecRuns::default(), &mut i64::MAX.clone(), asked));
+        look(&mut asked);
+        assert_eq!(known(), [false, false], "not before it is time");
+        asked = None;
+        look(&mut asked);
+        assert_eq!(known(), [true, true]);
+        assert!(asked.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_card_posted_while_github_answers_about_the_old_one_stays_as_posted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let answer = fake_gh(inner);
+        let inbox = inner.state().inbox.store.create_inbox("PRs", None, 1).unwrap().id;
+        let card = |more: Value| {
+            let mut input = json!({"inbox": inbox, "title": "T", "key": "k"});
+            input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<InboxItemPostIn>(input).unwrap()
+        };
+        let id = post(inner, &card(json!({"kind": "pr", "url": "https://github.com/acme/recipes/pull/482"}))).unwrap().id;
+        answer(Some("MERGED"));
+        let (asked, go) = (root.path().join("asked"), root.path().join("go"));
+        let script = format!("#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\ncat \"$(dirname \"$0\")/gh-answer.json\"\n", asked.display(), go.display());
+        std::fs::write(&inner.options.gh_program, script).unwrap();
+        std::fs::set_permissions(&inner.options.gh_program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::scope(|threads| {
+            let refresh = threads.spawn(|| refresh_pulls(inner));
+            test_support::wait_for_some("gh to be asked", || asked.exists().then_some(()));
+            post(inner, &card(json!({"title": "A note now"}))).unwrap();
+            std::fs::write(&go, "").unwrap();
+            refresh.join().unwrap();
+        });
+        let item = inner.state().inbox.store.get(&id).unwrap();
+        assert_eq!((item.card.kind, item.card.data.is_empty(), item.archived_at), (Kind::Note, true, None));
+    }
+
+    #[test]
+    fn an_answer_with_large_cards_stops_early_and_names_the_next_page() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let mut state = daemon.inner.state();
+        let inbox = state.inbox.store.create_inbox("Logs", None, 1).unwrap().id;
+        for n in 0..5 {
+            let card = Card { title: format!("{n}"), body: "x".repeat(MAX_LIST_BYTES / 2 - 100), ..Card::default() };
+            let observation = Observation { key_kind: ::inbox::POST.into(), key_scope: inbox.clone(), key_id: n.to_string(), updated_at: 0, card };
+            let (id, _) = state.inbox.store.upsert(&observation, 10 + n).unwrap();
+            state.inbox.store.add_member(&inbox, &id, ::inbox::POST).unwrap();
+        }
+        let (mut titles, mut before, mut pages) = (Vec::new(), None, 0);
+        loop {
+            let input: InboxItemListIn = serde_json::from_value(json!({"inbox": inbox, "before": before})).unwrap();
+            let listed = item_list(&mut state, &input).unwrap();
+            assert!(listed.items.len() <= 2);
+            titles.extend(listed.items.iter().map(|item| serde_json::to_value(item).unwrap()["title"].as_str().unwrap().to_owned()));
+            pages += 1;
+            before = listed.next;
+            if before.is_none() {
+                break;
+            }
+        }
+        assert_eq!((titles.concat().as_str(), pages), ("43210", 3));
     }
 
     #[test]

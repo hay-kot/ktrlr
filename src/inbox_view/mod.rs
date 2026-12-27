@@ -532,6 +532,7 @@ impl InboxView {
             _dwell: None,
             _pull: None,
         };
+        cx.on_release(|this: &mut Self, cx| this.pictures.drain().for_each(|(_, picture)| free(picture, cx))).detach();
         view.load(cx);
         view.start_dwell(cx);
         view
@@ -586,14 +587,23 @@ impl InboxView {
                 self.error = None;
                 self.fresh.extend(items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = items;
-                // A picture that did not load gets another try with each read.
-                self.pictures.retain(|_, picture| !matches!(picture, Picture::Failed));
-                self.sync_fields(cx);
+                self.cards_changed(cx);
                 self.list.remeasure();
             }
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    /// Follows the cards a read brought: the search values, the pictures still shown, and the opened pull request's reviewers and checks
+    /// when it was opened before its card was known. A picture that did not load gets another try.
+    fn cards_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_fields(cx);
+        let shown: HashSet<(&str, &str)> = self.items.iter().chain(&self.archived).map(|i| (i.id.as_str(), i.field("digest"))).collect();
+        self.pictures.extract_if(|(id, digest), picture| matches!(picture, Picture::Failed) || !shown.contains(&(id, digest))).for_each(|(_, picture)| free(picture, cx));
+        if self.pull.is_none() && self.opened().is_some_and(|i| i.kind == "pr") {
+            self.load_pull(cx);
+        }
     }
 
     /// The search box's dropdown values: what the loaded items, open and archived, have.
@@ -788,7 +798,7 @@ impl InboxView {
             self.fresh.retain(|id| !items.iter().any(|i| &i.id == id));
             self.archived = items;
             self.archived_loaded = true;
-            self.sync_fields(cx);
+            self.cards_changed(cx);
         }
         cx.notify();
     }
@@ -842,8 +852,11 @@ impl InboxView {
                     }
                 };
                 let _ = this.update(cx, |this, cx| {
-                    this.pictures.insert(key, picture);
-                    cx.notify();
+                    // The card may have gone, or got another picture, while this one loaded.
+                    if let Some(place) = this.pictures.get_mut(&key) {
+                        *place = picture;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -854,9 +867,12 @@ impl InboxView {
     /// Asks again on every read of the inbox, since checks finish while the item stays selected; the answer it shows stays until
     /// the new one comes, so the pane does not flash Loading.
     fn load_pull(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
+        let Some(item) = self.selected.clone() else { return };
         if self.pull.as_ref().is_none_or(|(id, _)| *id != item) {
             self.pull = Some((item.clone(), ui::Load::Loading));
+        }
+        if cfg!(test) {
+            return;
         }
         self._pull = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PR_DWELL).await;
@@ -933,6 +949,7 @@ impl InboxView {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
+        self.scroll_to = None;
         self.updates = None;
         self.pull = None;
         self._pull = None;
@@ -1180,10 +1197,30 @@ fn note(state: Div, selector: &'static str) -> Div {
 
 /// Items newest first: by their last event while open, by when they were archived once archived.
 fn fetch_items(inbox: &str, archived: bool) -> Result<Vec<Item>, String> {
-    let reply = daemon::call("inbox_item.list", json!({ "inbox": inbox, "limit": ITEM_LIMIT, "archived": archived })).map_err(|e| e.message)?;
-    let mut items: Vec<Item> = reply["items"].as_array().into_iter().flatten().filter_map(Item::from_row).collect();
+    let mut items: Vec<Item> = Vec::new();
+    let mut before = Value::Null;
+    // An answer stops early when its cards are large; the next page has the rest.
+    while items.len() < ITEM_LIMIT {
+        let mut page = json!({ "inbox": inbox, "limit": ITEM_LIMIT - items.len(), "archived": archived });
+        if before.is_string() {
+            page["before"] = before;
+        }
+        let reply = daemon::call("inbox_item.list", page).map_err(|e| e.message)?;
+        items.extend(reply["items"].as_array().into_iter().flatten().filter_map(Item::from_row));
+        before = reply["next"].clone();
+        if !before.is_string() {
+            break;
+        }
+    }
     items.sort_by_key(|i| std::cmp::Reverse(if archived { i.archived_at.unwrap_or(0) } else { i.last_event_at }));
     Ok(items)
+}
+
+/// Gives a picture's texture back: the window keeps one for every image it has drawn until it is told.
+fn free(picture: Picture, cx: &mut App) {
+    if let Picture::Ready(image) = picture {
+        cx.drop_image(image, None);
+    }
 }
 
 fn fetch_shown(item: &str) -> Result<Value, String> {
@@ -1357,11 +1394,6 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.marker).collect::<Vec<_>>(), [Some("Finished"), None, Some("Reopened")]);
         assert_eq!(rows.iter().map(|r| r.strong).collect::<Vec<_>>(), [true, false, true]);
         assert!(timeline(&[], now).is_empty());
-    }
-
-    #[test]
-    fn every_inbox_tab_reads_one_panel_width() {
-        assert_eq!(super::PANEL.key, "inbox.card", "one shared.json key, not one per inbox");
     }
 
     #[test]
@@ -1553,6 +1585,82 @@ mod tests {
         draw(visual);
         assert_eq!(selected(&view, visual), Some("i-30".to_owned()), "either form of the id is this card");
         assert!(drawn(visual, "inbox-opened") && drawn(visual, "inbox-card-i-30"), "it is open, and the column scrolled to it");
+    }
+
+    #[gpui::test]
+    fn a_card_far_down_a_long_feed_is_scrolled_to(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let tall = |n: i64| Item { body: "A line of text.\n\n".repeat(5), ..note(&format!("i-{n}"), 1000 - n, false) };
+        view.update(visual, |v, cx| v.apply(read((0..200).map(tall).collect()), cx));
+        draw(visual);
+        view.update(visual, |v, cx| v.open_card("i-150", cx));
+        draw(visual);
+        let card = visual.debug_bounds("inbox-card-i-150").expect("the card is drawn");
+        let feed = visual.debug_bounds("inbox-feed").unwrap();
+        assert!(card.top() >= feed.top() && card.top() < feed.bottom(), "{card:?} starts inside {feed:?}");
+    }
+
+    #[gpui::test]
+    fn a_chart_in_the_column_takes_its_own_clicks(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let series = json!([{"name": "p95", "values": [1, 2]}, {"name": "p50", "values": [1, 1]}]);
+        let chart = json!({"id": "a", "title": "a", "kind": "chart", "level": "info", "last_event_at": 1, "data": {"title": "Latency", "start": 0, "step": 60, "series": series}});
+        view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&chart).unwrap()]), cx));
+        draw(visual);
+        for part in ["chart-legend-0", "chart-table-toggle"] {
+            let control = visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+            visual.simulate_click(control.center(), gpui::Modifiers::none());
+            draw(visual);
+            assert_eq!(selected(&view, visual), None, "{part} does not open the card");
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_goes_with_the_card_that_showed_it(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        for digest in ["old", "new"] {
+            let row = json!({"id": "a", "title": "a", "kind": "image", "level": "info", "last_event_at": 1, "data": {"width": 64, "height": 32, "digest": digest}});
+            view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row).unwrap()]), cx));
+            draw(visual);
+            let kept = view.read_with(visual, |v, _| v.pictures.keys().cloned().collect::<Vec<_>>());
+            assert_eq!(kept, [("a".to_owned(), digest.to_owned())]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_pull_request_opened_before_it_is_read_asks_for_its_checks_then(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| {
+            v.open_card("a", cx);
+            assert!(v.pull.is_none());
+            v.apply(read(vec![pr("a", 1, false, "octo")]), cx);
+            assert_eq!(v.pull.as_ref().map(|(id, _)| id.as_str()), Some("a"));
+        });
+    }
+
+    #[gpui::test]
+    fn dragging_the_panels_edge_gives_the_feed_less_room(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        visual.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(800.0)));
+        view.update(visual, |v, cx| {
+            v.apply(read(vec![note("a", 1, false)]), cx);
+            v.select("a".into(), cx);
+        });
+        draw(visual);
+        let width = |visual: &mut gpui::VisualTestContext| visual.debug_bounds("inbox-feed").unwrap().size.width;
+        let (before, edge) = (width(visual), visual.debug_bounds("inbox-card-edge").unwrap().center());
+        let to = gpui::point(edge.x - gpui::px(60.0), edge.y);
+        visual.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+        draw(visual);
+        visual.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+        draw(visual);
+        assert!(width(visual) < before, "the feed was {before:?} wide and is {:?}", width(visual));
     }
 
     #[gpui::test]

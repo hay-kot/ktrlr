@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::classify::is_over;
 use crate::github_client::ItemRef;
 
 /// What happened. It sets the card's word and colour.
@@ -212,8 +213,9 @@ impl FeedNotify {
 
     /// Whether the change from `before` (None: a new card) to `now` notifies. An update does so only when the card turns urgent, when it
     /// turns into an error, or when what was urgent worked out, so a card that is posted again every minute interrupts when the trouble
-    /// starts and when it is over.
+    /// starts and when it is over. A card whose trouble had ended and that comes back counts as new.
     pub fn alerts(self, before: Option<&Card>, now: &Card) -> bool {
+        let before = before.filter(|before| is_over(&now.state) || !is_over(&before.state));
         let over = before.is_some_and(|before| before.urgent && before.level != Level::Success && now.level == Level::Success);
         let started = before.is_none_or(|before| (now.urgent && !before.urgent) || (now.level == Level::Error && before.level != Level::Error));
         match self {
@@ -320,5 +322,14 @@ mod tests {
         for (index, (before, now, every, urgent)) in cases.into_iter().enumerate() {
             assert_eq!((FeedNotify::Every.alerts(before, now), FeedNotify::Urgent.alerts(before, now), FeedNotify::Muted.alerts(before, now)), (every, urgent, false), "case {index}");
         }
+    }
+
+    #[test]
+    fn an_alert_that_ended_and_fires_again_notifies_again() {
+        let alert = |state: &str| Card { level: Level::Error, urgent: true, state: state.into(), ..Card::default() };
+        assert!(FeedNotify::Urgent.alerts(Some(&alert("resolved")), &alert("open")));
+        assert!(!FeedNotify::Urgent.alerts(Some(&alert("open")), &alert("open")));
+        assert!(!FeedNotify::Every.alerts(Some(&alert("open")), &alert("resolved")), "that it ended is no news of its own");
+        assert!(!FeedNotify::Every.alerts(Some(&alert("resolved")), &alert("resolved")));
     }
 }

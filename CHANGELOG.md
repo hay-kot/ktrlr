@@ -14,7 +14,7 @@
 
 - The Inbox is on by default and no longer experimental, and its section shows in the Code sidebar. If you already use Ktrlr, your saved choice stays: turn it on in **Settings > Features**.
 - An inbox item can carry `level`, `urgent` and, for a release or a chart, `data` when a workflow's command or script delivers it.
-- [CLI only] **Breaking:** `inbox_item.list` and `inbox_item.show` no longer answer `payload`. Its fields are now the card's own: `title`, `body`, `level`, `urgent`, `url`, `kind`, `state` and `data`. A posted item has the kind `note` instead of `post`. A post with a key replaces the whole card, so a field you leave out goes back to its default, and it brings back a card that a person archived. The items you have move to the new form once, on the first start. Update Ktrlr on all your machines together.
+- [CLI only] **Breaking:** `inbox_item.list` and `inbox_item.show` no longer answer `payload`. Its fields are now the card's own: `title`, `body`, `level`, `urgent`, `url`, `kind`, `state` and `data`. A posted item has the kind `note` instead of `post`. A post with a key replaces the whole card, so a field you leave out goes back to its default, and it brings an archived card back when it says something new. The items you have move to the new form once, on the first start. Update Ktrlr on all your machines together.
 
 ## [0.1.345] - 2026-12-27
 
