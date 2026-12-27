@@ -6,7 +6,11 @@
 
 #### Features
 
-- A shell that a pi extension runs in the background now shows as Claude's do: in the shells list with its command, status, run time, output, web addresses and **Stop**, and with a row that says how it ended. Any pi extension can report its shells this way.
+- A shell that a pi extension runs in the background now shows as Claude's do: in the shells list with its command, status, run time, output and web addresses, and with a row that says how it ended. pi has no background shells of its own: this needs an extension that reports its shells to Ktrlr in the shape the pi extensions guide describes. Other extensions' shells do not show. **Stop** works when the extension also has a stop command.
+
+#### Fixes
+
+- When a Claude agent's process ends, a background shell that still ran no longer shows as Running in the background on its call. The call now says Background shell stopped, and the shells list says Ended with the agent's process. Before, the list said Stopped.
 
 ## [0.1.344] - 2026-12-26
 
