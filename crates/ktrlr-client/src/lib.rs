@@ -40,6 +40,8 @@ impl Launcher {
 pub struct Connected {
     /// The version of the daemon this client talks to.
     pub version: String,
+    /// The stable id of the daemon's machine.
+    pub machine_id: String,
     /// This client started the daemon.
     pub started: bool,
     /// The version of the daemon this client stopped and replaced.

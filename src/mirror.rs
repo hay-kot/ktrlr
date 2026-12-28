@@ -84,8 +84,12 @@ pub fn local<'a>(id: &'a str, machine: Option<&str>) -> &'a str {
     machine.and_then(|m| id.strip_prefix(m).and_then(|s| s.strip_prefix('/'))).unwrap_or(id)
 }
 
-fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
+/// Renames the ids in a tab's tree with `map`, and the records its views and mods name with `records` (`layout_ids`).
+fn map_node(node: &mut Node, map: &impl Fn(&str) -> String, records: &impl Fn(&mut Content)) {
     node.id = map(&node.id);
+    if let Kind::Block { content } = &mut node.kind {
+        records(content);
+    }
     match &mut node.kind {
         Kind::Block { content: Content::Terminal { terminal } } => *terminal = map(terminal),
         Kind::Stack { active: Some(active), .. } => *active = map(active),
@@ -93,13 +97,14 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
     }
     for float in &mut node.floating {
         float.id = map(&float.id);
+        records(&mut float.content);
         if let Content::Terminal { terminal } = &mut float.content {
             *terminal = map(terminal);
         }
     }
     if let Some(children) = node.children_mut() {
         for child in children {
-            map_node(child, map);
+            map_node(child, map, records);
         }
     }
 }
@@ -179,6 +184,7 @@ impl Model {
 impl Document {
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
+        let records = |content: &mut Content| crate::layout_ids::save(content, machine, &model.machine_ids);
         Self {
             spaces: model
                 .spaces
@@ -193,7 +199,7 @@ impl Document {
                         .iter()
                         .map(|t| {
                             let mut root = t.root.clone();
-                            map_node(&mut root, &map);
+                            map_node(&mut root, &map, &records);
                             SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
                         })
                         .collect(),
@@ -210,6 +216,8 @@ impl Document {
         let at = model.spaces.iter().position(ours).unwrap_or(model.spaces.len());
         model.spaces.retain(|s| !ours(s));
         let map = |s: &str| qualify(s, machine);
+        let ids = model.machine_ids.clone();
+        let records = |content: &mut Content| crate::layout_ids::read(content, machine, &ids);
         let spaces = self.spaces.iter().map(|s| Space {
             id: map(&s.id),
             name: s.name.clone(),
@@ -221,7 +229,7 @@ impl Document {
                 .iter()
                 .map(|t| {
                     let mut root = t.root.clone();
-                    map_node(&mut root, &map);
+                    map_node(&mut root, &map, &records);
                     Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, unseen: false, rest: t.rest.clone() }
                 })
                 .collect(),

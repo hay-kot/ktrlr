@@ -174,6 +174,20 @@ fn a_remote_that_stops_goes_offline_and_machine_connect_brings_it_back() {
     assert_eq!(back["machine"]["machine_id"], before["machine_id"], "the remote keeps its id across a restart");
 }
 
+/// An app names records of other machines by this id in saved layouts, also while the machine is away.
+#[test]
+fn a_restarted_hub_still_knows_the_id_of_a_machine_it_cannot_reach() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    let before = machines.local.wait_for_link(REMOTE, "connected");
+
+    assert_eq!(machines.local.json(&["daemon", "stop"])["stopped"], true);
+    machines.local.write_daemon_json(&config(&machines.local.failing_argv(), json!({"backoff_ms": [600000]})));
+    let offline = machines.local.wait_for_link(REMOTE, "offline");
+    assert_eq!(offline["machine_id"], before["machine_id"], "{offline}");
+}
+
 #[test]
 fn a_remote_that_goes_quiet_is_offline_after_the_silence_limit() {
     let machines = Machines::new();

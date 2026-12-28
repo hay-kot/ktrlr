@@ -204,6 +204,8 @@ pub struct Model {
     pub migrated: BTreeSet<String>,
     /// Each pane's live folder, for its display name.
     pub pane_folders: BTreeMap<String, String>,
+    /// What the records in a saved layout's panes are translated with.
+    pub machine_ids: crate::layout_ids::MachineIds,
     pub agents: HashMap<String, Agent>,
     seq: u64,
     /// Where each terminal works now: its repo (worktrees included) and branch.

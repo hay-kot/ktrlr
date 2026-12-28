@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A pane beside a session on another machine now shows the same thing on every computer that opens that session. Before, an inbox, Drive, diff, run, tasks, workspace or conversation pane could show the wrong thing, or nothing, on the other computer. If the computer is not linked to the machine that the pane shows, the pane says so. Update Ktrlr on all your computers: an older version cannot open these panes.
+- Open these panes again once: a pane beside a session on another machine that shows an inbox or a Drive project of your own computer. In layouts saved before this version, such a pane now shows the inbox or project of the session's machine.
+
 ### Inbox
 
 #### Improvements

@@ -46,6 +46,7 @@ mod launch_log;
 mod launch_prefetch;
 mod launchers;
 mod layout;
+mod layout_ids;
 mod layout_sync;
 mod links;
 mod machine_prompt;

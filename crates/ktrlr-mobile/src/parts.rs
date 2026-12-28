@@ -502,6 +502,15 @@ mod tests {
         assert_eq!(untouched, document());
     }
 
+    /// The desktop names a session of the layout's own machine without the machine; older versions wrote it with one.
+    #[test]
+    fn a_conversation_is_found_by_its_session_with_or_without_the_machine() {
+        let mut bare = document();
+        bare["spaces"][1]["tabs"][2]["root"]["content"]["props"]["session"] = json!("s-1");
+        assert_eq!(held_panes(&bare, "box"), held_panes(&document(), "box"));
+        assert!(rename_in(&mut bare, "box", &targets_of(&session(), "agent:pi"), "new"));
+    }
+
     #[test]
     fn a_lone_pane_with_a_name_of_its_own_takes_the_new_one_too() {
         let mut document = document();

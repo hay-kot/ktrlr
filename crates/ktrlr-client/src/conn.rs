@@ -154,7 +154,7 @@ pub fn connect(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller:
 /// Like [`connect`], with the whole `hello` to send (`generation` is always this build's).
 pub fn connect_with(paths: &Paths, launcher: Option<&Launcher>, hello: HelloParams) -> Result<(Client, Connected), RpcError> {
     let (mut conn, started) = greeted(paths, launcher, hello.clone())?;
-    let mut connected = Connected { version: conn.hello().version.clone(), started, replaced: None };
+    let mut connected = Connected { version: conn.hello().version.clone(), machine_id: conn.hello().machine_id.clone(), started, replaced: None };
     if launcher.is_some() && replaces(&connected.version) {
         let old = connected.version.clone();
         let pid = daemon_pid(&mut conn);
@@ -163,7 +163,7 @@ pub fn connect_with(paths: &Paths, launcher: Option<&Launcher>, hello: HelloPara
         wait_until_stopped(paths, pid, STOP_TIMEOUT)?;
         let (again, started) = greeted(paths, launcher, hello)?;
         conn = again;
-        connected = Connected { version: conn.hello().version.clone(), started, replaced: Some(old) };
+        connected = Connected { version: conn.hello().version.clone(), machine_id: conn.hello().machine_id.clone(), started, replaced: Some(old) };
     }
     Ok((conn, connected))
 }

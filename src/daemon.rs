@@ -303,11 +303,18 @@ pub struct Machines {
     pub loaded: bool,
     pub seq: u64,
     pub items: BTreeMap<String, Value>,
+    /// The stable id of this computer's daemon, from its hello.
+    pub own_id: Option<String>,
     /// Goes up when a daemon starts to answer, this computer's or a linked machine's: it knows nothing of what this app told the one before.
     pub arrivals: u64,
 }
 
 impl Machines {
+    pub fn ids(&self) -> crate::layout_ids::MachineIds {
+        let linked = self.items.iter().filter_map(|(name, row)| Some((name.clone(), row["machine_id"].as_str()?.to_owned())));
+        crate::layout_ids::MachineIds::new(self.own_id.clone(), linked.collect())
+    }
+
     fn replace(&mut self, seq: u64, items: Vec<Value>) {
         self.loaded = true;
         self.seq = seq;
@@ -2211,6 +2218,11 @@ pub fn set_machines_for_test(items: Vec<Value>) {
     change(|s| s.machines.replace(1, items));
 }
 
+#[cfg(test)]
+pub fn set_own_machine_id_for_test(id: &str) {
+    change(|s| s.machines.own_id = Some(id.to_owned()));
+}
+
 /// Workspaces of this machine as a running daemon would send them, for window tests.
 #[cfg(test)]
 pub fn set_workspaces_for_test(rows: Vec<Value>) {
@@ -2407,6 +2419,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
+        s.machines.own_id = Some(connected.machine_id.clone()).filter(|id| !id.is_empty());
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
         s.sessions.forget_remote();
         s.runs.forget_remote();

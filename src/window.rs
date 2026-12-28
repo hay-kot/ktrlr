@@ -992,6 +992,8 @@ pub struct AppWindow {
     launch_subscription: Option<Option<crate::launch_prefetch::Subscription>>,
     /// Terminals attached before the window opened, until `sync` gives them their views.
     launch_terminals: HashMap<String, crate::launch_prefetch::Preattached>,
+    /// The panes `take_machine_ids` makes new views for, while it does.
+    renamed_panes: Vec<String>,
     /// Terminals adopted off screen, in tab order, until `replay_kept_terminals` got to them.
     kept_replays: VecDeque<WeakEntity<TerminalView>>,
     draining: bool,
@@ -1370,6 +1372,7 @@ impl AppWindow {
             documents_watching: false,
             launch_subscription: None,
             launch_terminals: HashMap::new(),
+            renamed_panes: Vec::new(),
             kept_replays: VecDeque::new(),
             draining: false,
             changing_terminals: HashSet::new(),
@@ -1589,6 +1592,9 @@ impl AppWindow {
                         crate::machine_scope::forget_removed(crate::daemon::with_machines(|m| m.loaded.then(|| m.items.keys().cloned().collect::<Vec<_>>())).as_deref());
                         if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || sharing || updates {
                             this.refresh_snapshot_mods(cx);
+                        }
+                        if this.take_machine_ids(window, cx) {
+                            this.sync(window, cx);
                         }
                         this.ask_plugin_roots(window, cx);
                         this.ask_migrations(window, cx);
@@ -2493,17 +2499,40 @@ impl AppWindow {
 
     /// The view blocks of `kind` (id and props): the panes of every tab and the
     /// blocks of every overlay layout. Each view kind's entities come from here,
-    /// so a view block works wherever a layout can put one.
+    /// so a view block works wherever a layout can put one. A pane whose machine this app has no name for is left out:
+    /// it shows `unknown_machine`.
     fn view_blocks(&self, kind: &str) -> Vec<(String, Value)> {
         let in_tabs = self.model.tabs().flat_map(|t| t.root.panes());
         let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::panes);
         in_tabs
             .chain(in_overlays)
             .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == kind => Some((n.id.clone(), props.clone())),
+                Some(content @ Content::View { view, props }) if view == kind && !self.renamed_panes.contains(&n.id) && !crate::layout_ids::names_unknown_machine(content) => {
+                    Some((n.id.clone(), props.clone()))
+                }
                 _ => None,
             })
             .collect()
+    }
+
+    /// Names the records in the open panes by the machines the daemon knows now. A view keeps the names it was made
+    /// with, so the panes that changed get new ones. True: something changed.
+    fn take_machine_ids(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.renamed_panes = self.model.set_machine_ids(crate::daemon::with_machines(crate::daemon::Machines::ids));
+        if self.renamed_panes.is_empty() {
+            return false;
+        }
+        self.sync_pane_views(window, cx);
+        self.renamed_panes.clear();
+        self.sync_pane_views(window, cx);
+        true
+    }
+
+    fn unknown_machine(&self) -> Div {
+        if !crate::daemon::with_machines(|m| m.loaded) {
+            return div().size_full();
+        }
+        crate::ui::empty_state("Not linked to that machine", Some("This pane shows something on a machine that this computer is not linked to. Add the machine in Settings > Machines.".into()))
     }
 
     /// Whether the window draws a pane of the view `kind` now.
@@ -5004,7 +5033,7 @@ impl AppWindow {
         let mut mods = Vec::new();
         let visit = |n: &Node, terms: &mut Vec<(String, String)>, mods: &mut Vec<(String, Instance)>| match n.content() {
             Some(Content::Terminal { terminal }) => terms.push((n.id.clone(), terminal.clone())),
-            Some(Content::Mod { name, props }) => mods.push((n.id.clone(), Instance { name: name.clone(), props: props.clone() })),
+            Some(content @ Content::Mod { name, props }) if !crate::layout_ids::names_unknown_machine(content) => mods.push((n.id.clone(), Instance { name: name.clone(), props: props.clone() })),
             _ => {}
         };
         let stacks = |root: &Node, mods: &mut Vec<(String, Instance)>| {
@@ -5111,7 +5140,9 @@ impl AppWindow {
             });
         for c in self.model.tabs() {
             for n in c.root.walk() {
-                if let Some(Content::Mod { name, props }) = n.content() {
+                if let Some(content @ Content::Mod { name, props }) = n.content()
+                    && !crate::layout_ids::names_unknown_machine(content)
+                {
                     out.insert(n.id.clone(), inst(name, props));
                 }
                 if let Some((name, props)) = &header
@@ -6486,7 +6517,7 @@ impl AppWindow {
 
     fn documents_updated(&mut self, machines: Option<Value>, results: Vec<(String, crate::mirror_sync::Outcome)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use crate::mirror_sync::Outcome;
-        let mut changed = false;
+        let mut changed = self.take_machine_ids(window, cx);
         // The listing every 500 ms brings the machines alone: redraw only when
         // one's state moved, or the whole window draws twice a second for nothing.
         let shown =
@@ -13865,17 +13896,19 @@ impl AppWindow {
                 }
                 None => div().into_any_element(),
             },
+            content @ Content::Mod { .. } if crate::layout_ids::names_unknown_machine(content) => self.unknown_machine().into_any_element(),
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             // Expanded into its mods before the window draws; a slot inside a tab never is.
             Content::Slot { .. } => div().into_any_element(),
-            Content::View { view, .. } => {
+            content @ Content::View { view, .. } => {
                 let id = n.id.clone();
+                let body = if crate::layout_ids::names_unknown_machine(content) { self.unknown_machine().into_any_element() } else { self.render_view(&n.id, view, cx) };
                 // A view pane in a tab takes the pane focus on a click, as a terminal does.
                 div()
                     .size_full()
                     .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.take_pane_focus(&id, cx)))
                     .on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx))
-                    .child(self.render_view(&n.id, view, cx))
+                    .child(body)
                     .into_any_element()
             }
             Content::Agent { .. } => match self.shown_agent() {
@@ -19502,6 +19535,146 @@ mod tests {
             assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
             assert!(this.pane_views.contains_key(&pane));
         });
+    }
+
+    #[test]
+    fn a_saved_pane_names_the_same_record_on_every_machine_that_reads_the_layout() {
+        in_own_process("layout_ids_two_machines");
+    }
+
+    /// t-86mzz4dp: a session's layout is kept on its machine (`box` here), and the apps of both computers read it.
+    #[gpui::test]
+    fn layout_ids_two_machines(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::Content, mirror::Document, model::Model};
+        use serde_json::{Value, json};
+        if !running_alone("layout_ids_two_machines") {
+            return;
+        }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), json!({"inbox":true,"drive":true,"tasks":true,"sessions":true,"runs":true,"conversation":true}).to_string()).unwrap();
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({ "id":"root", "type":"block", "content":{"panes": "active"} }));
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "box/s-1", "name": "app", "machine": "box", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let props = |model: &Model, pane: &str| -> Value {
+            match model.tab_of(pane).and_then(|t| t.root.find(pane)).and_then(|n| n.content()) {
+                Some(Content::View { props, .. }) => props.clone(),
+                other => panic!("{pane} is no view pane: {other:?}"),
+            }
+        };
+        let through_core = |document: Document| -> Document { serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap() };
+        // What a record's id means to an app: another machine and the id there, or none for the app's own computer.
+        let named = |id: &Value| id.as_str().map(|id| id.split_once('/').map_or((None, id.to_owned()), |(m, rest)| ((m != "local").then(|| m.to_owned()), rest.to_owned())));
+        let mut wrong = Vec::new();
+        let (hub_id, box_id) = ("m-0000000000000hub", "m-0000000000000box");
+        let machines = |own: &str, name: &str, id: &str| crate::layout_ids::MachineIds::new(Some(own.into()), [(name.to_owned(), id.to_owned())].into());
+        crate::daemon::set_own_machine_id_for_test(hub_id);
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected", "machine_id": box_id })]);
+
+        let (saved, panes) = view.update_in(cx, |this, window, cx| {
+            this.model.add_space("box/s-1", "", "/r/app", crate::model::Tab::new("box/a", "work", "box/pa", "box/t1"));
+            this.model.space_mut("box/s-1").unwrap().machine = Some("box".into());
+            this.model.select_tab("box/a");
+            this.documents.entry("box".into()).or_default().available = true;
+            this.take_machine_ids(window, cx);
+            this.sync(window, cx);
+            let mut open = |view: &str, props: Value| {
+                let opened = this.run_as("pane.split", json!({ "direction": "right", "pane": "box/pa", "view": view, "props": props }), false, window, cx);
+                opened["pane"].as_str().unwrap_or_else(|| panic!("{view}: {opened}")).to_owned()
+            };
+            let mut panes = vec![
+                ("inbox of the hub", "inbox", open("inbox", json!({ "inbox": "local/in-a" })), false),
+                ("inbox of box", "inbox", open("inbox", json!({ "inbox": "box/in-b" })), true),
+                ("drive of the hub", "project", open("drive", json!({ "project": "local/drive/a/app" })), false),
+                ("drive of box", "project", open("drive", json!({ "project": "box/drive/a/app" })), true),
+                ("diff", "session", open("diff", json!({})), true),
+                ("tasks", "machine", open("tasks", json!({})), true),
+            ];
+            let run = this.open_run("box/r-1", window, cx).unwrap()["pane"].as_str().unwrap().to_owned();
+            panes.push(("run of box", "run", run, true));
+            let conversation = this.open_conversation_tab("box/s-1", "claude", None, false).unwrap()["pane"].as_str().unwrap().to_owned();
+            panes.push(("conversation", "session", conversation, true));
+            (through_core(Document::capture(&this.model, Some("box"))), panes)
+        });
+        let mut on_box = Model::default();
+        on_box.set_machine_ids(machines(box_id, "desk", hub_id));
+        saved.replace(&mut on_box, None);
+        for (what, key, pane, boxs_own) in &panes {
+            let read = props(&on_box, pane.strip_prefix("box/").unwrap())[*key].clone();
+            let reads_as_own = read.is_null() || named(&read).is_some_and(|(machine, _)| machine.is_none());
+            if reads_as_own != *boxs_own {
+                wrong.push(format!("the hub saved the {what}; box reads {key} = {read}"));
+            }
+        }
+        let inbox = props(&on_box, panes[0].2.strip_prefix("box/").unwrap());
+        let (shown, _) = cx.update(|window, cx| {
+            let view = gpui::AppContext::new(cx, |cx| crate::inbox_view::InboxView::from_props(&inbox, window, cx));
+            (view.read(cx).inbox().to_owned(), view)
+        });
+        if shown == "local/in-a" {
+            wrong.push(format!("box's inbox pane opens its own inbox {shown:?} in place of the hub's"));
+        }
+
+        let mut boxs = Model::default();
+        boxs.set_machine_ids(machines(box_id, "desk", hub_id));
+        let block = |id: &str, view: &str, props: Value| crate::layout::Node::block(id, Content::View { view: view.into(), props });
+        boxs.add_space("s-1", "", "/r/app", crate::model::Tab::with_pane("a", "work", block("pi", "inbox", json!({ "inbox": "local/in-b" }))));
+        boxs.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::with_pane("c", "", block("pc", "conversation", json!({ "session": "s-1", "agent": "claude", "machine": null }))));
+        let mut on_hub = Model::default();
+        on_hub.set_machine_ids(machines(hub_id, "box", box_id));
+        through_core(Document::capture(&boxs, None)).replace(&mut on_hub, Some("box"));
+        for (what, key, pane) in [("inbox", "inbox", "box/pi"), ("conversation", "session", "box/pc")] {
+            let read = props(&on_hub, pane)[key].clone();
+            if named(&read).is_none_or(|(machine, _)| machine.as_deref() != Some("box")) {
+                wrong.push(format!("box saved its {what}; the hub reads {key} = {read}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} ids change their machine:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_pane_of_an_unknown_machine_opens_nothing_until_the_machine_is_linked() {
+        in_own_process("pane_of_unknown_machine");
+    }
+
+    #[gpui::test]
+    fn pane_of_unknown_machine(cx: &mut gpui::TestAppContext) {
+        use crate::mirror::Document;
+        use serde_json::json;
+        if !running_alone("pane_of_unknown_machine") {
+            return;
+        }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", json!({ "id":"root", "type":"block", "content":{"panes": "active"} }));
+        crate::daemon::set_own_machine_id_for_test("m-0000000000000box");
+        crate::daemon::set_machines_for_test(vec![]);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let stored = json!({ "spaces": [{ "id": "s-1", "name": "", "folder": "/r/app", "session": true, "tabs": [{ "id": "a", "name": "", "root": { "id": "a", "type": "row", "children": [
+            { "id": "p", "type": "block", "content": { "view": "inbox", "props": { "inbox": "m-0000000000000hub/in-a" } } },
+            { "id": "m", "type": "block", "content": { "mod": "unused", "props": { "space": "s-1", "session": "m-0000000000000hub/s-9", "machine": "m-0000000000000hub" } } }] } }] }] });
+        let document: Document = serde_json::from_value(stored).unwrap();
+        let shown = |this: &super::AppWindow, cx: &gpui::App| this.inbox_views.get("p").map(|(v, _)| v.read(cx).inbox().to_owned());
+        view.update_in(cx, |this, window, cx| {
+            this.take_machine_ids(window, cx);
+            document.replace(&mut this.model, None);
+            this.model.select_tab("a");
+            this.sync(window, cx);
+            assert_eq!(shown(this, cx), None, "no inbox opens under a machine this app does not know");
+            assert!(this.visible().1.iter().all(|(slot, _)| slot != "m") && !this.owned_mods().contains_key("m"), "and no mod runs");
+            assert_eq!(Document::capture(&this.model, None), document, "and the layout is not written");
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        for name in ["desk", "tower"] {
+            crate::daemon::set_machines_for_test(vec![json!({ "name": name, "link": "connected", "machine_id": "m-0000000000000hub" })]);
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.take_machine_ids(window, cx));
+                assert_eq!(shown(this, cx), Some(format!("{name}/in-a")), "the view follows the machine's name");
+                assert_eq!(this.owned_mods()["m"].props["session"], format!("{name}/s-9"));
+                assert_eq!(Document::capture(&this.model, None), document);
+                assert!(!this.take_machine_ids(window, cx), "the same machines make no new view");
+            });
+        }
     }
 
     #[test]

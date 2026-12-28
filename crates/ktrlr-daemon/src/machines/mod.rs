@@ -434,7 +434,9 @@ fn sync_locked(inner: &Arc<Inner>, renamed: Option<(&str, &str)>) -> Result<Vec<
         state.links.listed = true;
         for m in &machines {
             if !state.links.entries.contains_key(&m.name) {
-                let entry = Entry::new(m.target.clone(), m.via);
+                let mut entry = Entry::new(m.target.clone(), m.via);
+                // Known from an earlier link, so clients can name the machine while it is offline.
+                entry.machine_id = inner.machines.peers.get(&m.name);
                 state.links.entries.insert(m.name.clone(), entry);
                 let data = serde_json::to_value(view(&m.name, &state.links.entries[&m.name])).expect("a machine view is JSON");
                 state.hub.publish(Topic::Machines, "machine.updated", data);
