@@ -212,9 +212,6 @@ impl Sizing {
 /// How a card's full-screen control acts.
 #[derive(Clone)]
 pub enum FullScreen {
-    /// Nothing to show a diagram in (the release notes have no Drive pane): no control, since one
-    /// that never acts is a dead button. It never appears later, so nothing shifts.
-    Unavailable,
     /// Opens the diagram full screen.
     Enter(Rc<dyn Fn(&mut Window, &mut App)>),
     /// Closes the full-screen diagram this card is in.
@@ -412,22 +409,21 @@ fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<
         .child(step("mermaid-zoom-out", Icon::Minus, "Zoom out", zoom.out()))
         .child(percent)
         .child(step("mermaid-zoom-in", Icon::Plus, "Zoom in", zoom.into()))
-        .children(full_screen_button(key, full_screen))
+        .child(full_screen_button(key, full_screen))
 }
 
-fn full_screen_button(key: usize, full_screen: &FullScreen) -> Option<Stateful<Div>> {
+fn full_screen_button(key: usize, full_screen: &FullScreen) -> Stateful<Div> {
     let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
     let id = element_id("mermaid-full-screen", key);
     let button = |icon: Icon| ui::icon_button(id.clone(), icon, false).debug_selector(|| "mermaid-full-screen".into());
     match full_screen {
-        FullScreen::Unavailable => None,
         FullScreen::Enter(action) => {
             let action = action.clone();
-            Some(button(Icon::Expand).tooltip(tip("Full screen")).on_click(move |_, window, cx| action(window, cx)))
+            button(Icon::Expand).tooltip(tip("Full screen")).on_click(move |_, window, cx| action(window, cx))
         }
         FullScreen::Exit(action) => {
             let action = action.clone();
-            Some(button(Icon::Collapse).tooltip(tip("Exit full screen")).on_click(move |_, window, cx| action(window, cx)))
+            button(Icon::Collapse).tooltip(tip("Exit full screen")).on_click(move |_, window, cx| action(window, cx))
         }
     }
 }
@@ -581,7 +577,7 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         let theme = cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (probe, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
+        let (probe, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Enter(Rc::new(|_, _| {}))));
         cx.run_until_parked();
         draw(cx);
         cx.run_until_parked();
@@ -624,7 +620,7 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Enter(Rc::new(|_, _| {}))));
         for _ in 0..3 {
             draw(cx);
             cx.run_until_parked();
@@ -715,7 +711,7 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         cx.update(|cx| testing::install(cx, |_| Err(RenderError::Syntax { message: "Parse error on line 2".into(), line: Some(2) })));
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Unavailable));
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Enter(Rc::new(|_, _| {}))));
         draw(cx);
         cx.run_until_parked();
         draw(cx);
@@ -738,7 +734,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_full_screen_button_runs_its_action_and_is_dead_without_one(cx: &mut TestAppContext) {
+    fn the_full_screen_button_runs_its_action(cx: &mut TestAppContext) {
         let (calls, cx) = counted(cx, |calls| FullScreen::Enter(Rc::new(move |_, _| calls.set(calls.get() + 1))));
         click(cx, "mermaid-full-screen");
         assert_eq!(calls.get(), 1);
@@ -746,9 +742,6 @@ mod tests {
         let (calls, cx) = counted(cx, |calls| FullScreen::Exit(Rc::new(move |_, _| calls.set(calls.get() + 10))));
         click(cx, "mermaid-full-screen");
         assert_eq!(calls.get(), 10, "the exit control runs its own action");
-
-        let (_, cx) = counted(cx, |_| FullScreen::Unavailable);
-        assert!(cx.debug_bounds("mermaid-full-screen").is_none(), "no dead control where nothing can show it");
     }
 
     #[test]
