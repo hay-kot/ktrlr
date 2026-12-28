@@ -138,6 +138,7 @@ struct AskQuestions: View {
                 .accessibilityIdentifier("\(idStem)-note")
             if draft.beside == .note {
                 field("Goes with your answer", text: $draft.note, as: .note)
+                    .keptAboveKeyboard(while: focus == .note)
             }
             Hairline()
             Button { toggle(.reply) } label: {
@@ -157,12 +158,15 @@ struct AskQuestions: View {
             .accessibilityIdentifier("\(idStem)-reply")
             if draft.beside == .reply {
                 let reply = askReply(ask: ask, text: draft.reply)
-                field("Your reply", text: $draft.reply, as: .reply)
-                Button("Send reply") { if let reply { send(reply) } }
-                    .buttonStyle(QuietButtonStyle())
-                    .disabled(!enabled || reply == nil)
-                    .opacity(enabled && reply != nil ? 1 : 0.5)
-                    .accessibilityIdentifier("\(idStem)-send-reply")
+                VStack(alignment: .leading, spacing: 8) {
+                    field("Your reply", text: $draft.reply, as: .reply)
+                    Button("Send reply") { if let reply { send(reply) } }
+                        .buttonStyle(QuietButtonStyle())
+                        .disabled(!enabled || reply == nil)
+                        .opacity(enabled && reply != nil ? 1 : 0.5)
+                        .accessibilityIdentifier("\(idStem)-send-reply")
+                }
+                .keptAboveKeyboard(while: focus == .reply)
             }
         }
     }

@@ -125,6 +125,7 @@
 		9A50A98C5F80DCCFE87F32B2 /* TerminalView+Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04895F5375BCA75880230EF3 /* TerminalView+Input.swift */; };
 		9C4460CD5F6DD1DE4886163F /* PokeHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = 189C9F06CB88DF59EBE4D3C8 /* PokeHub.swift */; };
 		9CD41CC745AE59133CDA4EF1 /* TerminalScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761F7E71BA003B8E1DA57F58 /* TerminalScreen.swift */; };
+		9E3493C5DEE0E449BB4E9056 /* AboveKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4055A08948197B05B3D6C /* AboveKeyboard.swift */; };
 		9F7DFBC997759CD49941D57C /* NeedsYouScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC55B4460899D238FA4A0C13 /* NeedsYouScreen.swift */; };
 		9FFA79F21C432519EA47F7C5 /* AppNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68326BFEB4029F11E0639C7 /* AppNavigation.swift */; };
 		A02BFEFC06ABAE13682F6EAE /* FeedScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F47CA7AB9B02A21CBEF70736 /* FeedScreen.swift */; };
@@ -363,6 +364,7 @@
 		9AF17BBB9A7C26118E52AC69 /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
 		9B193FCFF24F90FDE914BEDD /* TreeParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreeParts.swift; sourceTree = "<group>"; };
 		9B5CE8DAF315350EA3F6C722 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
+		A1C4055A08948197B05B3D6C /* AboveKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboveKeyboard.swift; sourceTree = "<group>"; };
 		A1EB2F2B8DB6A59F21FA2CEF /* TerminalHelperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHelperTests.swift; sourceTree = "<group>"; };
 		A35B123841B719AD75179B82 /* ChatTextSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTextSize.swift; sourceTree = "<group>"; };
 		A4D11885F83AD23A785E1B71 /* KeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyStore.swift; sourceTree = "<group>"; };
@@ -727,6 +729,7 @@
 		C22252ADD32D2D9724B316D9 /* NeedsYou */ = {
 			isa = PBXGroup;
 			children = (
+				A1C4055A08948197B05B3D6C /* AboveKeyboard.swift */,
 				B94334D2589867F348E96847 /* AskQuestions.swift */,
 				BFF02AA98AC448B777FE6197 /* NeedsYouRow.swift */,
 				FC55B4460899D238FA4A0C13 /* NeedsYouScreen.swift */,
@@ -1128,6 +1131,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				49906AD2C8EC9CFF16EEA3DB /* AboutSection.swift in Sources */,
+				9E3493C5DEE0E449BB4E9056 /* AboveKeyboard.swift in Sources */,
 				3595A51C4DB7011766527B4C /* ActionSheet.swift in Sources */,
 				5F5416BA3F50D6DF811E7C42 /* AddDeviceFlow.swift in Sources */,
 				4043BE0FDDC993F9E298BF5B /* AddDeviceModel.swift in Sources */,

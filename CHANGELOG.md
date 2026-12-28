@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- iPhone app only, in its next build (the dev channel does not deliver it): while you type a reply, a note or an answer in your own words, the keyboard no longer covers the field or its send button.
+
 ### Notifications
 
 #### Fixes

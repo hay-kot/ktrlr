@@ -93,6 +93,47 @@ final class DemoUITests: XCTestCase {
         typeHelp(app)
     }
 
+    func testTheKeyboardCoversNoFieldOfAnAskNorItsButton() throws {
+        for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+            let app = launch(look)
+            startDemo(app)
+            openNeedsYou(app)
+            let line = "Ask me again after the launch. "
+            for (beside, words, last) in [("note", "Not in red, please.", "note-text"), ("reply", line, "send-reply"), ("reply", line + line, "send-reply")] {
+                askButton(app, beside).tap()
+                let field = askField(app, beside)
+                XCTAssertTrue(field.waitForExistence(timeout: 30))
+                let lowest = askElement(app, last)
+                checkAboveKeyboard(app, lowest, "\(last) as its field opens, \(name)")
+                field.typeText(words)
+                checkAboveKeyboard(app, field, "the \(beside) field, \(name)")
+                checkAboveKeyboard(app, lowest, "\(last) with words in its field, \(name)")
+                try save(app, "demo-needs-you-\(beside)-\(name).png")
+                askButton(app, beside).tap()
+                app.waitUntilGone(field, "the field closes")
+            }
+            let own = askElement(app, "other")
+            for _ in 0..<6 where !own.isHittable { app.swipeUp() }
+            own.tap()
+            let typed = askElement(app, "text")
+            XCTAssertTrue(typed.waitForExistence(timeout: 30))
+            typed.typeText(line + line)
+            checkAboveKeyboard(app, typed, "an answer in your own words, \(name)")
+            try save(app, "demo-needs-you-own-words-\(name).png")
+            app.terminate()
+        }
+    }
+
+    private func checkAboveKeyboard(_ app: XCUIApplication, _ element: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 30), "the keyboard is up", file: file, line: line)
+        // The keyboard's frame leaves out the row of suggestions over its keys.
+        let suggestions: CGFloat = 44
+        let above = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in element.exists && element.frame.maxY <= keyboard.frame.minY - suggestions }, object: nil)
+        let result = XCTWaiter().wait(for: [above], timeout: 15)
+        XCTAssertEqual(result, .completed, "\(what) is above the keyboard: \(element.exists ? element.frame : .null) and \(keyboard.frame)", file: file, line: line)
+    }
+
     func testAFeedACardAndItsArchive() throws {
         let app = launch(Self.dark)
         startDemo(app)
@@ -258,16 +299,6 @@ final class DemoUITests: XCTestCase {
         openNeedsYou(app)
         XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
         try save(app, "demo-needs-you-\(name).png")
-        for (beside, words) in [("note", "Not in red, please."), ("reply", "Ask me again after the launch.")] {
-            askButton(app, beside).tap()
-            let field = askField(app, beside)
-            XCTAssertTrue(field.waitForExistence(timeout: 30))
-            field.tap()
-            field.typeText(words)
-            try save(app, "demo-needs-you-\(beside)-\(name).png")
-            askButton(app, beside).tap()
-            app.waitUntilGone(field, "the field closes")
-        }
         let gone = text(app, containing: "What should happen to the photos")
         for _ in 0..<6 where !gone.isHittable { app.swipeUp() }
         try save(app, "demo-needs-you-gone-\(name).png")
@@ -403,8 +434,10 @@ final class DemoUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH %@", "-\(beside)")).firstMatch
     }
 
-    private func askField(_ app: XCUIApplication, _ beside: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH %@", "-\(beside)-text")).firstMatch
+    private func askField(_ app: XCUIApplication, _ beside: String) -> XCUIElement { askElement(app, "\(beside)-text") }
+
+    private func askElement(_ app: XCUIApplication, _ end: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH %@", "-\(end)")).firstMatch
     }
 
     private func openFeed(_ app: XCUIApplication, _ name: String) {

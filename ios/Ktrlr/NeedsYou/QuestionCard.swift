@@ -129,11 +129,12 @@ struct QuestionOptions: View {
             ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
                 if choice.enabled { row(index, choice) }
             }
-            if other && !compact {
-                otherRow
-            }
-            if multi && !compact {
-                submitButton
+            if !compact, other || multi {
+                VStack(spacing: 8) {
+                    if other { otherRow }
+                    if multi { submitButton }
+                }
+                .keptAboveKeyboard(while: focused)
             }
         }
         .onChange(of: Self.picked(choices)) { _, now in checked = now }
