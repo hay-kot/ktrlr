@@ -2607,11 +2607,8 @@ impl AppWindow {
                     }
                     crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
                     crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
-                    crate::conversation_view::ConversationViewEvent::InviteShare { share } => this.run("share.invite", json!({ "share": share }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::InviteGuests { session, agent } => this.open_share_dialog(session.clone(), agent.clone(), window, cx),
                     crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.pick_guest_role(view.clone(), share, *guest, *role, window, cx),
-                    crate::conversation_view::ConversationViewEvent::NewInviteLink { share, role, uses } => {
-                        this.share_call("share.invite", crate::sharing::dialog::replacement_link(share, *role, *uses), window, cx)
-                    }
                     crate::conversation_view::ConversationViewEvent::UninviteShare { share } => this.share_call("share.uninvite", json!({ "share": share }), window, cx),
                     crate::conversation_view::ConversationViewEvent::CopyInviteLink { share } => this.copy_invite_link(view.clone(), share, window, cx),
                     crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
@@ -9528,8 +9525,7 @@ impl AppWindow {
         let title = match op {
             "share.allow" => "Couldn't let the guest in",
             "share.deny" => "Couldn't turn the guest away",
-            "share.invite" if params.get("link").is_some() => "Couldn't make a new invite",
-            "share.invite" => "Couldn't make a new code",
+            "share.invite" => "Couldn't make a new invite",
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
             "share.uninvite" => "Couldn't turn the invite off",
@@ -11474,8 +11470,18 @@ impl AppWindow {
                 let op = name.to_owned();
                 let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
                 let mut params = json!({ "share": share });
-                if let Some(role) = Self::owned(a, "role").filter(|_| name == "share.invite") {
-                    params["role"] = json!(role);
+                if name == "share.invite" {
+                    if let Some(role) = Self::owned(a, "role") {
+                        params["role"] = json!(role);
+                    }
+                    let uses = match a.get("uses").filter(|uses| !uses.is_null()) {
+                        None => 1,
+                        Some(uses) => match uses.as_u64().and_then(|uses| u8::try_from(uses).ok()) {
+                            Some(uses) => uses,
+                            None => return self.fail("share.invite needs uses as a number from 1 to 4"),
+                        },
+                    };
+                    params["link"] = crate::sharing::dialog::LinkAsk { uses, expires: Default::default() }.json();
                 }
                 if matches!(name, "share.allow" | "share.deny" | "share.remove") {
                     let Some(guest) = a.get("guest").and_then(Value::as_u64) else { return self.fail(format!("{name} needs guest")) };
@@ -21806,7 +21812,16 @@ mod tests {
         view.update(cx, |this, _| this.session_calls = fake.clone());
         let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
         let last = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().last().cloned();
-        for (op, args) in [("share.invite", json!({ "share": "box/sh-1" })), ("share.extend", json!({ "share": "box/sh-1" })), ("share.remove", json!({ "share": "box/sh-1", "guest": 2 }))] {
+        for (asked, link) in [(json!({ "share": "box/sh-1" }), 1), (json!({ "share": "box/sh-1", "uses": 3 }), 3)] {
+            view.update_in(cx, |this, window, cx| this.run("share.invite", asked, window, cx));
+            cx.run_until_parked();
+            assert_eq!(
+                last(&fake),
+                Some(("share.invite".to_owned(), json!({ "share": "box/sh-1", "link": { "uses": link, "expires": "one_hour" } }))),
+                "the command makes a link, for one guest unless it says more"
+            );
+        }
+        for (op, args) in [("share.extend", json!({ "share": "box/sh-1" })), ("share.remove", json!({ "share": "box/sh-1", "guest": 2 }))] {
             view.update_in(cx, |this, window, cx| this.run(op, args.clone(), window, cx));
             cx.run_until_parked();
             assert_eq!(last(&fake), Some((op.to_owned(), args)), "{op} sends the share with its machine, and the guest as a number");
@@ -21851,6 +21866,14 @@ mod tests {
             view.update_in(cx, |this, window, cx| this.toast_share_departures(window, cx));
         }
         assert_eq!(toasts(&view, cx), before + 1, "lost then left raises one toast, and the daemon repeating it no second");
+
+        // Last: each refusal leaves an error toast, and the toast limit would hide the ones counted above.
+        let calls = fake.calls.lock().unwrap().len();
+        for uses in [json!("three"), json!(-1), json!(900)] {
+            view.update_in(cx, |this, window, cx| this.run("share.invite", json!({ "share": "box/sh-1", "uses": uses }), window, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "a count that is no guest count makes no link");
     }
 
     #[test]
@@ -22285,7 +22308,7 @@ mod tests {
         let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
         popover.update(cx, |_, cx| cx.emit(SharePopoverEvent::Join));
         cx.run_until_parked();
-        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join with a code opens the Join dialog");
+        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join opens the Join dialog");
 
         crate::daemon::replace_shares_for_test(json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }, { "name": "lab", "state": "connected" }] }));
         view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
@@ -22310,7 +22333,7 @@ mod tests {
         draw(cx);
         assert!(drawn(cx, "share-popover-join"), "the popover opens with no sharing at all");
         click(cx, "share-popover-join");
-        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join with a code works without turning sharing on");
+        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join works without turning sharing on");
     }
 
     #[test]

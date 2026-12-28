@@ -311,12 +311,8 @@ impl Guest {
         self.words.iter().map(|w| clean_text(w)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
     }
 
-    /// The line under a guest who asks. The words show the link is up and are no proof of who is on it: anyone with the code gets them.
-    pub fn words_line(&self) -> String {
-        format!("Connected with the code. Words: {}", self.shown_words())
-    }
-
-    /// The line under a guest who asks: the role they join with, and the words that show the link is up.
+    /// The line under a guest who asks: the role they join with, and the words that show the link is up. The words are no proof of who is on
+    /// it: anyone with the invite gets them.
     pub fn request_line(&self) -> String {
         format!("Joins as {}. Words: {}", self.role.label(), self.shown_words())
     }
@@ -683,12 +679,13 @@ impl Shares {
     }
 
     /// Notes a link that went from working to off by itself (it ran out, let in all its guests or met too many denials). The host
-    /// turned off a link of their own accord with Turn off, so that one is no news. A share the app did not hold before has nothing to compare.
+    /// turned off a link of their own accord with Turn off, so that one is no news, and neither is a link for one guest whom the host just
+    /// allowed. A share the app did not hold before has nothing to compare.
     fn note_invite_ends(ends: &mut Vec<InviteEnd>, before: Option<&Share>, share: &Share) {
         let Some(before) = before.filter(|_| !share.is_over()) else { return };
         let Some(invite) = &share.invite else { return };
         let was_working = before.invite.as_ref().is_some_and(Invite::is_live);
-        if let Some(why) = invite.off.filter(|why| was_working && *why != InviteOff::Off) {
+        if let Some(why) = invite.off.filter(|why| was_working && *why != InviteOff::Off && !(*why == InviteOff::UsedUp && invite.uses == 1)) {
             ends.push(InviteEnd { share: share.qualified_id(), agent: share.agent.clone(), why, uses: invite.uses, denials: invite.denials });
         }
     }
@@ -1333,6 +1330,13 @@ mod tests {
         shares.apply(&with_invite(None));
         shares.apply(&with_invite(Some("denials")));
         assert_eq!(shares.take_invite_ends().iter().map(|end| end.why).collect::<Vec<_>>(), [InviteOff::UsedUp, InviteOff::Denials], "each change raises its own");
+
+        let mut one = with_invite(None);
+        one["invite"]["uses"] = json!(1);
+        shares.apply(&one);
+        one["invite"]["off"] = json!("used_up");
+        shares.apply(&one);
+        assert!(shares.take_invite_ends().is_empty(), "the host allowed the one guest a moment ago");
     }
 
     #[test]

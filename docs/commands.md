@@ -2042,7 +2042,7 @@ Open Pair a phone: a QR code and a ktrlr://pair link with a machine's ssh user, 
 
 ## `share.open`
 
-Open the Share dialog for an agent's conversation in a session or chat (session as the sidebar names it, `box/s-1a2b` on another machine; agent as the session names it). With sharing off on the conversation's machine it asks first, then makes a one-time code for one guest. Sharing is off by default and not usable yet. Dialog name: share.
+Open the Share dialog for an agent's conversation in a session or chat (session as the sidebar names it, `box/s-1a2b` on another machine; agent as the session names it). With sharing off on the conversation's machine it asks first, then makes an invite link for one to four guests (one unless the person picks more). On a conversation that is shared already it shows the link, or makes another when the last one is off. Sharing is off by default and not usable yet. Dialog name: share.
 
 | Argument | Required |
 |---|---|
@@ -2069,7 +2069,7 @@ Turn a guest away from a share, with the same ids as share.allow. Sharing is off
 
 ## `share.join.open`
 
-Open the Join dialog: a code, the name the host sees and, with more than one machine linked, the machine that holds the link (default: this computer). code fills the code field, as a ktrlr://join#<code> link does. The dialog follows the join in place, and a live share opens as its own tab. Sharing is off by default and not usable yet.
+Open the Join dialog: an invite link or a one-time code, the name the host sees and, with more than one machine linked, the machine that holds the link (default: this computer). code fills the first field, as a ktrlr://join#<code> link does. The dialog follows the join in place, and a live share opens as its own tab. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
@@ -2132,12 +2132,13 @@ End a share now: its guests hear that it ended. Sharing is off by default and no
 
 ## `share.invite`
 
-Make a new one-time code for a share that has none (a guest used it, it expired or a wrong guess turned it off). share is its id with its machine (`box/sh-1a2b3c4d`). role (optional) is what the guest who uses the code may do: viewer or participant (the default). A share holds one code at a time and at most four guests. Sharing is off by default and not usable yet.
+Make a new invite link for a share, which works for one hour. It replaces the share's last link. share is its id with its machine (`box/sh-1a2b3c4d`). uses (optional) is how many guests it lets in, 1 (the default) to 4. role (optional) is what they may do: viewer or participant (the default). A share holds at most four guests. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
 | `share` | yes |
 | `role` | no |
+| `uses` | no |
 
 ## `share.remove`
 
@@ -2158,7 +2159,7 @@ Add one hour to a share that ends by itself. A share the host stops by hand has 
 
 ## `share.popover.open`
 
-Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with a code and Stop all. It closes when it is open. Sharing is off by default and not usable yet.
+Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with an invite link and Stop all. It closes when it is open. Sharing is off by default and not usable yet.
 
 No arguments.
 
@@ -2380,6 +2381,14 @@ Use a theme (a preset or themes/<name>.json) for the half of its lightness: a li
 | Argument | Required |
 |---|---|
 | `name` | yes |
+
+## `theme.colors`
+
+Say what each color of the shown theme is, or the one named: { theme, colors: [{ name, value, source, follows, shows }], problems }. source is who set it: layout, settings.json, theme, or derived when nobody did; follows is the color or the rule it takes then, and shows is where you see it. problems lists color names that do nothing, with the likely right one. It changes nothing and rewrites no file.
+
+| Argument | Required |
+|---|---|
+| `name` | no |
 
 ## `app.zoom_in`
 

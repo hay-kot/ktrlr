@@ -155,7 +155,7 @@ impl EventEmitter<JoinDialogEvent> for JoinDialog {}
 
 impl JoinDialog {
     pub fn new(backend: Arc<dyn Backend>, code: Option<String>, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let code_field = cx.new(|cx| InputState::new(window, cx).placeholder("7-amber-kelp-lemon"));
+        let code_field = cx.new(|cx| InputState::new(window, cx).placeholder("ktrlr://join#invite-..."));
         let name_field = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
         let machines = cx.new(|cx| Select::new("join-machine", window, cx));
         let machine = machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.to_owned());
@@ -390,10 +390,10 @@ impl JoinDialog {
         let busy = |words: &str| step_row(None, words.to_owned());
         let mut rows = Vec::new();
         if waiting {
-            rows.push(done("Code checked. The connection is encrypted end to end."));
+            rows.push(done("Invite checked. The connection is encrypted end to end."));
             rows.push(busy("Waiting for the host to let you in"));
         } else {
-            rows.push(busy("Checking the code..."));
+            rows.push(busy("Checking the invite..."));
         }
         rows
     }
@@ -436,8 +436,8 @@ impl JoinDialog {
 /// Why Join cannot act yet, or none when it can. It is the tooltip of the faded button.
 fn join_hint(code: &str, name: &str) -> Option<&'static str> {
     match (code.is_empty(), name.is_empty()) {
-        (true, true) => Some("Enter the code and your name to join"),
-        (true, false) => Some("Enter the code to join"),
+        (true, true) => Some("Enter the invite link and your name to join"),
+        (true, false) => Some("Enter the invite link to join"),
         (false, true) => Some("Enter your name to join"),
         (false, false) => None,
     }
@@ -501,8 +501,8 @@ impl Render for JoinDialog {
             let code_focused = self.code.read(cx).focus_handle(cx).is_focused(window);
             let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
             let mut rows = vec![
-                text_field("Code or invite link", false, &self.code, code_focused).into_any_element(),
-                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The person sharing gives you this. A code works once. An invite link works for a few guests.").into_any_element(),
+                text_field("Invite link or code", false, &self.code, code_focused).into_any_element(),
+                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The person sharing sends you this.").into_any_element(),
                 text_field("Your name", false, &self.name, name_focused).into_any_element(),
                 div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Shown to the host. Nothing else about this computer is sent.").into_any_element(),
             ];
@@ -846,8 +846,8 @@ mod tests {
 
     #[gpui::test]
     fn join_stays_faded_until_the_code_and_the_name_are_filled_and_says_why(cx: &mut TestAppContext) {
-        assert_eq!(super::join_hint("", ""), Some("Enter the code and your name to join"));
-        assert_eq!(super::join_hint("", "Alex"), Some("Enter the code to join"));
+        assert_eq!(super::join_hint("", ""), Some("Enter the invite link and your name to join"));
+        assert_eq!(super::join_hint("", "Alex"), Some("Enter the invite link to join"));
         assert_eq!(super::join_hint("7-amber-kelp-lemon", ""), Some("Enter your name to join"));
         assert_eq!(super::join_hint("7-amber-kelp-lemon", "Alex"), None);
 

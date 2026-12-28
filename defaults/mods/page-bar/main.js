@@ -211,7 +211,7 @@ export default class PageBar extends View {
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
     // What waits for the host across every share this app hosts: guests who ask to get in and their messages. No count at 0.
     // The popover is the app's (share.popover.open): it lists and links, and each answer stays where its context is.
-    // Always drawn: joining a share needs no opt-in, and the popover is the only way to Join with a code.
+    // Always drawn: joining a share needs no opt-in, and the popover is the only way to join with an invite link.
     const waiting = sharing().waiting ?? 0;
     const share = () => div().id("page-share").flex_none()
       .on_mouse_down("left", stop).on_click(() => run("share.popover.open"))

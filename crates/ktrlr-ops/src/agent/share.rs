@@ -1363,7 +1363,7 @@ pub struct JoinedView {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ShareJoinIn {
-    /// The code the host gave, `7-amber-kelp-lemon`, or its join link, `ktrlr://join#7-amber-kelp-lemon`. An invite link, `ktrlr://join#invite-...`, works too.
+    /// What the host gave: an invite link, `ktrlr://join#invite-...`, a one-time code, `7-amber-kelp-lemon`, or its join link, `ktrlr://join#7-amber-kelp-lemon`.
     #[arg(index = 1)]
     pub code: String,
     /// The name the host sees: one to 64 characters. Absent: `share.name` of this machine's settings.
@@ -1409,11 +1409,11 @@ impl Op for ShareJoin {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Join a shared conversation with the host's one-time code",
+        summary: "Join a shared conversation with the host's invite link or one-time code",
         guidance: "Answers at once with the joined share in state pairing; pairing and the link run in the background. Joining needs no share.enabled. \
-                   The code is the one the host's share.create made, or its ktrlr://join#... link; it works once and for ten minutes. name is what the host sees (default: the name in share.settings). \
+                   code is the host's invite link (ktrlr://join#invite-...), which works for the guests and the time the host chose, or a one-time code (or its ktrlr://join#... link), which works once and for ten minutes. name is what the host sees (default: the name in share.settings). \
                    A joined share goes pairing, then waiting (paired, with the two check words the host sees too; they only show the link is up, never who the other side is), then live once the host runs share.allow. \
-                   A wrong, used or expired code, or a code server that does not answer, ends in state failed with an error in words for people. \
+                   A wrong, used or expired code or link, or a code server that does not answer, ends in state failed with an error in words for people. \
                    Read it with share.joined; events on the shares topic: share.joined.changed carries the share each time it changes and share.row each row that arrives. \
                    A guest reads, and can propose messages with share.propose; nothing a guest sends reaches the host's agent unless the host approves it. The share lives on the machine named, in memory, until share.leave.",
     };

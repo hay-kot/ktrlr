@@ -75,22 +75,16 @@ pub enum ConversationViewEvent {
         guest: u8,
         name: String,
     },
-    /// Invite another in the share popover: `share.invite` for a new code.
-    InviteShare {
-        share: String,
+    /// Invite another and New invite in the share popover: the window opens the Share dialog, which asks for the guests and the role.
+    InviteGuests {
+        session: String,
+        agent: String,
     },
     /// A pick in the role list on a guest's row in the share popover: `share.role`.
     SetGuestRole {
         share: String,
         guest: u8,
         role: crate::sharing::state::Role,
-    },
-    /// New invite on the invite row of a link whose room someone else holds, and Invite another on a share whose link is off: `share.invite`
-    /// with a link of the old one's role and guest count.
-    NewInviteLink {
-        share: String,
-        role: crate::sharing::state::Role,
-        uses: u8,
     },
     /// Turn off on the invite row in the share popover: `share.uninvite`.
     UninviteShare {

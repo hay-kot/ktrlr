@@ -28,10 +28,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(3);
 const DETAIL_LINE: f32 = tokens::text::DETAIL * 1.4;
 /// The width of the role list on a guest's row: its longest word with the chevron.
 const ROLE_LIST: f32 = 104.0;
-const INVITE: &str = "invite";
 const EXTEND: &str = "extend";
 const COPY_LINK: &str = "copy-link";
-const NEW_INVITE_LINK: &str = "new-invite-link";
 const TURN_OFF_LINK: &str = "turn-off-link";
 
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
@@ -188,7 +186,7 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Takes a click on Invite another or +1 hour. False while the last one has not had time to come back as news.
+    /// Takes a click on a button that calls the daemon, such as +1 hour. False while the last one has not had time to come back as news.
     fn hold_share_call(&mut self, call: &'static str, cx: &mut Context<Self>) -> bool {
         if !self.share_calls.insert(call) {
             return false;
@@ -322,17 +320,9 @@ impl ConversationView {
     fn invite_row(&self, share: &str, invite: &Invite, full: bool, cx: &mut Context<Self>) -> AnyElement {
         let live = invite.is_live();
         let (copy_share, share) = (share.to_owned(), share.to_owned());
-        // A link whose room someone else holds has nothing to copy: its button slot makes the replacement instead of moving the row.
+        // A link whose room someone else holds has nothing to copy: its button slot asks for the replacement instead of moving the row.
         let copy = if invite.taken && live {
-            let (role, uses) = (invite.role, invite.uses);
-            let new_share = copy_share.clone();
-            let button = Button::new("conversation-share-invite-new", "New invite", ButtonKind::Secondary).in_row().disabled(full || self.share_calls.contains(NEW_INVITE_LINK)).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if this.hold_share_call(NEW_INVITE_LINK, cx) {
-                        cx.emit(ConversationViewEvent::NewInviteLink { share: new_share.clone(), role, uses });
-                    }
-                },
-            ));
+            let button = Button::new("conversation-share-invite-new", "New invite", ButtonKind::Secondary).in_row().disabled(full).on_click(cx.listener(|this, _, _, cx| this.ask_for_invite(cx)));
             if full { button.tip("Four guests is the most at once") } else { button }
         } else {
             Button::new("conversation-share-invite-copy", if self.invite_link_copies.is_some() { "Copied" } else { "Copy" }, ButtonKind::Secondary)
@@ -425,8 +415,8 @@ impl ConversationView {
         )
     }
 
-    /// Invite another: a new code on a share with a code, a new link of the old one's role and guest count on a share with an invite link.
-    /// It fades in place, with the reason as its tooltip, while a code or a link is still working and at four guests.
+    /// Invite another opens the Share dialog, which asks for the guests and the role of a new link. It fades in place, with the reason as its
+    /// tooltip, while a code or a link is still working and at four guests.
     fn invite_button(&self, share: &Share, cx: &mut Context<Self>) -> Button {
         let invite = share.invite.as_ref();
         let why_not = if share.holding_a_place() >= MAX_GUESTS {
@@ -438,25 +428,17 @@ impl ConversationView {
         } else {
             None
         };
-        let id = share.qualified_id();
-        let (call, link) = match invite {
-            Some(invite) => (NEW_INVITE_LINK, Some((invite.role, invite.uses))),
-            None => (INVITE, None),
-        };
-        let button = Button::new("conversation-share-invite", "Invite another", ButtonKind::Secondary).compact().disabled(why_not.is_some() || self.share_calls.contains(call)).on_click(cx.listener(
-            move |this, _, _, cx| {
-                if this.hold_share_call(call, cx) {
-                    cx.emit(match link {
-                        Some((role, uses)) => ConversationViewEvent::NewInviteLink { share: id.clone(), role, uses },
-                        None => ConversationViewEvent::InviteShare { share: id.clone() },
-                    });
-                }
-            },
-        ));
+        let button =
+            Button::new("conversation-share-invite", "Invite another", ButtonKind::Secondary).compact().disabled(why_not.is_some()).on_click(cx.listener(|this, _, _, cx| this.ask_for_invite(cx)));
         match why_not {
             Some(why) => button.tip(why),
             None => button,
         }
+    }
+
+    fn ask_for_invite(&mut self, cx: &mut Context<Self>) {
+        self.set_share_open(false, cx);
+        cx.emit(ConversationViewEvent::InviteGuests { session: self.session.clone(), agent: self.agent.clone() });
     }
 }
 
@@ -497,6 +479,7 @@ fn invite_words(invite: &Invite, now: Instant) -> String {
             }
         }
         Some(InviteOff::Expired) => format!("{role} link, expired"),
+        Some(InviteOff::UsedUp) if invite.uses == 1 => format!("{role} link, used"),
         Some(InviteOff::UsedUp) => format!("{role} link, all {} used", invite.uses),
         Some(InviteOff::Off) => format!("{role} link, turned off"),
         Some(InviteOff::Denials) => format!("{role} link, off after {} denied or failed joins", invite.denials),
@@ -658,12 +641,11 @@ mod tests {
                 ConversationViewEvent::AnswerGuest { share, guest, allow } => this.asked.push(format!("{} {share} {guest}", if *allow { "allow" } else { "deny" })),
                 ConversationViewEvent::StopShare { share } => this.asked.push(format!("stop {share}")),
                 ConversationViewEvent::RemoveGuest { share, guest, name } => this.asked.push(format!("remove {share} {guest} {name}")),
-                ConversationViewEvent::InviteShare { share } => this.asked.push(format!("invite {share}")),
+                ConversationViewEvent::InviteGuests { session, agent } => this.asked.push(format!("invite {session} {agent}")),
                 ConversationViewEvent::SetGuestRole { share, guest, role } => this.asked.push(format!("role {share} {guest} {}", role.word())),
                 ConversationViewEvent::ExtendShare { share } => this.asked.push(format!("extend {share}")),
                 ConversationViewEvent::UninviteShare { share } => this.asked.push(format!("uninvite {share}")),
                 ConversationViewEvent::CopyInviteLink { share } => this.asked.push(format!("copy-link {share}")),
-                ConversationViewEvent::NewInviteLink { share, role, uses } => this.asked.push(format!("new-invite {share} {} {uses}", role.word())),
                 ConversationViewEvent::Typing { share, on } => this.asked.push(format!("typing {share} {on}")),
                 _ => {}
             });
@@ -771,8 +753,8 @@ mod tests {
         assert!(cx.debug_bounds("conversation-share-words-1").is_some(), "the check words are in the row, as in the toast");
         let guest = host.read_with(cx, |_, _| crate::daemon::with_shares(|shares| shares.get("local/sh-ask").and_then(|s| s.guest(1).cloned())).expect("the guest is known"));
         assert_eq!(
-            (guest.shown_name().as_str(), guest.words_line().as_str(), guest.initials().as_str()),
-            ("Mia Lind", "Connected with the code. Words: amber-tiger", "ML"),
+            (guest.shown_name().as_str(), guest.request_line().as_str(), guest.initials().as_str()),
+            ("Mia Lind", "Joins as Participant. Words: amber-tiger", "ML"),
             "the row draws the cleaned name and words"
         );
 
@@ -986,7 +968,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn invite_another_fades_with_a_code_out_and_at_four_guests_and_asks_once_otherwise(cx: &mut TestAppContext) {
+    fn invite_another_fades_with_a_code_out_and_at_four_guests_and_otherwise_opens_the_dialog(cx: &mut TestAppContext) {
         let guest = |id: u8, state: &str| json!({ "id": id, "name": format!("Guest {id}"), "state": state, "words": ["a", "b"] });
         let mut out = share_of("inv-s", "sh-inv", json!([guest(1, "allowed")]));
         out["code"] = json!("4821-7730");
@@ -1000,14 +982,14 @@ mod tests {
         assert!(asked(&host, cx).is_empty(), "four guests hold the four places, a lost one included");
 
         news(&host, cx, share_of("inv-s", "sh-inv", json!([guest(1, "allowed"), guest(2, "allowed"), guest(3, "lost"), guest(4, "left")])));
-        click(cx, "conversation-share-invite");
-        click(cx, "conversation-share-invite");
-        assert_eq!(asked(&host, cx), ["invite local/sh-inv"], "a guest who left frees a place, and a second click before the news is not a second code");
         assert!(cx.debug_bounds("conversation-share-invite").is_some(), "the button never goes away, it only fades");
+        click(cx, "conversation-share-invite");
+        assert_eq!(asked(&host, cx), ["invite inv-s claude"], "a guest who left frees a place: the window opens the Share dialog for the conversation");
+        assert!(cx.debug_bounds("conversation-share-menu").is_none(), "and the popover makes room for it");
     }
 
     #[gpui::test]
-    fn invite_another_on_a_link_share_fades_while_the_link_is_on_and_makes_one_new_link_once_it_is_off(cx: &mut TestAppContext) {
+    fn invite_another_on_a_link_share_fades_while_the_link_is_on_and_opens_the_dialog_once_it_is_off(cx: &mut TestAppContext) {
         let link = |extra: serde_json::Value| {
             let mut link = json!({ "role": "participant", "uses": 3, "used": 1, "expires_in_ms": 21 * 60 * 1000u64, "denials": 0 });
             link.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -1022,8 +1004,7 @@ mod tests {
         news(&host, cx, link(json!({ "off": "off" })));
         assert_eq!(cx.debug_bounds("conversation-share-invite"), Some(button), "the button keeps its place and size");
         click(cx, "conversation-share-invite");
-        click(cx, "conversation-share-invite");
-        assert_eq!(asked(&host, cx), ["new-invite local/sh-invl participant 3"], "a link that is off gets one new link of its role and guest count, not a code, and not twice before the news");
+        assert_eq!(asked(&host, cx), ["invite invl-s claude"], "a link that is off makes nothing by itself: the dialog asks for the guests and the role");
     }
 
     fn center_y(bounds: gpui::Bounds<gpui::Pixels>) -> f32 {
@@ -1221,6 +1202,7 @@ mod tests {
         {
             assert_eq!(invite_words(&invite(json!({ "off": off, "denials": 5 })), now), words);
         }
+        assert_eq!(invite_words(&invite(json!({ "off": "used_up", "uses": 1, "used": 1 })), now), "Viewer link, used");
     }
 
     #[test]
@@ -1289,8 +1271,7 @@ mod tests {
         assert!(cx.debug_bounds("conversation-share-invite-copy").is_none(), "a link nobody can reach has nothing to copy");
         assert_eq!(cx.debug_bounds("conversation-share-invite-row").map(|b| b.size.height), Some(row.size.height), "the row keeps its height");
         click(cx, "conversation-share-invite-new");
-        click(cx, "conversation-share-invite-new");
-        assert_eq!(asked(&host, cx), ["new-invite local/sh-taken viewer 4"], "New invite asks for a link of the old one's role and guest count, once while the answer is on its way");
+        assert_eq!(asked(&host, cx), ["invite taken-s claude"], "New invite opens the same dialog as Invite another");
     }
 
     #[gpui::test]

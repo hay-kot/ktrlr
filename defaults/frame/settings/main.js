@@ -3254,7 +3254,7 @@ export default class Settings extends View {
       : [this.setupRow(t, "st-sharing-first", loading ? "Reading..." : "Not read", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? FADE.inactive : 1)];
     return [
       [null, v_flex().w_full().gap(10)
-        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Share a conversation with a guest who joins with a one-time code. Off by default and not usable yet."))
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Share a conversation with guests who join with an invite link. Off by default and not usable yet."))
         .child(intro)],
       state?.error ? [null, div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)] : null,
       ["sharing", v_flex().w_full().id("st-sharing-rows").opacity(loading && settings ? FADE.inactive : 1).child(this.card(t, rows))],
@@ -3998,7 +3998,7 @@ export default class Settings extends View {
     const enabled = state?.pending && "enabled" in state.pending ? state.pending.enabled : settings?.enabled === true;
     const sw = this.toggle(t, "st-feature-sharing", enabled, (_e, cx) => this.writeSharing("local", { enabled: !enabled }, cx), unread || Boolean(state?.pending));
     const row = this.row(t, this.experimentalTitle(t, "sharing", "Session sharing"),
-      "Lets a guest join a conversation on this computer with a one-time code. Other machines: Settings > Sharing.",
+      "Lets guests join a conversation on this computer with an invite link. Other machines: Settings > Sharing.",
       unread ? sw.opacity(FADE.inactive) : sw);
     if (!(unread && state?.error)) return row;
     return v_flex().w_full().child(row)

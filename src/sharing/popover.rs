@@ -10,7 +10,7 @@ use crate::conversation_view::space;
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::JoinedState;
-use crate::sharing::state::{GuestState, Share, ShareState, Shares};
+use crate::sharing::state::{GuestState, Invite, Share, ShareState, Shares};
 use crate::sharing::{Joined, JoinedView};
 use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::list_nav::{self, Edge, Nav, NavItem, NavKey};
@@ -28,7 +28,7 @@ const LINE: f32 = tokens::text::DETAIL * 1.4;
 pub const NOT_A_CONVERSATION: &str = "Focus a conversation to share it";
 pub const NOTHING_SHARED: &str = "Nothing is shared";
 const SHARE_PANE: &str = "Share this pane...";
-const JOIN: &str = "Join with a code...";
+const JOIN: &str = "Join with an invite link...";
 const STOP_ALL: &str = "Stop all";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +48,8 @@ pub struct HostedRow {
     pub machine: String,
     pub session_name: String,
     pub guests: Vec<Tile>,
-    /// A code is out and no guest has used it.
-    pub code_waiting: bool,
+    /// A link or a code is out and nobody has come in by it.
+    pub invite_out: bool,
     pub waiting: usize,
 }
 
@@ -92,7 +92,7 @@ fn hosted_row(share: &Share, session_name: &impl Fn(&str) -> Option<String>) -> 
         machine: crate::new_session::machine_label(machine).to_owned(),
         session_name: session_name(&share.session).unwrap_or_else(|| share.session.rsplit('/').next().unwrap_or(&share.session).to_owned()),
         guests: share.guests.iter().filter(|g| g.state == GuestState::Allowed).map(|g| Tile { id: g.id, initials: g.initials(), name: g.shown_name() }).collect(),
-        code_waiting: share.state == ShareState::Pending && share.code.is_some(),
+        invite_out: share.state == ShareState::Pending && (share.code.is_some() || share.invite.as_ref().is_some_and(Invite::is_live)),
         waiting: share.waiting_total(),
     }
 }
@@ -325,7 +325,7 @@ impl SharePopover {
                     .children(shown)
                     .when(more > 0, |d| d.child(format!("+{more}")))
                     .when(row.guests.is_empty(), |d| {
-                        d.child(div().id(("share-popover-code", n)).debug_selector(move || format!("share-popover-code-{n}")).child(if row.code_waiting { "code waiting" } else { "no guests" }))
+                        d.child(div().id(("share-popover-code", n)).debug_selector(move || format!("share-popover-code-{n}")).child(if row.invite_out { "invite out" } else { "no guests" }))
                     }),
             )
             .child(
@@ -506,7 +506,7 @@ mod tests {
         let model = Model::build(&shares, &joined_shares(), |session| (session == "s-1").then(|| "the refactor".to_owned()));
 
         assert_eq!(model.waiting, 2, "an ask and a message; the ended share counts nothing");
-        let rows: Vec<(&str, &str, &str, usize, bool)> = model.hosted.iter().map(|r| (r.id.as_str(), r.machine.as_str(), r.session_name.as_str(), r.waiting, r.code_waiting)).collect();
+        let rows: Vec<(&str, &str, &str, usize, bool)> = model.hosted.iter().map(|r| (r.id.as_str(), r.machine.as_str(), r.session_name.as_str(), r.waiting, r.invite_out)).collect();
         assert_eq!(rows, [("box/sh-2", "box", "s-9", 0, true), ("local/sh-1", "This computer", "the refactor", 2, false)], "machines in name order, the session by its name or its bare id");
         assert_eq!(model.hosted[1].guests, [Tile { id: 1, initials: "AK".into(), name: "Alex Kim".into() }], "only guests who are in get a tile");
         let joined_rows: Vec<(&str, &str, &str, Option<&str>, bool)> = model.joined.iter().map(|r| (r.id.as_str(), r.host.as_str(), r.agent.as_str(), r.path.as_deref(), r.reconnecting)).collect();
@@ -514,10 +514,25 @@ mod tests {
         assert_eq!(model.problems, ["Couldn't connect to lab: ssh: timed out"], "the machine that did not answer, with its error for the hover");
     }
 
+    #[test]
+    fn an_invite_is_out_while_a_pending_shares_link_works() {
+        let link =
+            |id: &str, off: &str| share(id, "local", id, &format!(r#"{{ "state": "pending", "invite": {{ "role": "viewer", "uses": 1, "used": 0, "expires_in_ms": 60000, "denials": 0{off} }} }}"#));
+        let mut shares = Shares::default();
+        shares.replace_now(&json!({ "shares": [link("sh-1", ""), link("sh-2", r#", "off": "off""#)], "machines": [] }));
+        let model = Model::build(&shares, &Joined::default(), |_| None);
+        let mut rows: Vec<(&str, bool)> = model.hosted.iter().map(|r| (r.id.as_str(), r.invite_out)).collect();
+        rows.sort();
+        assert_eq!(rows, [("local/sh-1", true), ("local/sh-2", false)]);
+    }
+
     /// 0 and 1 hosted, 2 joined, 3 a faded action, 4 and 5 actions.
     fn rows(len: usize) -> Vec<NavRow> {
         let row = |label: &str, off: bool| NavRow { key: RowKey::Hosted(label.to_owned()), label: label.to_owned(), event: if off { Err("why") } else { Ok(SharePopoverEvent::Join) } };
-        [row("claude", false), row("codex", false), row("Priya", false), row("Share this pane...", true), row("Join with a code...", false), row("Stop all", false)].into_iter().take(len).collect()
+        [row("claude", false), row("codex", false), row("Priya", false), row("Share this pane...", true), row("Join with an invite link...", false), row("Stop all", false)]
+            .into_iter()
+            .take(len)
+            .collect()
     }
 
     #[test]
@@ -550,7 +565,7 @@ mod tests {
         let mut rows: Vec<NavRow> = hosted.iter().map(|id| named(RowKey::Hosted((*id).to_owned()), id)).collect();
         rows.push(named(RowKey::Joined("j1".to_owned()), "Priya"));
         rows.push(NavRow { key: RowKey::SharePane, label: "Share this pane...".to_owned(), event: Err("why") });
-        rows.push(named(RowKey::Join, "Join with a code..."));
+        rows.push(named(RowKey::Join, "Join with an invite link..."));
         rows.push(named(RowKey::StopAll, "Stop all"));
         rows
     }

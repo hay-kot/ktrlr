@@ -870,7 +870,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `share.deny` | agent | share | write | Turn a guest away from a share. Described above. |
 | `share.extend` | agent | share | write | Add one hour to a share's end. Described above. |
 | `share.invite` | agent | share | write | Give a share a new one-time code for another guest. Described above. |
-| `share.join` | agent | share | write | Join a shared conversation with the host's one-time code. Described above. |
+| `share.join` | agent | share | write | Join a shared conversation with the host's invite link or one-time code. Described above. |
 | `share.joined` | agent | share | read | Show one joined share with the conversation's rows. Described above. |
 | `share.joined_chat` | agent | share | write | Write a line of chat to the host and guests of a joined share. Described above. |
 | `share.joined_image` | agent | share | read | Read an image of a joined share's conversation. Described above. |

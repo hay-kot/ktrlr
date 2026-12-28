@@ -16,7 +16,7 @@ pub fn toast(request: &JoinRequest) -> Value {
     let args = json!({ "share": request.share, "guest": request.guest });
     json!({
         "title": format!("{name} wants to join {}", request.agent),
-        "body": format!("Joins as {}. Says they are {name}, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: {words}.", request.role.label()),
+        "body": format!("Joins as {}. Says they are {name}, and has your invite. Anyone you gave it to can ask, so allow only someone you meant to invite. Words: {words}.", request.role.label()),
         "level": "needs",
         "sticky": true,
         "actions": [
@@ -106,10 +106,7 @@ mod tests {
     fn the_toast_says_who_asks_and_that_the_code_was_used() {
         let toast = toast(&request("Alex Kim"));
         assert_eq!(toast["title"], "Alex Kim wants to join claude");
-        assert_eq!(
-            toast["body"],
-            "Joins as Participant. Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit."
-        );
+        assert_eq!(toast["body"], "Joins as Participant. Says they are Alex Kim, and has your invite. Anyone you gave it to can ask, so allow only someone you meant to invite. Words: lemon-orbit.");
         assert_eq!(toast["level"], "needs");
         assert_eq!(toast["sticky"], true);
     }
@@ -149,10 +146,7 @@ mod tests {
     fn a_name_loses_the_characters_that_turn_text_around_or_draw_nothing() {
         let toast = toast(&request("Al\u{202e}ex\u{200b} Kim\u{2066}\u{feff}"));
         assert_eq!(toast["title"], "Alex Kim wants to join claude");
-        assert_eq!(
-            toast["body"],
-            "Joins as Participant. Says they are Alex Kim, and has your code. Anyone you gave the code to can pair, so allow only someone you meant to invite. Words: lemon-orbit."
-        );
+        assert_eq!(toast["body"], "Joins as Participant. Says they are Alex Kim, and has your invite. Anyone you gave it to can ask, so allow only someone you meant to invite. Words: lemon-orbit.");
         let mut spoofed = request("Sam");
         spoofed.words = vec!["le\u{200d}mon".into(), "\u{202e}orbit".into()];
         let body = toast_body(&spoofed);
