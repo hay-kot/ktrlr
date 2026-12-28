@@ -87,7 +87,8 @@ run = [
   '[ "$(uname)" != Linux ] || nice -n 10 bash scripts/test-base',
   # The iOS app has its own cargo workspace and an Xcode project, so nothing above builds or tests it.
   '[ "$(uname)" != Darwin ] || sh scripts/mobile-tests',
-  '[ ! -s target/green-full-head ] || sh scripts/green full record "$(cat target/green-full-head)"',
+  # A run that left the iPhone tests out on purpose proves less than a full run.
+  '[ ! -s target/green-full-head ] || case "${KTRLR_MOBILE_TESTS:-auto}" in auto|all) sh scripts/green full record "$(cat target/green-full-head)" ;; esac',
 ]
 run_windows = [
   "bun install --frozen-lockfile",
