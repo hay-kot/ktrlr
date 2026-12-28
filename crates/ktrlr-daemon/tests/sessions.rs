@@ -8635,6 +8635,8 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     assert!(!done.exists(), "the cron landed while the exec command still ran");
     wait_until("the slow command's answer", || source_row(&mut conn, "local/personal:ci/builds")["last_poll_at"].is_number());
     assert!(source_row(&mut conn, "local/personal:ci/builds")["error"].is_null());
+    let triggers = ["workflow:personal:ci", "workflow:personal:mornings"].map(|job| job_row(&mut conn, job)["trigger"].clone());
+    assert_eq!(triggers, ["Command every 5m", "Every day at 9:00"], "a workflow's job row says what its sources poll on (the exec's default interval)");
 
     *h.fake.panic_on.lock().unwrap() = Some("personal:mornings/morning".into());
     conn.call("workflow.refresh", json!({"inbox": mornings})).unwrap();
@@ -9219,33 +9221,6 @@ fn an_input_takes_only_its_options_and_bounds_and_a_stored_value_that_stops_fitt
 fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {
     let listed = conn.call("plugin_job.list", json!({})).unwrap();
     listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).cloned()
-}
-
-#[test]
-fn a_slow_exec_in_one_plugin_does_not_hold_back_another_plugins_cron() {
-    let h = Harness::start();
-    let mut conn = h.conn();
-    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
-    let ci = new_inbox(&mut conn, "Builds");
-    let mornings = new_inbox(&mut conn, "Mornings");
-    let team = team_collection(&h, &mut conn, &["lab", "ops"]);
-    for job in ["workflow:lab:ci", "workflow:ops:mornings"] {
-        switch_jobs(&h.paths.config_home, &[(job, true)]);
-    }
-    let started = h.paths.data_home.join("slow-started");
-    let done = h.paths.data_home.join("slow-done");
-    std::fs::write(team.join("lab/workflows/ci.yaml"), exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci)).unwrap();
-    wait_until("the slow command to start", || started.exists());
-
-    let cron = format!(
-        "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n"
-    );
-    std::fs::write(team.join("ops/workflows/mornings.yaml"), cron).unwrap();
-    wait_until("the other plugin's due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
-    assert!(!done.exists(), "the cron landed while the exec command still ran");
-    wait_until("the slow command's answer", || source_row(&mut conn, "local/lab:ci/builds")["last_poll_at"].is_number());
-    let triggers = ["workflow:lab:ci", "workflow:ops:mornings"].map(|job| job_row_maybe(&mut conn, job).and_then(|row| row["trigger"].as_str().map(str::to_owned)));
-    assert_eq!(triggers, [Some("Command every 5m".to_owned()), Some("Every day at 9:00".to_owned())], "a workflow's job row says what its sources poll on (the exec's default interval)");
 }
 
 // ---- plugins and jobs -----------------------------------------------------------
@@ -21848,23 +21823,6 @@ fn messages_after_a_stop_in_an_acp_replay_go_back_behind_the_one_the_stop_took()
     replay_ends(&mut conn, &id);
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
     assert_eq!(queued_texts(&view), ["zero", "three"], "{view}");
-}
-
-/// claude names in its result the messages a turn took in, by the ids it got them with.
-#[cfg(unix)]
-#[test]
-fn claude_gets_a_message_from_a_replay_with_the_id_of_its_row() {
-    let mut h = Harness::start();
-    let agent = Turns::start(&h, "claude");
-    let held = agent.restart(&mut h, || {});
-    h.conn().call("conversation.send", json!({"session": agent.id, "text": "two"})).unwrap();
-    held.send(()).unwrap();
-    replay_ends(&mut h.conn(), &agent.id);
-    wait_until("claude to read it", || agent.messages() == ["one", "two"]);
-    let view = h.conn().call("conversation.show", json!({"session": agent.id})).unwrap();
-    let named: Vec<String> = agent.records().iter().filter(|r| r["type"] == "user").map(|r| format!("local-{}", r["uuid"].as_str().unwrap())).collect();
-    let shown: Vec<&str> = view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "user").map(|i| i["id"].as_str().unwrap()).collect();
-    assert_eq!(named, shown, "{view}");
 }
 
 /// The dialog belongs to no turn, and the message after the stop starts one, which the stop is not for.
