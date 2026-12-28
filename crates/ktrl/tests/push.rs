@@ -1028,6 +1028,7 @@ fn a_held_note_of_an_ask_that_waits_over_a_restart_is_still_sent() {
     h.hub.restart(NO_MACHINES, &config);
     assert_eq!(h.hub.call("ask.list", json!({}))["asks"].as_array().unwrap().len(), 1, "the ask still waits");
     h.hub.push_clock.advance(121_000);
+    h.settle();
     wait_until("the note of the waiting ask", || h.relay.sends().len() == 1);
 }
 
