@@ -71,6 +71,12 @@ final class DemoUITests: XCTestCase {
         checkStrip(app, above: app.buttons["page-back"])
         let family = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH '-2' AND label CONTAINS 'Family'")).firstMatch
         XCTAssertTrue(family.waitForExistence(timeout: 30), "the ask lists its options")
+        askButton(app, "reply").tap()
+        XCTAssertTrue(askField(app, "reply").waitForExistence(timeout: 30), "Reply opens its field")
+        XCTAssertFalse(family.isEnabled, "no option answers while a reply is written")
+        askButton(app, "reply").tap()
+        app.waitUntilGone(askField(app, "reply"), "Reply closes its field")
+        XCTAssertTrue(family.isEnabled, "the options answer again")
         family.tap()
         app.waitUntilGone(family, "the answered ask leaves the list")
         // The turn the answer started finishes elsewhere, so a banner comes, under the strip.
@@ -109,7 +115,10 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: 30), "and is under Archived")
         note.swipeLeft()
         app.buttons["Bring back"].tap()
-        XCTAssertTrue(text(app, containing: "Nothing is archived").waitForExistence(timeout: 30), "it is back in the feed")
+        // The card goes back to the top of the feed, and the list can then stand anywhere above its end.
+        let empty = text(app, containing: "Nothing is archived")
+        for _ in 0..<12 where !empty.waitForExistence(timeout: 1) { app.swipeUp() }
+        XCTAssertTrue(empty.exists, "it is back in the feed")
 
         app.buttons["feed-settings"].tap()
         let muted = app.buttons.matching(NSPredicate(format: "identifier == 'notify-muted' OR label BEGINSWITH 'Muted'")).firstMatch
@@ -249,11 +258,29 @@ final class DemoUITests: XCTestCase {
         openNeedsYou(app)
         XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
         try save(app, "demo-needs-you-\(name).png")
+        for (beside, words) in [("note", "Not in red, please."), ("reply", "Ask me again after the launch.")] {
+            askButton(app, beside).tap()
+            let field = askField(app, beside)
+            XCTAssertTrue(field.waitForExistence(timeout: 30))
+            field.tap()
+            field.typeText(words)
+            try save(app, "demo-needs-you-\(beside)-\(name).png")
+            askButton(app, beside).tap()
+            app.waitUntilGone(field, "the field closes")
+        }
+        let gone = text(app, containing: "What should happen to the photos")
+        for _ in 0..<6 where !gone.isHittable { app.swipeUp() }
+        try save(app, "demo-needs-you-gone-\(name).png")
         app.buttons["page-back"].tap()
 
         for (feed, file) in [("Pull requests", "pulls"), ("Releases", "releases"), ("Numbers", "numbers"), ("Website", "website")] {
             openFeed(app, feed)
             try save(app, "demo-feed-\(file)-\(name).png")
+            if feed == "Website" {
+                let settled = text(app, containing: "Answered by demo")
+                for _ in 0..<12 where !settled.exists || !settled.isHittable { app.swipeUp() }
+                try save(app, "demo-feed-question-\(name).png")
+            }
             app.buttons["page-back"].tap()
             XCTAssertTrue(element(app, "feed-list").waitForExistence(timeout: 30))
             try save(app, "demo-inbox-\(name).png")
@@ -369,6 +396,15 @@ final class DemoUITests: XCTestCase {
         app.openSidebar()
         app.buttons["sidebar-needs-you"].tap()
         XCTAssertTrue(app.buttons["page-back"].waitForExistence(timeout: 30))
+    }
+
+    /// The Add a note or Reply button of the first ask in Needs you.
+    private func askButton(_ app: XCUIApplication, _ beside: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH %@", "-\(beside)")).firstMatch
+    }
+
+    private func askField(_ app: XCUIApplication, _ beside: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH %@", "-\(beside)-text")).firstMatch
     }
 
     private func openFeed(_ app: XCUIApplication, _ name: String) {

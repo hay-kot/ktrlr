@@ -23,6 +23,9 @@ struct AskDraft: Equatable {
         return askAnswer(ask: ask, picks: picks, note: beside == .note ? note : nil)
     }
 
+    /// Nothing answers while a reply is written, so a tap beside its field cannot send an option in its place.
+    var isReplying: Bool { beside == .reply }
+
     func shownStep(of ask: Ask) -> Int { min(step, ask.questions.count - 1) }
     func isLast(of ask: Ask) -> Bool { shownStep(of: ask) == ask.questions.count - 1 }
 
@@ -68,7 +71,9 @@ struct AskQuestions: View {
                 MarkdownText(text: body).font(.subheadline).foregroundStyle(theme.color("prose"))
             }
             ForEach(Array(ask.links.enumerated()), id: \.offset) { _, link in self.link(link) }
-            if ask.questions.indices.contains(step) { question(ask.questions[step]) }
+            if ask.questions.indices.contains(step) {
+                Group { question(ask.questions[step]) }.disabled(draft.isReplying)
+            }
             words
         }
     }
@@ -110,10 +115,11 @@ struct AskQuestions: View {
                 }
                 Button("Skip question") { take(nil, for: question) }
                     .disabled(!canSkip(question))
-                    .opacity(canSkip(question) ? 1 : 0.5)
+                    .opacity(canSkip(question) || draft.isReplying ? 1 : 0.5)
                     .accessibilityIdentifier("\(idStem)-skip")
             }
             .buttonStyle(QuietButtonStyle())
+            .opacity(draft.isReplying ? 0.5 : 1)
         }
     }
 
