@@ -92,7 +92,8 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
 | `focus` | The ring of the field or button that has the keyboard, ticks, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
 | `code`, `code_foreground` | Code blocks in Markdown. |
-| `working`, `blocked`, `done` | Agent status colours: it runs, it needs you, it finished. Buttons and focus never use them. Pick a `blocked` that stands apart from `accent` and `danger`. |
+| `working`, `blocked`, `done` | Agent status colours: it runs, it needs you, it finished. Buttons and focus never use them. Pick a `blocked` that stands apart from `accent` and `danger`. `done` follows `accent` unless you set it. |
+| `warning` | Cautions. Changed files (`git_modified`) and checks that still run (`ci_pending`) follow it. |
 | `syntax_keyword`, `syntax_storage`, `syntax_string`, `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`, `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`, `syntax_tag`, `syntax_attribute`, `syntax_variable` | Code in Drive, diffs and conversations. |
 
 To start from a shipped theme, copy its file to a new name and edit the copy. ktrlr replaces a shipped file that you did not edit when a new version ships, and keeps a file that you edited.

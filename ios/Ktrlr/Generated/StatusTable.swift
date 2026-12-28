@@ -13,7 +13,7 @@ enum StatusTable {
     static let agent: [String: StatusEntry] = [
         "working": StatusEntry(word: "working", token: "working", label: "Working", tone: "success", rank: 2),
         "blocked": StatusEntry(word: "blocked", token: "blocked", label: "Needs you", tone: "warm", rank: 4),
-        "done": StatusEntry(word: "done", token: "accent", label: "Done", tone: "neutral", rank: 3),
+        "done": StatusEntry(word: "done", token: "done", label: "Done", tone: "neutral", rank: 3),
         "idle": StatusEntry(word: "idle", token: "dim", label: "Idle", tone: "neutral", rank: 1),
     ]
     static let level: [String: StatusEntry] = [
@@ -26,13 +26,13 @@ enum StatusTable {
     static let pr: [String: StatusEntry] = [
         "open": StatusEntry(word: "open", token: "working", label: "Open", tone: "success", rank: nil),
         "draft": StatusEntry(word: "draft", token: "dim", label: "Draft", tone: "neutral", rank: nil),
-        "merged": StatusEntry(word: "merged", token: "accent", label: "Merged", tone: "warm", rank: nil),
+        "merged": StatusEntry(word: "merged", token: "accent", label: "Merged", tone: "accent", rank: nil),
         "closed": StatusEntry(word: "closed", token: "danger", label: "Closed", tone: "danger", rank: nil),
     ]
     static let ci: [String: StatusEntry] = [
         "passing": StatusEntry(word: "passing", token: "ci_pass", label: "CI passing", tone: "success", rank: nil),
         "failing": StatusEntry(word: "failing", token: "ci_fail", label: "CI failing", tone: "danger", rank: nil),
-        "pending": StatusEntry(word: "pending", token: "ci_pending", label: "CI pending", tone: "warm", rank: nil),
+        "pending": StatusEntry(word: "pending", token: "ci_pending", label: "CI pending", tone: "neutral", rank: nil),
     ]
     static let check: [String: StatusEntry] = [
         "passing": StatusEntry(word: "passing", token: "ci_pass", label: "Passing", tone: nil, rank: nil),
@@ -43,7 +43,7 @@ enum StatusTable {
     static let review: [String: StatusEntry] = [
         "approved": StatusEntry(word: "approved", token: "ci_pass", label: "Approved", tone: "success", rank: nil),
         "changes_requested": StatusEntry(word: "changes_requested", token: "danger", label: "Changes requested", tone: "danger", rank: nil),
-        "review_required": StatusEntry(word: "review_required", token: "accent", label: "Review required", tone: "warm", rank: nil),
+        "review_required": StatusEntry(word: "review_required", token: "accent", label: "Review required", tone: "accent", rank: nil),
         "draft": StatusEntry(word: "draft", token: "dim", label: "Draft", tone: "neutral", rank: nil),
         "commented": StatusEntry(word: "commented", token: "dim", label: "Commented", tone: "neutral", rank: nil),
         "dismissed": StatusEntry(word: "dismissed", token: "dim", label: "Dismissed", tone: "neutral", rank: nil),

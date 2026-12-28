@@ -786,7 +786,8 @@ export function placement(): {
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
- *  the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  the accent unless a theme sets it), selection, working, blocked, done (the accent unless a
+ *  theme sets it), idle, unknown, ansi0..ansi15.
  *  The shared components' roles, each from a base color unless the theme sets it: badge and
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other

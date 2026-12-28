@@ -56,13 +56,13 @@ impl AgentStatus {
         }
     }
 
-    /// The theme token its mark is drawn in. Done is the accent so a finished turn stands out until it
-    /// is seen; idle is quiet.
+    /// The theme token its mark is drawn in. Done follows the accent unless a theme sets it, so a finished
+    /// turn stands out until it is seen; idle is quiet.
     pub fn token(self) -> &'static str {
         match self {
             AgentStatus::Working => "working",
             AgentStatus::Blocked => "blocked",
-            AgentStatus::Done => "accent",
+            AgentStatus::Done => "done",
             AgentStatus::Idle => "dim",
         }
     }
@@ -215,7 +215,7 @@ impl PrState {
     pub fn tone(self) -> Tone {
         match self {
             PrState::Open => Tone::Success,
-            PrState::Merged => Tone::Warm,
+            PrState::Merged => Tone::Accent,
             PrState::Closed => Tone::Danger,
             PrState::Draft => Tone::Neutral,
         }
@@ -270,7 +270,7 @@ impl CiState {
         match self {
             CiState::Passing => Tone::Success,
             CiState::Failing => Tone::Danger,
-            CiState::Pending => Tone::Warm,
+            CiState::Pending => Tone::Neutral,
         }
     }
 
@@ -422,7 +422,7 @@ impl Review {
         match self {
             Review::Approved => Tone::Success,
             Review::ChangesRequested => Tone::Danger,
-            Review::Required => Tone::Warm,
+            Review::Required => Tone::Accent,
             Review::Draft | Review::Commented | Review::Dismissed => Tone::Neutral,
             Review::Requested => Tone::Outline,
         }
@@ -767,6 +767,8 @@ mod tests {
         assert_ne!(Level::NeedsYou.token(), Level::Error.token());
         assert_eq!(Level::Error.token(), "danger");
         assert_eq!(Level::NeedsYou.token(), AgentStatus::Blocked.token());
+        let warm = [PrState::ALL.map(PrState::tone).as_slice(), &CiState::ALL.map(CiState::tone), &Review::ALL.map(Review::tone)].concat();
+        assert!(!warm.contains(&Tone::Warm), "a pull request waits for no answer to an agent");
     }
 
     #[test]

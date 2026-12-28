@@ -3494,7 +3494,7 @@ All of it is in `ktrlr.d.ts`. In short:
   input (a stronger border), foreground, muted, dim, accent,
   accent_foreground, solid and solid_foreground (a primary button), drag
   (every drag affordance: resizable edges, grips, a dragged tab, drop
-  lines; the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..15; light and
+  lines; the accent unless a theme sets it), selection, working, blocked, done (the accent unless a theme sets it), idle, unknown, ansi0..15; light and
   dark themes name the same ones), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does, without commands of features

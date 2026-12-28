@@ -85,7 +85,7 @@ pub enum Tone {
     Outline,
     /// The theme's `accent`: an epic's progress, or any fact the person should notice first.
     Accent,
-    /// The theme's `blocked`: a status that needs you or is still pending. Only `status.rs` picks it.
+    /// The theme's `blocked`: an agent that needs you. Only `status.rs` picks it.
     Warm,
     /// Green: a live session.
     Success,

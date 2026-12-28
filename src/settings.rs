@@ -23,14 +23,14 @@ struct Palette {
     selection: u32,
     cursor: Option<u32>,
     ansi: [u32; 16],
-    /// working, blocked, done: the presets pick their own; theme files take
-    /// them from ansi (yellow, red, blue). Idle is grey: it needs nobody.
-    status: Option<[u32; 3]>,
+    /// working, blocked: the presets pick their own; theme files take
+    /// them from ansi (yellow, red). Idle is grey: it needs nobody.
+    status: Option<[u32; 2]>,
     /// Colors set outright instead of derived, as a theme file's `colors`.
     colors: &'static [(&'static str, &'static str)],
 }
 
-const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xee8f4a, 0x76a8ff]);
+const DARK_STATUS: Option<[u32; 2]> = Some([0xe5c07b, 0xee8f4a]);
 
 const GRAPHITE: Palette = Palette {
     background: 0x17191d,
@@ -56,7 +56,7 @@ const MOSS: Palette = Palette {
     selection: 0x354a40,
     cursor: None,
     // A yellower orange than the other two: Moss's own red leans orange, and theirs is too close to it.
-    status: Some([0xe5c07b, 0xec9640, 0x76a8ff]),
+    status: Some([0xe5c07b, 0xec9640]),
     colors: &[],
     ansi: [0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee],
 };
@@ -68,7 +68,7 @@ const PAPER: Palette = Palette {
     foreground: 0x25272c,
     selection: 0xcfdcf5,
     cursor: Some(0x25272c),
-    status: Some([0x9a6700, 0xbf5900, 0x2f6fe4]),
+    status: Some([0x9a6700, 0xbf5900]),
     colors: &[],
     ansi: [0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214],
 };
@@ -110,7 +110,6 @@ const HIVE: Palette = Palette {
         ("working", "#4ec27a"),
         // Orange, so it reads apart from the amber accent and from the red of `danger`.
         ("blocked", "#f2853a"),
-        ("done", "#8b9098"),
         ("idle", "#4a4e55"),
         ("unknown", "#4a4e55"),
     ],
@@ -152,7 +151,8 @@ const HIVE_LIGHT: Palette = Palette {
         ("working", "#3f8a36"),
         // Hive's orange, dark enough to read as text on white.
         ("blocked", "#c2570c"),
-        ("done", "#4b5568"),
+        // The accent, dark enough for the word Done on white (the accent itself has 2:1).
+        ("done", "#a07800"),
         ("idle", "#99a3b2"),
         ("unknown", "#99a3b2"),
     ],
@@ -224,6 +224,7 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     ("rose-pine-dawn", include_str!("themes/shipped/rose-pine-dawn-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-2.json")),
+    ("t3-dark", include_str!("themes/shipped/t3-dark-3.json")),
     (
         "atom-one-dark",
         r##"{
@@ -531,7 +532,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     let bg = p.background;
     let light = is_light(bg);
     let fg = if light { 0x1b1b1e } else { 0xeeeeef };
-    let [working, blocked, done] = p.status.unwrap_or([p.ansi[3], p.ansi[1], p.ansi[4]]);
+    let [working, blocked] = p.status.unwrap_or([p.ansi[3], p.ansi[1]]);
     let (popover, raised, hover, selected, border, input, canvas, chrome) = if light {
         let warm = 0xe8e8e2;
         (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2), mix(bg, warm, 0.6))
@@ -564,7 +565,6 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("cursor", hex(p.cursor.unwrap_or(p.foreground))),
         ("working", hex(working)),
         ("blocked", hex(blocked)),
-        ("done", hex(done)),
         ("idle", hex(mix(bg, fg, 0.38))),
         ("unknown", hex(mix(bg, fg, 0.38))),
     ]
@@ -594,10 +594,14 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     t
 }
 
-/// A theme's colors with the person's over them. Their `ring` is the border at rest also over a theme that sets `field_border`.
+/// A theme's colors with the person's over them. Their `ring` is the border at rest also over a theme that sets `field_border`,
+/// and `done` follows their `accent` also over a theme that sets `done`.
 fn with_own_colors(mut theme: BTreeMap<String, String>, own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     if own.contains_key("ring") {
         theme.remove("field_border");
+    }
+    if own.contains_key("accent") {
+        theme.remove("done");
     }
     theme.extend(own.clone());
     theme
@@ -804,6 +808,8 @@ pub const CHART_SERIES: &[(&str, &str, &str)] = &[
 const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // A filled count: something waits for you.
     ("badge", "blocked"),
+    // A finished turn stands out until the person sees it.
+    ("done", "accent"),
     // A quiet label beside text: a lane, "Recommended".
     ("chip", "raised"),
     ("chip_foreground", "muted"),
@@ -833,12 +839,13 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // A session's status bar: changed lines and a pull request's checks (after `danger`, which they start from).
     ("git_added", "working"),
     ("git_removed", "danger"),
-    // A changed and a renamed file (status::FileChange): the warm status colour and the neutral blue.
-    ("git_modified", "blocked"),
+    // A changed and a renamed file (status::FileChange): the caution's yellow and the neutral blue.
+    ("git_modified", "warning"),
     ("git_renamed", "info"),
     ("ci_pass", "working"),
     ("ci_fail", "danger"),
-    ("ci_pending", "blocked"),
+    // Checks that still run wait for nobody, so never `blocked`.
+    ("ci_pending", "warning"),
     // Code (markdown::highlight::SYNTAX_TOKENS): the palette hues the shipped editors used, and a storage word
     // (`let`, `pub`) as a keyword. Punctuation is a step quieter than the code and a variable keeps the code's ink.
     ("syntax_keyword", "ansi5"),
@@ -1737,6 +1744,20 @@ fn a_theme_keeps_its_own_ring_and_focus_and_an_accent_that_reads() {
     assert_eq!(own(&[]), win98["field_border"]);
     assert_eq!(own(&[("ring", "#ff00ff")]), "#ff00ff");
     assert!(resolve(&GRAPHITE, &colors(&[("foreground", "#2a2a2a")])).contains_key("field_border"), "faint text still leaves an edge");
+}
+
+#[test]
+fn done_follows_the_accent_and_pending_is_not_needs_you() {
+    let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    let over = |name: &str, own: &[(&str, &str)]| {
+        let (p, theme) = palette(name).unwrap();
+        resolve(&p, &with_own_colors(theme, &colors(own)))
+    };
+    assert_eq!(over("hive", &[])["done"], over("hive", &[])["accent"]);
+    assert_eq!(over("hive-light", &[("accent", "#1d4ed8")])["done"], "#1d4ed8", "an own accent colors the mark of a finished agent");
+    assert_eq!(over("hive-light", &[("accent", "#1d4ed8"), ("done", "#123456")])["done"], "#123456");
+    let t = over("graphite", &[("blocked", "#ff00ff"), ("warning", "#d79921")]);
+    assert_eq!((t["ci_pending"].as_str(), t["git_modified"].as_str(), t["badge"].as_str()), ("#d79921", "#d79921", "#ff00ff"));
 }
 
 #[test]

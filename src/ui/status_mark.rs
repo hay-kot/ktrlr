@@ -1,5 +1,5 @@
 //! An agent's status as one mark, the same in every row and tab: working spins, blocked asks, done
-//! and idle are a check (the accent while the turn is unseen, dim after). The colour and the words
+//! and idle are a check (`done` while the turn is unseen, dim after). The colour and the words
 //! come from `status::AgentStatus`, so a mark and a chip for one status always agree.
 
 use gpui::*;
