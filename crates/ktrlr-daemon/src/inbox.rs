@@ -23,7 +23,7 @@ use ::inbox::graph;
 use ::inbox::notify as rules;
 use ::inbox::route::{self, NodeReport};
 use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
-use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxPatch, InboxStore, Item, Observation, Outcome};
+use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxPatch, InboxRecord, InboxStore, Item, Observation, Outcome};
 use base64::Engine as _;
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
 use ktrlr_config_watch::{LookPace, Running, start_in_turn};
@@ -32,7 +32,7 @@ use ktrlr_ops::core::inbox::{
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemImage,
     InboxItemImageIn, InboxItemImageOut, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemMark, InboxItemMarkIn, InboxItemMarkOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut,
     InboxItemPr, InboxItemPrCheck, InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow,
-    InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn,
+    InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn, MAX_POST_TITLE,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
@@ -45,14 +45,14 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Map, Value, json};
 
-use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
+use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, Notification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich, Session, SessionError};
 
 use crate::contain::contain;
 use crate::errors::store_error;
 use crate::machines::capture_command_group;
 use crate::now_ms;
 use crate::plugins::{self, Piece};
-use crate::{Ctx, Inner, Router, State, lock};
+use crate::{Caller, Ctx, Inner, Router, State, lock};
 
 /// The folder of `.error` files in the data home, and the old loose-workflow folder in the config home that only the drop-default
 /// migration reads.
@@ -84,7 +84,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxItemMark>(|ctx: &mut Ctx, input| mark(ctx.state, &input));
     router.bind::<InboxItemImage>(|ctx: &mut Ctx, input| item_image(ctx.state, &input));
     // Free: they wait for GitHub, and the state lock must not be held meanwhile.
-    router.bind_free::<InboxItemPost>(|inner, _, input| post(inner, &input));
+    router.bind_free::<InboxItemPost>(|inner, caller, input| post(inner, caller, &input));
     router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     // Free: the rows ask the plugin view, which the state lock does not cover.
@@ -227,8 +227,9 @@ impl InboxState {
         Self::new(InboxStore::open_in_memory().expect("an in-memory database opens"))
     }
 
+    /// Whether `id` is an inbox a person made. A session's own inbox is no destination: workflows, plugin keys and tags do not know it.
     pub(crate) fn has_inbox(&self, id: &str) -> bool {
-        self.store.has_inbox(id).unwrap_or(false)
+        self.store.inbox(id).is_ok_and(|inbox| inbox.session.is_none())
     }
 
     /// The routes whose inbox still exists. A poll works out its routes before it takes the state lock to write them, so an inbox
@@ -285,7 +286,7 @@ impl InboxState {
         for node in workflow.deliveries_of(source) {
             let NodeKind::Deliver(deliver) = &node.kind else { continue };
             let target = match self.local_target(&workflow.id, deliver) {
-                Ok(id) if self.store.has_inbox(&id)? => Some(id),
+                Ok(id) if self.has_inbox(&id) => Some(id),
                 _ => None,
             };
             reached.push((node.id.clone(), target));
@@ -397,32 +398,59 @@ pub(crate) fn snapshot(state: &State) -> Vec<Value> {
     state.inbox.store.inboxes().unwrap_or_default().iter().filter_map(|inbox| counts_json(state, &inbox.id)).collect()
 }
 
-fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
+fn list(state: &mut State, input: &InboxListIn) -> Result<InboxListOut, RpcError> {
+    if let Some(reference) = &input.session {
+        return session_list(state, reference);
+    }
     let mut folders = Vec::new();
     for folder in state.inbox.store.folders().map_err(store_error)? {
         let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder.id)).map_err(store_error)?;
         folders.push(FolderRow { id: folder.id, machine: LOCAL.to_owned(), name: folder.name, parent: folder.parent, position: folder.position, collapsed: folder.collapsed, tags });
     }
     let mut inboxes = Vec::new();
-    for inbox in state.inbox.store.inboxes().map_err(store_error)? {
-        let counts = state.inbox.store.counts(&inbox.id).map_err(store_error)?;
+    for inbox in state.inbox.store.inboxes().map_err(store_error)?.into_iter().filter(|inbox| inbox.session.is_none()) {
         let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id)).map_err(store_error)?;
         let folder_tags = enclosing_tags(&folders, inbox.folder.as_deref());
-        inboxes.push(InboxRow {
-            id: inbox.id,
-            machine: LOCAL.to_owned(),
-            title: inbox.title,
-            folder: inbox.folder,
-            position: inbox.position,
-            unread: counts.unread,
-            open: counts.open,
-            notify: inbox.notify.into(),
-            cards: inbox.cards.into(),
-            tags,
-            folder_tags,
-        });
+        inboxes.push(inbox_row(state, inbox, tags, folder_tags)?);
     }
     Ok(InboxListOut { inboxes, folders, machines: Vec::new() })
+}
+
+fn session_list(state: &mut State, reference: &str) -> Result<InboxListOut, RpcError> {
+    let session = state.sessions.resolve(reference).map_err(crate::errors::store_error)?;
+    let inboxes = match state.inbox.store.session_inbox(&session.id).map_err(store_error)? {
+        Some(mut inbox) => {
+            inbox.title = session.name;
+            vec![inbox_row(state, inbox, Vec::new(), Vec::new())?]
+        }
+        None => Vec::new(),
+    };
+    Ok(InboxListOut { inboxes, folders: Vec::new(), machines: Vec::new() })
+}
+
+fn inbox_row(state: &State, inbox: InboxRecord, tags: Vec<String>, folder_tags: Vec<String>) -> Result<InboxRow, RpcError> {
+    let counts = state.inbox.store.counts(&inbox.id).map_err(store_error)?;
+    Ok(InboxRow {
+        id: inbox.id,
+        machine: LOCAL.to_owned(),
+        title: inbox.title,
+        folder: inbox.folder,
+        position: inbox.position,
+        unread: counts.unread,
+        open: counts.open,
+        notify: inbox.notify.into(),
+        cards: inbox.cards.into(),
+        tags,
+        folder_tags,
+        session: inbox.session,
+    })
+}
+
+fn refuse_session_inbox(state: &State, id: &str) -> Result<(), RpcError> {
+    if state.inbox.store.inbox(id).is_ok_and(|inbox| inbox.session.is_some()) {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is a session's own: it cannot be changed or deleted")).hint("it goes when its session is recycled or deleted"));
+    }
+    Ok(())
 }
 
 fn inbox_out(inbox: ::inbox::InboxRecord) -> InboxCreateOut {
@@ -454,7 +482,9 @@ fn create_inbox(inner: &Arc<Inner>, input: &InboxCreateIn) -> Result<InboxCreate
 
 /// The inboxes and folders of this machine, for `plugin_bindings`: (id, title, folder) and (id, name, parent).
 pub(crate) fn inboxes_and_folders(state: &State) -> Result<(Vec<::inbox::InboxRecord>, Vec<::inbox::FolderRecord>), String> {
-    Ok((state.inbox.store.inboxes().map_err(|e| e.to_string())?, state.inbox.store.folders().map_err(|e| e.to_string())?))
+    let mut inboxes = state.inbox.store.inboxes().map_err(|e| e.to_string())?;
+    inboxes.retain(|inbox| inbox.session.is_none());
+    Ok((inboxes, state.inbox.store.folders().map_err(|e| e.to_string())?))
 }
 
 /// Makes an inbox for a plugin's binding, as `inbox.create` does, and a top-level folder named `folder` first when there is none.
@@ -480,6 +510,7 @@ pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -
 }
 
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
+    refuse_session_inbox(state, own_id(&input.inbox))?;
     let folder = input.folder.as_deref().map(own_id).map(|id| if id.is_empty() { None } else { Some(id) });
     let patch = InboxPatch {
         title: input.title.as_deref(),
@@ -498,6 +529,7 @@ fn delete_inbox(inner: &Arc<Inner>, input: &InboxDeleteIn) -> Result<InboxDelete
     let id = own_id(&input.inbox);
     {
         let mut state = inner.state();
+        refuse_session_inbox(&state, id)?;
         if !state.inbox.has_inbox(id) {
             return Err(no_inbox(id));
         }
@@ -587,7 +619,7 @@ fn delete_folder(state: &mut State, input: &InboxFolderDeleteIn) -> Result<Inbox
 const MAX_LIST_BYTES: usize = 6 << 20;
 
 fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemListOut, RpcError> {
-    if !state.inbox.has_inbox(&input.inbox) {
+    if !state.inbox.store.has_inbox(&input.inbox).map_err(store_error)? {
         return Err(no_inbox(&input.inbox));
     }
     let limit = input.limit.unwrap_or(DEFAULT_ITEM_LIMIT);
@@ -596,8 +628,9 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
         Some(text) => Some(Cursor::parse(text).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("before {text:?} is not a cursor")).hint("pass the next of the previous answer"))?),
     };
     let mut rows = state.inbox.store.list(&input.inbox, input.archived, limit + 1, before.as_ref()).map_err(store_error)?;
-    let fit = rows.iter().scan(0, |bytes, row| {
-        *bytes += row.item.card.body.len() + serde_json::to_string(&row.item.card.data).map_or(0, |data| data.len());
+    let asks: Vec<Option<Value>> = rows.iter().map(|row| ask_of_card(state, &row.item.card)).collect();
+    let fit = rows.iter().zip(&asks).scan(0, |bytes, (row, ask)| {
+        *bytes += row.item.card.body.len() + serde_json::to_string(&row.item.card.data).map_or(0, |data| data.len()) + ask.as_ref().map_or(0, |ask| ask.to_string().len());
         Some(*bytes)
     });
     let limit = limit.min(fit.take_while(|bytes| *bytes <= MAX_LIST_BYTES).count().max(1));
@@ -608,7 +641,8 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
     let reach = ItemTagReach::of(state, &input.inbox)?;
     let items = rows
         .into_iter()
-        .map(|row| {
+        .zip(asks)
+        .map(|(row, ask)| {
             let tags = reach.tags(row.item.card.data.get("repo").and_then(Value::as_str));
             InboxItemRow {
                 id: row.item.id,
@@ -620,6 +654,7 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
                 archived_actor: row.item.archived_actor,
                 archived_reason: row.item.archived_reason,
                 tags,
+                ask,
             }
         })
         .collect();
@@ -661,7 +696,9 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
     let events = state.inbox.store.events(&item.id, SHOWN_EVENTS).map_err(store_error)?;
     let events =
         events.into_iter().map(|e| InboxItemEvent { kind: e.kind, transition: e.transition, attention: e.attention, summary: e.summary, detail: e.detail, created_at: e.created_at }).collect();
+    let ask = ask_of_card(state, &item.card);
     Ok(InboxItemShowOut {
+        ask,
         id: item.id,
         machine: LOCAL.to_owned(),
         card: item.card.into(),
@@ -676,6 +713,12 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
         archived_reason: item.archived_reason,
         events,
     })
+}
+
+/// The ask a question card points at, as it is now. None for every other card, and when the ask is gone.
+fn ask_of_card(state: &State, card: &Card) -> Option<Value> {
+    let id = (card.kind == Kind::Question).then(|| card.data.get("ask")?.as_str()).flatten()?;
+    crate::asks::as_json(state, id)
 }
 
 /// The host and pull request a card is about: what a GitHub source keyed it by, else what its link names.
@@ -729,11 +772,40 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
     })
 }
 
-/// Posts one card to an inbox. The item's key is (`post`, the inbox's id, the key), so a key names one card within its inbox.
-fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
-    if !inner.state().inbox.has_inbox(&input.inbox) {
-        return Err(no_inbox(&input.inbox));
+/// The session whose inbox a post goes to: the one the call names, else the caller's own. A caller whose session holds no name any more has none.
+pub(crate) fn posting_session(state: &State, caller: Option<&Caller>, given: Option<&str>) -> Result<Option<Session>, RpcError> {
+    let Some(reference) = given else {
+        let own = caller.filter(|caller| caller.foreign_machine.is_none()).and_then(|caller| state.sessions.get(&caller.id).ok());
+        return Ok(own.filter(|session| session.state.holds_name()));
+    };
+    let session = state.sessions.resolve(reference).map_err(crate::errors::store_error)?;
+    if !session.state.holds_name() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: it has no inbox", session.id, session.state.as_str())));
     }
+    Ok(Some(session))
+}
+
+fn nowhere() -> RpcError {
+    RpcError::new(ErrorKind::Invalid, "this call comes from no session, so it names no place for the card").hint("give an inbox (inbox.list shows them) or session")
+}
+
+/// Posts one card to the session's inbox and to the named one. A key names one card within each: the card of the named inbox that has
+/// it, else the session's. Its item keeps the key scope it was first posted with, so it is updated by id.
+fn post(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
+    let named = input.inbox.as_deref();
+    let check = |state: &State| {
+        if let Some(inbox) = named
+            && !state.inbox.has_inbox(inbox)
+        {
+            return Err(no_inbox(inbox));
+        }
+        let session = posting_session(state, caller, input.session.as_deref())?;
+        if session.is_none() && named.is_none() {
+            return Err(nowhere());
+        }
+        Ok(session)
+    };
+    check(&inner.state())?;
     let url = input.url.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let mut card = Card {
         title: input.title.trim().to_owned(),
@@ -755,11 +827,22 @@ fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut,
     };
 
     let mut state = inner.state();
-    // Asked again: the inbox can go while GitHub answers.
-    if !state.inbox.has_inbox(&input.inbox) {
-        return Err(no_inbox(&input.inbox));
-    }
-    let before = state.inbox.store.find(::inbox::POST, &input.inbox, &key).map_err(store_error)?;
+    // Asked again: the inbox or the session can go while GitHub answers.
+    let session = check(&state)?;
+    let store = &state.inbox.store;
+    let own_before = match &session {
+        Some(session) => store.session_inbox(&session.id).map_err(store_error)?,
+        None => None,
+    };
+    let held = |inbox: Option<&str>| inbox.map(|inbox| store.posted_card(inbox, &key)).transpose().map(Option::flatten).map_err(store_error);
+    let in_named = held(named)?;
+    let in_own = held(own_before.as_ref().map(|inbox| inbox.id.as_str()))?;
+    // Both hold a card with the key: the named inbox's wins, and the session lets go of its own.
+    let displaced = match (&in_named, &in_own) {
+        (Some(wins), Some(loses)) if wins.id != loses.id => Some(loses.id.clone()),
+        _ => None,
+    };
+    let before = in_named.or(in_own);
     if card.kind == Kind::Pr {
         (card.state, card.data) = match (facts, &before) {
             (Some(facts), _) => facts,
@@ -767,24 +850,53 @@ fn post(inner: &Arc<Inner>, input: &InboxItemPostIn) -> Result<InboxItemPostOut,
             (None, _) => ("open".to_owned(), Map::new()),
         };
     }
-    let observation = Observation { key_kind: ::inbox::POST.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), updated_at: 0, card };
     let now = now_ms();
-    let (id, outcome) = state.inbox.store.upsert(&observation, now).map_err(store_error)?;
-    state.inbox.store.set_image(&id, image.as_ref().map(|image| (image.media_type, image.bytes.as_slice()))).map_err(store_error)?;
-    // Whoever archived it, also GitHub's answer to this very post: "Merged and deployed" is there to be read.
-    if before.as_ref().is_some_and(|before| says_something_new(&before.card, &observation.card)) {
-        state.inbox.store.set_archived(&id, false, now).map_err(store_error)?;
+    let own = match &session {
+        Some(session) => Some(state.inbox.store.ensure_session_inbox(&session.id, &session.name, now).map_err(store_error)?.id),
+        None => None,
+    };
+    let mut scope = named.map(str::to_owned).or_else(|| own.clone()).ok_or_else(nowhere)?;
+    let store = &mut state.inbox.store;
+    // A card the session let go of can still hold this key under the session's scope.
+    if before.is_none() && store.find(::inbox::POST, &scope, &key).map_err(store_error)?.is_some() {
+        scope = ktrlr_kernel::random_id(&format!("{scope}#"));
     }
-    state.inbox.store.add_member(&input.inbox, &id, ::inbox::POST).map_err(store_error)?;
+    let observation = Observation { key_kind: ::inbox::POST.to_owned(), key_scope: scope, key_id: key.clone(), updated_at: 0, card };
+    let (id, outcome) = match &before {
+        Some(before) => (before.id.clone(), store.update(&before.id, &observation, now).map_err(store_error)?),
+        None => store.upsert(&observation, now).map_err(store_error)?,
+    };
+    store.set_image(&id, image.as_ref().map(|image| (image.media_type, image.bytes.as_slice()))).map_err(store_error)?;
+    let mut new_in = Vec::new();
+    for inbox in own.iter().map(String::as_str).chain(named) {
+        if store.add_member(inbox, &id, ::inbox::POST).map_err(store_error)? {
+            new_in.push(inbox.to_owned());
+        }
+    }
+    let arrived = before.is_some() && !new_in.is_empty();
+    // Whoever archived it, also GitHub's answer to this very post: "Merged and deployed" is there to be read.
+    if arrived || before.as_ref().is_some_and(|before| says_something_new(&before.card, &observation.card)) {
+        store.set_archived(&id, false, now).map_err(store_error)?;
+    }
+    if arrived {
+        store.bump(&id, now).map_err(store_error)?;
+    }
+    if let (Some(old), Some(own)) = (&displaced, &own) {
+        let others = store.inboxes_of(old).map_err(store_error)?;
+        store.leave(own, old).map_err(store_error)?;
+        publish_item(&mut state, old, &others);
+    }
     announce_item(&mut state, &id).map_err(store_error)?;
-    if outcome != Outcome::Unchanged {
-        let changed = [CardChange { item: id.clone(), before: before.map(|before| before.card), now: observation.card }];
+    let mut inboxes = state.inbox.store.inboxes_of(&id).map_err(store_error)?;
+    inboxes.sort_by_key(|inbox| Some(inbox) != own.as_ref());
+    if outcome != Outcome::Unchanged || !new_in.is_empty() {
+        let changed = [CardChange { item: id.clone(), before: before.map(|before| before.card), new_in, now: observation.card }];
         // The card is in the inbox: a notification that fails must not make the caller post it again.
         if let Err(error) = notify_cards(&mut state, &changed) {
             tracing::warn!(item = %id, %error, "a posted card did not notify");
         }
     }
-    Ok(InboxItemPostOut { id, machine: LOCAL.to_owned(), inbox: input.inbox.clone(), key, created: outcome == Outcome::Created })
+    Ok(InboxItemPostOut { id, machine: LOCAL.to_owned(), inboxes, key, created: outcome == Outcome::Created, copy: None })
 }
 
 /// Whether the caller changed the card. What GitHub says of a pull request is not the caller's news.
@@ -874,6 +986,8 @@ fn item_image(state: &mut State, input: &InboxItemImageIn) -> Result<InboxItemIm
 struct CardChange {
     item: String,
     before: Option<Card>,
+    /// The inboxes that did not hold the card before. It is a new card there.
+    new_in: Vec<String>,
     now: Card,
 }
 
@@ -884,7 +998,11 @@ fn notify_cards(state: &mut State, changes: &[CardChange]) -> Result<(), String>
     let mut by_inbox: BTreeMap<String, Vec<&CardChange>> = BTreeMap::new();
     for change in changes {
         let inboxes = state.inbox.store.inboxes_of(&change.item).map_err(|e| e.to_string())?;
-        if let Some(inbox) = inboxes.into_iter().find(|inbox| settings.get(inbox).is_some_and(|(_, notify)| notify.alerts(change.before.as_ref(), &change.now))) {
+        let alerts = |inbox: &String| {
+            let before = change.before.as_ref().filter(|_| !change.new_in.contains(inbox));
+            settings.get(inbox).is_some_and(|(_, notify)| notify.alerts(before, &change.now))
+        };
+        if let Some(inbox) = inboxes.into_iter().find(alerts) {
             by_inbox.entry(inbox).or_default().push(change);
         }
     }
@@ -926,13 +1044,110 @@ fn raise_inbox(state: &mut State, new: NewNotification) -> Result<(), String> {
 /// inbox event.
 fn announce_item(state: &mut State, id: &str) -> Result<(), InboxError> {
     let inboxes = state.inbox.store.inboxes_of(id)?;
-    state.hub.publish(Topic::Inbox, "inbox.item", json!({ "machine": LOCAL, "item": id, "inboxes": inboxes }));
-    inboxes.iter().for_each(|inbox| publish_changed(state, inbox));
+    publish_item(state, id, &inboxes);
     Ok(())
 }
 
+/// `inboxes` are the ones that hold the item, or held it until now.
+fn publish_item(state: &mut State, id: &str, inboxes: &[String]) {
+    state.hub.publish(Topic::Inbox, "inbox.item", json!({ "machine": LOCAL, "item": id, "inboxes": inboxes }));
+    inboxes.iter().for_each(|inbox| publish_changed(state, inbox));
+}
+
+/// Makes the card of an ask in its session's inbox, unless it has one. A failure only logs: the ask is what matters, and the next
+/// start makes the card. It raises no notification, since the ask raises its own.
+pub(crate) fn add_question_card(state: &mut State, ask: &str, session: &str, question: &str) {
+    if let Err(error) = try_question_card(state, ask, session, question) {
+        tracing::warn!(%ask, %session, %error, "cannot make the card of an ask");
+    }
+}
+
+fn try_question_card(state: &mut State, ask: &str, session: &str, question: &str) -> Result<(), InboxError> {
+    let Ok(session) = state.sessions.get(session) else { return Ok(()) };
+    if !session.state.holds_name() || state.inbox.store.question_card(ask)?.is_some() {
+        return Ok(());
+    }
+    let now = now_ms();
+    let inbox = state.inbox.store.ensure_session_inbox(&session.id, &session.name, now)?.id;
+    let line = question.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("A question");
+    let title = crate::conversation::clip_words(line, MAX_POST_TITLE - 3);
+    let data = Map::from_iter([("ask".to_owned(), Value::String(ask.to_owned()))]);
+    let observation =
+        Observation { key_kind: ::inbox::QUESTION.to_owned(), key_scope: inbox.clone(), key_id: ask.to_owned(), updated_at: 0, card: Card { title, kind: Kind::Question, data, ..Card::default() } };
+    let (id, _) = state.inbox.store.upsert(&observation, now)?;
+    state.inbox.store.add_member(&inbox, &id, ::inbox::QUESTION)?;
+    announce_item(state, &id)
+}
+
+/// Tells subscribers the card of an ask changed, so a view reads the ask again.
+pub(crate) fn announce_question(state: &mut State, ask: &str) {
+    let announced = state.inbox.store.question_card(ask).and_then(|card| card.map_or(Ok(()), |card| announce_item(state, &card.id)));
+    if let Err(error) = announced {
+        tracing::warn!(%ask, %error, "cannot announce the card of an ask");
+    }
+}
+
+/// Deletes the card of an ask that is gone.
+pub(crate) fn drop_question_card(state: &mut State, ask: &str) {
+    let dropped = state.inbox.store.question_card(ask).and_then(|card| {
+        let Some(card) = card else { return Ok(()) };
+        let inboxes = state.inbox.store.inboxes_of(&card.id)?;
+        state.inbox.store.delete_item(&card.id)?;
+        publish_item(state, &card.id, &inboxes);
+        Ok(())
+    });
+    if let Err(error) = dropped {
+        tracing::warn!(%ask, %error, "cannot drop the card of an ask");
+    }
+}
+
+/// Deletes the inbox of a session that holds its name no more, with the cards no other inbox holds. Call it once the session's new
+/// state is saved or its record is gone.
+pub(crate) fn forget_session(state: &mut State, session: &str) {
+    let forgotten = state.inbox.store.delete_session_inbox(session).and_then(|removed| {
+        let Some(removed) = removed else { return Ok(()) };
+        state.hub.publish(Topic::Inbox, "inbox.deleted", json!({ "machine": LOCAL, "inbox": removed.inbox }));
+        removed.kept.iter().try_for_each(|item| announce_item(state, item))
+    });
+    if let Err(error) = forgotten {
+        tracing::warn!(%session, %error, "cannot delete the inbox of a session");
+    }
+}
+
+/// Makes the inboxes and question cards match the sessions and asks, after a daemon that stopped between a change of one and of the other.
+pub(crate) fn repair_at_start(state: &mut State) {
+    let inboxes = state.inbox.store.inboxes().unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the inboxes");
+        Vec::new()
+    });
+    for session in inboxes.into_iter().filter_map(|inbox| inbox.session) {
+        let gone = match state.sessions.get(&session) {
+            Ok(found) => !found.state.holds_name(),
+            Err(SessionError::NotFound(_)) => true,
+            Err(_) => false,
+        };
+        if gone {
+            forget_session(state, &session);
+        }
+    }
+    for ask in crate::asks::waiting(state) {
+        if let (Some(session), Some(first)) = (&ask.session, ask.questions.first()) {
+            add_question_card(state, &ask.id, session, &first.question);
+        }
+    }
+    let cards = state.inbox.store.question_cards().unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the question cards");
+        Vec::new()
+    });
+    for (_, ask) in cards {
+        if matches!(state.sessions.ask(&ask), Ok(None)) {
+            drop_question_card(state, &ask);
+        }
+    }
+}
+
 fn seen(state: &mut State, input: &InboxSeenIn) -> Result<InboxSeenOut, RpcError> {
-    if !state.inbox.has_inbox(&input.inbox) {
+    if !state.inbox.store.has_inbox(&input.inbox).map_err(store_error)? {
         return Err(no_inbox(&input.inbox));
     }
     let up_to = input.up_to.unwrap_or_else(now_ms);
@@ -1721,7 +1936,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
 /// The inbox a new deliver node names: the machine's first inbox, else a placeholder its card flags as missing.
 fn first_inbox(inner: &Inner) -> String {
     let state = inner.state();
-    state.inbox.store.inboxes().ok().and_then(|inboxes| inboxes.first().map(|inbox| inbox.id.clone())).unwrap_or_else(|| "in-new".to_owned())
+    state.inbox.store.inboxes().ok().and_then(|inboxes| inboxes.iter().find(|inbox| inbox.session.is_none()).map(|inbox| inbox.id.clone())).unwrap_or_else(|| "in-new".to_owned())
 }
 
 fn workflow_change(inner: &Arc<Inner>, input: &WorkflowChangeIn) -> Result<WorkflowChangeOut, RpcError> {
@@ -2808,7 +3023,7 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
         }
         if outcome != Outcome::Unchanged {
             changed.push(id.clone());
-            cards.push(CardChange { item: id.clone(), before: before.map(|before| before.card), now: observation.card.clone() });
+            cards.push(CardChange { item: id.clone(), before: before.map(|before| before.card), new_in: Vec::new(), now: observation.card.clone() });
         }
         ids.push(id);
     }
@@ -2941,7 +3156,7 @@ mod tests {
         };
 
         // GitHub does not answer: the card is posted all the same.
-        let made = post(inner, &input).unwrap();
+        let made = post(inner, None, &input).unwrap();
         assert_eq!((made.key.as_str(), card(&made.id).0.state.as_str()), ("https://github.com/acme/recipes/pull/482", "open"));
 
         answer(Some("OPEN"));
@@ -2952,7 +3167,7 @@ mod tests {
 
         // A repost while GitHub is away keeps what it said last.
         answer(None);
-        let again = post(inner, &InboxItemPostIn { body: Some("Merge it today.".into()), ..input.clone() }).unwrap();
+        let again = post(inner, None, &InboxItemPostIn { body: Some("Merge it today.".into()), ..input.clone() }).unwrap();
         assert_eq!((again.id.as_str(), again.created), (made.id.as_str(), false));
         assert_eq!(card(&made.id).0.data, open.data);
 
@@ -2963,22 +3178,22 @@ mod tests {
 
         // The same words again leave it archived; the news that it shipped shows, and GitHub is not asked about it any more.
         let last = InboxItemPostIn { body: Some("Merge it today.".into()), ..input.clone() };
-        post(inner, &last).unwrap();
+        post(inner, None, &last).unwrap();
         assert!(card(&made.id).1);
-        post(inner, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..input.clone() }).unwrap();
+        post(inner, None, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..input.clone() }).unwrap();
         assert!(!card(&made.id).1, "news brings the card back");
         assert!(inner.state().inbox.store.posted_pulls(::inbox::POST).unwrap().is_empty());
 
         answer(Some("OPEN"));
         let next = InboxItemPostIn { url: Some("https://github.com/acme/recipes/pull/483".into()), ..input.clone() };
-        let shipped = post(inner, &next).unwrap();
+        let shipped = post(inner, None, &next).unwrap();
         answer(Some("MERGED"));
-        post(inner, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..next }).unwrap();
+        post(inner, None, &InboxItemPostIn { body: Some("Merged and deployed.".into()), ..next }).unwrap();
         assert_eq!((card(&shipped.id).0.state.as_str(), card(&shipped.id).1), ("merged", false), "the post that brings the merge is there to be read");
 
         std::fs::write(inner.options.paths.data_home.join("gh-answer.json"), json!({"data": {"a0": null}}).to_string()).unwrap();
         let unknown = InboxItemPostIn { url: Some("https://github.com/acme/recipes/pull/9".into()), ..input };
-        assert_eq!(post(inner, &unknown).unwrap_err().kind(), ErrorKind::Invalid);
+        assert_eq!(post(inner, None, &unknown).unwrap_err().kind(), ErrorKind::Invalid);
     }
 
     #[cfg(unix)]
@@ -2992,7 +3207,7 @@ mod tests {
         let made: Vec<String> = [482, 483]
             .map(|number| {
                 let input = json!({"inbox": inbox, "title": "T", "kind": "pr", "url": format!("https://github.com/acme/recipes/pull/{number}")});
-                post(inner, &serde_json::from_value(input).unwrap()).unwrap().id
+                post(inner, None, &serde_json::from_value(input).unwrap()).unwrap().id
             })
             .to_vec();
         answer(Some("OPEN"));
@@ -3021,7 +3236,7 @@ mod tests {
             input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             serde_json::from_value::<InboxItemPostIn>(input).unwrap()
         };
-        let id = post(inner, &card(json!({"kind": "pr", "url": "https://github.com/acme/recipes/pull/482"}))).unwrap().id;
+        let id = post(inner, None, &card(json!({"kind": "pr", "url": "https://github.com/acme/recipes/pull/482"}))).unwrap().id;
         answer(Some("MERGED"));
         let (asked, go) = (root.path().join("asked"), root.path().join("go"));
         let script = format!("#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\ncat \"$(dirname \"$0\")/gh-answer.json\"\n", asked.display(), go.display());
@@ -3030,7 +3245,7 @@ mod tests {
         std::thread::scope(|threads| {
             let refresh = threads.spawn(|| refresh_pulls(inner));
             test_support::wait_for_some("gh to be asked", || asked.exists().then_some(()));
-            post(inner, &card(json!({"title": "A note now"}))).unwrap();
+            post(inner, None, &card(json!({"title": "A note now"}))).unwrap();
             std::fs::write(&go, "").unwrap();
             refresh.join().unwrap();
         });

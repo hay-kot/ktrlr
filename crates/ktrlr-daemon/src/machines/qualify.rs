@@ -1094,6 +1094,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
                     qualify_field(machine, row, "id");
                     qualify_id_field(machine, row, "folder");
                     qualify_id_field(machine, row, "parent");
+                    qualify_id_field(machine, row, "session");
                 }
             }
         }
@@ -1138,17 +1139,30 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
             for row in reply.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
                 set_machine(&mut row["machine"], machine);
                 qualify_field(machine, row, "id");
+                if let Some(ask) = row.get_mut("ask") {
+                    ask_row(machine, ask);
+                }
             }
         }
         "inbox_item.mark" | "inbox_item.show" => {
             qualify_field(machine, reply, "id");
             qualify_ids(machine, reply, "inboxes");
             qualify_ids(machine, reply, "cleared");
+            if let Some(ask) = reply.get_mut("ask") {
+                ask_row(machine, ask);
+            }
         }
         "inbox.seen" => qualify_field(machine, reply, "inbox"),
         "inbox_item.post" => {
             qualify_field(machine, reply, "id");
-            qualify_field(machine, reply, "inbox");
+            qualify_ids(machine, reply, "inboxes");
+            if let Some(copy) = reply.get_mut("copy") {
+                if let Some(slot) = copy.get_mut("machine") {
+                    set_machine(slot, machine);
+                }
+                qualify_field(machine, copy, "id");
+                qualify_field(machine, copy, "inbox");
+            }
         }
         _ => {}
     }

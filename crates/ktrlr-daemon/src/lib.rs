@@ -695,6 +695,7 @@ impl Daemon {
         // Before anything raises a notification: a new one replaces a held one about the same thing. The asks end first, so that
         // no note about one comes back.
         asks::at_start(&mut inner.state());
+        inbox::repair_at_start(&mut inner.state());
         asks::start(&inner);
         push::restore(&inner);
         machines::start_manager(&inner);

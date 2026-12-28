@@ -334,6 +334,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
             if let Err(gone) = state.sessions.delete(&id) {
                 tracing::warn!(session = %id, error = %gone, "cannot take back the record of a session whose create did not start");
             }
+            crate::inbox::forget_session(&mut state, &id);
             if let Some(old) = &replaced
                 && let Err(back) = state.sessions.save(old)
             {

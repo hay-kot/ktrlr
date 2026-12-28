@@ -8201,6 +8201,199 @@ fn a_repost_that_says_something_new_brings_an_archived_card_back() {
     assert_eq!(item_titles(&mut conn, &feed), ["Backup works again"]);
 }
 
+fn session_inbox_rows(conn: &mut Conn, session: &str) -> Vec<Value> {
+    conn.call("inbox.list", json!({"session": session})).unwrap()["inboxes"].as_array().unwrap().clone()
+}
+
+fn session_inbox_of(conn: &mut Conn, session: &str) -> String {
+    let rows = session_inbox_rows(conn, session);
+    bare(rows.first().expect("the session has an inbox")["id"].as_str().unwrap()).to_owned()
+}
+
+#[test]
+fn a_post_from_a_session_goes_to_its_own_muted_inbox_and_to_the_named_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let named = new_inbox(&mut conn, "Releases");
+    conn.call("inbox.update", json!({"inbox": named, "notify": "every"})).unwrap();
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work")}));
+    let mut agent = conn_as(&h, Some(bare(&id)), None);
+    assert!(session_inbox_rows(&mut conn, &id).is_empty(), "no card, no inbox");
+
+    let first = agent.call("inbox_item.post", json!({"title": "Menu fixed", "key": "k", "urgent": true})).unwrap();
+    let own = session_inbox_of(&mut conn, &id);
+    assert_eq!((first["inboxes"].clone(), first["created"].as_bool(), first.get("copy")), (json!([format!("local/{own}")]), Some(true), None), "{first}");
+    let rows = session_inbox_rows(&mut conn, &id);
+    assert_eq!(
+        (rows[0]["title"].as_str(), rows[0]["notify"].as_str(), rows[0]["session"].as_str(), rows[0]["unread"].as_u64()),
+        (Some("Fix menu"), Some("muted"), Some(id.as_str()), Some(1)),
+        "{rows:?}"
+    );
+    assert!(notify_rows(&mut conn).is_empty(), "urgent in a session inbox alone tells nobody");
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!(listed["inboxes"].as_array().unwrap().len(), 1, "a session inbox is left out: {listed}");
+
+    conn.call("inbox.seen", json!({"inbox": own})).unwrap();
+    conn.call("inbox_item.archive", json!({"item": first["id"]})).unwrap();
+    let again = agent.call("inbox_item.post", json!({"title": "Menu fixed", "key": "k", "urgent": true})).unwrap();
+    assert_eq!((again["id"].clone(), again["created"].as_bool()), (first["id"].clone(), Some(false)));
+    assert!(item_titles(&mut conn, &own).is_empty(), "nothing new changes nothing");
+
+    let both = agent.call("inbox_item.post", json!({"inbox": named, "title": "Menu fixed", "key": "k", "urgent": true})).unwrap();
+    assert_eq!((both["id"].clone(), both["inboxes"].clone()), (first["id"].clone(), json!([format!("local/{own}"), format!("local/{named}")])), "{both}");
+    assert_eq!((item_titles(&mut conn, &own), item_titles(&mut conn, &named)), (vec!["Menu fixed".to_owned()], vec!["Menu fixed".to_owned()]), "a new membership brings the card back");
+    assert_eq!(notify_rows(&mut conn).len(), 1, "it is new in the named inbox, by that inbox's rule");
+
+    // Outside a session, the form a script uses.
+    let outside = conn.call("inbox_item.post", json!({"inbox": named, "title": "From a script", "key": "s"})).unwrap();
+    assert_eq!((outside["created"].as_bool(), outside["inboxes"].clone()), (Some(true), json!([format!("local/{named}")])), "{outside}");
+    let nowhere = conn.call("inbox_item.post", json!({"title": "x"})).unwrap_err();
+    assert_eq!(kind(&nowhere), "invalid", "{nowhere}");
+    assert!(nowhere["data"]["hint"].as_str().is_some_and(|hint| hint.contains("session")), "{nowhere}");
+    let by_flag = conn.call("inbox_item.post", json!({"title": "By a person", "session": id, "key": "p"})).unwrap();
+    assert_eq!(by_flag["inboxes"], json!([format!("local/{own}")]));
+
+    for (op, params) in [("inbox.update", json!({"inbox": own, "title": "Mine"})), ("inbox.delete", json!({"inbox": own}))] {
+        let refused = conn.call(op, params).unwrap_err();
+        assert_eq!(kind(&refused), "conflict", "{op}: {refused}");
+    }
+    assert_eq!(kind(&conn.call("inbox_item.post", json!({"inbox": own, "title": "x"})).unwrap_err()), "not_found");
+    let question = conn.call("inbox_item.post", json!({"inbox": named, "title": "x", "kind": "question", "data": {"ask": "ask-1"}})).unwrap_err();
+    assert!(matches!(kind(&question), "invalid" | "invalid_params"), "{question}");
+}
+
+#[test]
+fn an_ask_of_a_session_has_a_question_card_that_says_how_the_ask_stands() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work")}));
+    let ask = conn.call("ask.create", json!({"session": id, "question": "Which store?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0})).unwrap();
+    let own = session_inbox_of(&mut conn, &id);
+    let cards = |conn: &mut Conn| conn.call("inbox_item.list", json!({"inbox": own})).unwrap()["items"].as_array().unwrap().clone();
+    let card = cards(&mut conn).remove(0);
+    assert_eq!(
+        (card["title"].as_str(), card["kind"].as_str(), card["ask"]["id"].clone(), card["ask"]["status"].as_str()),
+        (Some("Which store?"), Some("question"), ask["id"].clone(), Some("pending")),
+        "{card}"
+    );
+    assert!(notify_rows(&mut conn).is_empty(), "the ask notifies for itself");
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    conn.call("ask.answer", json!({"id": ask["id"], "answer": ["a"]})).unwrap();
+    sub.event_matching(|kind, _| kind == "inbox.item");
+    let shown = conn.call("inbox_item.show", json!({"item": card["id"]})).unwrap();
+    assert_eq!(shown["ask"]["status"], "answered", "{shown}");
+
+    let waiting = conn.call("ask.create", json!({"session": id, "question": "And now?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0})).unwrap();
+    h.restart_after(|paths| {
+        let mut store = ::inbox::InboxStore::open(&paths.data_home.join("inbox.db")).unwrap();
+        let lost = store.question_card(bare(waiting["id"].as_str().unwrap())).unwrap().expect("the ask has a card");
+        store.delete_item(&lost.id).unwrap();
+    });
+    let mut conn = h.conn();
+    let mut titles = item_titles(&mut conn, &own);
+    titles.sort();
+    assert_eq!(titles, ["And now?", "Which store?"], "the start makes the card of a waiting ask again");
+}
+
+#[test]
+fn a_session_inbox_stays_through_a_stop_and_goes_with_a_recycle_or_a_delete() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let named = new_inbox(&mut conn, "Releases");
+    let recycled = create_id(&mut conn, json!({"name": "recycled", "path": h.folder("one")}));
+    let deleted = create_id(&mut conn, json!({"name": "deleted", "path": h.folder("two")}));
+    for session in [&recycled, &deleted] {
+        conn.call("inbox_item.post", json!({"session": session, "title": "Only here"})).unwrap();
+        conn.call("inbox_item.post", json!({"session": session, "inbox": named, "title": format!("Shared by {}", bare(session))})).unwrap();
+    }
+    let inboxes = [&recycled, &deleted].map(|session| session_inbox_of(&mut conn, session));
+    let outliving = conn.call("ask.create", json!({"session": deleted, "question": "Later?", "options": [{"label": "a"}, {"label": "b"}], "outlives_session": true, "wait": 0})).unwrap();
+
+    conn.call("session.stop", json!({"session": recycled})).unwrap();
+    h.restart();
+    let mut conn = h.conn();
+    assert_eq!(item_titles(&mut conn, &inboxes[0]).len(), 2, "a stopped session keeps its inbox, over a restart too");
+
+    conn.call("session.recycle", json!({"session": recycled, "force": true})).unwrap();
+    conn.call("session.delete", json!({"session": deleted, "force": true})).unwrap();
+    for inbox in &inboxes {
+        assert_eq!(kind(&conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap_err()), "not_found");
+    }
+    assert!(session_inbox_rows(&mut conn, &recycled).is_empty());
+    assert_eq!(item_titles(&mut conn, &named).len(), 2, "a card another inbox holds stays");
+    let asks = conn.call("ask.list", json!({})).unwrap();
+    assert!(asks["asks"].as_array().unwrap().iter().any(|ask| ask["id"] == outliving["id"]), "the ask that outlives its session stays open: {asks}");
+    let refused = conn.call("inbox_item.post", json!({"session": recycled, "title": "x"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+}
+
+#[test]
+fn a_start_makes_session_inboxes_and_question_cards_match_the_sessions_and_asks() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let named = new_inbox(&mut conn, "Releases");
+    let [gone, recycled, stopped, active] = ["gone", "recycled", "stopped", "active"].map(|name| create_id(&mut conn, json!({"name": name, "path": h.folder(name)})));
+    let [only_gone, only_recycled, _, _] = [&gone, &recycled, &stopped, &active].map(|session| conn.call("inbox_item.post", json!({"session": session, "title": "Only here"})).unwrap()["id"].clone());
+    conn.call("inbox_item.post", json!({"session": gone, "inbox": named, "title": "Shared"})).unwrap();
+    let [of_gone, of_recycled, of_stopped, of_active] = [&gone, &recycled, &stopped, &active].map(|session| session_inbox_of(&mut conn, session));
+    conn.call("session.stop", json!({"session": stopped})).unwrap();
+    let mut ask = |session: &str, outlives: bool| {
+        let made = conn.call("ask.create", json!({"session": session, "question": "Which store?", "options": [{"label": "a"}, {"label": "b"}], "outlives_session": outlives, "wait": 0})).unwrap();
+        bare(made["id"].as_str().unwrap()).to_owned()
+    };
+    let (outliving, waiting) = (ask(&gone, true), ask(&active, false));
+
+    // What a daemon leaves when it stops between a change of a session or ask and of its inbox.
+    h.restart_after(|paths| {
+        let mut records = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+        records.delete(bare(&gone)).unwrap();
+        let mut record = records.get(bare(&recycled)).unwrap();
+        record.state = sessions::State::Recycled;
+        records.save(&record).unwrap();
+
+        let mut store = ::inbox::InboxStore::open(&paths.data_home.join("inbox.db")).unwrap();
+        let lost = store.question_card(&waiting).unwrap().expect("the waiting ask has a card");
+        store.delete_item(&lost.id).unwrap();
+        let orphan = ::inbox::Observation {
+            key_kind: ::inbox::QUESTION.into(),
+            key_scope: of_active.clone(),
+            key_id: "ask-nothere".into(),
+            updated_at: 0,
+            card: ::inbox::card::Card { title: "Orphan".into(), kind: ::inbox::card::Kind::Question, ..Default::default() },
+        };
+        let id = store.upsert(&orphan, 1).unwrap().0;
+        store.add_member(&of_active, &id, ::inbox::QUESTION).unwrap();
+    });
+
+    for start in ["the first start", "the second start"] {
+        let mut conn = h.conn();
+        for inbox in [&of_gone, &of_recycled] {
+            let refused = conn.call("inbox_item.list", json!({"inbox": inbox})).expect_err(start);
+            assert_eq!(kind(&refused), "not_found", "{start}: {refused}");
+        }
+        for card in [&only_gone, &only_recycled] {
+            assert_eq!(kind(&conn.call("inbox_item.show", json!({"item": card})).expect_err(start)), "not_found", "{start}");
+        }
+        assert_eq!(item_titles(&mut conn, &named), ["Shared"], "{start}");
+        assert_eq!(item_titles(&mut conn, &of_stopped), ["Only here"], "{start}");
+        let mut titles = item_titles(&mut conn, &of_active);
+        titles.sort();
+        assert_eq!(titles, ["Only here", "Which store?"], "{start}");
+        let asks = conn.call("ask.list", json!({})).unwrap();
+        let status = asks["asks"].as_array().unwrap().iter().find(|ask| bare(ask["id"].as_str().unwrap()) == outliving).map(|ask| ask["status"].clone());
+        assert_eq!(status, Some(json!("pending")), "{start}: {asks}");
+
+        h.restart_after(|paths| {
+            let store = ::inbox::InboxStore::open(&paths.data_home.join("inbox.db")).unwrap();
+            assert!(store.question_card(&outliving).unwrap().is_none(), "{start}: no card without a session");
+            assert!(store.question_card("ask-nothere").unwrap().is_none(), "{start}: no card without an ask");
+            assert_eq!(store.question_cards().unwrap().len(), 1, "{start}");
+        });
+    }
+}
+
 #[test]
 fn the_notify_setting_of_an_inbox_decides_which_cards_reach_the_bell() {
     let h = Harness::start();

@@ -127,10 +127,10 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Drops the asks that settled before `cutoff`.
-    pub fn prune_asks(&mut self, cutoff: Timestamp) -> Result<(), SessionError> {
-        self.conn.execute("DELETE FROM asks WHERE settled_at < ?", [cutoff.0])?;
-        Ok(())
+    /// Drops the asks that settled before `cutoff` and answers their ids.
+    pub fn prune_asks(&mut self, cutoff: Timestamp) -> Result<Vec<String>, SessionError> {
+        let mut statement = self.conn.prepare("DELETE FROM asks WHERE settled_at < ? RETURNING id")?;
+        Ok(statement.query_map([cutoff.0], |row| row.get(0))?.collect::<Result<_, _>>()?)
     }
 }
 

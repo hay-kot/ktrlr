@@ -135,6 +135,11 @@ fn load(state: &State, id: &str) -> Result<Ask, RpcError> {
     state.sessions.ask(id).map_err(store_error)?.map(ask_of).transpose()?.ok_or_else(|| not_found(id))
 }
 
+/// The ask as `ask.list` answers it, for the card that points at it. None when it is gone or this build cannot read it.
+pub(crate) fn as_json(state: &State, id: &str) -> Option<Value> {
+    load(state, id).ok().map(|ask| serde_json::to_value(ask).expect("an ask is JSON"))
+}
+
 /// Oldest first. A row this build cannot read is left out, so it does not hide the others.
 fn stored(state: &State, filter: AskFilter<'_>) -> Result<Vec<Ask>, RpcError> {
     let rows = state.sessions.asks(filter).map_err(store_error)?;
@@ -151,8 +156,9 @@ fn after(now: Timestamp, wait: Duration) -> Timestamp {
 }
 
 fn prune(state: &mut State, now: Timestamp) {
-    if let Err(error) = state.sessions.prune_asks(before(now, KEEP_SETTLED)) {
-        tracing::warn!(%error, "cannot drop old asks");
+    match state.sessions.prune_asks(before(now, KEEP_SETTLED)) {
+        Ok(pruned) => pruned.iter().for_each(|ask| crate::inbox::drop_question_card(state, ask)),
+        Err(error) => tracing::warn!(%error, "cannot drop old asks"),
     }
 }
 
@@ -224,7 +230,7 @@ pub(crate) fn at_start(state: &mut State) {
     mark_read(state, &lost);
 }
 
-fn waiting(state: &State) -> Vec<Ask> {
+pub(crate) fn waiting(state: &State) -> Vec<Ask> {
     stored(state, AskFilter { pending: true, ..AskFilter::default() }).unwrap_or_else(|error| {
         tracing::warn!(error = %error.message, "cannot read the asks that wait");
         Vec::new()
@@ -446,6 +452,9 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
         state.sessions.put_ask(&row_of(&ask)).map_err(store_error)?;
         raise(&mut state, LOCAL_MACHINE, &ask, &asker);
         publish(&mut state, &ask);
+        if let (Some(session), Some(first)) = (&ask.session, ask.questions.first()) {
+            crate::inbox::add_question_card(&mut state, &ask.id, session, &first.question);
+        }
         state.asks.wake.notify();
         ask.id
     };
@@ -495,6 +504,7 @@ fn end(state: &mut State, mut ask: Ask, now: Timestamp) -> Result<Ask, RpcError>
     let rows: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, id, unread)| *unread && *id == ask.id).map(|(row, ..)| row).collect();
     mark_read(state, &rows);
     publish(state, &ask);
+    crate::inbox::announce_question(state, &ask.id);
     state.asks.wake.notify();
     Ok(ask)
 }
@@ -1069,10 +1079,27 @@ mod tests {
         let ask = put(&daemon, json!({}));
         let at = answer(&daemon.inner, yes(&ask.id)).unwrap().settled_at.unwrap();
         let day = Duration::from_secs(24 * 3600);
+        {
+            let mut state = daemon.inner.state();
+            let store = &mut state.inbox.store;
+            let inbox = store.ensure_session_inbox("s-1", "s", 1).unwrap().id;
+            let card = ::inbox::Observation {
+                key_kind: ::inbox::QUESTION.into(),
+                key_scope: inbox.clone(),
+                key_id: ask.id.clone(),
+                updated_at: 0,
+                card: ::inbox::card::Card { title: "Go?".into(), kind: ::inbox::card::Kind::Question, ..Default::default() },
+            };
+            let id = store.upsert(&card, 1).unwrap().0;
+            store.add_member(&inbox, &id, ::inbox::QUESTION).unwrap();
+        }
+        let card = || daemon.inner.state().inbox.store.question_card(&ask.id).unwrap();
         prune(&mut daemon.inner.state(), after(at, day * 89));
         assert_eq!(status_of(&daemon, &ask.id), AskStatus::Answered);
+        assert!(card().is_some());
         prune(&mut daemon.inner.state(), after(at, day * 91));
         assert_eq!(load(&daemon.inner.state(), &ask.id).unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(card().is_none(), "the card goes with its ask");
     }
 
     #[test]

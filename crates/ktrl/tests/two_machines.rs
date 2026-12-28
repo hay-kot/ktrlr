@@ -4847,12 +4847,13 @@ fn two_machines_inbox_item_pr() {
 #[test]
 fn two_machines_inbox_item_post() {
     let machines = inbox_machines();
-    let post = |title: &str| machines.local.json(&["inbox", "item", "post", "box/in-same0001", title, "--key", "swept-1"]);
+    // The form a person's script uses, with every flag it passes.
+    let post = |title: &str| machines.local.json(&["inbox", "item", "post", "box/in-same0001", title, "--key", "swept-1", "--body", "Done.", "--url", "https://example.com/1"]);
     let first = post("Swept a session");
     let again = post("Swept a session, again");
     assert_eq!(
-        (first["machine"].as_str(), first["inbox"].as_str(), first["created"].as_bool(), again["created"].as_bool()),
-        (Some(REMOTE), Some("box/in-same0001"), Some(true), Some(false)),
+        (first["machine"].as_str(), first["inboxes"].clone(), first["created"].as_bool(), again["created"].as_bool()),
+        (Some(REMOTE), json!(["box/in-same0001"]), Some(true), Some(false)),
         "{first} {again}"
     );
     assert!(first["id"].as_str().is_some_and(|id| id.starts_with("box/i-")) && first["id"] == again["id"], "{first} {again}");
@@ -4860,6 +4861,64 @@ fn two_machines_inbox_item_post() {
     on_box.sort();
     assert_eq!(on_box, ["Box PR", "Swept a session, again"], "one item for one key, on box");
     assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "in-same0001"])), ["Local PR"], "the local inbox with the same id is untouched");
+}
+
+#[test]
+fn two_machines_inbox_list_of_a_session_asks_its_machine() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    assert_eq!(local.json(&["inbox", "list", "--session", &Fixture::qualified()])["inboxes"], json!([]));
+    let posted = local.json(&["inbox", "item", "post", "Shipped", "--session", &Fixture::qualified()]);
+    assert_eq!(posted["machine"].as_str(), Some(REMOTE), "{posted}");
+    let listed = local.json(&["inbox", "list", "--session", &Fixture::qualified()]);
+    let row = &listed["inboxes"][0];
+    assert_eq!((row["id"].clone(), row["session"].as_str(), row["machine"].as_str()), (posted["inboxes"][0].clone(), Some(Fixture::qualified().as_str()), Some(REMOTE)), "{listed}");
+    assert_eq!(local.json(&["inbox", "list", "--session", &format!("local/{SAME_ID}")])["inboxes"], json!([]), "this machine's session of the same id has none");
+    assert_eq!(local.json(&["inbox", "list"])["inboxes"], json!([]), "session inboxes are left out");
+    assert_eq!(remote.json(&["inbox", "list", "--session", SAME_ID])["inboxes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn two_machines_inbox_item_post_from_a_session_to_an_inbox_on_the_other_machine_keeps_a_copy() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = remote.json(&["inbox", "create", "Releases"])["id"].as_str().unwrap().strip_prefix("local/").unwrap().to_owned();
+    let inbox = format!("{REMOTE}/{there}");
+
+    let output = local.run_as(SAME_ID, &["inbox", "item", "post", &inbox, "Shipped", "--key", "k"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let posted = common::parse_line(&output.stdout);
+    assert_eq!((posted["machine"].as_str(), posted["inboxes"].clone(), posted["copy"]["machine"].as_str()), (Some(REMOTE), json!([inbox]), Some("local")), "{posted}");
+    assert!(posted["copy"]["id"].as_str().is_some_and(|id| id.starts_with("local/i-")), "{posted}");
+    let own = local.json(&["inbox", "list", "--session", &format!("local/{SAME_ID}")]);
+    assert_eq!(own["inboxes"][0]["id"], posted["copy"]["inbox"], "{own}");
+
+    let back = local.json(&["inbox", "item", "post", "box-bound", "--session", &Fixture::qualified(), "--key", "other"]);
+    assert_eq!((back["machine"].as_str(), back.get("copy")), (Some(REMOTE), None), "{back}");
+    let here = local.json(&["inbox", "create", "Mine"])["id"].as_str().unwrap().to_owned();
+    let both = local.json(&["inbox", "item", "post", &here, "From box", "--session", &Fixture::qualified(), "--key", "b"]);
+    assert_eq!((both["machine"].as_str(), both["copy"]["machine"].as_str()), (Some("local"), Some(REMOTE)), "{both}");
+    assert_eq!(item_titles(&local.json(&["inbox", "item", "list", &here])), ["From box"]);
+}
+
+#[test]
+fn two_machines_inbox_item_post_that_cannot_reach_a_machine_says_what_happened() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = remote.json(&["inbox", "create", "Releases"])["id"].as_str().unwrap().strip_prefix("local/").unwrap().to_owned();
+    let here = local.json(&["inbox", "create", "Mine"])["id"].as_str().unwrap().to_owned();
+    local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": ["/nonexistent/ktrl"]}}, "link": {"list_ms": 15_000}}));
+    wait_for("box to show offline", || local.link_state(REMOTE) != "connected");
+
+    let refused = local.run(&["inbox", "item", "post", &format!("{REMOTE}/{there}"), "Shipped", "--session", &format!("local/{SAME_ID}"), "--key", "k"]);
+    assert_ne!(refused.status.code(), Some(0));
+    assert_eq!(local.json(&["inbox", "list", "--session", &format!("local/{SAME_ID}")])["inboxes"], json!([]), "a post the other machine never took leaves no copy");
+
+    let half = local.run(&["inbox", "item", "post", &here, "Shipped", "--session", &Fixture::qualified(), "--key", "half"]);
+    assert_ne!(half.status.code(), Some(0));
+    let said = stderr(&half);
+    assert!(said.contains("half") && said.contains("puts both right"), "{said}");
+    assert_eq!(item_titles(&local.json(&["inbox", "item", "list", &here])), ["Shipped"]);
 }
 
 #[test]

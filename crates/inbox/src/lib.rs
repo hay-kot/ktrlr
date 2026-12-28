@@ -23,7 +23,11 @@ pub mod workflow;
 /// (`<workflow>/<node>`), whose polls replace only their own memberships.
 pub const POST: &str = "post";
 
+/// The key kind of a question card, keyed by its ask's id, so no post can write over it.
+pub const QUESTION: &str = "question";
+
 pub use store::{
     ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderDelete, FolderPatch, FolderRecord, InboxError, InboxMove, InboxPatch, InboxRecord, InboxStore, Item, ItemEvent, ItemRow,
-    Migration, MigrationCounts, NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, SheetMove, StartHistory, new_folder_id, new_id, new_inbox_id, new_workflow_id,
+    Migration, MigrationCounts, NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, RemovedSessionInbox, SheetMove, StartHistory, new_folder_id, new_id, new_inbox_id,
+    new_workflow_id,
 };

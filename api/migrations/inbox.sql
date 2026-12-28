@@ -132,3 +132,8 @@ UPDATE items SET read_up_to = CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE 
 DROP TABLE marks;
 ALTER TABLE inboxes ADD COLUMN cards TEXT NOT NULL DEFAULT 'full';
 
+-- ktrlr migration 13
+
+ALTER TABLE inboxes ADD COLUMN session TEXT;
+CREATE UNIQUE INDEX inboxes_session ON inboxes(machine, session) WHERE session IS NOT NULL;
+

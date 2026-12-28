@@ -140,6 +140,10 @@ UPDATE items SET read_up_to = CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE 
 DROP TABLE marks;
 ALTER TABLE inboxes ADD COLUMN cards TEXT NOT NULL DEFAULT 'full';
 ",
+    "
+ALTER TABLE inboxes ADD COLUMN session TEXT;
+CREATE UNIQUE INDEX inboxes_session ON inboxes(machine, session) WHERE session IS NOT NULL;
+",
 ];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -226,6 +230,8 @@ pub struct InboxRecord {
     pub notify: FeedNotify,
     /// How much of a card its list shows.
     pub cards: FeedCards,
+    /// The session this is the own inbox of. None for an inbox a person made.
+    pub session: Option<String>,
 }
 
 /// The fields of an inbox to change. A `None` field stays as it is.
@@ -349,6 +355,14 @@ pub struct Pruned {
     pub occurrences: usize,
 }
 
+/// What went with a session's inbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedSessionInbox {
+    pub inbox: String,
+    /// The cards it held that other inboxes still hold. The rest are deleted.
+    pub kept: Vec<String>,
+}
+
 /// Whether `set_archived` changed anything, and the item as it is now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Archive {
@@ -424,11 +438,21 @@ impl InboxStore {
     /// reads) as it was. A change that is a state change or activity adds an event; entering a terminal state archives the item as
     /// `system` and leaving it clears the archive, whoever made it. Returns the item's id.
     pub fn upsert(&mut self, observation: &Observation, now: i64) -> Result<(String, Outcome), InboxError> {
+        let stored = find_item(&self.conn, &observation.key_kind, &observation.key_scope, &observation.key_id)?;
+        self.write(stored, observation, now)
+    }
+
+    /// Like `upsert` for the item with this id, which keeps its own key whatever the observation says.
+    pub fn update(&mut self, id: &str, observation: &Observation, now: i64) -> Result<Outcome, InboxError> {
+        let item = self.get(id)?;
+        Ok(self.write(Some(item), observation, now)?.1)
+    }
+
+    fn write(&mut self, stored: Option<Item>, observation: &Observation, now: i64) -> Result<(String, Outcome), InboxError> {
         let card = &observation.card;
         let data = Value::Object(card.data.clone()).to_string();
         let seen_at = if observation.updated_at > 0 { observation.updated_at } else { now };
         let tx = self.conn.transaction()?;
-        let stored = find_item(&tx, &observation.key_kind, &observation.key_scope, &observation.key_id)?;
         let result = match stored {
             None => {
                 let id = new_id();
@@ -502,10 +526,87 @@ impl InboxStore {
     }
 
     /// Puts `item` in `inbox` for `source`, and takes nothing out: for a source that adds one item at a time, as `inbox_item.post`
-    /// does, where `replace_source` would drop the rest.
-    pub fn add_member(&mut self, inbox: &str, item: &str, source: &str) -> Result<(), InboxError> {
+    /// does, where `replace_source` would drop the rest. Answers whether the inbox did not hold the item before.
+    pub fn add_member(&mut self, inbox: &str, item: &str, source: &str) -> Result<bool, InboxError> {
+        let held = self.conn.query_row("SELECT 1 FROM memberships WHERE inbox = ? AND item_id = ?", params![inbox, item], |_| Ok(())).optional()?.is_some();
         self.conn.execute("INSERT OR IGNORE INTO memberships (inbox, item_id, source) VALUES (?, ?, ?)", params![inbox, item, source])?;
+        Ok(!held)
+    }
+
+    /// Takes `item` out of `inbox`, and deletes it when no other inbox holds it.
+    pub fn leave(&mut self, inbox: &str, item: &str) -> Result<(), InboxError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM memberships WHERE inbox = ? AND item_id = ?", params![inbox, item])?;
+        tx.execute("DELETE FROM items WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM memberships WHERE item_id = ?1)", params![item])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Makes an item count as new: unread wherever it was seen, and first in its lists.
+    pub fn bump(&mut self, id: &str, now: i64) -> Result<(), InboxError> {
+        self.conn.execute("UPDATE items SET last_event_at = MAX(last_event_at, ?) WHERE id = ?", params![now, id])?;
+        Ok(())
+    }
+
+    /// The posted card `inbox` holds under `key`, whatever scope it was first posted with.
+    pub fn posted_card(&self, inbox: &str, key: &str) -> Result<Option<Item>, InboxError> {
+        let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE key_kind = ?1 AND key_id = ?2 AND id IN (SELECT item_id FROM memberships WHERE inbox = ?3)");
+        Ok(self.conn.query_row(&sql, params![crate::POST, key, inbox], row_to_item).optional()?)
+    }
+
+    /// The card of an ask.
+    pub fn question_card(&self, ask: &str) -> Result<Option<Item>, InboxError> {
+        let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE key_kind = ?1 AND key_id = ?2");
+        Ok(self.conn.query_row(&sql, params![crate::QUESTION, ask], row_to_item).optional()?)
+    }
+
+    /// Every question card, as (item, ask).
+    pub fn question_cards(&self) -> Result<Vec<(String, String)>, InboxError> {
+        let mut statement = self.conn.prepare("SELECT id, key_id FROM items WHERE key_kind = ?")?;
+        Ok(statement.query_map(params![crate::QUESTION], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+
+    /// Deletes an item with its memberships, events and image.
+    pub fn delete_item(&mut self, id: &str) -> Result<(), InboxError> {
+        self.conn.execute("DELETE FROM items WHERE id = ?", params![id])?;
+        Ok(())
+    }
+
+    pub fn session_inbox(&self, session: &str) -> Result<Option<InboxRecord>, InboxError> {
+        Ok(self.inboxes()?.into_iter().find(|inbox| inbox.session.as_deref() == Some(session)))
+    }
+
+    /// The session's own inbox, made muted when there is none yet. `title` is only what is kept: a list reads the session's name.
+    pub fn ensure_session_inbox(&mut self, session: &str, title: &str, now: i64) -> Result<InboxRecord, InboxError> {
+        if let Some(inbox) = self.session_inbox(session)? {
+            return Ok(inbox);
+        }
+        let mut made = self.create_inbox(title, None, now)?;
+        made.notify = FeedNotify::Muted;
+        made.session = Some(session.to_owned());
+        self.conn.execute("UPDATE inboxes SET session = ?, notify = ? WHERE machine = ? AND id = ?", params![session, made.notify.as_str(), LOCAL, made.id])?;
+        Ok(made)
+    }
+
+    /// Deletes the session's inbox and every card no other inbox holds. None when the session has no inbox.
+    pub fn delete_session_inbox(&mut self, session: &str) -> Result<Option<RemovedSessionInbox>, InboxError> {
+        let Some(inbox) = self.session_inbox(session)? else { return Ok(None) };
+        self.wiring_changes += 1;
+        let tx = self.conn.transaction()?;
+        let cards: Vec<String> = {
+            let mut statement = tx.prepare("SELECT DISTINCT item_id FROM memberships WHERE inbox = ?")?;
+            statement.query_map(params![inbox.id], |row| row.get(0))?.collect::<Result<_, _>>()?
+        };
+        tx.execute("DELETE FROM inboxes WHERE machine = ? AND id = ?", params![LOCAL, inbox.id])?;
+        tx.execute("DELETE FROM memberships WHERE inbox = ?", params![inbox.id])?;
+        let mut kept = Vec::new();
+        for card in cards {
+            if tx.execute("DELETE FROM items WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM memberships WHERE item_id = ?1)", params![card])? == 0 {
+                kept.push(card);
+            }
+        }
+        tx.commit()?;
+        Ok(Some(RemovedSessionInbox { inbox: inbox.id, kept }))
     }
 
     /// Feeds a state learned by asking the source about one item, as an observation of the item with that state and the time `now`.
@@ -748,7 +849,7 @@ impl InboxStore {
 
     /// The inboxes of this machine, in the order people put them.
     pub fn inboxes(&self) -> Result<Vec<InboxRecord>, InboxError> {
-        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at, notify, cards FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
+        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at, notify, cards, session FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
         let rows = statement.query_map(params![LOCAL], |row| {
             let (notify, cards): (String, String) = (row.get(5)?, row.get(6)?);
             Ok(InboxRecord {
@@ -759,6 +860,7 @@ impl InboxStore {
                 created_at: row.get(4)?,
                 notify: FeedNotify::parse(&notify).unwrap_or_default(),
                 cards: FeedCards::parse(&cards).unwrap_or_default(),
+                session: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -786,7 +888,7 @@ impl InboxStore {
         let id = new_inbox_id();
         let position: i64 = self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM inboxes WHERE machine = ?", params![LOCAL], |row| row.get(0))?;
         self.conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![LOCAL, id, title, folder, position, now])?;
-        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now, notify: FeedNotify::default(), cards: FeedCards::default() })
+        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now, notify: FeedNotify::default(), cards: FeedCards::default(), session: None })
     }
 
     /// Applies `patch` to an inbox. The id stays.
@@ -809,7 +911,7 @@ impl InboxStore {
         let order = match before {
             None => None,
             Some(before) => {
-                let siblings = self.inboxes()?.into_iter().filter(|i| i.folder == folder).map(|i| i.id).collect();
+                let siblings = self.inboxes()?.into_iter().filter(|i| i.folder == folder && i.session.is_none()).map(|i| i.id).collect();
                 Some(place_before(siblings, id, before, "inbox")?)
             }
         };
@@ -1344,7 +1446,10 @@ mod tests {
             conn.execute("INSERT INTO marks (machine, inbox, seen_up_to) VALUES ('local', 'in-1', 1796464800000)", []).unwrap();
         }
         let mut store = InboxStore::open(&path).unwrap();
-        assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent, cards: FeedCards::Full }]);
+        assert_eq!(
+            store.inboxes().unwrap(),
+            [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent, cards: FeedCards::Full, session: None }]
+        );
         assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 5 }, "what was read and the archive stay");
         for (id, key_kind, scope, key, _, _, _, _, payload) in &old[..5] {
             let item = store.get(id).unwrap();
@@ -1729,7 +1834,16 @@ mod tests {
         assert_eq!(store.absent_members("wf-aaaaaaaa/builds", &[]).unwrap().len(), 1);
         assert_eq!(
             store.inboxes().unwrap(),
-            [InboxRecord { id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()), position: 0, created_at: 99, notify: FeedNotify::Urgent, cards: FeedCards::Full }]
+            [InboxRecord {
+                id: "in-cccccccc".into(),
+                title: "Mine".into(),
+                folder: Some("fo-bbbbbbbb".into()),
+                position: 0,
+                created_at: 99,
+                notify: FeedNotify::Urgent,
+                cards: FeedCards::Full,
+                session: None
+            }]
         );
         assert_eq!(store.count_migration(&migration).unwrap(), MigrationCounts::default());
     }
@@ -1806,6 +1920,67 @@ mod tests {
         assert_eq!((listed[0].name.as_str(), listed[0].collapsed), ("Jobs", true), "a rename keeps the fold");
         let opened = store.update_folder(&work.id, FolderPatch { collapsed: Some(false), ..Default::default() }).unwrap();
         assert!(!opened.collapsed);
+    }
+
+    fn posted(scope: &str, key: &str, title: &str) -> Observation {
+        Observation { key_kind: POST.into(), key_scope: scope.into(), key_id: key.into(), updated_at: 0, card: Card { title: title.into(), ..Card::default() } }
+    }
+
+    #[test]
+    fn an_older_database_keeps_its_inboxes_and_cards_and_gains_session_inboxes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before_sessions = MIGRATIONS.iter().position(|sql| sql.contains("inboxes_session")).unwrap();
+            for (index, sql) in MIGRATIONS[..before_sessions].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO inboxes (machine, id, title, folder, position, created_at, notify) VALUES ('local', 'in-old', 'Old', NULL, 0, 1, 'every');
+                 INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, data, first_seen_at, last_event_at)
+                   VALUES ('i-old', 'local', 'post', 'in-old', 'k', 'Kept', '', 'note', '', '{}', 1, 1);
+                 INSERT INTO memberships (inbox, item_id, source) VALUES ('in-old', 'i-old', 'post');",
+            )
+            .unwrap();
+        }
+        let mut store = InboxStore::open(&path).unwrap();
+        let old = store.inbox("in-old").unwrap();
+        assert_eq!((old.title.as_str(), old.notify, old.session), ("Old", FeedNotify::Every, None));
+        assert_eq!(store.posted_card("in-old", "k").unwrap().unwrap().card.title, "Kept");
+        let own = store.ensure_session_inbox("s-1", "Fix menu", 2).unwrap();
+        assert_eq!((own.notify, own.session.as_deref()), (FeedNotify::Muted, Some("s-1")));
+        assert_eq!(store.ensure_session_inbox("s-1", "Renamed", 3).unwrap(), own, "one inbox for a session");
+    }
+
+    #[test]
+    fn a_key_names_a_card_by_membership_and_a_session_inbox_takes_its_own_cards_with_it() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let named = store.create_inbox("Named", None, 1).unwrap().id;
+        let own = store.ensure_session_inbox("s-1", "Fix menu", 1).unwrap().id;
+        let shared = store.upsert(&posted(&named, "k", "Shared"), 1).unwrap().0;
+        assert!(store.add_member(&own, &shared, POST).unwrap());
+        assert!(store.add_member(&named, &shared, POST).unwrap());
+        assert!(!store.add_member(&named, &shared, POST).unwrap(), "a repeat is no new membership");
+        let alone = store.upsert(&posted(&own, "mine", "Alone"), 1).unwrap().0;
+        store.add_member(&own, &alone, POST).unwrap();
+        assert_eq!(store.posted_card(&named, "k").unwrap().unwrap().id, shared);
+        assert_eq!(store.posted_card(&own, "k").unwrap().unwrap().id, shared);
+        assert!(store.posted_card(&named, "mine").unwrap().is_none(), "a key names only a card the inbox holds");
+
+        let updated = store.update(&shared, &posted(&own, "k", "Said again"), 2).unwrap();
+        assert_eq!(updated, Outcome::Updated);
+        assert_eq!((store.get(&shared).unwrap().key_scope, store.get(&shared).unwrap().card.title), (named.clone(), "Said again".to_owned()), "an update by id keeps the scope");
+
+        let removed = store.delete_session_inbox("s-1").unwrap().unwrap();
+        assert_eq!((removed.inbox, removed.kept), (own.clone(), vec![shared.clone()]));
+        assert!(store.get(&alone).is_err(), "a card no inbox holds is deleted");
+        assert_eq!(store.inboxes_of(&shared).unwrap(), [named.clone()]);
+        assert!(store.delete_session_inbox("s-1").unwrap().is_none());
+
+        store.leave(&named, &shared).unwrap();
+        assert!(store.get(&shared).is_err(), "leaving its last inbox deletes a card");
     }
 
     #[test]

@@ -36723,7 +36723,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs.",
+      "guidance": "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs. A session's own inbox is refused: it goes when the session is recycled or deleted.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -36773,12 +36773,19 @@
     },
     {
       "effect": "read",
-      "guidance": "An inbox is a destination on one machine, with or without a workflow that feeds it. Every machine keeps its own, so every row names its machine, and the ids start with it. Each inbox is shown with its unread and open counts, its folder and its tags. A folder shows even when it holds no inbox. A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list.",
+      "guidance": "An inbox is a destination on one machine, with or without a workflow that feeds it. Every machine keeps its own, so every row names its machine, and the ids start with it. Each inbox is shown with its unread and open counts, its folder and its tags. A folder shows even when it holds no inbox. A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list. A session's own inbox is left out: ask for it with session.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "machine": {
             "description": "Only this machine's inboxes. Default: every linked machine, and this one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Only this session's own inbox, on the session's machine: an id as `session.list` shows it, or a name. No row while the session has posted\nno card and asked nothing. Without it, the inboxes people made: no session's.",
             "type": [
               "string",
               "null"
@@ -36913,6 +36920,13 @@
                 "description": "Where the inbox sits among the others: lower first.",
                 "format": "int64",
                 "type": "integer"
+              },
+              "session": {
+                "description": "The session this is the own inbox of, as `<machine>/<id>`. Its title is that session's name. Absent for an inbox a person made.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tags": {
                 "description": "The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.",
@@ -37137,7 +37151,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox.",
+      "guidance": "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox. A session's own inbox follows its session and is refused.",
       "input_schema": {
         "$defs": {
           "InboxCards": {
@@ -37777,13 +37791,16 @@
                   "null"
                 ]
               },
+              "ask": {
+                "description": "The ask of a question card, as ask.list has it at this moment. Absent for every other card, and when the ask is gone."
+              },
               "body": {
                 "description": "Markdown, or an empty string.",
                 "type": "string"
               },
               "data": {
                 "additionalProperties": true,
-                "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.",
+                "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. question: ask, the ask's id. A note a workflow delivered has the other fields its source sent.",
                 "type": "object"
               },
               "id": {
@@ -37791,7 +37808,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "`note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.",
+                "description": "`note`, `release`, `pr`, `chart` or `image`, `issue` for a GitHub issue a workflow delivered, or `question` for the card of an ask.",
                 "type": "string"
               },
               "last_event_at": {
@@ -37966,7 +37983,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Post a result a person would want hours later: something shipped, broke, or needs a decision. Do not post progress, plans, or that work started. Put the outcome in the title (\"v2.14.0 is live\"). Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when it was archived. level says what happened. urgent says whether to interrupt, so most cards are not urgent. Post to an inbox the user or the workspace named.",
+      "guidance": "Post a result worth reading later, never progress. Say the outcome in the title. It goes to your session's inbox by itself: name an inbox only when it matters outside the session. The same key replaces the card. To an inbox on another machine, both get a copy, and a post without inbox updates only the session's. Only a machine linked to from here can be reached.",
       "input_schema": {
         "$defs": {
           "CardKind": {
@@ -38027,11 +38044,14 @@
             ]
           },
           "inbox": {
-            "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
-            "type": "string"
+            "description": "An inbox to put the card in besides the session's own, as `<machine>/<id>`. A bare `<id>` is this machine's.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "key": {
-            "description": "Names the card within the inbox: a post with a key the inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.",
+            "description": "Names the card: a post with a key that the named inbox or the session's inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.",
             "type": [
               "string",
               "null"
@@ -38046,7 +38066,14 @@
             "default": "info"
           },
           "machine": {
-            "description": "The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.",
+            "description": "The machine whose inbox to post to. Default: the machine the inbox id names, else the session's, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session whose own inbox gets the card: an id or a name, `box/<id>` for another machine's. Default: the calling session.",
             "type": [
               "string",
               "null"
@@ -38069,7 +38096,6 @@
           }
         },
         "required": [
-          "inbox",
           "title"
         ],
         "title": "InboxItemPostIn",
@@ -38078,8 +38104,41 @@
       "layer": "core",
       "name": "inbox_item.post",
       "output_schema": {
+        "$defs": {
+          "InboxItemCopy": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "inbox": {
+                "description": "The session's inbox.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "inbox"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "copy": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InboxItemCopy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The card in the session's inbox, when the named inbox is on another machine than the session: each machine keeps its own."
+          },
           "created": {
             "description": "True when the post added the card, false when it updated the one with this key.",
             "type": "boolean"
@@ -38088,11 +38147,15 @@
             "description": "The item's id.",
             "type": "string"
           },
-          "inbox": {
-            "type": "string"
+          "inboxes": {
+            "description": "The inboxes the card is in, the session's own first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "key": {
-            "description": "The key the card has in the inbox: post with it again to update the card.",
+            "description": "The key the card has: post with it again to update the card.",
             "type": "string"
           },
           "machine": {
@@ -38102,14 +38165,14 @@
         "required": [
           "id",
           "machine",
-          "inbox",
+          "inboxes",
           "key",
           "created"
         ],
         "title": "InboxItemPostOut",
         "type": "object"
       },
-      "summary": "Post a card to an inbox, or update one by its key",
+      "summary": "Post a card to the session's inbox and to a named one, or update it by its key",
       "toolset": "inbox"
     },
     {
@@ -38310,13 +38373,16 @@
               "null"
             ]
           },
+          "ask": {
+            "description": "The ask of a question card, as ask.list has it at this moment. Absent for every other card, and when the ask is gone."
+          },
           "body": {
             "description": "Markdown, or an empty string.",
             "type": "string"
           },
           "data": {
             "additionalProperties": true,
-            "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.",
+            "description": "The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.\nimage: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. question: ask, the ask's id. A note a workflow delivered has the other fields its source sent.",
             "type": "object"
           },
           "events": {
@@ -38344,14 +38410,14 @@
             "type": "string"
           },
           "key_kind": {
-            "description": "What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox and the key.",
+            "description": "What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox it was first posted to and the key. For a question card: `question`, the session's inbox and the ask's id.",
             "type": "string"
           },
           "key_scope": {
             "type": "string"
           },
           "kind": {
-            "description": "`note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.",
+            "description": "`note`, `release`, `pr`, `chart` or `image`, `issue` for a GitHub issue a workflow delivered, or `question` for the card of an ask.",
             "type": "string"
           },
           "last_event_at": {

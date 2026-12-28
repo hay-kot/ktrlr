@@ -201,6 +201,13 @@ fn apply_inbox_to_cache(state: &mut State, machine: &str, data: &Value) {
     save_rows(state, machine, INBOX, &rows);
 }
 
+fn drop_inbox_from_cache(state: &mut State, machine: &str, data: &Value) {
+    let Some(inbox) = data["inbox"].as_str() else { return };
+    let Some((_, mut rows)) = cached_rows(state, machine, INBOX) else { return };
+    rows.retain(|row| row["inbox"].as_str() != Some(inbox));
+    save_rows(state, machine, INBOX, &rows);
+}
+
 /// A card or a notify node on the machine raised a notification. This daemon's history keeps the row, under the machine's name, so the apps of this
 /// daemon show it and its unread count includes it. The machine's own app list is not used: `deliver_to` is the app the machine was told about. `target_url` is validated again, since the hub opens it in the person's browser.
 fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
@@ -432,6 +439,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Tags => apply_tags_to_cache(&mut state, machine, &event.data),
         Topic::Reviews => apply_reviews_to_cache(&mut state, machine, &event.data),
         Topic::Inbox if event.kind == "inbox.changed" => apply_inbox_to_cache(&mut state, machine, &event.data),
+        Topic::Inbox if event.kind == "inbox.deleted" => drop_inbox_from_cache(&mut state, machine, &event.data),
         Topic::Inbox if event.kind == "inbox.notify" => {
             append_notify_row(&mut state, machine, &event.data);
             state.linked_agents.notify_rows.took(machine, event.data["notification"].as_i64());

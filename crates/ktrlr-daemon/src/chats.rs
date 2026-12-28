@@ -160,6 +160,13 @@ pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcErr
     Ok(())
 }
 
+/// Takes back the record of a chat whose create failed.
+fn drop_record(inner: &Arc<Inner>, session: &str) {
+    let mut state = inner.state();
+    let _ = state.sessions.delete(session);
+    crate::inbox::forget_session(&mut state, session);
+}
+
 /// Starts a chat and answers it active, with its agent's terminal. Nothing is saved when the workspace or the terminal fails.
 pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionView, RpcError> {
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
@@ -202,14 +209,14 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     if let Some(id) = &spec.resume
         && let Err(e) = crate::conversation::bring_transcript(inner, &session, identity, id)
     {
-        let _ = inner.state().sessions.delete(&session.id);
+        drop_record(inner, &session.id);
         return Err(e);
     }
     let since = crate::conversation::since(inner, &session.id, &row.name);
     let token = match agent_sessions::issue_token(inner, &session.id) {
         Ok(token) => token,
         Err(e) => {
-            let _ = inner.state().sessions.delete(&session.id);
+            drop_record(inner, &session.id);
             return Err(e);
         }
     };
@@ -219,7 +226,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         && let Err(e) = agent_sessions::start_agent_terminal(inner, &session, &row, since, Some(&token), Some(prompt), &mut |_| {}, |_| {})
         && !crate::conversation::ended_since(inner, &session.id, &row.name, since)
     {
-        let _ = inner.state().sessions.delete(&session.id);
+        drop_record(inner, &session.id);
         return Err(e);
     }
     let session = inner.state().sessions.get(&session.id).map_err(store_error)?;
@@ -335,6 +342,7 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
     {
         let mut state = inner.state();
         state.sessions.delete(&session.id).map_err(store_error)?;
+        crate::inbox::forget_session(&mut state, &session.id);
         state.live.terminals.remove(&session.id);
         state.live.published.remove(&session.id);
         pins::forget_session(&mut state, sessions::LOCAL_MACHINE, &session.id);

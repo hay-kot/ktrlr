@@ -176,12 +176,12 @@ pub struct InboxCard {
     pub level: CardLevel,
     /// Worth an interruption.
     pub urgent: bool,
-    /// `note`, `release`, `pr`, `chart` or `image`, or `issue` for a GitHub issue a workflow delivered.
+    /// `note`, `release`, `pr`, `chart` or `image`, `issue` for a GitHub issue a workflow delivered, or `question` for the card of an ask.
     pub kind: String,
     /// What the source says of the thing, lowercase: `open`, `closed` or `merged` for GitHub. An empty string for a card nobody follows.
     pub state: String,
     /// The kind's own fields. release: version, highlights. pr: repo, num, author, branch, ci, review, additions, deletions, labels, from GitHub. chart: the `ktrlr-chart` keys.
-    /// image: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. A note a workflow delivered has the other fields its source sent.
+    /// image: media_type, width, height, size, digest, alt; read the bytes with inbox_item.image. question: ask, the ask's id. A note a workflow delivered has the other fields its source sent.
     pub data: Map<String, Value>,
 }
 
@@ -200,6 +200,11 @@ impl From<InboxCard> for card::Card {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxListIn {
+    /// Only this session's own inbox, on the session's machine: an id as `session.list` shows it, or a name. No row while the session has posted
+    /// no card and asked nothing. Without it, the inboxes people made: no session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
     /// Only this machine's inboxes. Default: every linked machine, and this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -234,6 +239,9 @@ pub struct InboxRow {
     pub tags: Vec<String>,
     /// The tags of the inbox's folder and of the folders around it, each once, empty when it sits in none.
     pub folder_tags: Vec<String>,
+    /// The session this is the own inbox of, as `<machine>/<id>`. Its title is that session's name. Absent for an inbox a person made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// A named group of inboxes and folders on one machine.
@@ -272,7 +280,7 @@ impl Op for InboxList {
         summary: "List the inboxes and folders of every machine with unread counts",
         guidance: "An inbox is a destination on one machine, with or without a workflow that feeds it. Every machine keeps its own, so every row names its machine, and the ids start with it. \
                    Each inbox is shown with its unread and open counts, its folder and its tags. A folder shows even when it holds no inbox. \
-                   A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list.",
+                   A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list. A session's own inbox is left out: ask for it with session.",
     };
     type In = InboxListIn;
     type Out = InboxListOut;
@@ -398,7 +406,7 @@ impl Op for InboxUpdate {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Rename an inbox, move it, or set which of its cards notify and how much of them it shows",
-        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox.",
+        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox. A session's own inbox follows its session and is refused.",
     };
     type In = InboxUpdateIn;
     type Out = InboxCreateOut;
@@ -441,7 +449,7 @@ impl Op for InboxDelete {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Delete an inbox with its memberships and tags",
-        guidance: "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs.",
+        guidance: "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs. A session's own inbox is refused: it goes when the session is recycled or deleted.",
     };
     type In = InboxDeleteIn;
     type Out = InboxDeleteOut;
@@ -663,6 +671,9 @@ pub struct InboxItemRow {
     /// The tags the item gets from the listed inbox, its folder and the item's repository on the machine that keeps the inbox. Items have no tags of their own.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The ask of a question card, as ask.list has it at this moment. Absent for every other card, and when the ask is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -719,7 +730,7 @@ pub struct InboxItemShowOut {
     pub machine: String,
     #[serde(flatten)]
     pub card: InboxCard,
-    /// What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox and the key.
+    /// What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`). For a posted card: `post`, the inbox it was first posted to and the key. For a question card: `question`, the session's inbox and the ask's id.
     pub key_kind: String,
     pub key_scope: String,
     pub key_id: String,
@@ -732,6 +743,9 @@ pub struct InboxItemShowOut {
     pub archived_reason: Option<String>,
     /// What happened to the item, newest first, at most 100.
     pub events: Vec<InboxItemEvent>,
+    /// The ask of a question card, as ask.list has it at this moment. Absent for every other card, and when the ask is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -903,10 +917,12 @@ fn parse_data(text: &str) -> Result<Map<String, Value>, String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[command(allow_missing_positional = true)]
 pub struct InboxItemPostIn {
-    /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
+    /// An inbox to put the card in besides the session's own, as `<machine>/<id>`. A bare `<id>` is this machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
-    pub inbox: String,
+    pub inbox: Option<String>,
     /// The card's title: one line that says the outcome.
     #[arg(index = 2)]
     pub title: String,
@@ -925,7 +941,7 @@ pub struct InboxItemPostIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub url: Option<String>,
-    /// Names the card within the inbox: a post with a key the inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.
+    /// Names the card: a post with a key that the named inbox or the session's inbox holds replaces that card instead of adding one. Default: the link for a pr card, else a new key, so every post adds a card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub key: Option<String>,
@@ -936,7 +952,11 @@ pub struct InboxItemPostIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_data)]
     pub data: Option<Map<String, Value>>,
-    /// The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.
+    /// The session whose own inbox gets the card: an id or a name, `box/<id>` for another machine's. Default: the calling session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// The machine whose inbox to post to. Default: the machine the inbox id names, else the session's, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -980,8 +1000,11 @@ fn check_image(data: &Map<String, Value>) -> Result<(), RpcError> {
 
 impl Validate for InboxItemPostIn {
     fn validate(&self) -> Result<(), RpcError> {
-        check_inbox(&self.inbox)?;
+        self.inbox.as_deref().map_or(Ok(()), check_inbox)?;
         check_machine(&self.machine)?;
+        if self.session.as_deref().is_some_and(|session| session.trim().is_empty()) {
+            return Err(invalid("session is empty"));
+        }
         let title = self.title.trim();
         if title.is_empty() {
             return Err(invalid("give the card a title"));
@@ -1011,11 +1034,23 @@ pub struct InboxItemPostOut {
     /// The item's id.
     pub id: String,
     pub machine: String,
-    pub inbox: String,
-    /// The key the card has in the inbox: post with it again to update the card.
+    /// The inboxes the card is in, the session's own first.
+    pub inboxes: Vec<String>,
+    /// The key the card has: post with it again to update the card.
     pub key: String,
     /// True when the post added the card, false when it updated the one with this key.
     pub created: bool,
+    /// The card in the session's inbox, when the named inbox is on another machine than the session: each machine keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<InboxItemCopy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemCopy {
+    pub id: String,
+    pub machine: String,
+    /// The session's inbox.
+    pub inbox: String,
 }
 
 pub struct InboxItemPost;
@@ -1026,10 +1061,9 @@ impl Op for InboxItemPost {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Post a card to an inbox, or update one by its key",
-        guidance: "Post a result a person would want hours later: something shipped, broke, or needs a decision. Do not post progress, plans, or that work started. Put the outcome in the title (\"v2.14.0 is live\"). \
-                   Keep one card per thing: a post with the same key replaces the whole card, moves it to the top, makes it unread when something changed, and brings it back when it was archived. \
-                   level says what happened. urgent says whether to interrupt, so most cards are not urgent. Post to an inbox the user or the workspace named.",
+        summary: "Post a card to the session's inbox and to a named one, or update it by its key",
+        guidance: "Post a result worth reading later, never progress. Say the outcome in the title. It goes to your session's inbox by itself: name an inbox only when it matters outside the session. \
+                   The same key replaces the card. To an inbox on another machine, both get a copy, and a post without inbox updates only the session's. Only a machine linked to from here can be reached.",
     };
     type In = InboxItemPostIn;
     type Out = InboxItemPostOut;
@@ -1237,14 +1271,15 @@ mod tests {
                 check::<InboxItemPrIn>(json!({"item": "i-1", "machine": machine})),
                 check::<InboxSeenIn>(json!({"inbox": "in-1", "machine": machine})),
                 check::<InboxItemPostIn>(json!({"inbox": "in-1", "title": "t", "machine": machine})),
+                check::<InboxListIn>(json!({"session": "s-1", "machine": machine})),
                 check::<InboxItemImageIn>(json!({"item": "i-1", "machine": machine})),
                 check::<InboxItemArchiveIn>(json!({"item": "i-1", "machine": machine})),
             ]
             .map(|r| r.is_ok())
         };
-        assert_eq!(ok(json!("box")), [true; 14]);
-        assert_eq!(ok(Value::Null), [true; 14]);
-        assert_eq!(ok(json!(" ")), [false; 14]);
+        assert_eq!(ok(json!("box")), [true; 15]);
+        assert_eq!(ok(Value::Null), [true; 15]);
+        assert_eq!(ok(json!(" ")), [false; 15]);
     }
 
     #[test]
@@ -1331,6 +1366,8 @@ mod tests {
             check::<InboxItemPostIn>(v)
         };
         assert!(post(json!({})).is_ok());
+        assert!(check::<InboxItemPostIn>(json!({"title": "t"})).is_ok(), "the inbox is optional");
+        assert!(post(json!({"session": " "})).is_err());
         assert!(post(json!({"inbox": "a/b/c"})).is_err());
         assert!(post(json!({"title": " "})).is_err());
         assert!(post(json!({"title": "é".repeat(MAX_POST_TITLE)})).is_ok(), "the title counts characters, not bytes");

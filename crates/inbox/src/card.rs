@@ -45,10 +45,12 @@ pub enum Kind {
     Image,
     /// A GitHub issue. Only a workflow's GitHub source delivers one.
     Issue,
+    /// A question an agent asked: `data.ask` is the ask's id, and the card shows what the ask holds. Only the daemon makes one.
+    Question,
 }
 
 impl Kind {
-    const ALL: [Kind; 6] = [Kind::Note, Kind::Release, Kind::Pr, Kind::Chart, Kind::Image, Kind::Issue];
+    const ALL: [Kind; 7] = [Kind::Note, Kind::Release, Kind::Pr, Kind::Chart, Kind::Image, Kind::Issue, Kind::Question];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,6 +60,7 @@ impl Kind {
             Kind::Chart => "chart",
             Kind::Image => "image",
             Kind::Issue => "issue",
+            Kind::Question => "question",
         }
     }
 
@@ -160,6 +163,7 @@ pub fn check_data(kind: Kind, data: &Map<String, Value>) -> Result<(), String> {
         Kind::Chart => ktrlr_chart::from_json(&Value::Object(data.clone())).map(drop),
         Kind::Note | Kind::Pr | Kind::Image | Kind::Issue if data.is_empty() => Ok(()),
         Kind::Note | Kind::Pr | Kind::Image | Kind::Issue => Err(format!("a {} card takes no data", kind.as_str())),
+        Kind::Question => Err("only ask.create makes a question card".to_owned()),
     }
 }
 

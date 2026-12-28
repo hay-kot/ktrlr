@@ -12,11 +12,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
+use ktrlr_ops::Validate;
 use ktrlr_ops::agent::repos::RepoListIn;
 use ktrlr_ops::agent::reviews::ReviewListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
-use ktrlr_ops::core::inbox::InboxListIn;
+use ktrlr_ops::core::inbox::{CardKind, InboxItemPostIn, InboxListIn};
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, RunListIn};
 use ktrlr_ops::core::tags::TagListIn;
@@ -721,6 +722,9 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
     if method == "inbox.list" || method == "workflow.list" {
         return list_inboxes(inner, caller, method, params);
     }
+    if method == "inbox_item.post" {
+        return post_item(inner, caller, params);
+    }
     let named = params["machine"].as_str().map(str::to_owned);
     let mut of_id = None;
     let keys = id_keys(method);
@@ -789,6 +793,128 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
     Routed::Done(answer)
 }
 
+/// `inbox_item.post` names two places, the session's inbox and an inbox of choice. One on one machine goes there as it is. On two, the
+/// named inbox's machine takes the card first and the session's machine a copy with the same key: nothing moves between machines.
+fn post_item(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let input = match serde_json::from_value::<InboxItemPostIn>(params.clone()) {
+        Ok(input) if input.validate().is_ok() => input,
+        // The op says what is wrong with it.
+        _ => return Routed::Here(params),
+    };
+    let place = |reference: &str| {
+        let (target, rest) = split(inner, reference);
+        match target {
+            Target::There(machine) => (Some(machine), rest.to_owned()),
+            Target::Here => ((rest != reference).then(|| LOCAL.to_owned()), rest.to_owned()),
+        }
+    };
+    let clash = |named: &str, other: &str| Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("machine is {named}, but the id is of {other}")).hint("drop machine: the id names it")));
+    let inbox = input.inbox.as_deref().map(place);
+    let mut session = input.session.as_deref().map(place);
+    let named = input.machine.as_deref();
+    let inbox = match inbox {
+        Some((machine, id)) => {
+            if let (Some(named), Some(of_id)) = (named, &machine)
+                && named != of_id
+            {
+                return clash(named, of_id);
+            }
+            Some((machine.or_else(|| named.map(str::to_owned)).unwrap_or_else(|| LOCAL.to_owned()), id))
+        }
+        None => None,
+    };
+    if session.is_none() {
+        let state = inner.state();
+        session = crate::inbox::posting_session(&state, caller, None).ok().flatten().map(|own| (Some(LOCAL.to_owned()), own.id));
+    }
+    // Without an inbox, `machine` is the session's.
+    if let (None, Some(named), Some((Some(of_id), _))) = (&inbox, named, &session)
+        && named != of_id
+    {
+        return clash(named, of_id);
+    }
+    let session = session.map(|(machine, id)| {
+        let fallback = if inbox.is_none() { named.unwrap_or(LOCAL) } else { LOCAL };
+        (machine.unwrap_or_else(|| fallback.to_owned()), id)
+    });
+    for (machine, _) in inbox.iter().chain(&session) {
+        if machine != LOCAL && !linked(inner, machine) {
+            return Routed::Done(Err(not_linked(machine)));
+        }
+    }
+    let machine = match (&inbox, &session) {
+        (Some((to, _)), Some((of, _))) if to != of => return Routed::Done(post_to_both(inner, caller, params, &input, inbox.as_ref(), session.as_ref())),
+        (Some((machine, _)), _) | (None, Some((machine, _))) => machine.clone(),
+        (None, None) => named.unwrap_or(LOCAL).to_owned(),
+    };
+    if machine != LOCAL && !linked(inner, &machine) {
+        return Routed::Done(Err(not_linked(&machine)));
+    }
+    let own = |id: &str| if machine == LOCAL { id.to_owned() } else { format!("{LOCAL}/{id}") };
+    if let Some((_, id)) = &inbox {
+        params["inbox"] = json!(own(id));
+    }
+    // A session the call did not name is the caller's: only another machine has to be told it.
+    if let Some((_, id)) = &session
+        && (input.session.is_some() || machine != LOCAL)
+    {
+        params["session"] = json!(own(id));
+    }
+    params["machine"] = json!(LOCAL);
+    if machine == LOCAL { Routed::Here(params) } else { Routed::Done(forward(inner, &machine, "inbox_item.post", params, Duration::ZERO)) }
+}
+
+fn post_to_both(
+    inner: &Arc<Inner>,
+    caller: Option<&Caller>,
+    mut params: Value,
+    input: &InboxItemPostIn,
+    inbox: Option<&(String, String)>,
+    session: Option<&(String, String)>,
+) -> Result<Value, RpcError> {
+    let ((to, inbox), (of, session)) = (inbox.expect("an inbox"), session.expect("a session"));
+    // A session of this machine that has no inbox must not leave a card behind on the other one.
+    if of == LOCAL && input.session.is_some() {
+        crate::inbox::posting_session(&inner.state(), caller, Some(session))?;
+    }
+    let key = match &input.key {
+        Some(key) => key.clone(),
+        None if input.kind == CardKind::Pr => input.url.as_deref().unwrap_or_default().trim().to_owned(),
+        None => ktrlr_kernel::random_id("post-"),
+    };
+    params["key"] = json!(key);
+    params["machine"] = json!(LOCAL);
+    let object = params.as_object_mut().expect("a post is an object");
+    object.remove("inbox");
+    object.remove("session");
+    let send = |machine: &str, field: &str, id: &str| {
+        let mut params = params.clone();
+        if machine != LOCAL {
+            params[field] = json!(format!("{LOCAL}/{id}"));
+            return forward(inner, machine, "inbox_item.post", params, Duration::ZERO);
+        }
+        params[field] = json!(id);
+        // No caller: the half for the named inbox must not go to the caller's session too.
+        let mut reply = crate::call_here(inner, None, "inbox_item.post", params)?;
+        qualify::inbox_reply(LOCAL, "inbox_item.post", &mut reply);
+        Ok(reply)
+    };
+    let again = format!("The card has the key {key:?}: a post with it puts both right");
+    let mut reply = send(to, "inbox", inbox).map_err(|mut error| {
+        // Only an answer that never came leaves the card in doubt.
+        if error.kind() == ErrorKind::Unavailable && !error.message.ends_with("nothing changed") {
+            error.message = format!("{}. {again}", error.message);
+        }
+        error
+    })?;
+    let copy = send(of, "session", session).map_err(|mut error| {
+        error.message = format!("the card is posted on {to}, but not in the session's inbox: {}. {again}", error.message);
+        error
+    })?;
+    reply["copy"] = json!({ "id": copy["id"], "machine": copy["machine"], "inbox": copy["inboxes"][0] });
+    Ok(reply)
+}
+
 /// The inputs of the inbox and workflow ops that name a record by id.
 const ID_KEYS: &[&str] = &["inbox", "folder", "parent", "item", "workflow"];
 
@@ -810,16 +936,28 @@ fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, param
     };
     let keys: &[&str] = if method == "inbox.list" { &["inboxes", "folders"] } else { &["workflows", "sources"] };
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
-    let wanted = input.machine.as_deref();
+    // A session's inbox is on the session's machine, so only that one is asked.
+    let session = input.session.as_deref().filter(|_| method == "inbox.list");
+    let of_session = match session.map(|session| only_machine(inner, input.machine.as_deref(), &[Some(session)])).transpose() {
+        Ok(machine) => machine.flatten(),
+        Err(e) => return Routed::Done(Err(e)),
+    };
+    let wanted = of_session.as_deref().or(input.machine.as_deref());
+    let session = session.map(|session| split(inner, session).1.to_owned());
     let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.is_none_or(|w| w == name.as_str())).cloned().collect();
     let with_local = wanted.is_none_or(|w| w == LOCAL);
     if !with_local && names.is_empty() {
         return Routed::Done(Err(not_linked(wanted.unwrap_or_default())));
     }
     let list_deadline = crate::lock(&inner.config).link.list();
-    let own_params = json!({ "machine": LOCAL });
+    let mut own_params = json!({ "machine": LOCAL });
+    let mut their_params = own_params.clone();
+    if let Some(session) = &session {
+        own_params["session"] = json!(session);
+        their_params["session"] = json!(format!("{LOCAL}/{session}"));
+    }
     let (own, answers) = std::thread::scope(|scope| {
-        let jobs: Vec<_> = names.iter().map(|name| scope.spawn(|| list_machine_inbox(inner, name, method, &own_params, list_deadline))).collect();
+        let jobs: Vec<_> = names.iter().map(|name| scope.spawn(|| list_machine_inbox(inner, name, method, &their_params, list_deadline))).collect();
         let own = with_local.then(|| crate::call_here(inner, caller, method, own_params.clone()));
         (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
     });

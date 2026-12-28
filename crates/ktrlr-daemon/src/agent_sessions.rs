@@ -1017,8 +1017,10 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
     }
     next.updated_at = Timestamp::now();
     let mut state = inner.state();
-    if let Err(e) = state.sessions.save(&next) {
-        tracing::error!(session = %next.id, error = %e, "cannot save a session");
+    match state.sessions.save(&next) {
+        Ok(()) if !to.holds_name() => crate::inbox::forget_session(&mut state, &next.id),
+        Ok(()) => {}
+        Err(e) => tracing::error!(session = %next.id, error = %e, "cannot save a session"),
     }
     tracing::info!(session = %next.id, kind = next.kind.as_str(), from = session.state.as_str(), to = to.as_str(), "session state changed");
     state.live.terminals.remove(&next.id);
@@ -2041,6 +2043,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     };
     let mut state = inner.state();
     state.sessions.delete(&session.id).map_err(store_error)?;
+    crate::inbox::forget_session(&mut state, &session.id);
     state.live.terminals.remove(&session.id);
     state.live.published.remove(&session.id);
     pins::forget_session(&mut state, LOCAL_MACHINE, &session.id);
