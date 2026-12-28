@@ -931,29 +931,32 @@ mod tests {
         let up = dir.path().join("up");
         let mut command = host_command(dir.path(), &["/bin/sh".into(), "-c".into(), agent.into(), up.to_string_lossy().into_owned()]).unwrap();
         let (mut held, holds) = std::io::pipe().unwrap();
-        let fd = holds.as_raw_fd();
-        // SAFETY: getpid, write and raise are async-signal-safe, and the pipe is open until the spawn returns.
+        let (gate, mut opens) = std::io::pipe().unwrap();
+        let (holds_fd, gate_fd, opens_fd) = (holds.as_raw_fd(), gate.as_raw_fd(), opens.as_raw_fd());
+        // The child waits on a pipe, not in a SIGSTOP: a SIGCONT that comes before the stop is lost, and the child would stop for good
+        // and keep every other spawn of the test process waiting. It closes its own copy of `opens`, so it also goes on when the
+        // test ends early.
+        // SAFETY: write, close and read are async-signal-safe, and the pipes are open until the spawn returns.
         unsafe {
             command.pre_exec(move || {
-                let pid = libc::getpid().to_ne_bytes();
-                libc::write(fd, pid.as_ptr().cast(), pid.len());
-                libc::raise(libc::SIGSTOP);
+                let mut byte = [0u8];
+                libc::write(holds_fd, byte.as_ptr().cast(), 1);
+                libc::close(opens_fd);
+                libc::read(gate_fd, byte.as_mut_ptr().cast(), 1);
                 Ok(())
             });
         }
         // The spawn returns only once the host runs.
         let spawning = std::thread::spawn(move || {
             let child = spawn::spawn(&mut command).unwrap();
-            drop(holds);
+            drop((holds, gate));
             child
         });
-        let mut pid = [0; size_of::<libc::pid_t>()];
-        held.read_exact(&mut pid).unwrap();
+        held.read_exact(&mut [0]).unwrap();
         let mut daemon = open();
         daemon.write_all(b"first\n").unwrap();
         drop(daemon);
-        // SAFETY: the pid is that of the child, which nothing has reaped.
-        unsafe { libc::kill(libc::pid_t::from_ne_bytes(pid), libc::SIGCONT) };
+        opens.write_all(&[0]).unwrap();
         let mut child = spawning.join().unwrap();
         test_support::wait_for("the agent to run", || up.exists());
         // An agent that got nothing would wait for good.
