@@ -6,7 +6,14 @@
 
 #### Features
 
-- The iPhone app has an Inbox: tap the sidebar button, then **Inbox**. It lists the feeds of every machine, shows their cards with charts and pictures, and opens a card with its full text and updates. You can archive a card, bring it back, and choose which cards of a feed notify you. Update Ktrlr on your computers together with the app.
+- The iPhone app has an Inbox. This is for the iPhone app, which the dev channel does not deliver: it comes with the app's next build. Open the sidebar and tap **Inbox**, under Needs you. It lists the feeds of every machine, with their folder and unread count. A feed shows its cards newest first, drawn as on the Mac: note, release, pull request, issue, chart and image. A tap opens a card with its full text, its chart or picture, its link and its updates. A feed counts as read after two seconds on screen, as on the Mac. Swipe a card to archive it, and bring it back from **Archived**. The bell sets the feed's notify setting, the same one your computers follow. Changes made on a computer or by an agent show on the phone without a refresh, and the other way round. Without a link, what was loaded stays readable, and an archive or a notify change says that it did not happen. The demo mode has a few made-up feeds.
+- The Inbox on the iPhone needs every computer it links on v0.1.346 or newer. Update your computers first.
+
+### Chats
+
+#### Fixes
+
+- In the iPhone app, a code block in a chat could show only its first line. It now shows every line.
 
 ## [0.1.346] - 2026-12-27
 
