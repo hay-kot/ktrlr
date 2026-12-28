@@ -272,12 +272,34 @@ impl AppWindow {
             ([], _) => Err("there is no inbox yet: `ktrl inbox create` makes one".to_owned()),
             ([(_, only)], _) => Ok(Some(with(only))),
             (_, Some(inbox)) if !person => Ok(Some(with(&inbox))),
+            // Every inbox sits in a folded folder. A menu would wait on a dialog nobody asked for.
+            _ if !person => Err("name the inbox in props.inbox: `ktrl inbox list` shows them".to_owned()),
             (many, _) => {
                 let rows: Vec<crate::inbox_view::panel::MenuRow> = many.iter().map(|(name, id)| (name.clone(), "inbox", command, with(id), false)).collect();
-                self.open_row_menu_of(&rows, None, window, cx);
+                let anchor = self.inbox_choice_anchor(command, &args);
+                self.open_row_menu_of(&rows, anchor, window, cx);
                 Ok(None)
             }
         }
+    }
+
+    /// Where the menu of the inboxes opens. A key or the palette leaves the pointer anywhere, so the menu goes to the pane that is
+    /// split, as `pane.menu` does, and for a tab it hangs from the tab bar. None keeps it at the pointer: the + of a session row
+    /// makes a tab in a space whose tab bar does not show.
+    fn inbox_choice_anchor(&mut self, command: &str, args: &Value) -> Option<Bounds<Pixels>> {
+        if command == "pane.split" {
+            let pane = self.bounds.borrow().get(args["pane"].as_str()?).copied()?;
+            // The row that was just clicked could lie over the new place, and the menu would hang from it.
+            ktrlr_shell::clicked::take(self.pointer);
+            self.pointer = pane.origin + point(px(24.0), px(24.0));
+            return None;
+        }
+        if args["space"].as_str().is_some_and(|space| self.model.active.as_deref() != Some(space)) {
+            return None;
+        }
+        let bar = self.tab_bar_bounds()?;
+        self.pointer = point(self.pointer.x.clamp(bar.left(), bar.right() - px(1.0)), bar.center().y);
+        Some(Bounds::new(point(self.pointer.x, bar.top()), size(px(1.0), bar.size.height)))
     }
 
     pub(super) fn inbox_delete(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {

@@ -521,10 +521,6 @@ impl InboxView {
         &self.inbox
     }
 
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
-    }
-
     pub fn set_own_tab(&mut self, own_tab: bool, cx: &mut Context<Self>) {
         if self.own_tab != own_tab {
             self.own_tab = own_tab;
@@ -532,9 +528,11 @@ impl InboxView {
         }
     }
 
+    /// What a read of the inbox brings.
     #[cfg(test)]
-    pub fn set_title_for_test(&mut self, title: &str) {
-        self.title = Some(title.to_owned());
+    pub fn read_for_test(&mut self, title: &str, cards: &[Value], cx: &mut Context<Self>) {
+        let feed = Feed { title: Some(title.to_owned()), ..Feed::default() };
+        self.apply(Loaded { feed: Some(feed), items: Ok(cards.iter().filter_map(Item::from_row).collect()), actions: None }, cx);
     }
 
     #[cfg(test)]
@@ -576,6 +574,9 @@ impl InboxView {
                 if !self.is_short() {
                     self.opened = false;
                     self.keep_opened(cx);
+                    if std::mem::take(&mut self.moved_unseen) {
+                        self.scroll_to = self.selected.clone();
+                    }
                 }
                 self.list.remeasure();
                 self.load_opened(cx);
@@ -926,6 +927,10 @@ impl InboxView {
             _ => cursor?,
         };
         let id = ids[at].clone();
+        // At the end of the list nothing moved, so the hidden list keeps its place.
+        if self.narrow_pane && self.opened().is_some() && self.selected.as_ref() == Some(&id) {
+            return Some(id);
+        }
         self.keyboard = true;
         self.select(id.clone(), cx);
         self.moved_unseen = self.narrow_pane && self.opened().is_some();
@@ -2260,7 +2265,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         view.update(visual, |v, cx| {
-            v.set_title_for_test("Dependency updates of every repository");
+            v.read_for_test("Dependency updates of every repository", &[], cx);
             v.apply(read_full(vec![note("a", 1, false)]), cx);
         });
         for (width, show, actions) in [(520.0, true, true), (451.0, true, true), (449.0, true, false), (331.0, true, false), (329.0, false, false), (260.0, false, false)] {
@@ -2278,7 +2283,11 @@ mod tests {
         };
         pick(visual, "show:unread");
         pick(visual, "sort:oldest");
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        let _watch = visual.update(|_, cx| cx.subscribe(&view, move |_, event: &InboxViewEvent, _| count.set(count.get() + usize::from(matches!(event, InboxViewEvent::Refresh)))));
         pick(visual, "refresh");
+        assert_eq!(asked.get(), 1, "the row refreshes, as the button did");
         view.read_with(visual, |v, _| assert!(v.unread_only() && v.sort == Sort::Oldest));
         pick(visual, "show:all");
         view.read_with(visual, |v, _| assert!(!v.unread_only()));
@@ -2317,6 +2326,27 @@ mod tests {
         act(&view, visual, "inbox.escape", json!({})).unwrap();
         resize(visual, 400.0);
         shows_the_top_of(&view, visual, &now);
+    }
+
+    #[gpui::test]
+    fn a_key_at_the_end_of_the_feed_leaves_the_hidden_list_where_it_was(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        resize(visual, 400.0);
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(60)), cx));
+        view.update(visual, |v, cx| v.open_card("i-59", cx));
+        resize(visual, 400.0);
+        act(&view, visual, "inbox.escape", json!({})).unwrap();
+        resize(visual, 400.0);
+        wheel(visual, 120.0);
+        let top = |visual: &mut gpui::VisualTestContext| view.update(visual, |v, _| (v.list.logical_scroll_top().item_ix, v.list.logical_scroll_top().offset_in_item));
+        let before = top(visual);
+        act(&view, visual, "inbox.details", json!({"show": true})).unwrap();
+        resize(visual, 400.0);
+        act(&view, visual, "inbox.next", json!({})).unwrap();
+        act(&view, visual, "inbox.escape", json!({})).unwrap();
+        resize(visual, 400.0);
+        assert_eq!((selected(&view, visual).as_deref(), top(visual)), (Some("i-59"), before));
     }
 
     fn shows_the_top_of(view: &gpui::Entity<InboxView>, visual: &mut gpui::VisualTestContext, id: &str) {

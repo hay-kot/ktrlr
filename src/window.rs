@@ -2696,12 +2696,11 @@ impl AppWindow {
         }
     }
 
-    /// The workflow tab takes the workflow's title once it is read: `open_workflow` may know only the id.
+    /// A workflow's or an inbox's own tab takes its title once it is read: `open_workflow` may know only the id.
     fn pane_titled(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
-        // Beside other panes the view is not what the tab is about.
-        if name.is_empty() || tab.name == name || tab.root.panes().len() > 1 {
+        if name.is_empty() || tab.name == name {
             return;
         }
         tab.name = name.to_owned();
@@ -2743,7 +2742,12 @@ impl AppWindow {
                 }
                 InboxViewEvent::Titled(name) => {
                     let Some(pane) = this.inbox_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                    this.pane_titled(&pane, name, window, cx);
+                    // The name of a session's tab is the person's, so the pane keeps the title for the places that show one.
+                    if this.model.space_of(&pane).is_some_and(model::Space::is_window_space) {
+                        this.pane_titled(&pane, name, window, cx);
+                    } else {
+                        this.keep_view_prop(&pane, "title", json!(name), window, cx);
+                    }
                 }
                 InboxViewEvent::Refresh => {
                     let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
@@ -2760,16 +2764,8 @@ impl AppWindow {
             self.inbox_views.insert(pane, (view, subscription));
         }
         for pane in shown {
-            let own_tab = self.model.tab_of(&pane).filter(|t| t.root.panes().len() == 1);
-            let (alone, unnamed) = (own_tab.is_some(), own_tab.is_some_and(|t| t.name.is_empty()));
-            let title = self.inbox_views[&pane].0.update(cx, |v, cx| {
-                v.set_own_tab(alone, cx);
-                v.title().map(str::to_owned)
-            });
-            // A pane taken out of a split gets a tab without a name.
-            if let Some(title) = title.filter(|_| unnamed) {
-                self.pane_titled(&pane, &title, window, cx);
-            }
+            let alone = self.model.tab_of(&pane).is_some_and(|t| t.root.panes().len() == 1);
+            self.inbox_views[&pane].0.update(cx, |v, cx| v.set_own_tab(alone, cx));
         }
         let open_inbox = self.model.active_space().filter(|s| model::is_inbox_space(&s.id)).and_then(|s| s.active_tab()).and_then(|t| {
             t.root.panes().into_iter().find_map(|n| match n.content() {
@@ -2841,7 +2837,7 @@ impl AppWindow {
 
     /// The inbox's tab: the one that shows it already, else a new tab in the inbox's own space, which it makes the active one so
     /// the session that was active stays as it was. It goes around `view_content`, as the workspace editor does, because the
-    /// kind is for its own commands and fits no session.
+    /// kind opens in sessions and this space is none.
     fn open_inbox(&mut self, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let inbox = &crate::inbox_view::normalize_inbox(inbox)?;
         if let Some((panel, _)) = &self.inbox_panel {
@@ -6078,9 +6074,9 @@ impl AppWindow {
                     }
                     if let [pane] = only.as_slice()
                         && !conversation_agents.contains_key(&pane.id)
-                        && let Some(kind) = pane.content().and_then(|c| crate::features::view_kind_of(&view_kinds, c))
+                        && let Some((kind, content)) = pane.content().and_then(|c| Some((crate::features::view_kind_of(&view_kinds, c)?, c)))
                     {
-                        out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon, "svg": kind.svg });
+                        out["view"] = json!({ "kind": kind.kind, "title": kind.title_in(content), "icon": kind.icon, "svg": kind.svg });
                     }
                 }
                 if !conversation_statuses.is_empty() {
@@ -6149,13 +6145,13 @@ impl AppWindow {
                         }));
                         continue;
                     }
-                    if let Some(Content::View { view, props }) = p.content() {
+                    if let Some(content @ Content::View { view, props }) = p.content() {
                         let kind = view_kinds.iter().find(|k| &k.kind == view);
                         // A conversation pane whose conversation has not loaded yet still names its agent.
                         let agent = (view == crate::conversation_view::VIEW).then(|| crate::sessions::agents::of_pane(props)).flatten();
                         panes.push(json!({
                             "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "svg": kind.map(|k| k.svg.clone()), "tab": ctx.id,
-                            "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
+                            "title": kind.map_or(view.as_str(), |k| k.title_in(content)), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "space": agent.map(|_| pr.id.as_str()), "agent": agent,
                             "shared": agent.is_some_and(|agent| crate::daemon::with_shares(|shares| shares.of_conversation(&pr.id, agent).is_some())),
                             "agent_actions": agent.map(|agent| self.agent_actions(&pr.id, agent, Some(&p.id))),
@@ -19414,8 +19410,10 @@ mod tests {
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[
             {"id":"inbox","type":"block","size":{"px":240},"content":{"view":"inbox-panel"}},
-            {"id":"main","type":"block","content":{"panes": "active"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+            {"id":"right","type":"column","children":[
+                {"id":"bar","type":"block","size":{"px":32},"content":{"mod":"session-tabs"}},
+                {"id":"main","type":"block","content":{"panes": "active"}}]}] });
+        let (view, cx) = open_window(cx, "session-tabs", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let listing = json!({ "machines": [{ "name": "local", "state": "connected" }], "folders": [{ "id": "local/fo-1", "machine": "local", "name": "Work" }],
             "inboxes": [{ "id": "local/in-a", "machine": "local", "title": "Alpha", "folder": "local/fo-1" }, { "id": "local/in-b", "machine": "local", "title": "Beta" }] });
@@ -19450,12 +19448,8 @@ mod tests {
             assert!(this.beside_row("local/in-a").is_none(), "the tab has it already");
             assert!(this.beside_row("local/in-b").is_some());
 
-            // A read names the view, but the tab is the session's.
-            this.pane_titled(&beside, "Alpha", window, cx);
-            assert_eq!(this.model.tab("a").unwrap().name, "work");
-
-            // The inbox's own tab is another one, and the way there from an opened card.
-            let own = this.run_as("inbox.open", json!({ "inbox": "in-a", "item": "i-1" }), true, window, cx);
+            // The inbox's own tab is another one.
+            let own = this.run_as("inbox.open", json!({ "inbox": "in-a" }), true, window, cx);
             assert_eq!(own["space"], "inbox:local/in-a", "{own}");
             assert_eq!(this.model.active.as_deref(), Some("inbox:local/in-a"));
             assert!(this.beside_row("local/in-b").is_none(), "no session shows");
@@ -19466,7 +19460,24 @@ mod tests {
             assert_eq!(this.run_as("pane.split", split.clone(), true, window, cx), json!({ "asked": "inbox" }));
             assert_eq!(this.overlays.len(), overlays + 1, "a menu of the inboxes");
             assert_eq!(inboxes(this, "a").len(), 2, "nothing opens before the pick");
+            let items = this.copies[&this.overlays.last().unwrap().slot].inst.props["items"].clone();
+            assert_eq!([&items[0]["label"], &items[1]["label"]], ["Work / Alpha", "Beta"]);
             this.run_as("overlay.close", json!({}), true, window, cx);
+            // The pick splits the pane the menu was for, whatever has the keyboard by then.
+            this.model.focus_pane(&beside);
+            let picked = this.run_as(items[1]["command"].as_str().unwrap(), items[1]["args"].clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
+            assert_eq!(inboxes(this, "a"), ["pa", "local/in-b", "local/in-a"]);
+            this.run_as("pane.close", json!({ "pane": picked }), false, window, cx);
+            let folded = json!({ "machines": [{ "name": "local", "state": "connected" }], "folders": [{ "id": "local/fo-1", "machine": "local", "name": "Work", "collapsed": true }],
+                "inboxes": [{ "id": "local/in-a", "machine": "local", "title": "Alpha", "folder": "local/fo-1" }, { "id": "local/in-b", "machine": "local", "title": "Beta", "folder": "local/fo-1" }] });
+            let panel = this.inbox_panel.as_ref().unwrap().0.clone();
+            panel.update(cx, |p, cx| {
+                p.select(None, cx);
+                p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&folded)), cx);
+            });
+            assert!(this.run_as("pane.split", split.clone(), false, window, cx)["error"].as_str().unwrap().contains("props.inbox"), "an agent never gets the menu");
+            assert_eq!(this.overlays.len(), overlays);
+            panel.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&listing)), cx));
             let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "inbox" }), false, window, cx);
             assert!(tab["pane"].is_string(), "{tab}");
             let elsewhere = this.run_as("pane.split", json!({ "direction": "right", "pane": "pt", "view": "inbox", "props": { "inbox": "in-a" } }), false, window, cx);
@@ -19477,14 +19488,62 @@ mod tests {
             beside
         });
 
-        // Taken out of the split, the pane is a tab that goes by the inbox's name.
-        view.update_in(cx, |this, window, cx| {
-            let seen = this.inbox_views[&beside].0.clone();
-            seen.update(cx, |v, _| v.set_title_for_test("Alpha"));
-            let tab = this.run_as("pane.detach", json!({ "pane": beside }), false, window, cx)["tab"].as_str().unwrap().to_owned();
-            this.sync(window, cx);
+        // A read gives the inbox's title and its cards. The session's tab keeps its own name, and the pane keeps the opened card.
+        let read = |cx: &mut gpui::VisualTestContext, pane: &str, title: &str| {
+            let seen = view.update_in(cx, |this, window, cx| {
+                this.sync_pane_views(window, cx);
+                this.inbox_views[pane].0.clone()
+            });
+            let cards = ["i-1", "i-2"].map(|id| json!({ "id": id, "title": id, "kind": "note", "level": "info", "last_event_at": 1, "data": {} }));
+            seen.update(cx, |v, cx| v.read_for_test(title, &cards, cx));
+            cx.run_until_parked();
+            seen
+        };
+        read(cx, &beside, "Alpha").update(cx, |v, cx| v.open_card("i-2", cx));
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| {
+            assert_eq!(this.model.tab("a").unwrap().name, "work");
+            let kept = this.model.tab("a").unwrap().root.find(&beside).unwrap().content().cloned();
+            assert!(matches!(&kept, Some(Content::View { props, .. }) if props["title"] == "Alpha" && props["open"] == "i-2"), "{kept:?}");
+            // What a restart does: the views are made again from the panes.
+            this.inbox_views.clear();
+        });
+        read(cx, &beside, "Alpha");
+        draw(cx);
+        assert!(cx.debug_bounds("inbox-opened").is_some(), "the card is open again");
+        let expand = cx.debug_bounds("inbox-own-tab").expect("the opened card has the button").center();
+        cx.simulate_click(expand, Modifiers::none());
+        let own = view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.model.active.as_deref(), Some("inbox:local/in-a"), "the card has a tab of its own");
             this.sync_pane_views(window, cx);
-            assert_eq!(this.model.tab(&tab).unwrap().name, "Alpha");
+            let (tab, pane) = this.model.active_tab().map(|t| (t.id.clone(), t.root.panes()[0].id.clone())).unwrap();
+            assert_eq!(this.inbox_views[&pane].0.read(cx).selected(), Some("i-2"));
+            // A workflow's or an inbox's own tab follows its title, also beside an editor or a terminal.
+            assert!(this.model.split_with(&pane, crate::layout::Axis::Row, crate::layout::Node::block("px", Content::Terminal { terminal: "t5".into() })));
+            (tab, pane)
+        });
+        read(cx, &own.1, "Alpha 2");
+        view.update(cx, |this, _| assert_eq!(this.model.tab(&own.0).unwrap().name, "Alpha 2"));
+
+        // Taken out of the split, the pane is a tab that shows the inbox's name until a person gives it one.
+        let tab = view.update_in(cx, |this, window, cx| {
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            this.run_as("pane.detach", json!({ "pane": beside }), false, window, cx)["tab"].as_str().unwrap().to_owned()
+        });
+        let shown = |cx: &mut gpui::VisualTestContext, name: Option<&str>| {
+            if let Some(name) = name {
+                view.update_in(cx, |this, window, cx| this.run_as("tab.rename", json!({ "id": tab, "name": name }), true, window, cx));
+            }
+            read(cx, &beside, "Alpha 2");
+            view.update(cx, |this, cx| this.publish_model(cx));
+            let spaces = crate::mods::spaces_for_test();
+            let published = spaces.as_array().unwrap().iter().find(|s| s["id"] == "s-1").unwrap()["tabs"].as_array().unwrap().iter().find(|t| t["id"] == tab.as_str()).cloned().unwrap();
+            (view.update(cx, |this, _| this.model.tab(&tab).unwrap().name.clone()), published["view"]["title"].as_str().unwrap().to_owned())
+        };
+        assert_eq!(shown(cx, None), (String::new(), "Alpha 2".to_owned()));
+        assert_eq!(shown(cx, Some("Triage")), ("Triage".to_owned(), "Alpha 2".to_owned()));
+        assert_eq!(shown(cx, Some("")), (String::new(), "Alpha 2".to_owned()));
+        view.update_in(cx, |this, window, cx| {
             this.model.select_tab("a");
             this.sync(window, cx);
         });
@@ -19506,6 +19565,33 @@ mod tests {
         assert_eq!(drag(cx, pane.center()), json!({ "marked": false, "panes": ["pa"] }));
         assert_eq!(drag(cx, point(pane.left() + px(5.0), pane.center().y)), json!({ "marked": true, "panes": ["local/in-b", "pa"] }));
         assert!(cx.debug_bounds("pane-drop").is_none(), "the mark goes with the drop");
+
+        // A key or the palette leaves the pointer anywhere: the menu of the inboxes still opens at what the command acts on.
+        view.update_in(cx, |this, window, cx| {
+            let (pane, bar) = (this.bounds.borrow()["pa"], this.bounds.borrow()["bar"]);
+            let far = point(px(3.0), px(3.0));
+            let mut menu = |this: &mut super::AppWindow, command: &str, args: Value| {
+                this.pointer = far;
+                assert_eq!(this.run_as(command, args, true, window, cx), json!({ "asked": "inbox" }));
+                let place = this.overlays.last().map(|o| (o.at, o.anchor)).unwrap();
+                this.run_as("overlay.close", json!({}), true, window, cx);
+                place
+            };
+            this.model.focus_pane("pa");
+            let corner = (pane.origin + point(px(24.0), px(24.0)), None);
+            assert_eq!(menu(this, "pane.split", json!({ "direction": "right", "view": "inbox" })), corner, "a key splits the focused pane");
+            assert_eq!(menu(this, "pane.split", json!({ "direction": "down", "pane": "pa", "view": "inbox" })), corner);
+            // The pane menu's own row was clicked, and it can lie over the corner.
+            ktrlr_shell::clicked::set(gpui::Bounds::new(point(px(0.0), px(0.0)), gpui::size(px(4000.0), px(4000.0))));
+            assert_eq!(menu(this, "pane.split", json!({ "direction": "right", "pane": "pa", "view": "inbox" })), corner);
+            for args in [json!({ "view": "inbox" }), json!({ "view": "inbox", "space": "s-1" })] {
+                let (_, hangs) = menu(this, "tab.new", args);
+                let hangs = hangs.expect("the menu hangs from the tab bar");
+                assert!(hangs.bottom() == bar.bottom() && hangs.left() >= bar.left() && hangs.right() <= bar.right(), "{hangs:?} in {bar:?}");
+            }
+            let from_a_row = menu(this, "tab.new", json!({ "view": "inbox", "space": "terminals" }));
+            assert_eq!(from_a_row, (far, None), "the + of another space's row keeps its menu");
+        });
     }
 
     #[test]

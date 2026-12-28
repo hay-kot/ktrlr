@@ -99,6 +99,17 @@ pub struct SessionView {
     pub create: Option<String>,
 }
 
+impl SessionView {
+    /// What a tab or a tree row that nobody named calls this pane. An inbox pane goes by its inbox, which it keeps in `props.title`,
+    /// so the name shows before the inbox was read again.
+    pub fn title_in<'a>(&'a self, content: &'a crate::layout::Content) -> &'a str {
+        match content {
+            crate::layout::Content::View { view, props } if view == crate::inbox_view::VIEW => props["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&self.title),
+            _ => &self.title,
+        }
+    }
+}
+
 /// What the + of `space`'s tab bar makes when it is not a terminal or the new-tab menu: the
 /// kind the space exists to hold, when that kind has a `new` command (a workflow's space makes a
 /// new workflow). None for sessions, plain terminals and page spaces.

@@ -5322,12 +5322,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 
 - `inbox.open {inbox?, item?}` opens an inbox (`<machine>/<id>`) as a tab
   in its own space (`inbox:<inbox>`), and the active session keeps its tabs
-  (default: the selected one in the section, else the first). A tab that shows it already
-  is shown instead. `item` is a card's id: it opens in the side panel, or in
+  (default: the selected one in the section, else the first). That tab is shown when it is
+  open already; a pane with the inbox beside a session is not that tab. `item` is a card's id: it opens in the side panel, or in
   the whole pane when the pane is narrow.
 - `pane.split {"direction": "right", "view": "inbox", "props": {"inbox": "local/in-..."}}`
   puts an inbox beside the focused pane of a session or chat, and `tab.new` with the
-  same `view` and `props` makes it a tab there. Without `inbox` a person picks one from
+  same `view` and `props` makes it a tab there. Without `inbox` a person with more than one picks from
   a menu, and an agent's call takes the one `inbox.open` shows. A person has Open beside
   this session in an inbox row's menu, Split right with in a pane's menu, or drags the
   row onto an edge of a pane. Under 640 px an opened card takes the pane: `j` and `k` go

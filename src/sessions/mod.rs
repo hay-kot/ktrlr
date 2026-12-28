@@ -398,7 +398,7 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
                 session.terminals.push(SessionTerminal {
                     address: String::new(),
                     pane: node.id.clone(),
-                    label: named.or_else(|| agent.map(|a| a.agent.clone())).unwrap_or_else(|| kind.title.clone()),
+                    label: named.or_else(|| agent.map(|a| a.agent.clone())).unwrap_or_else(|| kind.title_in(content).to_owned()),
                     status: agent.and_then(|a| a.status),
                     focused: active && focused_pane == Some(node.id.as_str()),
                     agent: agent.is_some(),

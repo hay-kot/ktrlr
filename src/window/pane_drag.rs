@@ -170,7 +170,7 @@ impl AppWindow {
         i.checked_sub(1).and_then(|j| tabs.get(j)).or_else(|| tabs.get(i + 1)).map(|t| (*t).to_owned())
     }
 
-    fn tab_bar_bounds(&self) -> Option<Bounds<Pixels>> {
+    pub(super) fn tab_bar_bounds(&self) -> Option<Bounds<Pixels>> {
         let bounds = self.bounds.borrow();
         self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if TAB_BARS.contains(&name.as_str()))).and_then(|n| bounds.get(&n.id).copied())
     }
