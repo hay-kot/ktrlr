@@ -2628,11 +2628,11 @@ impl ConversationView {
                     this.questions.remove(&asked);
                     this.call("conversation.answer", json!({ "request": asked, "answers": answers.merged() }), cx);
                 }
-                QuestionCardEvent::Declined => {
+                QuestionCardEvent::Declined(_) => {
                     this.questions.remove(&asked);
                     this.call("conversation.answer", decline_answer(&asked), cx);
                 }
-                QuestionCardEvent::Resized => {}
+                QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized => {}
             }
             this.remeasure_item(&item);
             cx.notify();

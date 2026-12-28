@@ -4,6 +4,7 @@
 //! AskUserQuestion, codex's request_user_input, and the neutral `ask_person` tool that the ACP and pi adapters make for
 //! elicitation and extension dialogs; [`from_agent_tool`]) and a `ktrl ask` record ([`from_ask_record`]).
 //! The card only says what the person chose ([`QuestionCardEvent`]); its owner sends that to the source's op.
+//! Only an ask ([`QuestionCard::ask`]) has a body, links, a note and Reply: an agent's own question tool cannot take them.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,6 +29,11 @@ mod space {
     pub const ASK: f32 = 10.0;
 }
 
+/// Over a terminal a long body scrolls in its own box, so the card does not cover the screen.
+const BODY_CAP: f32 = 160.0;
+/// The longest words on a link button, in characters.
+const LINK_WORDS: usize = 40;
+
 /// `ktrlr_ops::agent::conversation::QUESTION_TOOL`: the app does not link ktrlr-ops, so the name is repeated here.
 const ASK_PERSON: &str = "ask_person";
 
@@ -48,15 +54,19 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestionOption {
+    /// What the answer sends back, as it came.
     pub label: String,
     pub description: String,
+    pub recommended: bool,
+    /// An agent's question tool has no flag for the answer it would pick, only a mark at the label's end.
+    marked: bool,
 }
 
+const RECOMMENDED_MARK: &str = " (Recommended)";
+
 impl QuestionOption {
-    /// The label without the mark that agents put at its end for the answer they would pick, and whether it had one. The answer goes
-    /// back with the label as it came.
-    fn words(&self) -> (&str, bool) {
-        self.label.strip_suffix(" (Recommended)").map_or((self.label.as_str(), false), |label| (label, true))
+    fn words(&self) -> &str {
+        self.label.strip_suffix(RECOMMENDED_MARK).filter(|_| self.marked).unwrap_or(&self.label)
     }
 }
 
@@ -64,8 +74,13 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
 
-fn options_of(question: &Value) -> Vec<QuestionOption> {
-    question["options"].as_array().into_iter().flatten().map(|o| QuestionOption { label: text(&o["label"]), description: text(&o["description"]) }).collect()
+fn options_of(question: &Value, from_ask: bool) -> Vec<QuestionOption> {
+    let option = |o: &Value| {
+        let label = text(&o["label"]);
+        let marked = !from_ask && label.ends_with(RECOMMENDED_MARK);
+        QuestionOption { description: text(&o["description"]), recommended: marked || (from_ask && o["recommended"] == true), marked, label }
+    };
+    question["options"].as_array().into_iter().flatten().map(option).collect()
 }
 
 /// The questions of an agent's question tool: claude's AskUserQuestion (always takes typed text) or codex's
@@ -83,7 +98,7 @@ pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
             id: if codex { text(&q["id"]) } else { text(&q["question"]) },
             header: text(&q["header"]),
             question: text(&q["question"]),
-            options: options_of(q),
+            options: options_of(q, false),
             multi: q["multiSelect"] == true,
             other: !codex || q["isOther"] == true,
             long: (q["multiline"] == true).then(|| text(&q["prefill"])),
@@ -94,8 +109,15 @@ pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
 /// The questions of a `ktrl ask` record (`ask.create`), keyed by their ids (`q1`, `q2`). A question takes typed text
 /// unless it says `other: false`.
 pub fn from_ask_record(ask: &Value) -> Vec<Question> {
-    let question =
-        |id: String, q: &Value| Question { id, header: text(&q["header"]), question: text(&q["question"]), options: options_of(q), multi: q["multi"] == true, other: q["other"] != false, long: None };
+    let question = |id: String, q: &Value| Question {
+        id,
+        header: text(&q["header"]),
+        question: text(&q["question"]),
+        options: options_of(q, true),
+        multi: q["multi"] == true,
+        other: q["other"] != false,
+        long: None,
+    };
     ask["questions"].as_array().into_iter().flatten().map(|q| question(text(&q["id"]), q)).collect()
 }
 
@@ -104,6 +126,59 @@ pub fn from_ask_record(ask: &Value) -> Vec<Question> {
 pub struct Answers {
     pub picked: BTreeMap<String, Vec<String>>,
     pub typed: BTreeMap<String, String>,
+    /// Words beside the answer. Only an ask takes them.
+    pub note: Option<String>,
+}
+
+/// What an ask holds beyond its questions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskContext {
+    /// The machine of the ask: its links and paths are that machine's.
+    pub machine: String,
+    /// Markdown.
+    pub body: Option<String>,
+    pub links: Vec<Link>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+impl Link {
+    fn words(&self) -> String {
+        let words = self.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| {
+            let address = self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest);
+            address.strip_prefix("www.").unwrap_or(address).trim_end_matches('/').to_owned()
+        });
+        crate::conversation_attachments::short_name(&words, LINK_WORDS)
+    }
+
+    /// What `links::open_url_from` takes: a web address as it is, and a path on `machine` as the app's own file link.
+    fn target(&self, machine: &str) -> String {
+        let windows = self.url.starts_with("\\\\") || self.url.as_bytes().get(1) == Some(&b':');
+        if !(windows || self.url.starts_with('/')) {
+            return self.url.clone();
+        }
+        let path = if windows { self.url.replace('\\', "/") } else { self.url.clone() };
+        let Ok(mut link) = url::Url::parse("ktrlr://file") else { return self.url.clone() };
+        if let Ok(mut segments) = link.path_segments_mut() {
+            segments.push(if machine.is_empty() { crate::daemon::LOCAL_MACHINE } else { machine }).extend(path.trim_start_matches('/').split('/'));
+        }
+        link.into()
+    }
+}
+
+impl AskContext {
+    pub fn from_record(ask: &Value) -> AskContext {
+        let link = |l: &Value| Link { url: text(&l["url"]), title: l["title"].as_str().map(str::to_owned) };
+        AskContext {
+            machine: text(&ask["machine"]),
+            body: ask["body"].as_str().filter(|body| !body.trim().is_empty()).map(str::to_owned),
+            links: ask["links"].as_array().into_iter().flatten().map(link).collect(),
+        }
+    }
 }
 
 impl Answers {
@@ -120,18 +195,23 @@ impl Answers {
 pub enum QuestionCardEvent {
     /// Answer on the last question. The card keeps its state: the owner drops it once the source took the answer.
     Answered(Answers),
-    /// Decline: answer none of the questions.
-    Declined,
+    /// Words back in place of an answer. Only an ask sends it.
+    Replied(String),
+    /// Decline: answer none of the questions, with the words of an open note.
+    Declined(Option<String>),
     /// The card changed size, so a list that holds it measures it again.
     Resized,
 }
 
 /// Where the card sits. In the transcript the person's keys reach it and its footer shows them; over a terminal the
-/// terminal keeps the keys, and the card needs a fill the screen cannot show through.
+/// terminal keeps the keys, and the card needs a fill the screen cannot show through. `List` is a card in a list of
+/// asks whose owner passes keys only to the card with the focus: it looks as in the transcript, and N and R work too,
+/// which in the transcript start a message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Transcript,
     OverTerminal,
+    List,
 }
 
 /// The field for a typed answer.
@@ -182,13 +262,139 @@ pub struct QuestionCard {
     /// How many other asks wait behind this one, where only one shows.
     more: usize,
     error: Option<String>,
+    ask: Option<AskContext>,
+    note: Option<Entity<InputState>>,
+    note_open: bool,
+    reply: Option<Entity<InputState>>,
+    /// The note stays open underneath, so leaving Reply shows it again.
+    replying: bool,
+    /// Where the keyboard goes back to when the note or reply field closes.
+    return_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<QuestionCardEvent> for QuestionCard {}
 
 impl QuestionCard {
     pub fn new(key: impl Into<String>, questions: Vec<Question>, place: Place) -> Self {
-        QuestionCard { key: key.into(), questions, place, step: 0, picked: HashMap::new(), others: HashMap::new(), more: 0, error: None }
+        QuestionCard {
+            key: key.into(),
+            questions,
+            place,
+            step: 0,
+            picked: HashMap::new(),
+            others: HashMap::new(),
+            more: 0,
+            error: None,
+            ask: None,
+            note: None,
+            note_open: false,
+            reply: None,
+            replying: false,
+            return_focus: None,
+        }
+    }
+
+    /// The card of a `ktrl ask`: it shows the ask's body and links, and offers a note and Reply.
+    pub fn ask(mut self, context: AskContext) -> Self {
+        self.ask = Some(context);
+        self
+    }
+
+    fn open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_replying(false, cx);
+        self.note_open = true;
+        let field = match &self.note {
+            Some(field) => field.clone(),
+            None => self.words_field("A note beside your answer", window, cx),
+        };
+        self.note = Some(field.clone());
+        self.take_focus(&field, window, cx);
+    }
+
+    fn open_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match &self.reply {
+            Some(field) => field.clone(),
+            None => self.words_field("Reply without answering", window, cx),
+        };
+        self.reply = Some(field.clone());
+        self.set_replying(true, cx);
+        self.take_focus(&field, window, cx);
+    }
+
+    fn toggle_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_open && !self.replying {
+            self.note_open = false;
+            self.give_focus_back(window, cx);
+        } else {
+            self.open_note(window, cx);
+        }
+    }
+
+    fn toggle_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.replying {
+            self.set_replying(false, cx);
+            self.give_focus_back(window, cx);
+        } else {
+            self.open_reply(window, cx);
+        }
+    }
+
+    fn set_replying(&mut self, replying: bool, cx: &mut Context<Self>) {
+        self.replying = replying;
+        for field in self.others.values() {
+            if let Field::Line(field) = field {
+                field.update(cx, |field, cx| field.set_disabled(replying, cx));
+            }
+        }
+    }
+
+    fn words_field(&mut self, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => this.primary(cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        field
+    }
+
+    fn take_focus(&mut self, field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let ours = [&self.note, &self.reply].into_iter().flatten().any(|f| f.read(cx).focus_handle(cx).is_focused(window));
+        if !ours {
+            self.return_focus = window.focused(cx);
+        }
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.changed(cx);
+    }
+
+    fn give_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.return_focus.take() {
+            window.focus(&handle, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// The words of the open field.
+    fn words_of(field: Option<&Entity<InputState>>, cx: &App) -> String {
+        field.map(|field| field.read(cx).value().trim().to_owned()).unwrap_or_default()
+    }
+
+    /// Only a note the person sees goes along: a closed one, or one under Reply, does not.
+    fn open_note_words(&self, cx: &App) -> Option<String> {
+        let shown = self.note.as_ref().filter(|_| self.note_open && !self.replying);
+        Some(Self::words_of(shown, cx)).filter(|note| !note.is_empty())
+    }
+
+    /// What the filled-in card does on Enter in a field and on its last button.
+    fn primary(&mut self, cx: &mut Context<Self>) {
+        if !self.replying {
+            return self.advance(cx);
+        }
+        let words = Self::words_of(self.reply.as_ref(), cx);
+        if !words.is_empty() {
+            cx.emit(QuestionCardEvent::Replied(words));
+        }
     }
 
     pub fn set_more(&mut self, more: usize, cx: &mut Context<Self>) {
@@ -248,16 +454,16 @@ impl QuestionCard {
                 field
             });
             cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.advance(cx),
+                InputEvent::PressEnter { shift: false, .. } => this.primary(cx),
                 InputEvent::Change => this.changed(cx),
                 _ => {}
             })
             .detach();
             Field::Lines(field)
         } else {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Reply in your own words"));
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Answer in your own words"));
             cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { .. } => this.advance(cx),
+                InputEvent::PressEnter { .. } => this.primary(cx),
                 // Typed text marks the Other row picked.
                 InputEvent::Change => cx.notify(),
                 _ => {}
@@ -281,7 +487,7 @@ impl QuestionCard {
     }
 
     fn step_back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.step() == 0 {
+        if self.step() == 0 || self.replying {
             return false;
         }
         self.step = self.step() - 1;
@@ -292,7 +498,7 @@ impl QuestionCard {
     /// Leaves the shown question unanswered and goes on: its picks and typed text go, so its id is left out of the
     /// answers, and on the last question the rest are sent. Only a card of several questions has it.
     fn skip_question(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.questions.len() < 2 {
+        if self.questions.len() < 2 || self.replying {
             return false;
         }
         let Some(question) = self.shown().map(|q| q.id.clone()) else { return false };
@@ -303,7 +509,8 @@ impl QuestionCard {
     }
 
     fn decline(&mut self, cx: &mut Context<Self>) {
-        cx.emit(QuestionCardEvent::Declined);
+        let note = self.open_note_words(cx);
+        cx.emit(QuestionCardEvent::Declined(note));
     }
 
     /// Every question's picks and typed text so far.
@@ -314,11 +521,15 @@ impl QuestionCard {
         for (id, prefill) in self.questions.iter().filter_map(|q| Some((&q.id, q.long.as_ref()?))) {
             typed.insert(id.clone(), self.others.get(id).map_or_else(|| prefill.clone(), |field| field.value(cx)));
         }
-        Answers { picked, typed }
+        let note = self.open_note_words(cx);
+        Answers { picked, typed, note }
     }
 
     /// Puts `text` in the shown question's Other field, as `conversation.question` does with `other`.
     pub fn type_other(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.replying {
+            return Err("this card is writing a reply".to_owned());
+        }
         let Some(question) = self.shown().filter(|q| q.other).map(|q| q.id.clone()) else { return Err("this question takes no typed answer".to_owned()) };
         self.other_field(&question, window, cx).set(text, window, cx);
         self.changed(cx);
@@ -327,8 +538,9 @@ impl QuestionCard {
 
     /// The card's keys while the conversation's composer is empty: a number picks that option of the shown question
     /// (the number after the last option goes to the Other field), Enter goes to the next question or answers on the
-    /// last, Shift+Tab goes back a question, and S skips the shown question of a card of several. Esc stays Stop.
-    /// Returns whether it took the key.
+    /// last, Shift+Tab goes back a question, and S skips the shown question of a card of several. In `Place::List`, N
+    /// opens an ask's note and R its reply. While replying only Enter and R act. Esc stays Stop. Returns whether it took
+    /// the key.
     pub fn key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(question) = self.shown().cloned() else { return false };
         if is_shift_tab(keystroke) {
@@ -338,8 +550,24 @@ impl QuestionCard {
             return false;
         }
         if keystroke.key == "enter" {
-            self.advance(cx);
+            self.primary(cx);
             return true;
+        }
+        if self.place == Place::List && self.ask.is_some() {
+            match keystroke.key.as_str() {
+                "n" => {
+                    self.open_note(window, cx);
+                    return true;
+                }
+                "r" => {
+                    self.toggle_reply(window, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.replying {
+            return false;
         }
         if keystroke.key == "s" {
             return self.skip_question(cx);
@@ -362,6 +590,31 @@ impl QuestionCard {
 pub fn is_shift_tab(keystroke: &Keystroke) -> bool {
     let m = keystroke.modifiers;
     keystroke.key == "tab" && m.shift && !(m.platform || m.control || m.alt || m.function)
+}
+
+/// The card's panel on the fills of its place, for the card and for its settled form.
+pub fn panel(place: Place) -> Div {
+    let look = Look::of(place);
+    let card = div().flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1();
+    card.bg(look.fill)
+        .border_color(look.rim)
+        .when(look.lifted, |d| d.shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
+}
+
+/// A footer's underlined words that act: quieter than a button.
+fn text_button(selector: String, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(space::TIGHT))
+        .cursor_pointer()
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(if on { c("foreground") } else { c("muted") })
+        .hover(|s| s.text_color(c("foreground")))
+        .child(div().underline().child(label))
 }
 
 /// A key the card answers to, as a chip in the footer or beside a link.
@@ -391,7 +644,7 @@ impl Look {
     fn of(place: Place) -> Look {
         let picked = tokens::tint(c("foreground"), tokens::Tint::Fill);
         match place {
-            Place::Transcript => Look { fill: c("raised"), rim: c("panel_border"), lifted: true, picked },
+            Place::Transcript | Place::List => Look { fill: c("raised"), rim: c("panel_border"), lifted: true, picked },
             Place::OverTerminal => Look { fill: c("popover"), rim: c("border"), lifted: false, picked },
         }
     }
@@ -411,11 +664,9 @@ impl Render for QuestionCard {
         let step = self.step();
         let picked = self.picked.get(&question.id).cloned().unwrap_or_default();
         let card_selector = self.selector("card");
-        let mut card = div().debug_selector(move || card_selector).flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1();
-        card = card
-            .bg(look.fill)
-            .border_color(look.rim)
-            .when(look.lifted, |d| d.shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]));
+        let mut card = panel(self.place).debug_selector(move || card_selector);
+        let replying = self.replying;
+        let keys = self.place != Place::OverTerminal;
 
         let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         if !question.header.is_empty() {
@@ -439,13 +690,14 @@ impl Render for QuestionCard {
                     .flex()
                     .items_center()
                     .gap(z(space::TIGHT))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(c("foreground")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.skip_question(cx);
-                    }))
+                    .when(replying, |d| d.opacity(tokens::fade::DISABLED))
+                    .when(!replying, |d| {
+                        d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(|this, _, _, cx| {
+                            this.skip_question(cx);
+                        }))
+                    })
                     .child("Skip question")
-                    .when(self.place == Place::Transcript, |d| d.child(key_hint("S"))),
+                    .when(keys, |d| d.child(key_hint("S"))),
             );
         }
         let question_selector = self.selector("text");
@@ -461,6 +713,25 @@ impl Render for QuestionCard {
                 .child(div().debug_selector(move || question_selector).flex_1().min_w_0().child(question.question.clone()))
                 .when(question.multi, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("pick any"))),
         );
+        if let Some(ask) = &self.ask {
+            if let Some(body) = ask.body.clone() {
+                let selector = self.selector("body");
+                let markdown = crate::markdown::Body::new(format!("question-markdown-{key}"), body).from_machine(Some(ask.machine.clone()));
+                let shown = div().id(SharedString::from(selector.clone())).debug_selector(move || selector).min_w_0().px(z(space::HAIR)).text_size(z(tokens::text::BODY)).child(markdown);
+                card = card.child(if self.place == Place::OverTerminal { shown.max_h(z(BODY_CAP)).overflow_y_scroll().occlude() } else { shown });
+            }
+            if !ask.links.is_empty() {
+                let links = ask.links.iter().enumerate().map(|(n, link)| {
+                    let (target, machine) = (link.target(&ask.machine), ask.machine.clone());
+                    Button::new(SharedString::from(format!("question-link-{key}-{n}")), link.words(), ButtonKind::Secondary)
+                        .compact()
+                        .tab_stop()
+                        .tip(link.url.clone())
+                        .on_click(move |_, _, cx| crate::links::open_url_from(&target, Some(&machine), cx))
+                });
+                card = card.child(div().flex().flex_wrap().gap(z(space::TIGHT)).px(z(space::HAIR)).children(links));
+            }
+        }
         let row = |o: usize, on: bool| {
             let selector = format!("question-option-{key}-{step}-{o}");
             div()
@@ -479,7 +750,8 @@ impl Render for QuestionCard {
                 .border_color(tokens::tint(c("foreground"), if on { tokens::Tint::Edge } else { tokens::Tint::Fill }))
                 .text_size(z(tokens::text::BODY))
                 .bg(if on { look.picked } else { tokens::tint(c("foreground"), tokens::Tint::Wash) })
-                .hover(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill)))
+                .when(replying, |d| d.opacity(tokens::fade::DISABLED))
+                .when(!replying, |d| d.hover(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill))))
                 .child(number_badge(o + 1, on))
         };
         for (o, option) in question.options.iter().enumerate() {
@@ -487,9 +759,9 @@ impl Render for QuestionCard {
             let (qid, label, multi) = (question.id.clone(), option.label.clone(), question.multi);
             card = card.child(
                 row(o, on)
-                    .cursor_pointer()
-                    .active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Edge)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
+                    .when(!replying, |d| {
+                        d.cursor_pointer().active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Edge))).on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
+                    })
                     // The description goes under the label, across the card after the number, so long text wraps in
                     // whole lines instead of a ragged column beside the label (Hayden, t-ssntsrcd).
                     .child(
@@ -500,7 +772,7 @@ impl Render for QuestionCard {
                             .min_w_0()
                             .child({
                                 let selector = format!("question-option-label-{key}-{step}-{o}");
-                                let (words, recommended) = option.words();
+                                let (words, recommended) = (option.words(), option.recommended);
                                 let mark = div().flex_none().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child("Recommended");
                                 let label = div().debug_selector(move || selector).min_w_0().child(words.to_owned());
                                 div().flex().flex_wrap().items_baseline().gap_x(z(space::STACK)).child(label).when(recommended, |d| d.child(mark))
@@ -518,6 +790,29 @@ impl Render for QuestionCard {
             let typed = question.long.is_none() && !field.value(cx).is_empty();
             card = card.child(row(question.options.len(), typed).child(div().flex_1().min_w_0().child(field.element())));
         }
+        let words_open = if replying { self.reply.as_ref().map(|f| ("reply", f)) } else { self.note.as_ref().filter(|_| self.note_open).map(|f| ("note", f)) };
+        if let Some((part, field)) = words_open {
+            let selector = self.selector(part);
+            card = card.child(
+                div()
+                    .debug_selector(move || selector)
+                    .min_h(z(tokens::size::MENU_ROW))
+                    .px(z(space::STACK))
+                    .py(z(space::TIGHT - 1.0))
+                    .rounded(z(tokens::radius::MD))
+                    .border_1()
+                    .border_color(tokens::tint(c("foreground"), tokens::Tint::Edge))
+                    .text_size(z(tokens::text::BODY))
+                    .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| {
+                        if this.replying {
+                            this.toggle_reply(window, cx);
+                        } else {
+                            this.toggle_note(window, cx);
+                        }
+                    }))
+                    .child(Input::new(field)),
+            );
+        }
         if let Some(error) = self.error.clone() {
             card = card.child(div().px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
         }
@@ -525,7 +820,9 @@ impl Render for QuestionCard {
         let last = step + 1 >= count;
         let choices = question.options.len() + usize::from(question.other);
         let mut hints = Vec::new();
-        if self.place == Place::Transcript {
+        if keys && replying {
+            hints = vec![key_hint("\u{21b5}").into_any_element(), "send reply".into_any_element()];
+        } else if keys {
             hints = vec![
                 key_hint(if choices == 1 { "1".to_owned() } else { format!("1\u{2013}{choices}") }).into_any_element(),
                 if question.options.is_empty() { "type" } else { "pick" }.into_any_element(),
@@ -540,38 +837,43 @@ impl Render for QuestionCard {
             }
         }
         let decline = self.selector("decline");
-        let answer = Button::new(SharedString::from(self.selector("answer")), if last { "Answer" } else { "Next" }, ButtonKind::Secondary)
-            .compact()
-            .when(self.place == Place::Transcript, |b| b.kbd("\u{21b5}"))
-            .on_click(cx.listener(|this, _, _, cx| this.advance(cx)));
+        let primary = |id: String, label: &'static str| Button::new(SharedString::from(id), label, ButtonKind::Secondary).compact().when(keys, |b| b.kbd("\u{21b5}"));
+        let label = match (replying, last) {
+            (true, _) => "Send reply",
+            (false, true) => "Answer",
+            (false, false) => "Next",
+        };
+        let answer = primary(self.selector("answer"), label).disabled(replying && Self::words_of(self.reply.as_ref(), cx).is_empty()).on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
+        // An ask's button keeps the width of its longest words, so Reply does not move from under the pointer.
+        let room = self.ask.is_some().then(|| div().h_0().overflow_hidden().invisible().child(primary(self.selector("answer-room"), "Send reply")));
+        let extras = self.ask.is_some().then(|| {
+            let note = text_button(self.selector("add-note"), "Add a note", self.note_open && !replying)
+                .when(self.place == Place::List, |d| d.child(key_hint("N")))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_note(window, cx)));
+            let reply = text_button(self.selector("write-reply"), "Reply", replying)
+                .when(self.place == Place::List, |d| d.child(key_hint("R")))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_reply(window, cx)));
+            [note, reply]
+        });
         card.child(
             div()
                 .flex()
+                .flex_wrap()
+                .justify_end()
                 .items_center()
                 .gap(z(space::ROW))
                 .pt(z(space::TIGHT))
                 .px(z(space::HAIR))
                 .child(div().flex().flex_1().min_w_0().overflow_hidden().items_center().gap(z(space::TIGHT)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).children(hints))
-                .child(
-                    div()
-                        .id(SharedString::from(decline.clone()))
-                        .debug_selector(move || decline)
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("muted"))
-                        .underline()
-                        .hover(|s| s.text_color(c("foreground")))
-                        .on_click(cx.listener(|this, _, _, cx| this.decline(cx)))
-                        .child("Decline"),
-                )
+                .children(extras.into_iter().flatten())
+                .child(text_button(decline, "Decline", false).on_click(cx.listener(|this, _, _, cx| this.decline(cx))))
                 // Back stays on the first question, faded, so Next and Answer never move (no layout shift).
                 .when(stepped, |d| {
-                    d.child(Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary).compact().disabled(step == 0).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary).compact().disabled(step == 0 || replying).on_click(cx.listener(|this, _, _, cx| {
                         this.step_back(cx);
                     })))
                 })
-                .child(answer),
+                .child(div().flex().flex_col().flex_none().child(answer).children(room)),
         )
         .into_any_element()
     }
@@ -580,14 +882,109 @@ impl Render for QuestionCard {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Answers, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
+    use super::{Answers, AskContext, Link, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
     use serde_json::json;
+
+    fn show<'a>(cx: &'a mut gpui::TestAppContext, card: QuestionCard) -> (gpui::Entity<QuestionCard>, &'a mut gpui::VisualTestContext) {
+        cx.update(gpui_base::init);
+        let (card, cx) = cx.add_window_view(|_, _| card);
+        cx.run_until_parked();
+        (card, cx)
+    }
+
+    fn press(card: &gpui::Entity<QuestionCard>, cx: &mut gpui::VisualTestContext, key: &'static str) -> bool {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let taken = card.update_in(cx, |card, window, cx| card.key(&keystroke, window, cx));
+        cx.run_until_parked();
+        taken
+    }
+
+    fn ask_record(body: &str) -> serde_json::Value {
+        json!({"machine": "box", "body": body, "links": [{"url": "https://example.com/plan", "title": "Plan"}, {"url": "/srv/notes.md"}],
+            "questions": [{"id": "q1", "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true}]})
+    }
+
+    fn ask_card(place: Place, body: &str) -> QuestionCard {
+        let record = ask_record(body);
+        QuestionCard::new("a1", from_ask_record(&record), place).ask(AskContext::from_record(&record))
+    }
+
+    #[gpui::test]
+    fn n_and_r_work_only_on_a_card_in_a_list(cx: &mut gpui::TestAppContext) {
+        for place in [Place::Transcript, Place::OverTerminal] {
+            let (card, cx) = show(cx, ask_card(place, ""));
+            assert!(!press(&card, cx, "n") && !press(&card, cx, "r"), "{place:?}: the letter starts a message");
+        }
+        let (card, cx) = show(cx, ask_card(Place::List, ""));
+        assert!(press(&card, cx, "n"));
+        assert!(cx.debug_bounds("question-note-a1").is_some());
+        cx.simulate_input("nr");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("question-note-a1").is_none(), "Esc closes the note");
+
+        assert!(press(&card, cx, "r"));
+        assert!(cx.debug_bounds("question-reply-a1").is_some());
+        assert!(!press(&card, cx, "1"), "the options take no key");
+        assert!(press(&card, cx, "r"), "R again leaves Reply");
+        assert!(cx.debug_bounds("question-reply-a1").is_none());
+        assert!(press(&card, cx, "1"));
+    }
+
+    #[gpui::test]
+    fn an_agents_own_question_has_no_note_reply_body_or_links(cx: &mut gpui::TestAppContext) {
+        let tool = json!({"name": "AskUserQuestion", "input": {"body": "no", "links": [{"url": "https://example.com"}], "questions": [{"question": "Which?", "options": [{"label": "A"}]}]}});
+        let (card, cx) = show(cx, QuestionCard::new("t1", from_agent_tool(&tool), Place::List));
+        assert!(cx.debug_bounds("question-decline-t1").is_some());
+        for part in ["question-add-note-t1", "question-write-reply-t1", "question-body-t1", "question-link-t1-0"] {
+            assert!(cx.debug_bounds(part).is_none(), "{part}");
+        }
+        assert!(!press(&card, cx, "n") && !press(&card, cx, "r"));
+    }
+
+    #[gpui::test]
+    fn an_ask_shows_its_body_between_question_and_options_and_opens_its_links(cx: &mut gpui::TestAppContext) {
+        let body = "A paragraph.\n\n".repeat(30);
+        let (_card, cx) = show(cx, ask_card(Place::OverTerminal, &body));
+        let question = cx.debug_bounds("question-text-a1").expect("the question");
+        let shown = cx.debug_bounds("question-body-a1").expect("the body");
+        let option = cx.debug_bounds("question-option-a1-0-0").expect("an option");
+        assert!(question.bottom() <= shown.top() && shown.bottom() <= option.top(), "{question:?} {shown:?} {option:?}");
+        assert!(f32::from(shown.size.height) <= super::BODY_CAP, "over a terminal the body is capped: {shown:?}");
+        assert!(cx.debug_bounds("question-link-a1-1").is_some());
+        let link = cx.debug_bounds("question-link-a1-0").expect("the link");
+        cx.simulate_click(link.center(), gpui::Modifiers::none());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
+    }
 
     #[test]
     fn a_recommended_answer_loses_only_its_mark() {
-        let option = |label: &str| QuestionOption { label: label.into(), description: String::new() };
-        assert_eq!(option("Postgres (Recommended)").words(), ("Postgres", true));
-        assert_eq!(option("Recommended reading").words(), ("Recommended reading", false));
+        let read = |label: &str| {
+            let option = from_agent_tool(&json!({"name": "AskUserQuestion", "input": {"questions": [{"question": "q", "options": [{"label": label}]}]}}))[0].options[0].clone();
+            (option.words().to_owned(), option.recommended, option.label)
+        };
+        assert_eq!(read("Postgres (Recommended)"), ("Postgres".to_owned(), true, "Postgres (Recommended)".to_owned()));
+        assert_eq!(read("Recommended reading"), ("Recommended reading".to_owned(), false, "Recommended reading".to_owned()));
+    }
+
+    #[test]
+    fn an_asks_flag_marks_recommended_and_its_label_stays_as_it_came() {
+        let options = json!([{"label": "Postgres", "recommended": true}, {"label": "SQLite (Recommended)"}]);
+        let q = &from_ask_record(&json!({"questions": [{"id": "q1", "question": "Which?", "options": options}]}))[0];
+        let read: Vec<(&str, bool)> = q.options.iter().map(|o| (o.words(), o.recommended)).collect();
+        assert_eq!(read, [("Postgres", true), ("SQLite (Recommended)", false)]);
+    }
+
+    #[test]
+    fn a_link_reads_as_its_title_or_a_short_address_and_a_path_opens_on_its_machine() {
+        let link = |url: &str, title: Option<&str>| Link { url: url.into(), title: title.map(str::to_owned) };
+        assert_eq!(link("https://www.example.com/a/", None).words(), "example.com/a");
+        assert_eq!(link("https://example.com", Some("The plan")).words(), "The plan");
+        assert_eq!(link("https://example.com/a#b", None).target("box"), "https://example.com/a#b");
+        for (url, path) in [("/srv/a b/#1?%.md", "/srv/a b/#1?%.md"), ("C:\\Users\\me\\a.md", "C:/Users/me/a.md")] {
+            let target = link(url, None).target("box");
+            assert_eq!(crate::file_link::FileLink::parse(&target), Ok(crate::file_link::FileLink { machine: "box".into(), path: path.into() }), "{target}");
+        }
     }
 
     #[test]
@@ -599,7 +996,7 @@ mod tests {
                 id: "Which database?".into(),
                 header: "DB".into(),
                 question: "Which database?".into(),
-                options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }],
+                options: vec![QuestionOption { label: "Postgres".into(), description: "server".into(), recommended: false, marked: false }],
                 multi: true,
                 other: true,
                 long: None
@@ -683,8 +1080,11 @@ mod tests {
 
     #[test]
     fn merged_answers_put_typed_text_after_the_picks() {
-        let answers =
-            Answers { picked: [("Store".to_owned(), vec!["Store A".to_owned()])].into(), typed: [("Store".to_owned(), "a view".to_owned()), ("Window".to_owned(), "an hour".to_owned())].into() };
+        let answers = Answers {
+            picked: [("Store".to_owned(), vec!["Store A".to_owned()])].into(),
+            typed: [("Store".to_owned(), "a view".to_owned()), ("Window".to_owned(), "an hour".to_owned())].into(),
+            note: None,
+        };
         let merged = answers.merged();
         assert_eq!(merged["Store"], ["Store A", "a view"]);
         assert_eq!(merged["Window"], ["an hour"]);

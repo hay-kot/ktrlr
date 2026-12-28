@@ -4,12 +4,14 @@
 
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
 
 use crate::daemon;
-use crate::question_card::{Answers, Place, Question, QuestionCard, QuestionCardEvent, from_ask_record};
-use crate::settings::z;
+use crate::question_card::{self, Answers, AskContext, Place, Question, QuestionCard, QuestionCardEvent, from_ask_record};
+use crate::settings::{color as c, z};
+use crate::ui::{self, tokens};
 
 const ROW_GAP: f32 = 8.0;
 
@@ -35,6 +37,9 @@ pub struct AskCards {
     asks: Vec<Value>,
     cards: HashMap<String, Entity<QuestionCard>>,
     _watch: Task<()>,
+    /// The calls a test's cards made: they never reach a daemon.
+    #[cfg(test)]
+    sent: Vec<(&'static str, Value)>,
 }
 
 pub enum AskCardsEvent {
@@ -48,7 +53,15 @@ impl AskCards {
     pub fn new(owner: Owner, shape: Shape, cx: &mut Context<Self>) -> Self {
         let asks = asks_of(&owner);
         let watch = daemon::watch_view(cx, |this: &mut AskCards, cx| this.refresh(cx));
-        AskCards { owner, shape, asks, cards: HashMap::new(), _watch: watch }
+        AskCards {
+            owner,
+            shape,
+            asks,
+            cards: HashMap::new(),
+            _watch: watch,
+            #[cfg(test)]
+            sent: Vec::new(),
+        }
     }
 
     /// Shows the asks of `owner` from now on.
@@ -82,7 +95,8 @@ impl AskCards {
     }
 
     /// The card of `ask`, made on first use: a stepper when the ask has several questions. Answer on the last one sends
-    /// one `ask.answer` with every question's answer, and Decline sends `ask.cancel`.
+    /// one `ask.answer` with every question's answer and the note, Send reply sends `ask.reply`, and Decline sends
+    /// `ask.cancel`.
     fn card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
         let id = ask["id"].as_str().unwrap_or_default().to_owned();
         if let Some(card) = self.cards.get(&id) {
@@ -90,7 +104,8 @@ impl AskCards {
         }
         let place = if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript };
         let questions = from_ask_record(ask);
-        let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place));
+        let context = AskContext::from_record(ask);
+        let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place).ask(context));
         let asked = id.clone();
         cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| match event {
             QuestionCardEvent::Answered(answers) => {
@@ -98,7 +113,8 @@ impl AskCards {
                     this.call(card, "ask.answer", params, cx);
                 }
             }
-            QuestionCardEvent::Declined => this.call(card, "ask.cancel", json!({ "id": asked }), cx),
+            QuestionCardEvent::Replied(words) => this.call(card, "ask.reply", json!({ "id": asked, "text": words }), cx),
+            QuestionCardEvent::Declined(note) => this.call(card, "ask.cancel", with_note(json!({ "id": asked }), note.as_deref()), cx),
             QuestionCardEvent::Resized => cx.emit(AskCardsEvent::Changed),
         })
         .detach();
@@ -108,6 +124,12 @@ impl AskCards {
 
     /// Sends the card's answer. A refusal shows on the card; on success the ask leaves the list at the next refresh.
     fn call(&mut self, card: Entity<QuestionCard>, method: &'static str, params: Value, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            let _ = (card, cx);
+            self.sent.push((method, params));
+        }
+        #[cfg(not(test))]
         cx.spawn(async move |_, cx| {
             let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map_err(|e| e.message) }).await;
             let _ = card.update(cx, |card, cx| card.set_error(reply.err(), cx));
@@ -137,10 +159,82 @@ fn answer_of(question: &Question, answers: &Answers) -> Vec<String> {
 fn answer_call(ask: &str, questions: &[Question], answers: &Answers) -> Option<Value> {
     if let [only] = questions {
         let answer = answer_of(only, answers);
-        return (!answer.is_empty()).then(|| json!({ "id": ask, "answer": answer }));
+        return (!answer.is_empty()).then(|| with_note(json!({ "id": ask, "answer": answer }), answers.note.as_deref()));
     }
     let each: Vec<Value> = questions.iter().map(|q| (q, answer_of(q, answers))).filter(|(_, answer)| !answer.is_empty()).map(|(q, answer)| json!({ "id": q.id, "answer": answer })).collect();
-    (!each.is_empty()).then(|| json!({ "id": ask, "answers": each }))
+    (!each.is_empty()).then(|| with_note(json!({ "id": ask, "answers": each }), answers.note.as_deref()))
+}
+
+fn with_note(mut params: Value, note: Option<&str>) -> Value {
+    if let Some(note) = note {
+        params["note"] = note.into();
+    }
+    params
+}
+
+/// What a settled ask says.
+#[derive(Debug, PartialEq)]
+struct Settled {
+    /// Each question with what was picked or typed. None for an ask that nobody answered.
+    questions: Vec<(String, Option<String>)>,
+    /// The note, the reply or the reason, with its name.
+    words: Option<(&'static str, String)>,
+    /// What happened, who did it, where and when.
+    line: String,
+}
+
+fn settled_words(ask: &Value) -> Settled {
+    let status = ask["status"].as_str().unwrap_or_default();
+    let answered = status == "answered";
+    let answer = |id: &Value| {
+        let given = ask["answers"].as_array().into_iter().flatten().find(|a| &a["id"] == id);
+        let parts: Vec<&str> = given.into_iter().flat_map(|a| a["picked"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(a["other"].as_str())).collect();
+        if parts.is_empty() { "Not answered".to_owned() } else { parts.join(", ") }
+    };
+    let questions = ask["questions"].as_array().into_iter().flatten().map(|q| (q["question"].as_str().unwrap_or_default().to_owned(), answered.then(|| answer(&q["id"])))).collect();
+    let by = &ask["settled_by"];
+    let who = by.is_object().then(|| {
+        let name = by["name"].as_str().unwrap_or(match by["kind"].as_str() {
+            Some("person") => "you",
+            Some("agent") => "an agent",
+            _ => "a command line",
+        });
+        by["device"].as_str().map_or_else(|| format!(" by {name}"), |device| format!(" by {name} on {device}"))
+    });
+    let who = who.unwrap_or_default();
+    let mut line = match status {
+        "answered" => format!("Answered{who}"),
+        "replied" => format!("Replied{who}"),
+        "cancelled" => format!("Cancelled{who}, nobody answered"),
+        "withdrawn" => format!("Withdrawn{who}, nobody answered"),
+        "expired" => "Expired, nobody answered".to_owned(),
+        _ => "Waiting for an answer".to_owned(),
+    };
+    if let Some(at) = ask["settled_at"].as_str() {
+        line = format!("{line} \u{b7} {}", ui::time::local_date_time(at));
+    }
+    let name = match status {
+        "replied" => "Reply",
+        "cancelled" | "withdrawn" => "Reason",
+        _ => "Note",
+    };
+    let words = ask["note"].as_str().filter(|note| !note.is_empty()).map(|note| (name, note.to_owned()));
+    Settled { questions, words, line }
+}
+
+/// A settled ask on the question card's panel, with nothing to press.
+pub fn settled_card(ask: &Value) -> Div {
+    let Settled { questions, words, line } = settled_words(ask);
+    let id = ask["id"].as_str().unwrap_or_default().to_owned();
+    let detail = || div().min_w_0().text_size(z(tokens::text::DETAIL));
+    let questions = questions.into_iter().map(|(question, answer)| {
+        div().flex().flex_col().min_w_0().child(detail().text_color(c("muted")).child(question)).when_some(answer, |d, answer| d.child(div().min_w_0().text_size(z(tokens::text::BODY)).child(answer)))
+    });
+    question_card::panel(Place::Transcript)
+        .debug_selector(move || format!("ask-settled-{id}"))
+        .children(questions)
+        .when_some(words, |d, (name, words)| d.child(detail().child(format!("{name}: {words}"))))
+        .child(detail().text_color(c("dim")).child(line))
 }
 
 impl Render for AskCards {
@@ -163,9 +257,205 @@ impl Render for AskCards {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Owner, answer_call, answer_of, asks_of};
+    use super::{AskCards, Owner, Settled, Shape, answer_call, answer_of, asks_of, settled_card, settled_words};
     use crate::question_card::{Answers, Question, from_ask_record};
-    use serde_json::json;
+    use gpui::{Entity, IntoElement, ParentElement as _, Render, Styled as _, VisualTestContext, px};
+    use serde_json::{Value, json};
+
+    fn redraw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows")).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+    }
+
+    fn type_text(cx: &mut VisualTestContext, text: &str) {
+        cx.simulate_input(text);
+        redraw(cx);
+    }
+
+    fn press(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        redraw(cx);
+    }
+
+    /// A pending ask of one question, or of two, on screen as the conversation shows it.
+    fn shown<'a>(cx: &'a mut gpui::TestAppContext, id: &str, questions: usize) -> (Entity<AskCards>, &'a mut VisualTestContext) {
+        cx.update(gpui_base::init);
+        let session = format!("s-{id}");
+        let asked: Vec<Value> =
+            (1..=questions).map(|n| json!({"id": format!("q{n}"), "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true})).collect();
+        crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+            "data": {"id": id, "machine": "local", "session": session, "agent": "claude", "questions": asked, "status": "pending", "created_at": "2026-12-10T18:00:00Z"}}));
+        let owner = Owner { session, agent: "claude".into() };
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::All, cx));
+        redraw(cx);
+        (cards, cx)
+    }
+
+    fn sent(cards: &Entity<AskCards>, cx: &mut VisualTestContext) -> Vec<(&'static str, Value)> {
+        cards.update(cx, |cards, _| std::mem::take(&mut cards.sent))
+    }
+
+    #[gpui::test]
+    fn a_note_goes_with_the_answer_in_one_call_by_click_and_by_enter(cx: &mut gpui::TestAppContext) {
+        let (cards, cx) = shown(cx, "ask-note", 1);
+        click(cx, "question-add-note-ask-note");
+        type_text(cx, "only for now");
+        click(cx, "question-answer-ask-note");
+        press(cx, "enter");
+        assert!(sent(&cards, cx).is_empty(), "a note alone is not an answer");
+
+        click(cx, "question-option-ask-note-0-0");
+        click(cx, "question-answer-ask-note");
+        let expected = ("ask.answer", json!({"id": "ask-note", "answer": ["Join table"], "note": "only for now"}));
+        assert_eq!(sent(&cards, cx), [expected.clone()]);
+
+        click(cx, "question-add-note-ask-note");
+        click(cx, "question-add-note-ask-note");
+        press(cx, "enter");
+        assert_eq!(sent(&cards, cx), [expected], "Enter in the field does what Answer does, and the note's words stay");
+
+        click(cx, "question-add-note-ask-note");
+        assert!(cx.debug_bounds("question-note-ask-note").is_none());
+        click(cx, "question-answer-ask-note");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "ask-note", "answer": ["Join table"]}))], "a closed note is not sent");
+    }
+
+    #[gpui::test]
+    fn decline_takes_an_open_note_along_and_leaves_a_closed_one(cx: &mut gpui::TestAppContext) {
+        let (cards, cx) = shown(cx, "ask-decline", 1);
+        click(cx, "question-add-note-ask-decline");
+        type_text(cx, "not this week");
+        click(cx, "question-decline-ask-decline");
+        assert_eq!(sent(&cards, cx), [("ask.cancel", json!({"id": "ask-decline", "note": "not this week"}))]);
+        click(cx, "question-add-note-ask-decline");
+        click(cx, "question-decline-ask-decline");
+        assert_eq!(sent(&cards, cx), [("ask.cancel", json!({"id": "ask-decline"}))]);
+    }
+
+    #[gpui::test]
+    fn a_note_on_several_questions_goes_once_and_enter_in_it_is_next(cx: &mut gpui::TestAppContext) {
+        let (cards, cx) = shown(cx, "ask-two", 2);
+        click(cx, "question-option-ask-two-0-0");
+        click(cx, "question-add-note-ask-two");
+        type_text(cx, "both");
+        press(cx, "enter");
+        assert!(cx.debug_bounds("question-option-ask-two-1-0").is_some() && sent(&cards, cx).is_empty(), "Next");
+        click(cx, "question-option-ask-two-1-1");
+        click(cx, "question-answer-ask-two");
+        let answers = json!([{"id": "q1", "answer": ["Join table"]}, {"id": "q2", "answer": ["JSON column"]}]);
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "ask-two", "answers": answers, "note": "both"}))]);
+    }
+
+    #[gpui::test]
+    fn reply_sends_its_words_alone_and_the_options_are_dead(cx: &mut gpui::TestAppContext) {
+        let (cards, cx) = shown(cx, "ask-reply", 1);
+        click(cx, "question-option-ask-reply-0-0");
+        click(cx, "question-write-reply-ask-reply");
+        click(cx, "question-answer-ask-reply");
+        press(cx, "enter");
+        assert!(sent(&cards, cx).is_empty(), "an empty reply sends nothing");
+
+        click(cx, "question-option-ask-reply-0-1");
+        click(cx, "question-option-ask-reply-0-2");
+        let card = cards.update(cx, |cards, cx| cards.first_card(cx)).unwrap();
+        for key in ["2", "3", "s"] {
+            let taken = card.update_in(cx, |card, window, cx| card.key(&gpui::Keystroke::parse(key).unwrap(), window, cx));
+            assert!(!taken, "{key} is dead while replying");
+        }
+        assert!(card.update_in(cx, |card, window, cx| card.type_other("a view", window, cx)).is_err());
+        click(cx, "question-reply-ask-reply");
+        type_text(cx, "ask me tomorrow");
+        card.read_with(cx, |card, cx| assert_eq!(card.answers(cx).merged()["q1"], ["Join table"], "no click or key reached the options"));
+
+        card.update(cx, |card, cx| card.set_error(Some("the daemon is away".into()), cx));
+        redraw(cx);
+        click(cx, "question-answer-ask-reply");
+        press(cx, "enter");
+        let expected = ("ask.reply", json!({"id": "ask-reply", "text": "ask me tomorrow"}));
+        assert_eq!(sent(&cards, cx), [expected.clone(), expected], "by click and by Enter, and the words outlive a failed call");
+    }
+
+    #[gpui::test]
+    fn leaving_reply_by_its_button_or_esc_brings_the_options_and_picks_back(cx: &mut gpui::TestAppContext) {
+        let (cards, cx) = shown(cx, "ask-leave", 1);
+        click(cx, "question-option-ask-leave-0-0");
+        click(cx, "question-add-note-ask-leave");
+        type_text(cx, "kept");
+        for leave_by_esc in [false, true] {
+            click(cx, "question-write-reply-ask-leave");
+            assert!(cx.debug_bounds("question-note-ask-leave").is_none(), "one field at a time");
+            if leave_by_esc {
+                press(cx, "escape");
+            } else {
+                click(cx, "question-write-reply-ask-leave");
+            }
+            assert!(cx.debug_bounds("question-reply-ask-leave").is_none() && cx.debug_bounds("question-note-ask-leave").is_some());
+        }
+        click(cx, "question-answer-ask-leave");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "ask-leave", "answer": ["Join table"], "note": "kept"}))]);
+    }
+
+    #[test]
+    fn a_settled_ask_says_what_happened_and_who_did_it() {
+        let at = "2026-12-28T14:30:00Z";
+        let when = crate::ui::time::local_date_time(at);
+        let ask = |status: &str, more: Value| {
+            let mut ask = json!({"status": status, "questions": [{"id": "q1", "question": "Which store?"}, {"id": "q2", "question": "Which checks?"}]});
+            ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            settled_words(&ask)
+        };
+        let by = |kind: &str| json!({"settled_at": at, "settled_by": {"kind": kind}, "note": "later"});
+        let unanswered = vec![("Which store?".to_owned(), None), ("Which checks?".to_owned(), None)];
+        let says = |words: Option<&'static str>, line: String| Settled { questions: unanswered.clone(), words: words.map(|name| (name, "later".to_owned())), line };
+
+        let answered = ask(
+            "answered",
+            json!({"settled_at": at, "settled_by": {"kind": "person", "name": "sam", "device": "phone"}, "note": "later",
+            "answers": [{"id": "q1", "picked": [], "other": "a view"}]}),
+        );
+        assert_eq!(
+            answered,
+            Settled {
+                questions: vec![("Which store?".into(), Some("a view".into())), ("Which checks?".into(), Some("Not answered".into()))],
+                words: Some(("Note", "later".into())),
+                line: format!("Answered by sam on phone \u{b7} {when}"),
+            }
+        );
+        let picked = ask("answered", json!({"answers": [{"id": "q1", "picked": ["Join table"]}, {"id": "q2", "picked": ["Unit", "Box"], "other": "iOS"}]}));
+        assert_eq!(picked.questions[0].1.as_deref(), Some("Join table"));
+        assert_eq!(picked.questions[1].1.as_deref(), Some("Unit, Box, iOS"));
+        assert_eq!(ask("replied", by("person")), says(Some("Reply"), format!("Replied by you \u{b7} {when}")));
+        assert_eq!(ask("cancelled", by("agent")), says(Some("Reason"), format!("Cancelled by an agent, nobody answered \u{b7} {when}")));
+        assert_eq!(ask("cancelled", json!({})), says(None, "Cancelled, nobody answered".into()));
+        assert_eq!(ask("withdrawn", by("unknown")), says(Some("Reason"), format!("Withdrawn by a command line, nobody answered \u{b7} {when}")));
+        assert_eq!(ask("expired", json!({"settled_at": at})), says(None, format!("Expired, nobody answered \u{b7} {when}")));
+        assert_eq!(ask("pending", json!({})), says(None, "Waiting for an answer".into()));
+    }
+
+    struct SettledAsk(Value);
+
+    impl Render for SettledAsk {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            gpui::div().w(px(400.0)).child(settled_card(&self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn a_settled_ask_draws_with_nothing_to_press(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let ask = json!({"id": "ask-done", "status": "replied", "note": "not now", "questions": [{"id": "q1", "question": "Which store?"}]});
+        let (_view, cx) = cx.add_window_view(|_, _| SettledAsk(ask));
+        redraw(cx);
+        assert!(cx.debug_bounds("ask-settled-ask-done").is_some());
+        assert!(cx.debug_bounds("question-answer-ask-done").is_none() && cx.debug_bounds("question-decline-ask-done").is_none());
+    }
 
     /// t-rw4h4e61: an agent's ask shows over its own terminal only, whatever the session's terminals are labelled. An ask from outside the
     /// session's agents shows with the agent that changed last.
@@ -228,6 +518,7 @@ mod tests {
         let with = |picked: &[&str], typed: &str| Answers {
             picked: [("q1".to_owned(), picked.iter().map(|p| (*p).to_owned()).collect())].into(),
             typed: if typed.is_empty() { Default::default() } else { [("q1".to_owned(), typed.to_owned())].into() },
+            note: None,
         };
         let question = |multi: bool| Question { id: "q1".into(), header: String::new(), question: "Which store?".into(), options: Vec::new(), multi, other: true, long: None };
         assert_eq!(answer_of(&question(false), &with(&["Join table"], "")), ["Join table"]);
@@ -243,6 +534,7 @@ mod tests {
         let picked = |picks: &[(&str, &[&str])], typed: &[(&str, &str)]| Answers {
             picked: picks.iter().map(|(q, labels)| ((*q).to_owned(), labels.iter().map(|l| (*l).to_owned()).collect())).collect(),
             typed: typed.iter().map(|(q, text)| ((*q).to_owned(), (*text).to_owned())).collect(),
+            note: None,
         };
         assert_eq!(answer_call("ask-1", &from_ask_record(&one), &picked(&[("q1", &["Join table"])], &[])), Some(json!({"id": "ask-1", "answer": ["Join table"]})), "one question takes the short form");
         assert_eq!(answer_call("ask-1", &from_ask_record(&one), &picked(&[], &[])), None);
