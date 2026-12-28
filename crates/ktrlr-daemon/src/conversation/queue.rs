@@ -32,7 +32,7 @@ pub(super) fn waiting(state: &crate::State, key: &ConvKey) -> Vec<QueuedMessage>
         Ok(rows) => rows
             .into_iter()
             .filter(|row| row.state == QueueState::Waiting && (!crate::share::is_editor_prompt(&row.id) || crate::share::editor_may_write(state, &row.id).is_ok()))
-            .map(|row| named(state, &key.session, message(row)))
+            .map(|row| named(state, &key.session, row))
             .collect(),
         Err(e) => {
             tracing::warn!(conversation = %key.address(), "cannot read the queued prompts: {e}");
@@ -45,9 +45,12 @@ fn message(row: QueuedPrompt) -> QueuedMessage {
     QueuedMessage { id: row.id, text: row.text, attachments: row.attachments, seq: row.seq, from: None }
 }
 
-/// `message` as the strip shows it: a guest's message names the guest and holds the guest's words. The queue keeps the text the agent gets.
-fn named(state: &crate::State, session: &str, mut message: QueuedMessage) -> QueuedMessage {
-    if let Some((from, words)) = crate::share::queued_sender(state, session, &message.id, &message.text) {
+/// Prompt `row` as the strip shows it: a guest's message names the guest and holds the guest's words. The queue keeps the text the agent
+/// gets. An approved prompt keeps its id as the row it becomes, so `verbatim` vouches for it the way `approved_items` does for a row.
+fn named(state: &crate::State, session: &str, row: QueuedPrompt) -> QueuedMessage {
+    let approved = row.verbatim;
+    let mut message = message(row);
+    if let Some((from, words)) = crate::share::queued_sender(state, session, &message.id, approved, &message.text) {
         message.text = words;
         message.from = Some(from);
     }

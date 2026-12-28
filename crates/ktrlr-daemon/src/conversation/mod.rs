@@ -2055,7 +2055,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         (true, None, None) => Vec::new(),
     };
     for item in &mut items {
-        name_sender(state, &key.session, item);
+        name_sender(state, key, item);
     }
     ConversationView {
         session: session.id.clone(),
@@ -2066,7 +2066,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         status,
         agent: agent.to_owned(),
         agent_session_id: row.conversation.clone(),
-        first_prompt: conversation.and_then(|c| first_prompt(state, &key.session, &c.transcript.items)),
+        first_prompt: conversation.and_then(|c| first_prompt(state, key, &c.transcript.items)),
         last_used_ms: conversation.and_then(|c| c.transcript.items.iter().filter_map(|i| i.ended_at.or(i.started_at)).max()),
         items,
         error: conversation.and_then(|c| c.error.clone()),
@@ -2168,11 +2168,12 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
 
 /// `item` as clients and guests see it: a guest's message that this daemon sent names the guest and holds the guest's words alone
 /// (`share::sender_of`). The transcript keeps the exact text the agent got, which matching a sent message to its row and a send again need.
-fn name_sender(state: &State, session: &str, item: &mut Item) {
+fn name_sender(state: &State, key: &ConvKey, item: &mut Item) {
     if item.kind != ItemKind::User || item.from.is_some() {
         return;
     }
-    if let Some((from, words)) = crate::share::sender_of(state, session, &item.text) {
+    let approved = state.conversations.by_key.get(key).is_some_and(|conversation| conversation.approved_items.contains(&item.id));
+    if let Some((from, words)) = crate::share::sender_of(state, &key.session, &item.id, approved, &item.text) {
         item.text = words;
         item.from = Some(from);
     }
@@ -2183,7 +2184,7 @@ fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
         return;
     }
     let mut item = item.clone();
-    name_sender(state, &key.session, &mut item);
+    name_sender(state, key, &mut item);
     let item = &item;
     if !held_from_guests(state, key, &item.id) {
         let sources = image_sources(state, key, std::slice::from_ref(item));
@@ -2475,7 +2476,7 @@ pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTree
         let source = Slot { session: record.clone(), agent: held, key, command, identity };
         match agent.adapter().read_file_history(inner, &source) {
             Ok(history) => {
-                if let Some(first) = first_prompt(&inner.state(), &record.id, &history.items) {
+                if let Some(first) = first_prompt(&inner.state(), &source.key, &history.items) {
                     prompts.insert(id.clone(), first);
                 }
             }
@@ -2488,9 +2489,9 @@ pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTree
 const FIRST_PROMPT_CHARS: usize = 120;
 
 /// The person's first message, on one line and cut to `FIRST_PROMPT_CHARS`: a guest's words alone when a guest sent it (`name_sender`).
-fn first_prompt(state: &State, session: &str, items: &[Item]) -> Option<String> {
+fn first_prompt(state: &State, key: &ConvKey, items: &[Item]) -> Option<String> {
     let mut first = items.iter().find(|i| i.kind == ItemKind::User && !i.text.trim().is_empty())?.clone();
-    name_sender(state, session, &mut first);
+    name_sender(state, key, &mut first);
     let text = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(match text.char_indices().nth(FIRST_PROMPT_CHARS) {
         Some((cut, _)) => format!("{}…", text[..cut].trim_end()),
@@ -5329,7 +5330,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
             settled_for_guests.retain(|item| !conversation.unplaced.contains(&item.id));
         }
         for item in &mut settled_for_guests {
-            name_sender(&state, &key.session, item);
+            name_sender(&state, key, item);
         }
         let sources = image_sources(&state, key, &settled_for_guests);
         for item in &settled_for_guests {

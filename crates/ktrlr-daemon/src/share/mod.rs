@@ -1301,25 +1301,30 @@ pub(crate) fn session_deleted(state: &mut State, session: &str) {
     changed(state, ids);
 }
 
-/// The guest who sent user text `text` on session `session`, and its words alone. Only text this daemon sent for a guest counts: its
-/// decision log holds an approved row for the session with the digest of exactly this text, which outlives a restart, a reload of the
-/// agent's history and the share itself. A block that someone typed by hand has no such row, so it stays plain text.
-pub(crate) fn sender_of(state: &State, session: &str, text: &str) -> Option<(MessageFrom, String)> {
+/// The guest who sent user row `id` with text `text` on session `session`, and its words alone. Only a row this daemon wrote for a guest
+/// counts: its decision log holds an approved row for the session with the digest of exactly this text, bound to row `id`, which outlives
+/// a restart, a reload of the agent's history and the share itself. `approved` says the conversation wrote row `id` through an approval
+/// this run. A block that someone typed or sent again by hand has neither, so it stays plain text.
+pub(crate) fn sender_of(state: &State, session: &str, id: &str, approved: bool, text: &str) -> Option<(MessageFrom, String)> {
     let words = proposals::words_of(text)?;
-    let row = match state.sessions.approved_share_decision(sessions::LOCAL_MACHINE, session, &proposals::digest_of(text)) {
-        Ok(row) => row?,
+    let rows = match state.sessions.approved_share_decisions(sessions::LOCAL_MACHINE, session, &proposals::digest_of(text)) {
+        Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(%session, "cannot read the share decision log: {e}");
             return None;
         }
     };
+    // The digest alone would also vouch for the same text sent again by hand, wrapper included. A row the log names by id is the proof;
+    // before the log can name it (the row is published before the approval returns its id), the conversation's own mark that it wrote
+    // the row through an approval stands in, and only for a decision no other row has taken.
+    let row = rows.iter().find(|row| row.item.as_deref() == Some(id)).or_else(|| rows.iter().find(|row| approved && row.item.is_none()))?;
     Some((MessageFrom { guest: row.guest, name: proposals::shown_name(&row.guest_name) }, words))
 }
 
 /// `sender_of` for prompt `id` in the conversation's queue. The log has an Editor's message only once it reached the agent, so while it
 /// waits its ticket (`Hosted::tickets`) names the proposal, whose text must still be the one queued.
-pub(crate) fn queued_sender(state: &State, session: &str, id: &str, text: &str) -> Option<(MessageFrom, String)> {
-    if let Some(found) = sender_of(state, session, text) {
+pub(crate) fn queued_sender(state: &State, session: &str, id: &str, approved: bool, text: &str) -> Option<(MessageFrom, String)> {
+    if let Some(found) = sender_of(state, session, id, approved, text) {
         return Some(found);
     }
     let (hosted, proposal) = state.shares.hosted.values().find_map(|hosted| hosted.tickets.get(id).map(|(_, proposal)| (hosted, proposal)))?;
