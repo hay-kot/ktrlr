@@ -82,21 +82,100 @@ final class BannerPolicyTests: XCTestCase {
         XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "ask:1"))
     }
 
-    func testSeveralItemsQueueOldestFirstAndCountTheRest() {
+    func testABurstShowsOnceWithTheCountOfTheRest() {
         var policy = primed()
         policy.update(input(items: [item("a"), item("b"), item("c")]))
         XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "a"))
         XCTAssertEqual(policy.moreCount, 2)
         policy.dismiss(policy.current!.id)
-        XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "b"))
+        XCTAssertNil(policy.current, "the rest of the burst goes with the banner: Needs you has them")
+        policy.update(input(items: [item("a"), item("b"), item("c")]))
+        XCTAssertNil(policy.current, "and they stay seen")
+    }
+
+    func testWhatComesWhileABannerShowsJoinsItsCount() {
+        var policy = primed()
+        policy.update(input(items: [item("a")]))
+        policy.update(input(items: [item("a"), item("b")]))
+        XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "a"), "the banner on screen stays")
         XCTAssertEqual(policy.moreCount, 1)
     }
 
-    func testAQueuedBannerGoesWhenItsItemIsAnsweredElsewhere() {
+    func testDismissingAQueuedBannerLeavesTheOneOnScreen() {
+        var policy = primed()
+        policy.update(input(items: [item("a"), item("b")]))
+        policy.dismiss("needs:b")
+        XCTAssertEqual(policy.queue.map(\.kind), [.needsYou(itemID: "a")])
+    }
+
+    func testAnAnsweredBannerTakesItsBurstWithIt() {
         var policy = primed()
         policy.update(input(items: [item("a"), item("b")]))
         policy.update(input(items: [item("b")]))
-        XCTAssertEqual(policy.queue.map(\.kind), [.needsYou(itemID: "b")])
+        XCTAssertNil(policy.current, "answered here or elsewhere, the burst is over")
+    }
+
+    func testAQueuedQuestionAnsweredElsewhereLeavesTheCount() {
+        var policy = primed()
+        policy.update(input(items: [item("a"), item("b"), item("c")]))
+        policy.update(input(items: [item("a"), item("c")]))
+        XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "a"))
+        XCTAssertEqual(policy.moreCount, 1)
+    }
+
+    func testTheBannerLeavesWhenThePersonGoesToAnotherScreen() {
+        var policy = primed()
+        policy.update(input(items: [item("a"), item("b")]))
+        var location = BannerLocation()
+        location.screen = 1
+        policy.update(input(items: [item("a"), item("b")], at: location))
+        XCTAssertNil(policy.current)
+        policy.update(input(items: [item("a"), item("b"), item("c")], at: location))
+        XCTAssertEqual(policy.current?.kind, .needsYou(itemID: "c"), "a question that comes after the move shows")
+    }
+
+    func testABannerLeavesSoonerThanItUsedToButVoiceOverKeepsItsTime() {
+        let question = BannerEntry(kind: .needsYou(itemID: "a"))
+        let finished = BannerEntry(kind: .finished(sessionID: "s1"))
+        XCTAssertEqual(BannerPolicy.seconds(for: question, voiceOver: false), 8)
+        XCTAssertEqual(BannerPolicy.seconds(for: finished, voiceOver: false), 4)
+        XCTAssertEqual(BannerPolicy.seconds(for: question, voiceOver: true), 36, "VoiceOver reads it all first")
+        XCTAssertGreaterThan(BannerPolicy.seconds(for: finished, voiceOver: true), BannerPolicy.seconds(for: finished, voiceOver: false))
+    }
+
+    @MainActor
+    func testGoingToAnotherScreenOrTheSidebarMovesTheScreen() {
+        let nav = AppNavigation()
+        var seen = [nav.location.screen]
+        nav.push(Place.inbox)
+        seen.append(nav.location.screen)
+        nav.showTree()
+        seen.append(nav.location.screen)
+        nav.openSidebar()
+        seen.append(nav.location.screen)
+        nav.closeSidebar()
+        seen.append(nav.location.screen)
+        XCTAssertEqual(Set(seen).count, seen.count, "each move is another screen: \(seen)")
+        nav.closeSidebar()
+        XCTAssertEqual(nav.location.screen, seen.last, "nothing moved")
+    }
+
+    func testTheBannerSitsUnderTheHeaderThatShowedLast() {
+        var edges = BannerEdges()
+        XCTAssertEqual(edges.top, 0)
+        let tree = UUID(), page = UUID(), sidebar = UUID()
+        edges.shown(tree, bottom: 48)
+        edges.shown(page, bottom: 52)
+        XCTAssertEqual(edges.top, 52, "a pushed page's header")
+        edges.shown(sidebar, bottom: 49)
+        XCTAssertEqual(edges.top, 49, "the sidebar over it")
+        edges.moved(page, bottom: 90)
+        XCTAssertEqual(edges.top, 49, "a header under the sidebar that grows does not take the banner back")
+        edges.hidden(sidebar)
+        XCTAssertEqual(edges.top, 90)
+        edges.hidden(page)
+        edges.shown(tree, bottom: 48)
+        XCTAssertEqual(edges.top, 48, "back on the tree")
     }
 
     func testAQueuedBannerGoesWhenThePersonOpensItsSession() {

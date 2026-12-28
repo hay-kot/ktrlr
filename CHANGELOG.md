@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Fixes
+
+- In the iPhone app, the banner for a new question could cover the back button and the header, so you could not move on until you answered or dismissed it. It now sits under the header on every screen, the sidebar too, and the rest of the screen stays usable while it shows. A burst of questions shows once, as one banner with "+N more", and the banner goes sooner (8 seconds, or when you go to another screen). Needs you keeps every question.
+
 ### Inbox
 
 #### Fixes

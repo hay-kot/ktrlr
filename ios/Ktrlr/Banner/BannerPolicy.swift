@@ -22,6 +22,8 @@ struct BannerLocation: Equatable, Sendable {
     var onNeedsYou = false
     var session: String?
     var terminal: String?
+    /// Moves on each time the person goes to another screen or opens or closes the sidebar.
+    var screen = 0
 }
 
 struct BannerInput: Equatable, Sendable {
@@ -57,12 +59,26 @@ struct BannerEntry: Equatable, Identifiable, Sendable {
 /// met is seen for good (while it stays in the list), and an item or a finished turn the person is already looking at never
 /// shows. It lives in Swift because the screen the person is on is Swift's to know; the hub's state it reads is already in the
 /// snapshot.
+///
+/// A burst shows once: what comes while a banner shows joins it as "+N more", and when that banner goes, for any reason, the rest
+/// goes with it. Needs you keeps every question, so nothing is lost, and the screen is never held for one banner after another.
 struct BannerPolicy: Equatable {
     /// More finished turns than this are not worth queuing: the tree has them.
     static let finishedLimit = 3
 
+    /// How long a banner stays. VoiceOver reads the whole banner first, so it gets the longer time.
+    static func seconds(for entry: BannerEntry, voiceOver: Bool) -> Double {
+        switch (entry.isNeedsYou, voiceOver) {
+        case (true, false): 8
+        case (true, true): 36
+        case (false, false): 4
+        case (false, true): 15
+        }
+    }
+
     private(set) var queue: [BannerEntry] = []
     private var primed = false
+    private var screen = 0
     private var seenItems: Set<String> = []
     private var statuses: [String: String] = [:]
 
@@ -101,7 +117,11 @@ struct BannerPolicy: Equatable {
         statuses = statuses.filter { id, _ in input.sessions.contains { $0.id == id } }
 
         let waiting = Set(input.items.compactMap(\.session))
+        let moved = input.location.screen != screen
+        screen = input.location.screen
+        let shown = current?.id
         prune(input: input)
+        if moved || (shown != nil && current?.id != shown) { queue.removeAll() }
         if first { return }
 
         for item in newItems where !Self.looking(at: item, input.location) {
@@ -120,8 +140,9 @@ struct BannerPolicy: Equatable {
         }
     }
 
+    /// The banner on screen takes the rest of its burst with it.
     mutating func dismiss(_ id: String) {
-        queue.removeAll { $0.id == id }
+        if id == current?.id { queue.removeAll() } else { queue.removeAll { $0.id == id } }
     }
 
     mutating func dismissAll() {

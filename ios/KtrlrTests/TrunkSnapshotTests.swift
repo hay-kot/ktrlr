@@ -209,6 +209,34 @@ final class TrunkSnapshotTests: XCTestCase {
         }
     }
 
+    private var asking: Snapshot {
+        var asking = oneMachine
+        asking.needsYou = [
+            bannerQuestion("request:local/s-2:claude:r1", session: "local/s-2", title: "Kitchen Manager", question: "Run the migration on the staging database now?"),
+            bannerQuestion("request:local/s-3:claude:r2", session: "local/s-3", title: "Spool holder", question: "Print the test part at 0.2 mm?"),
+        ]
+        return asking
+    }
+
+    func testTheBannerSitsUnderTheHeaderOfTheTreeASessionAndTheSidebar() async throws {
+        let store = await store(asking)
+        for look in looks where look.name != "narrow" {
+            let sidebar = AppNavigation()
+            sidebar.openSidebar()
+            let screens: [(String, AppNavigation, AnyView)] = [
+                ("tree", AppNavigation(), AnyView(NavigationStack { TrunkScreen() })),
+                ("session", AppNavigation(), AnyView(NavigationStack { BranchScreen(ref: SessionRef(id: "local/s-4")) })),
+                ("sidebar", sidebar, AnyView(SidebarHost { TrunkScreen() })),
+            ]
+            for (name, nav, screen) in screens {
+                let center = BannerCenter()
+                _ = try shoot("banner-\(name)", look, store, nav: nav, withBanner(screen, store: store, center: center))
+                XCTAssertNotNil(center.policy.current, "\(name): a banner shows")
+                XCTAssertGreaterThanOrEqual(center.edges.top, 48, "\(look.name) \(name): the banner starts under the 48 pt header")
+            }
+        }
+    }
+
     func testTheOpenBranchDraws() async throws {
         let store = await store()
         let session = try XCTUnwrap(store.snapshot.sessions.first)

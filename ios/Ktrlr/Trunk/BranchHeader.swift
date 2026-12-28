@@ -51,6 +51,7 @@ struct BranchHeader<Actions: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .background(theme.color("section_header"))
         .overlay(alignment: .bottom) { Hairline() }
+        .keepsBannerBelow()
     }
 
     @ViewBuilder

@@ -126,6 +126,7 @@ private struct SidebarPanel: View {
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
                 .overlay(alignment: .bottom) { Hairline() }
+                .keepsBannerBelow()
             row("Needs you", symbol: "exclamationmark.triangle", identifier: "sidebar-needs-you", count: store.needsYouCount) { nav.go(to: .needsYou) }
             SidebarRow(title: "Inbox", symbol: "tray", unread: store.unreadCards) { nav.go(to: .inbox) }
                 .accessibilityIdentifier("sidebar-inbox")

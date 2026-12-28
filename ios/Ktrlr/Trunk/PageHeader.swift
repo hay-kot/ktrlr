@@ -29,6 +29,7 @@ struct PageHeader<Lead: View, Trailing: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .background(theme.color("section_header"), ignoresSafeAreaEdges: .top)
         .overlay(alignment: .bottom) { Hairline() }
+        .keepsBannerBelow()
     }
 }
 

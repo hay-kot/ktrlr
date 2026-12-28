@@ -33,8 +33,14 @@ enum Place: Hashable {
 /// terminal is on screen. The banner reads it to stay quiet about what the person already sees, and writes it to open what a banner is about.
 @MainActor @Observable
 final class AppNavigation {
-    var path = NavigationPath()
-    private(set) var sidebarOpen = false
+    var path = NavigationPath() {
+        didSet { if path != oldValue { screen += 1 } }
+    }
+    private(set) var sidebarOpen = false {
+        didSet { if sidebarOpen != oldValue { screen += 1 } }
+    }
+    /// Moves on each time another screen shows, so a banner can leave with the screen it came on.
+    private(set) var screen = 0
     /// Moves on with each `open`, so opening the part a session was opened on before still leads back to it.
     private(set) var opened = 0
     private(set) var needsYouOnScreen = false
@@ -42,7 +48,7 @@ final class AppNavigation {
     private(set) var terminalOnScreen: String?
 
     var location: BannerLocation {
-        BannerLocation(onNeedsYou: needsYouOnScreen, session: sessionOnScreen, terminal: terminalOnScreen)
+        BannerLocation(onNeedsYou: needsYouOnScreen, session: sessionOnScreen, terminal: terminalOnScreen, screen: screen)
     }
 
     /// Opens a screen from the tree. A second tap before the first screen is in does nothing, so the same screen is never pushed twice.

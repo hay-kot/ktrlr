@@ -1,5 +1,8 @@
+import KtrlrCore
 import SwiftUI
 import UIKit
+
+@testable import Ktrlr
 
 /// Draws a view in a window, in the dark style unless asked, so a view that cannot draw fails its test, and returns its size and the window.
 /// `fitted` gives the view its own size within `space` and no safe area; otherwise the window is `space`, as a screen is.
@@ -31,4 +34,25 @@ func draw<V: View>(_ view: V, in space: CGSize, fitted: Bool = true, settle: Tim
         try? png.write(to: URL(fileURLWithPath: pictures).appendingPathComponent("\(name).png"))
     }
     return (size, window)
+}
+
+/// A question from a session that is not on screen, for the banner.
+func bannerQuestion(_ id: String, session: String, title: String, question: String) -> NeedsYouItem {
+    NeedsYouItem(
+        id: id, source: .conversationQuestion, machine: "local", session: session, title: title, repo: "acme/recipes", terminal: nil, agent: "claude", question: question,
+        options: [
+            NeedsYouOption(label: "Allow", detail: nil, answer: .permission(session: session, agent: "claude", request: id, allow: true)),
+            NeedsYouOption(label: "Deny", detail: nil, answer: .permission(session: session, agent: "claude", request: id, allow: false)),
+        ],
+        header: nil, multi: false, other: false, atMs: Int64(Date().timeIntervalSince1970 * 1000) - 60_000)
+}
+
+/// `content` with the banner over it as the root draws it, for the questions `store` has: the first one, and "+N more" for the rest.
+@MainActor
+func withBanner(_ content: some View, store: HubStore, center: BannerCenter) -> some View {
+    center.update(BannerInput(hasLiveData: true, items: [], sessions: [], location: BannerLocation()))
+    center.update(BannerInput(hasLiveData: true, items: store.bannerItems, sessions: [], location: BannerLocation()))
+    return content
+        .overlay(alignment: .top) { BannerHost() }
+        .environment(center)
 }

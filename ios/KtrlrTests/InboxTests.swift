@@ -254,6 +254,24 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    func testTheBannerSitsUnderAFeedsHeader() {
+        let hub = hub()
+        hub.feedViews = ["local/1": view(cards)]
+        hub.current.needsYou = [bannerQuestion("request:local/s-2:claude:r1", session: "local/s-2", title: "Kitchen Manager", question: "Run the migration on the staging database now?")]
+        for look in looks.prefix(2) {
+            let store = hub.makeStore()
+            let center = BannerCenter()
+            let screen = withBanner(NavigationStack { FeedScreen(id: "local/1") }, store: store, center: center)
+                .environment(store).environment(AppNavigation()).environment(CardPictures()).environment(FeedActions())
+                .environment(DeviceManager(store: DeviceStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("inbox-\(UUID().uuidString).json"))))
+                .environment(\.theme, look.theme).tint(look.theme.color("accent"))
+            let drawn = draw(screen, in: CGSize(width: 402, height: 874), fitted: false, settle: 0.2, style: look.theme.isLight ? .light : .dark, folder: "INBOX_SNAPSHOTS", name: "banner-feed-\(look.name)")
+            drawn.window.isHidden = true
+            XCTAssertNotNil(center.policy.current, "a banner shows")
+            XCTAssertGreaterThanOrEqual(center.edges.top, 48, "\(look.name): the banner starts under the feed's header")
+        }
+    }
+
     func testTheFeedListDraws() {
         drawAll("feeds", hub: hub()) { InboxScreen() }
         drawAll("feeds-offline", hub: hub(link: .offline(reason: "no route to the hub"))) { InboxScreen() }

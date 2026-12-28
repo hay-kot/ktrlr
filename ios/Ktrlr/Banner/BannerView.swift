@@ -3,12 +3,15 @@ import SwiftUI
 import UIKit
 
 /// The banner over every screen: a new question with its one-tap answers, or a quieter line for a turn that finished. It sits
-/// in the root overlay, so it is above the tree and the pushed screens and below the system's own UI.
+/// in the root overlay, so it is above the tree and the pushed screens and below the system's own UI, and under the header on
+/// screen (`keepsBannerBelow`), so back, the title and the header's buttons stay in reach.
 struct BannerHost: View {
     @Environment(HubStore.self) private var store
     @Environment(BannerCenter.self) private var center
     @Environment(AppNavigation.self) private var nav
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where the root's overlay starts on the screen.
+    @State private var origin: CGFloat = 0
 
     var body: some View {
         let entry = center.policy.current
@@ -19,7 +22,11 @@ struct BannerHost: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
+        .padding(.top, max(0, center.edges.top - origin))
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.35, bounce: 0.15), value: entry?.id)
+        // The whole overlay, to read where it starts; it draws nothing, so touches beside the banner go through.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { origin = $0 }
     }
 
     @ViewBuilder
@@ -42,7 +49,6 @@ private struct BannerBehavior: ViewModifier {
     @Environment(BannerCenter.self) private var center
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let entry: BannerEntry
-    let seconds: Double
     let announcement: String
     let haptic: Haptic
 
@@ -54,7 +60,7 @@ private struct BannerBehavior: ViewModifier {
     private struct HideKey: Equatable {
         let id: String
         let touching: Bool
-        let seconds: Double
+        let voiceOver: Bool
     }
 
     func body(content: Content) -> some View {
@@ -74,9 +80,9 @@ private struct BannerBehavior: ViewModifier {
                     }
             )
             // A held banner stays; a released one starts its time again.
-            .task(id: HideKey(id: entry.id, touching: touching, seconds: seconds)) {
+            .task(id: HideKey(id: entry.id, touching: touching, voiceOver: UIAccessibility.isVoiceOverRunning)) {
                 guard !touching else { return }
-                try? await Task.sleep(for: .seconds(seconds * (UIAccessibility.isVoiceOverRunning ? 3 : 1)))
+                try? await Task.sleep(for: .seconds(BannerPolicy.seconds(for: entry, voiceOver: UIAccessibility.isVoiceOverRunning)))
                 if !Task.isCancelled { center.dismiss(entry.id) }
             }
             .onAppear {
@@ -92,8 +98,8 @@ private struct BannerBehavior: ViewModifier {
 }
 
 private extension View {
-    func bannerBehavior(_ entry: BannerEntry, seconds: Double, announcement: String, haptic: BannerBehavior.Haptic) -> some View {
-        modifier(BannerBehavior(entry: entry, seconds: seconds, announcement: announcement, haptic: haptic))
+    func bannerBehavior(_ entry: BannerEntry, announcement: String, haptic: BannerBehavior.Haptic) -> some View {
+        modifier(BannerBehavior(entry: entry, announcement: announcement, haptic: haptic))
     }
 }
 
@@ -160,7 +166,7 @@ struct NeedsYouBanner: View {
         .bannerCard(cornerRadius: 26)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("banner")
-        .bannerBehavior(entry, seconds: 12, announcement: "Needs you. \(item.title) on \(devices.label(of: item.machine)) asks: \(item.question)", haptic: .alert)
+        .bannerBehavior(entry, announcement: "Needs you. \(item.title) on \(devices.label(of: item.machine)) asks: \(item.question)", haptic: .alert)
     }
 
     private var header: some View {
@@ -220,7 +226,7 @@ struct FinishedBanner: View {
         .accessibilityLabel("\(session.name) finished on \(machine)")
         .accessibilityHint("Opens the session")
         .accessibilityIdentifier("banner-finished")
-        .bannerBehavior(entry, seconds: 5, announcement: "\(session.name) finished on \(machine)", haptic: .light)
+        .bannerBehavior(entry, announcement: "\(session.name) finished on \(machine)", haptic: .light)
     }
 }
 
@@ -238,6 +244,8 @@ private struct BannerCard: ViewModifier {
         content
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(theme.color("border").opacity(0.5), lineWidth: 0.5))
+            // The swipe takes the whole card, and only the card: a touch beside it reaches the screen under it.
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(color: theme.color("shadow"), radius: 14, y: 6)
             .padding(.horizontal, 10)
             .padding(.top, 4)
