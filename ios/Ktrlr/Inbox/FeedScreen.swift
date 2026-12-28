@@ -86,7 +86,6 @@ struct FeedCards: View {
     let feed: Feed?
     let model: FeedModel
     let isWatched: Bool
-    @State private var showsArchived = false
     /// The very long notes that show all of their text.
     @State private var whole: Set<String> = []
     @State private var reading = ReadingPlace()
@@ -99,7 +98,7 @@ struct FeedCards: View {
 
     /// The rows that come and go, in the order of the list.
     private var rows: [String] {
-        (view.open.cards.isEmpty ? ["empty"] : []) + view.open.cards.map(\.row) + (view.open.hasMore ? ["more"] : []) + (showsArchived ? view.archived.cards.map(\.row) : [])
+        (view.open.cards.isEmpty ? ["empty"] : []) + view.open.cards.map(\.row) + (view.open.hasMore ? ["more"] : []) + (model.showsArchived ? view.archived.cards.map(\.row) : [])
     }
 
     private func readMore(_ archived: Bool) async { await model.readMore(archived: archived) }
@@ -184,11 +183,11 @@ struct FeedCards: View {
     @ViewBuilder
     private var archive: some View {
         Button {
-            showsArchived.toggle()
+            model.showsArchived.toggle()
         } label: {
             HStack(spacing: 10) {
                 Text("Archived").font(.footnote.weight(.semibold))
-                FoldArrow(isOpen: showsArchived)
+                FoldArrow(isOpen: model.showsArchived)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(theme.color("muted"))
@@ -197,10 +196,10 @@ struct FeedCards: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TreeRowStyle())
-        .accessibilityValue(showsArchived ? "Open" : "Folded")
+        .accessibilityValue(model.showsArchived ? "Open" : "Folded")
         .accessibilityIdentifier("feed-archived")
         .treeRow()
-        if showsArchived {
+        if model.showsArchived {
             if view.archived.isLoaded {
                 if view.archived.cards.isEmpty { note("Nothing is archived") }
                 ForEach(view.archived.cards, id: \.id, content: row)

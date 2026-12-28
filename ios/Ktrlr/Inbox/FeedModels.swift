@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor @Observable
 final class FeedModel {
     private(set) var view = FeedView(open: .none, archived: .none, problem: nil, isCurrent: false)
+    var showsArchived = false
     private var feed: (any OpenFeedProtocol)?
     /// The lists, by whether they are the archived one, whose older cards are being read.
     private var readingMore: Set<Bool> = []

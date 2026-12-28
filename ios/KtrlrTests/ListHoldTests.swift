@@ -25,6 +25,8 @@ private final class NextFrame: NSObject {
 final class ListHoldTests: XCTestCase {
     private struct Shown {
         let window: UIWindow
+        let pages: UINavigationController
+        let model: FeedModel
         let list: UICollectionView
         let feed: FakeFeed
         let hub: FakeHub
@@ -37,11 +39,11 @@ final class ListHoldTests: XCTestCase {
         window = nil
     }
 
-    private func card(_ name: String, lines: Int, hoursAgo: Double, unread: Bool = false) -> Card {
+    private func card(_ name: String, lines: Int, hoursAgo: Double, unread: Bool = false, archived: String? = nil) -> Card {
         let text = (1...lines).map { "Line \($0) of \(name)" }.joined(separator: "\n\n")
         return Card(
             id: "local/\(name)", kind: "note", title: name, url: nil, level: "info", urgent: false, atMs: Int64((Date().timeIntervalSince1970 - hoursAgo * 3600) * 1000), unread: unread, wasUnread: unread,
-            lead: "Note", excerpt: text, showAll: nil, short: "", body: text, highlights: [], facts: nil, chart: nil, picture: nil, listPicture: nil, alt: "", digest: "", archived: nil)
+            lead: "Note", excerpt: text, showAll: nil, short: "", body: text, highlights: [], facts: nil, chart: nil, picture: nil, listPicture: nil, alt: "", digest: "", archived: archived)
     }
 
     /// Ten cards of today and yesterday, or of the days before.
@@ -49,13 +51,13 @@ final class ListHoldTests: XCTestCase {
         [3, 14, 1, 9, 5, 12, 2, 7, 10, 4].enumerated().map { card("card \($0)", lines: $1, hoursAgo: hours + Double($0) * 6 + 0.01, unread: unread) }
     }
 
-    private func view(_ cards: [Card], hasMore: Bool = false) -> FeedView {
-        FeedView(open: CardList(cards: cards, hasMore: hasMore, isLoaded: true), archived: CardList(cards: [], hasMore: false, isLoaded: false), problem: nil, isCurrent: true)
+    private func view(_ cards: [Card], archived: [Card] = [], hasMore: Bool = false) -> FeedView {
+        FeedView(open: CardList(cards: cards, hasMore: hasMore, isLoaded: true), archived: CardList(cards: archived, hasMore: false, isLoaded: !archived.isEmpty), problem: nil, isCurrent: true)
     }
 
-    private func show(_ cards: [Card], isWatched: Bool = false) async throws -> Shown {
+    private func show(_ cards: [Card], archived: [Card] = [], isWatched: Bool = false) async throws -> Shown {
         let hub = FakeHub(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: []), link: .connected(kex: "x", postQuantum: false))
-        hub.feedViews["local/1"] = view(cards)
+        hub.feedViews["local/1"] = view(cards, archived: archived)
         let store = hub.makeStore()
         let model = FeedModel()
         await model.open("local/1", hub: store)
@@ -65,7 +67,9 @@ final class ListHoldTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         self.window = window
-        window.rootViewController = UIHostingController(rootView: screen)
+        let pages = UINavigationController(rootViewController: UIHostingController(rootView: screen))
+        pages.isNavigationBarHidden = true
+        window.rootViewController = pages
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         func inside(_ view: UIView) -> UICollectionView? { (view as? UICollectionView) ?? view.subviews.lazy.compactMap(inside).first }
@@ -74,7 +78,7 @@ final class ListHoldTests: XCTestCase {
             await frame()
             list = inside(window)
         }
-        let shown = Shown(window: window, list: list!, feed: try XCTUnwrap(hub.openedFeeds.first), hub: hub)
+        let shown = Shown(window: window, pages: pages, model: model, list: list!, feed: try XCTUnwrap(hub.openedFeeds.first), hub: hub)
         await settle(shown)
         return shown
     }
@@ -105,16 +109,40 @@ final class ListHoldTests: XCTestCase {
         await settle(shown)
     }
 
-    private func change(_ shown: Shown, to cards: [Card], hasMore: Bool = false) async {
-        shown.feed.listener.onFeed(view: view(cards, hasMore: hasMore))
-        // The cards, then the fold of the archive.
-        while (0..<shown.list.numberOfSections).reduce(0, { $0 + shown.list.numberOfItems(inSection: $1) }) != cards.count + 1 + (hasMore ? 1 : 0) { await frame() }
+    private func change(_ shown: Shown, to cards: [Card], archived: [Card] = [], hasMore: Bool = false) async {
+        shown.feed.listener.onFeed(view: view(cards, archived: archived, hasMore: hasMore))
+        // The cards, then the fold of the archive and what is in it.
+        await hasRows(shown, cards.count + 1 + (hasMore ? 1 : 0) + (shown.model.showsArchived ? archived.count : 0))
+    }
+
+    private func hasRows(_ shown: Shown, _ count: Int) async {
+        while (0..<shown.list.numberOfSections).reduce(0, { $0 + shown.list.numberOfItems(inSection: $1) }) != count { await frame() }
+        await settle(shown)
+    }
+
+    private func scrollToEnd(_ shown: Shown) async {
+        var end: CGFloat { shown.list.contentSize.height + shown.list.adjustedContentInset.bottom - shown.list.bounds.height }
+        // The rows on the way get their heights, which moves the end.
+        while shown.list.contentOffset.y < end - 1 {
+            shown.list.contentOffset.y = min(end, shown.list.contentOffset.y + 200)
+            await frame()
+        }
+        await settle(shown)
+    }
+
+    /// The rows leave under an opened card and come back where they were.
+    private func openAndCloseACard(_ shown: Shown) async {
+        shown.pages.pushViewController(UIViewController(), animated: false)
+        while shown.list.window != nil { await frame() }
+        shown.pages.popViewController(animated: false)
+        while shown.list.window == nil { await frame() }
         await settle(shown)
     }
 
     /// Where the rows on the screen are, by their height.
-    private func places(_ shown: Shown) -> [CGFloat: CGFloat] {
-        Dictionary(shown.list.visibleCells.map { ((($0.frame.height * 3).rounded() / 3), shown.list.convert($0.frame, to: nil).minY) }, uniquingKeysWith: { first, _ in first })
+    private func places(_ shown: Shown, inArchive: Bool = true) -> [CGFloat: CGFloat] {
+        let cells = shown.list.visibleCells.filter { inArchive || shown.list.indexPath(for: $0)?.section != shown.list.numberOfSections - 1 }
+        return Dictionary(cells.map { ((($0.frame.height * 3).rounded() / 3), shown.list.convert($0.frame, to: nil).minY) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func assertHeld(_ before: [CGFloat: CGFloat], _ shown: Shown, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -188,6 +216,30 @@ final class ListHoldTests: XCTestCase {
         // The rows under it close the gap it left, or the ones over it do: the first that stays is held.
         let first = try XCTUnwrap(before.filter { $0.value > 400 }.min { $0.value < $1.value })
         XCTAssertEqual(try XCTUnwrap(places(shown)[first.key]), first.value, accuracy: 1)
+    }
+
+    /// The card is the first one of today, so its day comes in above the rows too. In a feed that has cards of today the list holds its
+    /// place by itself, and this would check nothing.
+    func testBringingACardBackFromTheArchiveMovesNothing() async throws {
+        for lines in [2, 40] {
+            func back(_ archived: String?) -> Card { card("back", lines: lines, hoursAgo: 0.005, archived: archived) }
+            let under = [6, 11, 8, 13, 16].enumerated().map { card("old \($0)", lines: $1, hoursAgo: 60 + Double($0), archived: "Archived") }
+            let old = cards(from: 30)
+            let shown = try await show(old, archived: [back("Archived")] + under)
+            await scrollToEnd(shown)
+
+            let folded = places(shown)
+            shown.model.showsArchived = true
+            await hasRows(shown, old.count + 1 + 1 + under.count)
+            assertHeld(folded, shown, "the archive opens, \(lines) lines")
+
+            shown.list.contentOffset.y += 150
+            await settle(shown)
+            await openAndCloseACard(shown)
+            let before = places(shown, inArchive: false)
+            await change(shown, to: [back(nil)] + old, archived: under)
+            assertHeld(before, shown, "the card is back in the feed, \(lines) lines")
+        }
     }
 
     func testAtTheStartANewCardShows() async throws {
