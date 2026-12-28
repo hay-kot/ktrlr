@@ -11901,6 +11901,10 @@ impl AppWindow {
                     self.apply_look(window, cx);
                 }
             }
+            "theme.colors" => {
+                let r = settings::describe_colors(Self::arg(a, "name"));
+                self.answer(r);
+            }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {
                     "app.zoom_in" => 1,

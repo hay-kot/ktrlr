@@ -1,8 +1,8 @@
 //! Every surface takes its colours from the theme (Hayden, t-tuo78rtl): UI code
 //! and the bundled mods name theme tokens, never a literal colour. A literal is
 //! allowed only in the theme definitions and in the few places below, each with
-//! its reason. A new role belongs in the theme as a token (derived in
-//! `add_component_tokens` when users should not have to set it), not here.
+//! its reason. A new role belongs in the theme as a token (a line in
+//! `src/settings/tokens.rs`), not here.
 
 mod source;
 

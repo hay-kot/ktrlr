@@ -621,6 +621,11 @@ applies today), so the root sets the layout's look:
   `solarized-light` and `t3-dark`, written to `themes/` when missing. A shipped file you
   never edited is upgraded to the new shipped version; edited theme files are
   kept, so copy one under a new name to make your own.
+  `ktrlr do theme.colors {name?}` says for each color its value, who set it
+  (`source`: `layout`, `settings.json`, `theme`, or `derived`), what it takes
+  when nobody sets it (`follows`) and where it shows (`shows`): read it before
+  you write a theme. Its `problems`, also in Settings > Look and the log, name
+  colors that do not exist or that nothing shows; the rest still applies.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
 - `terminal_line_height`: row height multiplier (default 1, clamped to 0.8..2).
@@ -1670,7 +1675,7 @@ The main ones:
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (herdr-core to the version this Ktrlr pins, terminals kept;
   never one a package manager owns), `app.welcome` (while it shows, `frame-welcome.next` and `frame-welcome.back` act as its Next and Back; its last step runs the same checks as Settings > Setup and starts a New session when this computer has repos), `app.whats_new`, `app.reset`,
-  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`, `app.copy {text}` (put text on the clipboard), `app.reveal {path}` (show a file or folder of this computer in Finder or its folder; never opens it),
+  `app.theme {name}`, `theme.colors {name?}` (read only), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`, `app.copy {text}` (put text on the clipboard), `app.reveal {path}` (show a file or folder of this computer in Finder or its folder; never opens it),
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).
@@ -3498,7 +3503,8 @@ All of it is in `ktrlr.d.ts`. In short:
   accent_foreground, solid and solid_foreground (ink on paper; a filled button takes `primary`), drag
   (every drag affordance: resizable edges, grips, a dragged tab, drop
   lines; the accent unless a theme sets it), selection, working, blocked, done (the accent unless a theme sets it), idle, unknown, ansi0..15; light and
-  dark themes name the same ones), `settings()` (with `dark`: the
+  dark themes name the same ones; `ktrlr do theme.colors` lists them all),
+  `colorProblems()` (color names that do nothing, one line each), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does, without commands of features
   that are off), `layouts()` (the layout names), `features()` (each feature:

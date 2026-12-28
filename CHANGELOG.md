@@ -7,6 +7,8 @@
 #### Features
 
 - A theme file needs only three colors: `background`, `foreground` and `accent` under `colors`. The 16 terminal colors and the selection are now optional. Left out, they come from Graphite, or from Paper on a light background, and the quiet text and status colors are moved until they read on your background. A theme file that has `ansi` looks as before.
+- A wrong color name in a theme file, in `colors` of `settings.json` or in a layout no longer goes unnoticed. **Settings > Look** names it and the color you probably meant. It also names a color that nothing shows. The rest of the file applies as before.
+- [CLI only] `ktrlr do theme.colors` lists each color of the shown theme: its value, who set it, what it follows and where you see it. The theme guide has the same list.
 
 #### Improvements
 

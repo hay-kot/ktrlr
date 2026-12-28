@@ -901,6 +901,11 @@ export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder
  *  whether it's light. */
 export function themes(): { name: string; light: boolean; colors: Record<string, string> }[];
 
+/** Color names that do nothing, in the theme file in use, settings.json `colors` and the shown layout,
+ *  one line each, e.g. "settings.json, colors.acent: no such color. Did you mean accent?". Empty when
+ *  every name is right. The other colors apply all the same. */
+export function colorProblems(): string[];
+
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 

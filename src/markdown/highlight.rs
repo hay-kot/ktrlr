@@ -11,7 +11,7 @@ use gpui_base::text::CodeBlock;
 use crate::settings::color as c;
 
 /// The highlighter's scope names and the theme token each one takes. Every token is derived in
-/// `add_component_tokens`, so a theme can set any of them and a theme that sets none still colours them.
+/// `settings::tokens`, so a theme can set any of them and a theme that sets none still colours them.
 pub const SYNTAX_TOKENS: &[(&str, &str)] = &[
     ("keyword", "syntax_keyword"),
     ("storage", "syntax_storage"),

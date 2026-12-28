@@ -550,7 +550,7 @@ fn absolute_length(value: &Bridged, method: &str) -> ShellResult<AbsoluteLength>
 
 /// Levenshtein distance over `char`s, with a rolling row so the allocation is
 /// one `Vec` per comparison rather than a full matrix.
-fn edit_distance(left: &str, right: &str) -> usize {
+pub fn edit_distance(left: &str, right: &str) -> usize {
     let right: Vec<char> = right.chars().collect();
     let mut previous: Vec<usize> = (0..=right.len()).collect();
     let mut current = vec![0; right.len() + 1];

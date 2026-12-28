@@ -950,6 +950,11 @@ pub const COMMANDS: &[Command] = &[
         &[req("name")],
         "Use a theme (a preset or themes/<name>.json) for the half of its lightness: a light theme shows while the appearance is light, a dark one while it is dark (settings.json appearance).",
     ),
+    cmd(
+        "theme.colors",
+        &[opt("name")],
+        "Say what each color of the shown theme is, or the one named: { theme, colors: [{ name, value, source, follows, shows }], problems }. source is who set it: layout, settings.json, theme, or derived when nobody did; follows is the color or the rule it takes then, and shows is where you see it. problems lists color names that do nothing, with the likely right one. It changes nothing and rewrites no file.",
+    ),
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),

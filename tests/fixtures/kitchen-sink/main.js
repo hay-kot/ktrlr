@@ -114,6 +114,7 @@ import {
   pickFiles,
   playSound,
   soundProblem,
+  colorProblems,
   run,
   machines,
   daemonMachines,
@@ -466,6 +467,7 @@ export default class KitchenSink extends View {
     void checking();
     playSound("done");
     soundProblem();
+    void colorProblems();
     run("space.next");
     void machines();
     void daemonMachines();

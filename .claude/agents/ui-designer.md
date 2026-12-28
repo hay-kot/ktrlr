@@ -14,7 +14,7 @@ You are the UI specialist for ktrlr, a native GPUI desktop app with JavaScript m
 
 ## The stack, so proposals are buildable
 
-- Rust views in `src/` on GPUI: shared widgets in `src/ui/` (`tree`, `list_row`, `menu`, `popover`, `dialog`, `select`, `switch`, `setting::card/row`, `form_section`, `query_field`, `side_width::SideWidth`, `connection_strip`, `load`), scales in `src/ui/tokens.rs`, statuses in `src/status.rs`, theme tokens derived in `add_component_tokens` (`src/settings.rs`).
+- Rust views in `src/` on GPUI: shared widgets in `src/ui/` (`tree`, `list_row`, `menu`, `popover`, `dialog`, `select`, `switch`, `setting::card/row`, `form_section`, `query_field`, `side_width::SideWidth`, `connection_strip`, `load`), scales in `src/ui/tokens.rs`, statuses in `src/status.rs`, theme tokens in `src/settings/tokens.rs`.
 - Mods in `defaults/mods/*/main.js` and frame mods in `defaults/frame/` (Settings is `defaults/frame/settings/main.js`). The mod API is `defaults/ktrlr.d.ts`, `gpui-kit.d.ts` and the shared helpers in `defaults/ktrlr-ui/`. Mods read scales from `shell()` and colours from `theme()`.
 - Layouts in `defaults/layouts/*.json`; sidebar sections are titled blocks there. Features come from `defaults/features.json`.
 - What people and agents can do is in `defaults/AGENTS.md` and `src/SKILL.md`; user docs are `site/docs/guides/`. Read the matching guide before you review a surface: it says what the surface is meant to do.

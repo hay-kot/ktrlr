@@ -158,6 +158,7 @@ features:
   - { id: page-tab-icon-only, area: Sessions, title: Icon-only page tabs, per tab or per saved view, page: guides/organize.md#saved-views, status: page, media: none, since: 0.1.337 }
   - { id: layouts, area: Settings, title: Layouts and themes, page: guides/layouts.md, status: page, media: none, since: 0.1.0 }
   - { id: themes, area: Settings, title: Shipped themes and the theme file format, page: guides/themes.md, status: page, media: shot, since: 0.1.251 }
+  - { id: theme-colors, area: Settings, title: See what a theme colour does and which names are wrong (ktrlr do theme.colors), page: guides/themes.md#see-what-a-colour-does, status: page, media: none, since: 0.1.355 }
   - { id: mods, area: Plugins, title: Mods, page: docs/mods.md, status: page, media: none, since: 0.1.0 }
 
   # For agents

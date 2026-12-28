@@ -170,6 +170,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),
         ("fonts".into(), json!(["Monospace", "Sans"])),
         ("updates".into(), update),
+        ("colorProblems".into(), json!([])),
         ("soundProblem".into(), Value::Null),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
         ("placement".into(), Value::Null),
@@ -2191,6 +2192,23 @@ fn settings_alerts_reads_the_saved_notifications_and_an_old_notify_on(cx: &mut T
     assert_eq!(checks(cx, "{}"), 3 + all_kinds, "every event and kind by default");
     assert_eq!(checks(cx, r#"{"notify_on":["blocked"]}"#), 1 + all_kinds, "an old notify_on stands in for events");
     assert_eq!(checks(cx, r#"{"notify_on":["blocked"],"notifications":{"events":["finished","stopped"],"kinds":["chat"]}}"#), 2 + 1, "events and kinds as saved");
+}
+
+#[gpui::test]
+fn settings_look_says_which_color_names_do_nothing(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tree = |cx: &mut TestAppContext, problems: Value| {
+        let mut p = props();
+        p["section"] = json!("look");
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("colorProblems".into(), problems);
+        describe_with_values(cx, &staged, "frame/settings", values, Some("this.person = {}; this.loaded = true;")).unwrap()
+    };
+    assert!(!tree(cx, json!([])).contains("st-color-problem"));
+    let line = "settings.json, colors.acent: no such color. Did you mean accent?";
+    let shown = tree(cx, json!([line]));
+    assert!(shown.contains("st-color-problem-0") && shown.contains(line), "{shown}");
 }
 
 #[gpui::test]

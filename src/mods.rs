@@ -2288,6 +2288,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
             crate::sound::play_named(a.string(0)?);
             Ok(HostValue::Null)
         })
+        .function("colorProblems", |_| Ok(HostValue::Array(crate::settings::color_problems().iter().cloned().map(HostValue::Str).collect())))
         .function("soundProblem", |_| Ok(crate::sound::problem().map_or(HostValue::Null, HostValue::Str)))
         .function("run", |a| {
             let name = a.string(0)?.to_owned();

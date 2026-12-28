@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, sharing, daemonMachines, daemonCall, knownAgents, openOverlay, theme, themes, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
+import { hc, exec, run, sharing, daemonMachines, daemonCall, knownAgents, openOverlay, theme, themes, colorProblems, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth, versionHeader, releaseItems, devReleases } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -836,6 +836,7 @@ export default class Settings extends View {
   lookBlocks(t, cx) {
     const s = settings();
     const everyTheme = themes();
+    const colorNotes = colorProblems();
     const p = this.person;
     // Numbers come back from the host as 32-bit floats: 1.1 reads as 1.100000023841858.
     const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-4 : a === b);
@@ -896,6 +897,7 @@ export default class Settings extends View {
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
         this.row(t, "Dark", null, this.themePicker(t, false, everyTheme)),
         this.row(t, "Light", null, this.themePicker(t, true, everyTheme)),
+        ...colorNotes.map((note, i) => div().id(`st-color-problem-${i}`).w_full().px(SETTING.padX).py(SETTING.padY).text_size(TEXT.body).line_height(`${SETTING.aboutLine}px`).text_color(t.muted).child(note)),
       ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme.")],
       ["size-and-fonts", this.group(t, "Size and fonts", typography)],
       markdownRows.length > 0

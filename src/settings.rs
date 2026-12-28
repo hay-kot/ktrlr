@@ -15,6 +15,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod tokens;
+
 /// A terminal palette, as ktrlr shipped them.
 #[derive(Clone)]
 struct Palette {
@@ -636,13 +638,6 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     if p.borrowed_ansi {
         lift_borrowed_colors(&mut t, overrides);
     }
-    // One drag color for every edge, divider, grip and tab (Hayden: the
-    // Agents panel's blue). It follows the final accent unless a theme sets it.
-    if !t.contains_key(DRAG)
-        && let Some(accent) = t.get("accent").cloned()
-    {
-        t.insert(DRAG.to_owned(), accent);
-    }
     // `ring` was the only name of the border at rest, so a theme that sets it keeps its look.
     if !t.contains_key("field_border")
         && let Some(ring) = overrides.get("ring")
@@ -745,13 +740,8 @@ fn add_component_tokens(t: &mut Theme) {
         let ring = if reads { None } else { toward_ink(t, "accent", FOCUS_CONTRAST) };
         t.insert("focus".into(), ring.unwrap_or(accent));
     }
-    for (token, from) in COMPONENT_TOKENS {
-        if !t.contains_key(*token)
-            && let Some(value) = t.get(*from).cloned()
-        {
-            t.insert((*token).to_owned(), value);
-        }
-    }
+    tokens::follow(t, "primary_foreground", "accent_foreground");
+    tokens::fill_followers(t);
     // A sidebar section's header band is lighter than its well, as in Hive (Hayden). The candidates are the bars'
     // own surface and the page (the popover surface in a light theme), from the final colors so a theme's own
     // chrome and surface carry through; the lighter one is the band. Hive's presets already order them, but a
@@ -817,8 +807,6 @@ fn add_component_tokens(t: &mut Theme) {
     if let Some(ink) = inline_ink.filter(|_| !t.contains_key("inline_code_foreground")) {
         t.insert("inline_code_foreground".into(), ink);
     }
-    // A floating control under the pointer: `hover` laid on the popover. `hover` is translucent in the dark themes,
-    // so as a control's only fill it shows the text beneath the control (the Drive reader's Comment button).
     let popover_hover = t.get("popover").and_then(|p| rgba(p)).zip(t.get("hover").and_then(|h| rgba(h))).map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
     if let Some(value) = popover_hover.filter(|_| !t.contains_key("popover_hover")) {
         t.insert("popover_hover".into(), value);
@@ -881,75 +869,6 @@ pub const CHART_SERIES: &[(&str, &str, &str)] = &[
     ("chart_6", "#0aac23", "#008a17"),
     ("chart_7", "#9887ef", "#6a4ce2"),
     ("chart_8", "#eb6263", "#ec4647"),
-];
-
-/// `(token, the base color it starts from)`.
-const COMPONENT_TOKENS: &[(&str, &str)] = &[
-    // A filled count: something waits for you.
-    ("badge", "blocked"),
-    // A finished turn stands out until the person sees it.
-    ("done", "accent"),
-    // A quiet label beside text: a lane, "Recommended".
-    ("chip", "raised"),
-    ("chip_foreground", "muted"),
-    // The one filled action of a row, a form or a dialog.
-    ("primary", "accent"),
-    ("primary_foreground", "accent_foreground"),
-    ("secondary", "raised"),
-    ("secondary_foreground", "foreground"),
-    // Code blocks in Markdown: a surface a step above the page, with full-strength text.
-    ("code", "raised"),
-    ("code_foreground", "foreground"),
-    // A section's sentence-case heading.
-    ("label", "dim"),
-    // The rim of a floating panel (dialogs, popups, Settings): over the scrim it must show where `border`, a
-    // divider inside a surface, is too faint.
-    ("panel_border", "border"),
-    // Neutral marks that sit beside `blocked` (a diff's renamed files and hunk headers): the palette's blue,
-    // which every theme has. Not `accent`: in the hive themes that is amber, a warm colour close to `blocked`.
-    ("info", "ansi4"),
-    // Errors and destructive actions: the palette's red.
-    ("danger", "ansi1"),
-    // Something to look at that is neither failing nor waiting on the person (status::Level::Warning).
-    ("warning", "ansi3"),
-    // The bars around a terminal: a session's tabs, a pane's header and the status line. The terminal's own page, so they are
-    // one sheet. A theme with a dark terminal and dark panel text (win98) needs its own.
-    ("pane_bar", "background"),
-    // A selected page or pane tab, and a tab under the pointer: one tab style for both bars (ui::shell).
-    ("tab_selected", "raised"),
-    ("tab_hover", "hover"),
-    // A session's status bar: changed lines and a pull request's checks (after `danger`, which they start from).
-    ("git_added", "working"),
-    ("git_removed", "danger"),
-    // A changed and a renamed file (status::FileChange): the caution's yellow and the neutral blue.
-    ("git_modified", "warning"),
-    ("git_renamed", "info"),
-    ("ci_pass", "working"),
-    ("ci_fail", "danger"),
-    // Checks that still run wait for nobody, so never `blocked`.
-    ("ci_pending", "warning"),
-    // Code (markdown::highlight::SYNTAX_TOKENS): the palette hues the shipped editors used, and a storage word
-    // (`let`, `pub`) as a keyword. Punctuation is a step quieter than the code and a variable keeps the code's ink.
-    ("syntax_keyword", "ansi5"),
-    ("syntax_storage", "syntax_keyword"),
-    ("syntax_string", "ansi2"),
-    ("syntax_escape", "ansi6"),
-    ("syntax_comment", "dim"),
-    ("syntax_function", "ansi4"),
-    ("syntax_type", "ansi3"),
-    ("syntax_constant", "ansi6"),
-    ("syntax_number", "ansi1"),
-    ("syntax_operator", "ansi6"),
-    ("syntax_punctuation", "muted"),
-    ("syntax_tag", "ansi1"),
-    ("syntax_attribute", "ansi3"),
-    ("syntax_variable", "code_foreground"),
-    // A GitHub alert in Markdown (`> [!NOTE]`): its border and title, in GitHub's hues.
-    ("alert_note", "info"),
-    ("alert_tip", "git_added"),
-    ("alert_important", "ansi5"),
-    ("alert_warning", "warning"),
-    ("alert_caution", "danger"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the
@@ -1315,6 +1234,9 @@ pub struct Settings {
     pub dark: bool,
     /// Any theme color by name (see `theme()` in ktrlr.d.ts), `#rrggbb` or `#rrggbbaa`.
     pub colors: BTreeMap<String, String>,
+    /// The ones of `colors` that the shown layout sets, to say where a color comes from.
+    #[serde(skip)]
+    pub layout_colors: BTreeMap<String, String>,
     /// A draggable scroll position thumb at a terminal pane's right edge.
     pub pane_scrollbars: bool,
     /// Space between a terminal's edge and its text, in px: [x, y].
@@ -1371,6 +1293,7 @@ impl Default for Settings {
             theme_dark: DEFAULT_DARK.into(),
             dark: true,
             colors: BTreeMap::new(),
+            layout_colors: BTreeMap::new(),
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
@@ -1391,7 +1314,8 @@ impl Settings {
     pub fn compose(person: &Person, look: &crate::layout::Look, system_dark: bool) -> Settings {
         let d = Settings::default();
         let mut colors = person.colors.clone();
-        colors.extend(look.colors.clone().unwrap_or_default());
+        let layout_colors = look.colors.clone().unwrap_or_default();
+        colors.extend(layout_colors.clone());
         let dark = match person.appearance {
             Appearance::System => system_dark,
             Appearance::Light => false,
@@ -1421,6 +1345,7 @@ impl Settings {
             theme_dark,
             dark,
             colors,
+            layout_colors,
             pane_scrollbars: person.pane_scrollbars,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
@@ -1969,6 +1894,85 @@ pub fn theme() -> Rc<Theme> {
     CURRENT.with(|c| c.borrow().1.clone())
 }
 
+thread_local! {
+    static COLOR_PROBLEMS: RefCell<Rc<Vec<String>>> = RefCell::default();
+}
+
+/// Color names that do nothing, in the theme file in use, settings.json and the shown layout, one line each. They only inform:
+/// every other color applies.
+pub fn color_problems() -> Rc<Vec<String>> {
+    COLOR_PROBLEMS.with(|p| p.borrow().clone())
+}
+
+fn note_color_problems(found: Vec<String>) {
+    COLOR_PROBLEMS.with(|p| {
+        if **p.borrow() == found {
+            return;
+        }
+        for problem in &found {
+            tracing::warn!("{problem}");
+        }
+        *p.borrow_mut() = Rc::new(found);
+    });
+}
+
+fn find_color_problems(s: &Settings, theme: &BTreeMap<String, String>) -> Vec<String> {
+    let of_theme = theme.iter().filter(|(name, value)| !shipped_unused(name, value)).map(|(name, _)| (format!("themes/{}.json", s.theme), name));
+    let own = s.colors.keys().map(|name| (if s.layout_colors.contains_key(name) { "the layout" } else { "settings.json" }.to_owned(), name));
+    of_theme.chain(own).filter_map(|(place, name)| tokens::problem(name).map(|why| format!("{place}, colors.{name}: {why}"))).collect()
+}
+
+/// Whether a shipped theme sets this color although nothing shows it: a person's edited copy must not be blamed for our line.
+fn shipped_unused(name: &str, value: &str) -> bool {
+    tokens::is_unused(name) && THEMES.iter().chain(PREVIOUS_THEMES).filter_map(|(theme, text)| parse_theme_file(theme, text).ok()).any(|(_, colors)| colors.get(name).is_some_and(|v| v == value))
+}
+
+/// `theme.colors`: each token of the shown theme, or the one named, with its color, where that comes from, what it takes when
+/// nobody sets it, and where it shows. Reads only.
+pub fn describe_colors(name: Option<&str>) -> Result<serde_json::Value, String> {
+    let (s, shown) = (get(), theme());
+    let read = palette(&s.theme);
+    let broken = read.as_ref().err().cloned();
+    let (p, colors) = read.unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+    let picks_selection = preset(&s.theme).is_some() || theme_files().get(&s.theme).and_then(|text| serde_json::from_str::<ThemeFile>(text).ok()).is_some_and(|f| f.selection.is_some());
+    let set = with_own_colors(colors, &s.colors);
+    let source = |name: &str| {
+        let by_theme = set.contains_key(name)
+            || match name {
+                "background" | "terminal_foreground" => true,
+                "selection" => picks_selection,
+                "cursor" => p.cursor.is_some(),
+                "working" | "blocked" => p.status.is_some() && !p.borrowed_ansi,
+                _ => name.starts_with("ansi") && !p.borrowed_ansi,
+            };
+        match name {
+            _ if s.layout_colors.contains_key(name) => "layout",
+            _ if s.colors.contains_key(name) => "settings.json",
+            // Graphite stands in for a theme that cannot be read.
+            _ if by_theme && broken.is_none() => "theme",
+            _ => "derived",
+        }
+    };
+    let describe = |t: tokens::Token| {
+        let follows = match t.source {
+            tokens::Source::Follows(from) => from.to_owned(),
+            tokens::Source::Derived(words) => words.replace('`', ""),
+        };
+        serde_json::json!({ "name": t.name, "value": shown.get(t.name), "source": source(t.name), "follows": follows, "shows": t.shows.replace('`', "") })
+    };
+    if let Some(name) = name {
+        let Some(token) = tokens::all().find(|t| t.name == name) else {
+            return Err(format!("{name}: {}", tokens::problem(name).unwrap_or_default()));
+        };
+        let mut found = describe(token);
+        found["theme"] = s.theme.clone().into();
+        return Ok(found);
+    }
+    let colors: Vec<serde_json::Value> = tokens::all().map(describe).collect();
+    let problems: Vec<String> = broken.iter().cloned().chain(color_problems().iter().cloned()).collect();
+    Ok(serde_json::json!({ "theme": s.theme, "colors": colors, "problems": problems }))
+}
+
 const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
 
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
@@ -2291,6 +2295,7 @@ pub fn set(s: Settings) -> bool {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
         let (p, colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        note_color_problems(find_color_problems(&s, &colors));
         let theme = resolve(&p, &with_own_colors(colors, &s.colors));
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
@@ -2571,8 +2576,10 @@ mod tests {
     fn every_theme_gets_the_component_roles_and_a_theme_may_set_its_own() {
         for name in PRESETS {
             let t = resolve(preset(name).unwrap(), &BTreeMap::new());
-            for (token, from) in COMPONENT_TOKENS {
-                assert_eq!(t[*token], t[*from], "{name}: {token}");
+            for token in tokens::TOKENS {
+                if let tokens::Source::Follows(from) = token.source {
+                    assert_eq!(t[token.name], t[from], "{name}: {}", token.name);
+                }
             }
             assert!(t.contains_key("badge_foreground"), "{name}");
             assert_ne!(t["info"], t["blocked"], "{name}: an info notice must not read as something blocked");
@@ -2585,6 +2592,59 @@ mod tests {
         let own = BTreeMap::from([("code".into(), "#123456".into()), ("badge".into(), "#202020".into())]);
         let t = resolve(&HIVE, &own);
         assert_eq!((t["code"].as_str(), t["badge_foreground"].as_str()), ("#123456", "#ffffff"));
+    }
+
+    #[test]
+    fn a_color_name_that_does_nothing_is_named_with_its_place_and_the_rest_applies() {
+        let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let person = Person { colors: colors(&[("acent", "#112233"), ("muted", "#445566")]), ..Person::default() };
+        let look = crate::layout::Look { colors: Some(colors(&[("solid", "#ffffff"), ("dim", "#778899")])), ..Default::default() };
+        let s = Settings { theme: "graphite".into(), ..Settings::compose(&person, &look, true) };
+        let nord = THEMES.iter().find(|(name, _)| *name == "nord").unwrap().1;
+        let (_, mut edited) = parse_theme_file("nord", nord).unwrap();
+        assert_eq!(find_color_problems(&s, &edited).len(), 2, "a copy of a shipped theme has our own unused lines, and nobody hears about those");
+        edited.insert("group_tile".into(), "#010203".into());
+        assert_eq!(
+            find_color_problems(&s, &edited),
+            [
+                "themes/graphite.json, colors.group_tile: nothing shows it",
+                "settings.json, colors.acent: no such color. Did you mean accent?",
+                "the layout, colors.solid: only plugins can show it. Filled buttons take primary",
+            ]
+        );
+
+        let original = get();
+        set(s);
+        assert_eq!(color_problems().len(), 2);
+        let one = |name: &str| describe_colors(Some(name)).unwrap();
+        assert_eq!((one("muted")["value"].as_str(), one("muted")["source"].as_str()), (Some("#445566"), Some("settings.json")));
+        assert_eq!((one("dim")["source"].as_str(), one("ansi4")["source"].as_str()), (Some("layout"), Some("theme")));
+        assert_eq!((one("badge")["source"].as_str(), one("badge")["follows"].as_str()), (Some("derived"), Some("blocked")));
+        assert!(describe_colors(Some("acent")).unwrap_err().contains("Did you mean accent?"));
+        assert_eq!(describe_colors(None).unwrap()["colors"].as_array().unwrap().len(), theme().len() - 1, "every token, without the unknown name");
+        set(Settings { theme: "no-such-theme".into(), ..Settings::default() });
+        let fallen_back = describe_colors(None).unwrap();
+        assert!(fallen_back["problems"][0].as_str().unwrap().contains("no-such-theme"), "{}", fallen_back["problems"]);
+        assert_eq!(describe_colors(Some("background")).unwrap()["source"], "derived");
+        set((*original).clone());
+        assert!(color_problems().is_empty());
+    }
+
+    #[test]
+    fn no_shipped_theme_or_layout_sets_a_color_that_does_nothing() {
+        for (name, text) in THEMES {
+            let (_, colors) = parse_theme_file(name, text).unwrap();
+            assert_eq!(find_color_problems(&Settings::default(), &colors), [""; 0], "{name}");
+        }
+        for name in PRESETS {
+            assert_eq!(find_color_problems(&Settings::default(), &palette(name).unwrap().1), [""; 0], "{name}");
+        }
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/defaults/layouts")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
+            let layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+            for name in layout["colors"].as_object().into_iter().flatten().map(|(name, _)| name) {
+                assert_eq!(tokens::problem(name), None, "{}: {name}", entry.path().display());
+            }
+        }
     }
 
     #[test]

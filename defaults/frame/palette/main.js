@@ -111,7 +111,7 @@ const HIDDEN = new Set([
   "terminal.park", "terminal.kill", "terminal.show", "agent.focus", "layout.set", "layout.toggle",
   "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
   "tab.settle", "tab.unsettle",
-  "app.palette", "tab.select", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
+  "app.palette", "tab.select", "app.hide", "app.hide_others", "app.show_all", "app.theme", "theme.colors", "app.settings",
   // An agent's actions come from the focused pane's agent_actions, with their own names and its agent named.
   "conversation.switch", "conversation.new", "conversation.close", "session.switch", "agent.interrupt", "agent.history",
 ]);

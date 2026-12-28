@@ -98,6 +98,7 @@ pub(crate) use runtime::clear_exit_handler;
 pub(crate) use runtime::{failure_surface, on_exit_request, resolve_app_root};
 pub use scope::{with_current, with_current_app};
 pub use snapshot::RenderSnapshot;
+pub use style::edit_distance;
 pub use value::set_pixel_scale;
 pub use view::ScriptView;
 pub use watch::Watcher;
