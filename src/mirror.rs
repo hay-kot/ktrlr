@@ -243,6 +243,11 @@ impl Document {
 }
 
 impl View {
+    /// The space the window showed when this was saved.
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
     pub fn capture(model: &Model) -> Self {
         Self {
             active: model.active.clone(),

@@ -4,7 +4,7 @@ import { findNode } from "ktrlr-ui";
 // The sidebar's sections are the titled children of this column. A layout or
 // a mod adds one by putting a block with a `title` there; nothing else lists them.
 export const SECTIONS = "sidebar-lists";
-const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", workflows: "workflow", tasks: "check", schedules: "clock", runs: "play", drive: "files", chats: "message-square" };
+const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", workflows: "workflow", tasks: "check", schedules: "clock", runs: "play", drive: "files", chats: "message-square", "shares-hosting": "monitor", "shares-joined": "globe" };
 // The Sections menu's headings, in order (Hayden, t-bf4kgf4q). Pinned stands alone at the top; a
 // section a mod adds goes under Other, after these.
 const GROUPS = [
@@ -13,6 +13,7 @@ const GROUPS = [
   ["Planning", ["inbox", "tasks"]],
   ["Automation", ["workflows", "schedules", "runs"]],
   ["Files", ["drive"]],
+  ["Shares", ["shares-hosting", "shares-joined"]],
 ];
 const OTHER = "Other";
 

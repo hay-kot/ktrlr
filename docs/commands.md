@@ -2145,11 +2145,12 @@ As a guest, take back one of your own waiting messages. Sharing is off by defaul
 
 ## `share.stop`
 
-End a share now: its guests hear that it ended. Sharing is off by default and not usable yet.
+End a share now: its guests hear that it ended (a click asks first unless confirmed). Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
 | `share` | yes |
+| `confirmed` | no |
 
 ## `share.invite`
 
@@ -2178,15 +2179,19 @@ Add one hour to a share that ends by itself. A share the host stops by hand has 
 |---|---|
 | `share` | yes |
 
-## `share.popover.open`
+## `share.show`
 
-Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with an invite link and Stop all. It closes when it is open. Sharing is off by default and not usable yet.
+Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `part` | no |
+| `split` | no |
 
 ## `share.stop_all`
 
-End every share this app hosts, on every machine. The Share popover asks first; this command does not. Sharing is off by default and not usable yet.
+End every share this app hosts, on every machine, without a question. Sharing is off by default and not usable yet.
 
 No arguments.
 

@@ -113,14 +113,19 @@ pub fn is_workflow_space(id: &str) -> bool {
     id.starts_with(WORKFLOW_SPACE_PREFIX)
 }
 
-/// The space a joined share's tab lives in, so a join opens a tab of its own instead of landing in
-/// whichever session is shown. `joined` is the joined share's id, which already names its machine.
-pub fn shared_space(joined: &str) -> String {
-    format!("{SHARED_SPACE_PREFIX}{joined}")
+/// The space a share's tabs live in on the Share page, hosted or joined. `share` is its id, which already
+/// names its machine.
+pub fn shared_space(share: &str) -> String {
+    format!("{SHARED_SPACE_PREFIX}{share}")
 }
 
 pub fn is_shared_space(id: &str) -> bool {
     id.starts_with(SHARED_SPACE_PREFIX)
+}
+
+/// The share a space of the Share page belongs to.
+pub fn share_of_space(space: &str) -> Option<&str> {
+    space.strip_prefix(SHARED_SPACE_PREFIX)
 }
 
 /// The view kind a window space exists to hold (`workflow`, `inbox`), named by its id's prefix.
@@ -231,6 +236,21 @@ impl Tab {
             focused: Some(pane.id.clone()),
             before: Vec::new(),
             root: Node::container(id, Axis::Row, vec![pane]),
+            zoomed: None,
+            settled: None,
+            unseen: false,
+            rest: Default::default(),
+        }
+    }
+
+    /// A tab with the splits of `root`.
+    pub fn with_root(id: &str, name: &str, root: Node) -> Tab {
+        Tab {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            focused: root.panes().first().map(|p| p.id.clone()),
+            before: Vec::new(),
+            root,
             zoomed: None,
             settled: None,
             unseen: false,

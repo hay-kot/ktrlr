@@ -69,7 +69,7 @@ export default class Pane extends View {
   }
 
   render() {
-    const pane = props()?.pane;
+    const { pane, splits = true } = props() ?? {};
     const all = panes();
     const p = all.find(p => p.pane === pane);
     if (!p) return div();
@@ -108,8 +108,9 @@ export default class Pane extends View {
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(RADIUS.controlSm).bg(tint(t[STATUS.blocked.token], "fill")).text_size(TEXT.caption).font_semibold().text_color(t[STATUS.blocked.token]).child(STATUS.blocked.label)))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(RADIUS.sm).bg(t[STATUS.done.token])))
       .when(this.hovered, el => el
-        .child(this.splitButton(t, `ph-r-${pane}`, "split-right", { direction: "right", pane }))
-        .child(this.splitButton(t, `ph-d-${pane}`, "split-down", { direction: "down", pane }))
+        .when(splits, row => row
+          .child(this.splitButton(t, `ph-r-${pane}`, "split-right", { direction: "right", pane }))
+          .child(this.splitButton(t, `ph-d-${pane}`, "split-down", { direction: "down", pane })))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
         .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
   }

@@ -67,6 +67,7 @@ pub fn claim(joined: &str, window: WindowKey) -> Claim {
 }
 
 /// Whether a window other than `window` owns the share.
+#[cfg(test)]
 pub fn owned_elsewhere(joined: &str, window: WindowKey) -> bool {
     owners().get(joined).is_some_and(|owner| *owner != window)
 }

@@ -101,6 +101,11 @@ seed() {
     on "$host_home" session delete "$old" >/dev/null
   done
   session=$(on "$host_home" session create "Parser rewrite" --path "${host_home%/home}/demo/code/api" --no-agent | jq -r .id)
+  # A session that is still being created refuses to open.
+  for _ in $(seq 100); do
+    [[ $(on "$host_home" session list | jq -r --arg id "$session" '.sessions[]? | select(.id == $id) | .state') == active ]] && break
+    sleep 0.2
+  done
   # The host app starts the agent, so the agent opens in a conversation tab of its window.
   KTRLR_APP_HOME=$host_home "$checkout/target/debug/ktrlr" do session.open "$(jq -nc --arg id "$session" '{id: $id}')" >/dev/null
   for _ in $(seq 100); do

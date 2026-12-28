@@ -7,12 +7,13 @@ pub mod dialog;
 pub mod guest_view;
 pub mod join;
 pub mod joined;
+pub mod layouts;
 pub mod owners;
-pub mod popover;
 pub mod proposals;
 pub mod propose;
 pub mod request;
 pub mod state;
+pub mod tree;
 pub mod typing;
 
 pub use joined::{Joined, JoinedView};

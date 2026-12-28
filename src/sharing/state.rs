@@ -569,6 +569,8 @@ pub struct Shares {
     unreachable: BTreeMap<String, String>,
     /// The machines whose `share.settings` said sharing is on, as the share loop last read them.
     enabled: BTreeSet<String>,
+    /// The machines whose last answer said it is off. A machine that never answered is in neither set.
+    disabled: BTreeSet<String>,
 }
 
 /// A machine the last `share.list` could not read.
@@ -771,12 +773,19 @@ impl Shares {
     /// Answers whether the set moved.
     pub fn set_enabled(&mut self, machines: &BTreeSet<String>, answers: &BTreeMap<String, bool>) -> bool {
         let next: BTreeSet<String> = machines.iter().filter(|m| answers.get(*m).copied().unwrap_or_else(|| self.enabled.contains(*m))).cloned().collect();
-        let moved = self.enabled != next;
+        let off: BTreeSet<String> = machines.iter().filter(|m| answers.get(*m).map_or_else(|| self.disabled.contains(*m), |on| !on)).cloned().collect();
+        let moved = self.enabled != next || self.disabled != off;
         if moved {
             self.enabled = next;
+            self.disabled = off;
             self.changes += 1;
         }
         moved
+    }
+
+    /// Whether `machine` said that sharing is off there.
+    pub fn is_off(&self, machine: &str) -> bool {
+        self.disabled.contains(machine)
     }
 
     /// Whether sharing is announced: it is on for a machine, or a share is hosted that has not ended, or the app has `open_joined` shares.

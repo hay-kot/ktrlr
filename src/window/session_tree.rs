@@ -42,7 +42,7 @@ const BAND: &str = "sessions-band";
 /// Hayden's D1 (`design-docs/sidebar-hierarchy-v5-2026-12-07.html`, t-8bishrsw): a session's name sits this far in from
 /// its group's label, 24 px from the sidebar's edge. A terminal under a session moves right by as much, so its
 /// connector hangs from the session's name.
-pub(super) const SESSION_LEAD: f32 = 10.0;
+pub(crate) const SESSION_LEAD: f32 = 10.0;
 const SESSION_SQUARE: f32 = 8.0;
 /// The gap between the parts of a terminal row; group and session rows take the tree's.
 const TERMINAL_GAP: f32 = 6.0;
@@ -355,6 +355,8 @@ impl AppWindow {
             TASKS_SECTION_VIEW => self.render_tasks_section(block, cx),
             SCHEDULES_SECTION_VIEW => self.render_schedules_section(block, cx),
             RUNS_SECTION_VIEW => self.render_runs_section(block, cx),
+            crate::sharing::tree::HOSTING_VIEW => self.render_share_side(block, crate::sharing::tree::Side::Hosting, cx),
+            crate::sharing::tree::JOINED_VIEW => self.render_share_side(block, crate::sharing::tree::Side::Joined, cx),
             DRIVE_SECTION_VIEW => self.render_drive_section(block, cx),
             crate::inbox_view::VIEW => match self.inbox_views.get(block) {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
@@ -1087,7 +1089,7 @@ impl AppWindow {
 
     /// The sidebar's section picker, the same popup the sidebar headers open.
     /// `section`: the header it opened from, which the menu can also move.
-    fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         // No height: a popup is as tall as its rows, up to the window's room.
         let spec = json!({ "mod": "sidebar", "kind": "popup", "width": 220, "props": { "menu": "sections", "section": section } });
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);

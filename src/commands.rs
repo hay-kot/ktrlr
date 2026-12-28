@@ -868,7 +868,7 @@ pub const COMMANDS: &[Command] = &[
         "Change what a guest of a share may do, as a pick in the guest's role list of the conversation pane does (default: the focused one, else the only one): viewer, participant or editor. A person's pick of editor asks first with the daemon's warning when the agent does not ask and nobody said yes, and needs the pane. An agent's call runs at once; a failure shows on the guest's row when the pane's popover is open, else in a toast. Same ids as share.allow. Sharing is off by default and not usable yet.",
     ),
     cmd("share.withdraw", &[req("joined"), req("proposal")], "As a guest, take back one of your own waiting messages. Sharing is off by default and not usable yet."),
-    cmd("share.stop", &[req("share")], "End a share now: its guests hear that it ended. Sharing is off by default and not usable yet."),
+    cmd("share.stop", &[req("share"), opt("confirmed")], "End a share now: its guests hear that it ended (a click asks first unless confirmed). Sharing is off by default and not usable yet."),
     cmd(
         "share.invite",
         &[req("share"), opt("role"), opt("uses")],
@@ -885,11 +885,11 @@ pub const COMMANDS: &[Command] = &[
         "Add one hour to a share that ends by itself. A share the host stops by hand has nothing to extend. Same id as share.invite. Sharing is off by default and not usable yet.",
     ),
     cmd(
-        "share.popover.open",
-        &[],
-        "Open the page bar's Share popover: every share this app hosts on any machine with its guests and Stop, the shares it joined with Leave, Share this pane, Join with an invite link and Stop all. It closes when it is open. Sharing is off by default and not usable yet.",
+        "share.show",
+        &[req("share"), opt("part"), opt("split")],
+        "Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.",
     ),
-    cmd("share.stop_all", &[], "End every share this app hosts, on every machine. The Share popover asks first; this command does not. Sharing is off by default and not usable yet."),
+    cmd("share.stop_all", &[], "End every share this app hosts, on every machine, without a question. Sharing is off by default and not usable yet."),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
     cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),
     cmd(

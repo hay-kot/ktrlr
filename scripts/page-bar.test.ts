@@ -251,8 +251,8 @@ test("the machine picker is the last control: an icon alone, tinted with the acc
   expect((one.nodes[0] as Element).calls.text_color).toBeDefined();
 });
 
-// H8: the Share button sits left of the bell, counts what waits for the host (none at 0) and opens the app's own popover.
-test("the Share button is left of the bell, counts what waits for the host and opens the app's popover", async () => {
+// H8: the Share button sits left of the bell, counts what waits for the host (none at 0) and opens the Share page.
+test("the Share button is left of the bell, counts what waits for the host and opens the Share page", async () => {
   const waiting = (await pageBar(tabs, { "test.waiting": 3 })).render();
   const ids = order(waiting);
   expect(ids.indexOf("page-share")).toBeGreaterThan(-1);
@@ -268,7 +268,7 @@ test("the Share button is left of the bell, counts what waits for the host and o
 
   const bar = await pageBar(tabs);
   (bar.render().findById("page-share")!.calls.on_click[0] as () => void)();
-  expect(bar.ran).toEqual([["share.popover.open"]]);
+  expect(bar.ran).toEqual([["page.open", { kind: "share" }]]);
 });
 
 test("the right end's buttons sit one gap apart, and a layout with a bar slot gets the bar's end from the slot", async () => {

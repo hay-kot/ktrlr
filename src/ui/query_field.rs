@@ -149,6 +149,8 @@ pub struct QueryField {
     decorated: Option<String>,
     /// Drawn as a sidebar row, not a bordered box: set with `sidebar`.
     sidebar: bool,
+    /// The list has no qualifiers to offer, only words to match: no Filter button, no completions, no grammar on hover.
+    words_only: bool,
     /// The grammar, too long for a placeholder that must fit the narrowest field: shown on hover.
     hint: Option<SharedString>,
     anchors: super::Anchors,
@@ -208,6 +210,7 @@ impl QueryField {
             completion_closed: None,
             decorated: None,
             sidebar: false,
+            words_only: false,
             hint: None,
             anchors: super::Anchors::default(),
             _subscriptions: [changes, menu_events, keys],
@@ -226,6 +229,13 @@ impl QueryField {
     pub fn hint(mut self, hint: &str) -> Self {
         self.hint = Some(hint.to_owned().into());
         self
+    }
+
+    pub fn set_words_only(&mut self, words_only: bool, cx: &mut Context<Self>) {
+        if self.words_only != words_only {
+            self.words_only = words_only;
+            cx.notify();
+        }
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -269,7 +279,7 @@ impl QueryField {
 
     /// Opens the dropdown under its button, at `field` when given, or closes it.
     pub fn open_filter(&mut self, open: bool, field: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if !open {
+        if !open || self.words_only {
             self.menu.update(cx, |menu, cx| menu.close(window, cx));
             return;
         }
@@ -284,6 +294,9 @@ impl QueryField {
     }
 
     fn completion(&self, cx: &App) -> Option<Completion> {
+        if self.words_only {
+            return None;
+        }
         let input = self.input.read(cx);
         let text = input.value().to_string();
         if self.completion_closed.as_deref() == Some(text.as_str()) {
@@ -469,7 +482,9 @@ impl QueryField {
     fn render_sidebar(&self, hint: SharedString, count: usize, open: bool, text: &str, completion: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = count > 0;
         let tip = if on { format!("Filter ({count} on)") } else { "Filter".to_owned() };
-        let button = sidebar_icons::header_frame(SharedString::from(format!("{}-filter", self.id)))
+        let id = format!("{}-filter", self.id);
+        let button = sidebar_icons::header_frame(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .when(open, |d| d.bg(c("hover")))
             .child(self.anchors.track("filter"))
             .child(if on { super::icon(Icon::Filter, sidebar_icons::HEADER_ICON, c("accent")) } else { sidebar_icons::button_icon(Icon::Filter, sidebar_icons::HEADER_ICON) })
@@ -478,8 +493,8 @@ impl QueryField {
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_filter(event.position(), window, cx)));
         let field = sidebar_search(SharedString::from(format!("{}-field", self.id)), &self.input, self.clear_button(text.is_empty(), cx))
             .child(self.anchors.track("search"))
-            .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
-        div().flex().items_center().gap(z(2.0)).w_full().child(field).child(button).children(completion).child(self.menu.clone())
+            .when(!self.words_only, |d| d.tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into()));
+        div().flex().items_center().gap(z(2.0)).w_full().child(field).when(!self.words_only, |d| d.child(button)).children(completion).child(self.menu.clone())
     }
 }
 

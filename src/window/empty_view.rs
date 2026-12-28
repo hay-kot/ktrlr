@@ -161,6 +161,6 @@ impl AppWindow {
     }
 }
 
-fn empty_surface(radius: Pixels) -> Div {
+pub(super) fn empty_surface(radius: Pixels) -> Div {
     div().size_full().flex().items_center().justify_center().bg(c("surface").opacity(settings::get().terminal_opacity)).rounded(radius)
 }

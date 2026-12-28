@@ -396,6 +396,11 @@ impl Joined {
         self.items.contains_key(id)
     }
 
+    /// The shares that got in: live, reconnecting, or ended and not closed yet. One that never got in has nothing to show.
+    pub fn shown(&self) -> impl Iterator<Item = &JoinedView> {
+        self.items.values().map(|entry| &entry.view).filter(|view| matches!(view.state, JoinedState::Live | JoinedState::Offline | JoinedState::Ended))
+    }
+
     /// The shares that are live or reconnecting, by qualified id.
     pub fn open_ids(&self) -> Vec<String> {
         self.items.iter().filter(|(_, e)| matches!(e.view.state, JoinedState::Live | JoinedState::Offline)).map(|(id, _)| id.clone()).collect()

@@ -28,7 +28,7 @@ async function source(file: string, exported: string) {
   return text.replace(/^import .*;\n/gm, "").replace(`export default class ${exported}`, `return class ${exported}`).replace(`export class ${exported}`, `return class ${exported}`);
 }
 
-async function tabBar(space: Record<string, unknown> | null, panes: Record<string, unknown>[] = []) {
+async function tabBar(space: Record<string, unknown> | null, panes: Record<string, unknown>[] = [], props: Record<string, unknown> | null = null) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   const element = () => new Element();
@@ -37,7 +37,7 @@ async function tabBar(space: Record<string, unknown> | null, panes: Record<strin
     View: class {}, div: element, image: element, h_flex: element, Rename,
     svg: (path: string) => { const el = new Element(); el.calls.path = [path]; return el; },
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } down() {} },
-    spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => panes,
+    spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => panes, props: () => props,
     run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(),
   };
   const plus = (await source("new.js", "")).replace(/^export function/gm, "function");
@@ -64,6 +64,10 @@ test("+ in the plain terminals space starts a terminal at once", async () => {
 
 test("+ with no space open starts a plain terminal too", async () => {
   expect((await clickPlus(null)).ran).toEqual([["tab.new", { space: "terminals" }]]);
+});
+
+test("a layout whose tabs hold only their own things has no +", async () => {
+  expect((await tabBar({ id: "shared:local/sh-1", plain: true }, [], { new: false })).render().findById("stab-new")).toBeUndefined();
 });
 
 test("+ in a session opens the agents and views menu", async () => {

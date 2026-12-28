@@ -1,0 +1,419 @@
+//! The Share page: its two sidebar trees (`sharing::tree`), the window space each share's tabs and splits live in, and what the page says
+//! while it shows none. Everything about a share itself is the daemon's.
+
+use super::*;
+use crate::settings::z;
+use crate::sharing::owners::{self, Claim};
+use crate::sharing::tree::{Part, ShareTree, Side, TreeEvent};
+use crate::sharing::{guest_view, layouts};
+use crate::ui::{self, Button, ButtonKind, Icon, Tip, sidebar_icons, tokens};
+
+pub(super) const PAGE: &str = "share";
+
+/// What a tab or pane of a share answers when something else is asked into it.
+const ONLY_ITS_OWN: &str = "A share's tabs hold only what the share has. Open this in Code.";
+
+pub(super) struct ShareTrees {
+    hosting: Entity<ShareTree>,
+    joined: Entity<ShareTree>,
+    _events: Vec<Subscription>,
+}
+
+impl ShareTrees {
+    fn of(&self, side: Side) -> &Entity<ShareTree> {
+        match side {
+            Side::Hosting => &self.hosting,
+            Side::Joined => &self.joined,
+        }
+    }
+}
+
+/// The hosted share the page showed when it ended.
+pub(super) struct StoppedShare {
+    session: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    Hosted { session: String, agent: String },
+    Joined { agent: String },
+}
+
+/// The conversations that run and are not shared yet, as their session, agent and label.
+fn shareable() -> Vec<(String, String, String)> {
+    let running: Vec<(String, String, String)> = crate::daemon::with_sessions(|d| {
+        d.items
+            .iter()
+            .flat_map(|(id, item)| {
+                let name = item["name"].as_str().unwrap_or(id).to_owned();
+                let agents = crate::sessions::agents::of(item).iter().filter(|a| crate::sessions::agents::is_running(a) && crate::sessions::agents::in_conversation(a));
+                agents.filter_map(|a| a["name"].as_str()).map(|agent| (id.clone(), agent.to_owned(), format!("{name} / {agent}"))).collect::<Vec<_>>()
+            })
+            .collect()
+    });
+    crate::daemon::with_shares(|shares| running.into_iter().filter(|(session, agent, _)| shares.of_conversation(session, agent).is_none()).collect())
+}
+
+/// Whether the daemons say this share is over or never was. False while one that could know it has not answered.
+fn is_gone(share: &str) -> bool {
+    let machine = share.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine);
+    crate::daemon::with_sharing(|shares, joined| match shares.get(share) {
+        Some(hosted) => hosted.is_over(),
+        None => !joined.knows(share) && shares.loaded && joined.listed && !shares.unreachable().iter().any(|u| u.machine == machine),
+    })
+}
+
+fn share_of_space(space: &str) -> Option<&str> {
+    model::share_of_space(space)
+}
+
+pub(super) fn save_layouts(model: &model::Model) {
+    layouts::save(model, |space| share_of_space(space).is_some_and(is_gone));
+}
+
+fn kind_of(share: &str) -> Option<Kind> {
+    crate::daemon::with_sharing(|shares, joined| {
+        let hosted = shares.get(share).filter(|s| !s.is_over()).map(|s| Kind::Hosted { session: s.session.clone(), agent: s.agent.clone() });
+        hosted.or_else(|| joined.get(share).map(|view| Kind::Joined { agent: view.agent_name() }))
+    })
+}
+
+fn shows(share: &str, kind: &Kind, part: Part, content: Option<&Content>) -> bool {
+    let Some(Content::View { view, props }) = content else { return false };
+    match (part, kind) {
+        (Part::Agent, Kind::Hosted { session, agent }) => {
+            view == crate::conversation_view::VIEW && props["session"] == session.as_str() && crate::sessions::agents::of_pane(props) == Some(agent.as_str())
+        }
+        (Part::Agent, Kind::Joined { .. }) => view == guest_view::VIEW && props["joined"] == share,
+    }
+}
+
+impl AppWindow {
+    pub(super) fn sync_share_trees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.share_trees.is_none() {
+            let (hosting, joined) = (cx.new(|cx| ShareTree::new(Side::Hosting, cx)), cx.new(|cx| ShareTree::new(Side::Joined, cx)));
+            let mut events = Vec::new();
+            for tree in [&hosting, &joined] {
+                events.push(cx.subscribe_in(tree, window, |this, _, event: &TreeEvent, window, cx| match event {
+                    TreeEvent::Show { share } => this.run("share.show", json!({ "share": share }), window, cx),
+                    TreeEvent::Open { share, part } => this.run("share.show", json!({ "share": share, "part": part.word() }), window, cx),
+                    TreeEvent::Menu { share, part, anchor } => this.open_share_menu(share, *part, *anchor, window, cx),
+                }));
+                events.push(cx.observe(tree, |_, _, cx| cx.notify()));
+            }
+            self.share_trees = Some(ShareTrees { hosting, joined, _events: events });
+        }
+    }
+
+    /// The share whose space the window shows, and the part its focused pane shows.
+    fn shown_share(&self) -> Option<(String, Option<Part>)> {
+        let share = share_of_space(self.model.active.as_deref()?)?.to_owned();
+        let pane = self.model.focused_pane();
+        let part = kind_of(&share).zip(pane).and_then(|(kind, pane)| {
+            let content = self.model.tab_of(&pane)?.root.find(&pane)?.content();
+            [Part::Agent].into_iter().find(|part| shows(&share, &kind, *part, content))
+        });
+        Some((share, part))
+    }
+
+    pub(super) fn render_share_side(&self, block: &str, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let Some(trees) = &self.share_trees else { return div().into_any_element() };
+        let tree = trees.of(side).clone();
+        let (filter, shown) = (self.code_filter(), self.shown_share());
+        tree.update(cx, |tree, cx| {
+            tree.set_filter(filter, cx);
+            tree.select(shown, cx);
+        });
+        let count = tree.read(cx).entries().len();
+        let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
+        let (section, menu_section) = (block.to_owned(), block.to_owned());
+        let (id, title, action) = match side {
+            Side::Hosting => ("shares-hosting-heading", "Hosting", self.share_new_button(cx).into_any_element()),
+            Side::Joined => (
+                "shares-joined-heading",
+                "Joined",
+                sidebar_icons::header_button("shares-join", Icon::Plus)
+                    .debug_selector(|| "shares-join".into())
+                    .tooltip(|_, cx| cx.new(|_| Tip("Join with an invite link".into())).into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run("share.join.open", json!({}), window, cx)
+                    }))
+                    .into_any_element(),
+            ),
+        };
+        let heading = ui::section_header(id, title, vec![action], Some(count), folded)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_sections_menu(Some(&menu_section), window, cx);
+                }),
+            )
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)));
+        div().size_full().flex().flex_col().min_h_0().child(heading).child(div().flex_1().min_h_0().child(tree)).into_any_element()
+    }
+
+    fn share_new_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let none = shareable().is_empty();
+        let tip = if none { "No conversation is running to share" } else { "Share a conversation" };
+        let anchor = "shares-new";
+        let anchors = self.share_anchors.clone();
+        sidebar_icons::header_button(anchor, Icon::Plus)
+            .debug_selector(move || anchor.into())
+            .child(self.share_anchors.track(anchor))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(none, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_shareable_menu(anchors.bounds(anchor), window, cx);
+            }))
+    }
+
+    /// The menu of the conversations that can be shared; each row opens its Share form.
+    fn open_shareable_menu(&mut self, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<crate::inbox_view::panel::MenuRow> =
+            shareable().into_iter().map(|(session, agent, label)| (label, "message-square", "share.open", json!({ "session": session, "agent": agent }), false)).collect();
+        if !rows.is_empty() {
+            self.open_row_menu_of(&rows, anchor, window, cx);
+        }
+    }
+
+    fn share_menu(&self, share: &str, part: Option<Part>) -> Vec<crate::inbox_view::panel::MenuRow> {
+        let Some(kind) = kind_of(share) else { return Vec::new() };
+        if let Some(part) = part {
+            let mut rows = vec![("Open".to_owned(), "square", "share.show", json!({ "share": share, "part": part.word() }), false)];
+            let beside = self.model.space(&model::shared_space(share)).and_then(|space| space.active_tab()).is_some_and(|tab| !tab.root.panes().iter().any(|n| shows(share, &kind, part, n.content())));
+            if beside {
+                rows.push(("Split right".to_owned(), "split-right", "share.show", json!({ "share": share, "part": part.word(), "split": true }), false));
+            }
+            return rows;
+        }
+        match kind {
+            Kind::Hosted { session, agent } => vec![
+                ("Open in Code".to_owned(), "git-branch", "nav.go", json!({ "session": session, "agent": agent }), false),
+                ("Stop sharing".to_owned(), "x", "share.stop", json!({ "share": share }), true),
+            ],
+            Kind::Joined { .. } => {
+                let over = crate::daemon::with_joined(|j| j.get(share).is_none_or(|v| v.is_over()));
+                vec![((if over { "Close" } else { "Leave" }).to_owned(), "x", "share.leave", json!({ "joined": share }), false)]
+            }
+        }
+    }
+
+    fn open_share_menu(&mut self, share: &str, part: Option<Part>, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.share_menu(share, part);
+        if !rows.is_empty() {
+            self.open_row_menu_of(&rows, anchor, window, cx);
+        }
+    }
+
+    /// `share.show`: the Share page with a share as it was left. `part` shows that part of it, in the tab that has it or a new one, and
+    /// `split` puts it beside the focused pane.
+    ///
+    /// One window owns a joined share's tabs (`sharing::owners`): another window's claim is an error here.
+    pub(super) fn show_share(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let share = Self::owned(args, "share").ok_or("share.show needs share")?;
+        let part = match Self::arg(args, "part") {
+            Some(word) => Some(Part::from_word(word).ok_or_else(|| format!("share.show: a share has no part {word:?}"))?),
+            None => None,
+        };
+        let split = args.get("split").and_then(Value::as_bool).unwrap_or(false);
+        let kind = kind_of(&share).ok_or("The shared conversation is gone.")?;
+        if matches!(kind, Kind::Joined { .. }) && owners::claim(&share, self.guest_key) == Claim::Elsewhere {
+            return Err("This shared conversation is open in another window.".to_owned());
+        }
+        let space = model::shared_space(&share);
+        if let Some(saved) = layouts::load().get(&space) {
+            layouts::restore(&mut self.model, &space, saved);
+        }
+        if self.layout_name != PAGE {
+            self.dispatch("page.open", &json!({ "kind": PAGE }), false, window, cx);
+        }
+        // A page that arrives with nothing to show opens its first item later: this share is what it shows.
+        self.first_item_for = None;
+        self.empty_session = None;
+        self.stopped_share = None;
+        let has_tabs = self.model.space(&space).is_some_and(|s| !s.tabs.is_empty());
+        if has_tabs {
+            self.model.active = Some(space.clone());
+        }
+        let shown = match part {
+            None if has_tabs => self.model.focused_pane(),
+            part => Some(self.show_share_part(&share, &kind, part.unwrap_or(Part::Agent), split && has_tabs)),
+        };
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "pane": shown }))
+    }
+
+    fn show_share_part(&mut self, share: &str, kind: &Kind, part: Part, split: bool) -> String {
+        let space = model::shared_space(share);
+        let content = match (part, kind) {
+            (Part::Agent, Kind::Hosted { session, agent }) => self.conversation_content(session, agent),
+            (Part::Agent, Kind::Joined { .. }) => Content::View { view: guest_view::VIEW.to_owned(), props: json!({ "joined": share }) },
+        };
+        let beside = self.model.focused_pane().filter(|_| split);
+        if let Some(beside) = beside {
+            let pane = self.model.fresh_id_on("p", None);
+            self.model.split_with(&beside, Axis::Row, Node::block(pane.clone(), content));
+            self.model.focus_pane(&pane);
+            return pane;
+        }
+        let open = self.model.space(&space).into_iter().flat_map(|s| &s.tabs).find_map(|t| Some(t.root.panes().into_iter().find(|n| shows(share, kind, part, n.content()))?.id.clone()));
+        if let Some(pane) = open {
+            self.model.focus_pane(&pane);
+            return pane;
+        }
+        let name = match kind {
+            // The conversation names its own tab.
+            Kind::Hosted { .. } => String::new(),
+            Kind::Joined { agent } => agent.clone(),
+        };
+        let (tab, pane) = (self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), "", true);
+        pane
+    }
+
+    /// Refuses anything but the share's own parts in its tabs: a terminal there would be in no session and on no machine.
+    pub(super) fn keep_to_share(&self, space: &str) -> Result<(), String> {
+        if model::is_shared_space(space) { Err(ONLY_ITS_OWN.to_owned()) } else { Ok(()) }
+    }
+
+    /// What decides whether `sync_share_spaces` can find anything new.
+    fn share_look(&self, cx: &Context<Self>) -> GuestLook {
+        let (shares, joined) = crate::daemon::with_sharing(|s, j| (s.changes, j.changes));
+        GuestLook { shares, joined, owners: owners::changes(), windows: cx.windows().len(), tabs: self.model.tabs().count() }
+    }
+
+    /// Brings back the tabs of the shares that still run and drops those of the shares that are gone. It looks only when a share, an owner,
+    /// the open windows or this window's tabs changed.
+    pub(super) fn sync_share_spaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let look = self.share_look(cx);
+        if look == self.guest_seen {
+            return;
+        }
+        owners::keep_only(&crate::daemon::with_joined(|j| j.open_ids()));
+        owners::release_closed(cx.windows().iter().map(|w| owners::WindowKey::of(w.window_id().as_u64())));
+        crate::daemon::with_joined(|j| self.left_joined.lock().unwrap().retain(|id| j.get(id).is_some_and(|v| !v.is_over())));
+        let gone: Vec<String> = self.model.spaces.iter().map(|s| s.id.clone()).filter(|id| share_of_space(id).is_some_and(is_gone)).collect();
+        for space in &gone {
+            self.drop_share_space(space, cx);
+        }
+        let mut restored = false;
+        for (space, saved) in layouts::load() {
+            let Some(share) = share_of_space(&space) else { continue };
+            if self.model.space(&space).is_some() || is_gone(share) {
+                continue;
+            }
+            let free = match kind_of(share) {
+                Some(Kind::Hosted { .. }) => true,
+                Some(Kind::Joined { .. }) => owners::claim(share, self.guest_key) != Claim::Elsewhere,
+                None => false,
+            };
+            restored |= free && layouts::restore(&mut self.model, &space, &saved);
+        }
+        if restored && self.layout_name == PAGE && self.model.active.is_none() && self.stopped_share.is_none() {
+            self.model.active = self.last_share_space();
+        }
+        if !gone.is_empty() || restored {
+            self.sync(window, cx);
+        }
+        self.guest_seen = self.share_look(cx);
+    }
+
+    /// The space the Share page showed last, here or before the app started again; else the first one with tabs.
+    fn last_share_space(&self) -> Option<String> {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        let page = tabs.active_tab().filter(|t| t.kind == PAGE).and_then(|t| t.space.clone());
+        let before = self.initial_view.as_ref().and_then(|v| v.active().map(str::to_owned));
+        let known = |id: &String| model::is_shared_space(id) && self.model.space(id).is_some();
+        before.filter(known).or(page.filter(known)).or_else(|| self.model.spaces.iter().map(|s| s.id.clone()).find(known))
+    }
+
+    fn drop_share_space(&mut self, space: &str, cx: &mut Context<Self>) {
+        if self.model.active.as_deref() == Some(space) {
+            let session = self.model.space(space).into_iter().flat_map(|s| &s.tabs).flat_map(|t| conversation_agents_of(t.root.panes())).map(|(session, _)| session).next();
+            self.stopped_share = session.map(|session| {
+                let name = crate::daemon::with_sessions(|d| d.items.get(&session).and_then(|s| s["name"].as_str()).map(str::to_owned));
+                StoppedShare { name: name.unwrap_or_else(|| "this conversation".to_owned()), session }
+            });
+        }
+        self.model.remove_space(space);
+        layouts::forget(space);
+        cx.notify();
+    }
+
+    /// The person closed the last tab of a share. It keeps running and its row stays in the tree, except a joined share that is over: closing
+    /// it forgets it.
+    pub(super) fn share_space_closed(&mut self, space: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(share) = share_of_space(space) else { return };
+        layouts::forget(space);
+        owners::release(share, self.guest_key);
+        if crate::daemon::with_joined(|j| j.get(share).is_some_and(|v| v.is_over())) {
+            self.leave_joined(share, window, cx);
+        }
+    }
+
+    pub(super) fn first_share(&self, side: Side, cx: &App) -> Option<Option<FirstItem>> {
+        let loaded = crate::daemon::with_sharing(|shares, joined| match side {
+            Side::Hosting => shares.loaded,
+            Side::Joined => joined.listed,
+        });
+        let trees = self.share_trees.as_ref().filter(|_| loaded)?;
+        Some(trees.of(side).read(cx).first().map(FirstItem::Share))
+    }
+
+    /// The Share page with no tab to show.
+    pub(super) fn render_share_empty(&self, radius: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, label: &str, kind: ButtonKind| Button::new(id, label.to_owned(), kind);
+        let (loaded, off, any) =
+            crate::daemon::with_sharing(|shares, joined| (shares.loaded, shares.is_off(crate::daemon::LOCAL_MACHINE), !shares.hosted().is_empty() || joined.shown().next().is_some()));
+        let (title, words, buttons) = if let Some(stopped) = &self.stopped_share {
+            let session = stopped.session.clone();
+            let open =
+                button("share-empty-code", "Open in Code", ButtonKind::Secondary).on_click(cx.listener(move |this, _, window, cx| this.run("nav.go", json!({ "session": session }), window, cx)));
+            (format!("{} is no longer shared", stopped.name), "The conversation is still in Code, as you left it.", vec![open.into_any_element()])
+        } else if !loaded {
+            return empty_view::empty_surface(radius).into_any_element();
+        } else if any {
+            ("No tab open".to_owned(), "Pick a share in the sidebar.", Vec::new())
+        } else {
+            let join = button("share-empty-join", "Join with a link", ButtonKind::Secondary).on_click(cx.listener(|this, _, window, cx| this.run("share.join.open", json!({}), window, cx)));
+            if off {
+                let on = button("share-empty-on", "Turn on sharing", ButtonKind::Primary)
+                    .on_click(cx.listener(|this, _, window, cx| this.share_call("share.settings", json!({ "machine": crate::daemon::LOCAL_MACHINE, "enabled": true }), window, cx)));
+                ("Sharing is off on this computer".to_owned(), "While it is off, nobody can join you. You can still join others.", vec![join.into_any_element(), on.into_any_element()])
+            } else {
+                let anchors = self.share_anchors.clone();
+                let share = button("share-empty-new", "Share a conversation", ButtonKind::Primary)
+                    .disabled(shareable().is_empty())
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_shareable_menu(anchors.bounds("share-empty-new"), window, cx)));
+                let share = div().relative().child(share).child(self.share_anchors.track("share-empty-new"));
+                ("Work on something together".to_owned(), "Share a conversation with up to four people, or join one with an invite link.", vec![join.into_any_element(), share.into_any_element()])
+            }
+        };
+        empty_view::empty_surface(radius)
+            .child(
+                div()
+                    .debug_selector(|| "share-empty".into())
+                    .w_full()
+                    .max_w(z(420.0))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(z(8.0))
+                    .p(z(12.0))
+                    .text_center()
+                    .whitespace_normal()
+                    .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(title))
+                    .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(words))
+                    .child(div().mt(z(8.0)).flex().flex_wrap().justify_center().gap(z(8.0)).children(buttons)),
+            )
+            .into_any_element()
+    }
+}

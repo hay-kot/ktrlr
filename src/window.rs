@@ -25,8 +25,11 @@ mod section_ops;
 mod section_size;
 mod session_spaces;
 mod session_tree;
+mod share_page;
 mod start;
 mod titlebar;
+pub(crate) use row_window::{GROUP_ROW, GROUP_SPACE};
+pub(crate) use session_tree::SESSION_LEAD;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::layout_sync;
@@ -202,6 +205,7 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("tasks", include_str!("../defaults/layouts/tasks.json")),
     ("runs", include_str!("../defaults/layouts/runs.json")),
     ("drive", include_str!("../defaults/layouts/drive.json")),
+    ("share", include_str!("../defaults/layouts/share.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -358,6 +362,9 @@ fn page_fits(page_kind: &str, page_tab: &str, space: &str, pane_area: bool) -> b
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
     }
+    if page_kind == share_page::PAGE || model::is_shared_space(space) {
+        return page_kind == share_page::PAGE && model::is_shared_space(space);
+    }
     page_kind == "code" || pane_area
 }
 
@@ -367,6 +374,7 @@ enum FirstItem {
     Session(String),
     Inbox(String),
     Workflow(String),
+    Share(String),
 }
 
 /// Whether a session the window has no space for shows its empty view: an active or stopped one.
@@ -406,14 +414,14 @@ fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
 /// Where a page tab's sidebar was when another tab took over: its trees' folds and cursors and their
 /// scroll. Each tab keeps its own, so going Code A, Chats, Code B and back finds each as it was left
 /// (t-ce8idf4j). The sort order is a preference, not a place: every tab follows the current one.
-/// What a look for guest tabs depends on (see guest_look).
+/// What a look for the tabs of shares depends on (see `share_look`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GuestLook {
+    shares: u64,
     joined: u64,
     owners: u64,
     windows: usize,
-    /// This window's tab count and how many documents are available.
-    layout: (usize, usize),
+    tabs: usize,
 }
 
 #[derive(Default)]
@@ -1108,11 +1116,11 @@ pub struct AppWindow {
     pair_phone: Option<(Entity<crate::pair_phone::PairPhone>, Subscription)>,
     /// The Share dialog of a conversation (`share.open`) with the subscription that closes it.
     share_dialog: Option<(Entity<crate::sharing::dialog::ShareDialog>, Subscription)>,
-    /// The page bar's Share popover (`share.popover.open`) with the subscription that answers its rows.
-    share_popover: Option<(Entity<crate::sharing::popover::SharePopover>, Subscription)>,
-    /// When the Share popover last closed because of a press outside it, and where the pointer was: the press that closes it also
-    /// clicks the Share button, which must not open it again at once.
-    share_popover_dismissed: Option<(Instant, Point<Pixels>)>,
+    /// The Share page's two sidebar trees.
+    share_trees: Option<share_page::ShareTrees>,
+    share_anchors: crate::ui::Anchors,
+    /// Why the Share page shows no tab: the hosted share it showed ended.
+    stopped_share: Option<share_page::StoppedShare>,
     /// This window in the app-wide record of who owns each joined share's tab (`sharing::owners`).
     guest_key: crate::sharing::owners::WindowKey,
     /// The Join dialog (`share.join.open`, or a `ktrlr://join#` link) with the subscription that closes it.
@@ -1446,8 +1454,9 @@ impl AppWindow {
             item_edit: None,
             pair_phone: None,
             share_dialog: None,
-            share_popover: None,
-            share_popover_dismissed: None,
+            share_trees: None,
+            share_anchors: Default::default(),
+            stopped_share: None,
             guest_key: crate::sharing::owners::WindowKey::of(window.window_handle().window_id().as_u64()),
             join_dialog: None,
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
@@ -1612,7 +1621,7 @@ impl AppWindow {
                         this.toast_share_role_changes(window, cx);
                         this.toast_share_editor_notes(window, cx);
                         this.toast_share_invite_ends(window, cx);
-                        this.reopen_guest_tabs(window, cx);
+                        this.sync_share_spaces(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
                         this.prompt_machine_updates(window, cx);
@@ -2810,6 +2819,7 @@ impl AppWindow {
             self.inbox_panel = Some((panel, vec![opened, redraw]));
         }
         self.sync_workflows_panel(window, cx);
+        self.sync_share_trees(window, cx);
         let panes = self.view_blocks(crate::inbox_view::VIEW);
         self.inbox_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
         let shown: Vec<String> = panes.iter().map(|(pane, _)| pane.clone()).collect();
@@ -4554,6 +4564,7 @@ impl AppWindow {
             }
             Some(FirstItem::Inbox(id)) => self.open_inbox(&id, window, cx),
             Some(FirstItem::Workflow(id)) => self.open_workflow(&id, window, cx),
+            Some(FirstItem::Share(id)) => self.show_share(&json!({ "share": id }), window, cx),
             None => return,
         };
         match opened {
@@ -4590,6 +4601,8 @@ impl AppWindow {
                     Some((panel, _)) => panel.read(cx).first(&filter)?.map(FirstItem::Workflow),
                     None => None,
                 },
+                crate::sharing::tree::HOSTING_VIEW => self.first_share(crate::sharing::tree::Side::Hosting, cx)?,
+                crate::sharing::tree::JOINED_VIEW => self.first_share(crate::sharing::tree::Side::Joined, cx)?,
                 _ => None,
             };
             if found.is_some() {
@@ -4619,7 +4632,11 @@ impl AppWindow {
             }));
         }
         let want = tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
-        self.code_filter.update(cx, |q, cx| q.set_text(want, false, window, cx));
+        let shares = tabs.active_tab().is_some_and(|t| t.kind == share_page::PAGE);
+        self.code_filter.update(cx, |q, cx| {
+            q.set_words_only(shares, cx);
+            q.set_text(want, false, window, cx);
+        });
         // spaces()[].listed follows the shown tab's filter.
         self.publish(cx);
     }
@@ -4960,6 +4977,7 @@ impl AppWindow {
     fn save_view(&mut self) {
         // The menus fade Reopen closed tab by it; the history itself stays in view.json.
         mods::set_shared("tabs.closed".into(), json!(self.model.closed.len()));
+        share_page::save_layouts(&self.model);
         let mut view = crate::mirror::View::capture(&self.model);
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
@@ -7688,6 +7706,7 @@ impl AppWindow {
         if self.model.space(&space).is_none() && model::plain_terminals_machine(&space).is_none() && !model::is_window_space(&space) && self.session_item(&space).is_none() {
             return Err(format!("no session {space:?}"));
         }
+        self.keep_to_share(&space)?;
         Ok(space)
     }
 
@@ -7736,6 +7755,7 @@ impl AppWindow {
     /// The machine a split of `target` starts its terminal on: the pane's own (else its space's).
     fn split_machine(&self, target: &str) -> Result<Option<String>, String> {
         let space = self.model.space_of(target).map(|p| p.id.clone()).ok_or_else(|| format!("no pane {target:?}"))?;
+        self.keep_to_share(&space)?;
         let target_addr = self.model.address_of(target);
         Ok(target_addr.as_deref().and_then(crate::address::machine).map(str::to_owned).or_else(|| self.machine_of(&space)))
     }
@@ -7816,6 +7836,7 @@ impl AppWindow {
         if self.view_mod(&name).is_none() {
             return Err(format!("no mod {name:?} in mods/"));
         }
+        self.keep_to_share(&self.model.space_of(&target).map(|s| s.id.clone()).unwrap_or_default())?;
         let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
         self.require_document(machine.as_deref())?;
         let new = self.model.fresh_id_on("p", machine.as_deref());
@@ -7826,6 +7847,7 @@ impl AppWindow {
     fn split_view(&mut self, pane: Option<String>, axis: Axis, view: &str, props: Value) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let space = self.model.space_of(&target).map(|s| s.id.clone()).ok_or_else(|| format!("no pane {target:?}"))?;
+        self.keep_to_share(&space)?;
         let content = self.view_content(&space, view, props)?;
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
@@ -9274,100 +9296,17 @@ impl AppWindow {
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::sharing::join::JoinDialogEvent, window, cx| {
             this.close_join_dialog(window, cx);
             if let crate::sharing::join::JoinDialogEvent::Live(id) = event
-                && let Err(e) = this.open_guest_tab(id, true, window, cx)
+                && let Err(e) = this.show_share(&json!({ "share": id }), window, cx)
             {
                 this.open_error_toast("Couldn't open the shared conversation", &e, window, cx);
             }
+            this.sync(window, cx);
         });
         self.join_dialog = Some((dialog, subscription));
         cx.notify();
     }
 
-    /// The conversation the focused pane shows, as its session and agent.
-    fn focused_conversation(&self, cx: &App) -> Option<(String, String)> {
-        self.model.focused_pane().and_then(|pane| self.conversation_views.get(&pane)).map(|(view, _)| view.read(cx).key())
-    }
-
-    /// `share.popover.open`: the page bar's Share popover, from the button that was clicked (else the pointer). Opened again, or pressed
-    /// on the button that its own outside-click just closed, it closes.
-    fn toggle_share_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.share_popover.is_some() {
-            return self.close_share_popover(window, cx);
-        }
-        let clicked = ktrlr_shell::clicked::take(self.pointer);
-        if let (Some((at, was)), Some(button)) = (self.share_popover_dismissed.take(), clicked)
-            && at.elapsed() < POPUP_TOGGLE
-            && button.contains(&was)
-        {
-            return;
-        }
-        let at = clicked.map_or(crate::ui::MenuAt::Pointer(self.pointer), crate::ui::MenuAt::Below);
-        let focused = self.focused_conversation(cx);
-        let popover = cx.new(|cx| crate::sharing::popover::SharePopover::new(at, focused, window, cx));
-        let subscription = cx.subscribe_in(&popover, window, |this, _, event: &crate::sharing::popover::SharePopoverEvent, window, cx| this.share_popover_event(event, window, cx));
-        self.share_popover = Some((popover, subscription));
-        cx.notify();
-    }
-
-    fn close_share_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.share_popover.take().is_some() {
-            self.restore_focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn share_popover_event(&mut self, event: &crate::sharing::popover::SharePopoverEvent, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::sharing::popover::SharePopoverEvent as Event;
-        match event {
-            Event::Dismiss => {
-                self.share_popover_dismissed = Some((Instant::now(), self.pointer));
-                self.close_share_popover(window, cx);
-            }
-            Event::Leave { joined } => self.leave_joined(joined, window, cx),
-            Event::Stop { share } => {
-                self.close_share_popover(window, cx);
-                self.ask_to_stop_share(share, window, cx);
-            }
-            Event::StopAll => {
-                self.close_share_popover(window, cx);
-                self.ask(
-                    "Stop all sharing?",
-                    "This ends every share this app hosts, on every machine. Guests who are in lose access, and the codes stop working.",
-                    "Stop all",
-                    "share.stop_all",
-                    json!({}),
-                    window,
-                    cx,
-                );
-            }
-            Event::ShareThisPane { session, agent } => {
-                self.close_share_popover(window, cx);
-                self.run("share.open", json!({ "session": session, "agent": agent }), window, cx);
-            }
-            Event::Join => {
-                self.close_share_popover(window, cx);
-                self.run("share.join.open", json!({}), window, cx);
-            }
-            Event::ShowShare { session, agent } => {
-                self.close_share_popover(window, cx);
-                let key = (session.clone(), agent.clone());
-                let pane = self.conversation_views.iter().find(|(_, (view, _))| view.read(cx).key() == key).map(|(pane, _)| pane.clone());
-                if let Some(tab) = pane.as_deref().and_then(|pane| self.model.tab_of(pane)).map(|tab| tab.id.clone()) {
-                    self.model.select_tab(&tab);
-                    self.model.focus_pane(pane.as_deref().unwrap_or_default());
-                    cx.notify();
-                }
-            }
-            Event::ShowJoined { joined } => {
-                self.close_share_popover(window, cx);
-                if let Err(e) = self.open_guest_tab(joined, true, window, cx) {
-                    tracing::info!("cannot show a joined share from the Share popover: {e}");
-                }
-            }
-        }
-    }
-
-    /// `share.stop_all`: ends every share this app hosts, on every machine. The popover asks first; the command itself asks nothing.
+    /// `share.stop_all`: ends every share this app hosts, on every machine. It asks nothing.
     fn stop_all_shares(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<String> = crate::daemon::with_shares(|shares| shares.hosted().iter().map(|share| share.qualified_id()).collect());
         if ids.is_empty() {
@@ -9385,31 +9324,8 @@ impl AppWindow {
         }
     }
 
-    /// The guest tab of a joined share: the one that shows it already, else a new one in the share's own space.
-    ///
-    /// One window owns a joined share's tab (`sharing::owners`): another window's claim is an error here.
-    fn open_guest_tab(&mut self, joined: &str, focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        use crate::sharing::owners::{self, Claim};
-        let claim = owners::claim(joined, self.guest_key);
-        if claim == Claim::Elsewhere {
-            return Err("This shared conversation is open in another window.".to_owned());
-        }
-        let opened = self.place_guest_tab(joined, focus, window, cx);
-        if opened.is_err() && claim == Claim::Taken {
-            owners::release(joined, self.guest_key);
-        }
-        opened
-    }
-
-    fn place_guest_tab(&mut self, joined: &str, focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        use crate::sharing::guest_view::VIEW;
-        let name = crate::daemon::with_joined(|j| j.get(joined).map(|v| format!("{} / {}", v.host_name(), v.agent_name()))).ok_or_else(|| "The shared conversation is gone.".to_owned())?;
-        self.open_in_own_space(VIEW, "joined", joined, &model::shared_space(joined), &name, focus, window, cx)
-    }
-
-    /// Builds the guest view of each `shared-conversation` pane and drops the ones whose pane is gone. A pane that goes any way but the
-    /// person closing its tab (a layout reapply, a document swap, a machine dropping out) does not leave its share: the window
-    /// reopens the tab (`reopen_guest_tabs`). Only `leave_guest_panes` ends a share.
+    /// Builds the guest view of each `shared-conversation` pane and drops the ones whose pane is gone. A pane that goes does
+    /// not leave its share, however it goes: the share stays in the Share page's tree, and Leave is there.
     fn sync_guest_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panes: Vec<(String, String)> = self.view_blocks(crate::sharing::guest_view::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["joined"].as_str()?.to_owned()))).collect();
         self.guest_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
@@ -9427,8 +9343,8 @@ impl AppWindow {
                 crate::sharing::guest_view::GuestViewEvent::Typing { joined, on } => this.typing_call("share.joined_typing", json!({ "joined": joined, "on": on }), cx),
                 crate::sharing::guest_view::GuestViewEvent::Stop { joined } => this.joined_stop_call(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
-                    if let Some(tab) = this.model.tab_of(&at).map(|t| t.id.clone()) {
-                        this.run("tab.close", json!({ "id": tab, "confirmed": true }), window, cx);
+                    if let Some(space) = this.model.space_of(&at).map(|s| s.id.clone()) {
+                        this.run("space.close", json!({ "id": space, "confirmed": true }), window, cx);
                     }
                 }
             });
@@ -9477,44 +9393,6 @@ impl AppWindow {
         .detach();
     }
 
-    /// The person closed the tab or pane of these guest views: that is the one way a tab ends its share.
-    fn leave_guest_panes(&mut self, joined: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        for id in joined {
-            self.leave_joined(&id, window, cx);
-        }
-    }
-
-    /// What decides whether a look for guest tabs can find anything new: the joined shares, who owns each, and this window's own tabs.
-    fn guest_look(&self, cx: &Context<Self>) -> GuestLook {
-        let joined = crate::daemon::with_joined(|j| j.changes);
-        let documents = self.documents.values().filter(|slot| slot.available).count();
-        GuestLook { joined, owners: crate::sharing::owners::changes(), windows: cx.windows().len(), layout: (self.model.tabs().count(), documents) }
-    }
-
-    /// A live or reconnecting joined share with no guest tab in this window gets one again. It looks only when a joined share, an owner,
-    /// the open windows or this window's tabs changed, so a share that cannot open is tried again when that moves, not on every look.
-    fn reopen_guest_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let look = self.guest_look(cx);
-        if look == self.guest_seen {
-            return;
-        }
-        let open = crate::daemon::with_joined(|j| j.open_ids());
-        crate::sharing::owners::keep_only(&open);
-        crate::sharing::owners::release_closed(cx.windows().iter().map(|w| crate::sharing::owners::WindowKey::of(w.window_id().as_u64())));
-        crate::daemon::with_joined(|j| self.left_joined.lock().unwrap().retain(|id| j.get(id).is_some_and(|v| !v.is_over())));
-        let shown: HashSet<String> = self.view_blocks(crate::sharing::guest_view::VIEW).into_iter().filter_map(|(_, props)| props["joined"].as_str().map(str::to_owned)).collect();
-        let missing: Vec<String> = {
-            let left = self.left_joined.lock().unwrap();
-            open.into_iter().filter(|id| !shown.contains(id) && !left.contains(id) && !crate::sharing::owners::owned_elsewhere(id, self.guest_key)).collect()
-        };
-        for id in missing {
-            if let Err(e) = self.open_guest_tab(&id, false, window, cx) {
-                tracing::info!("cannot reopen the tab of a joined share: {e}");
-            }
-        }
-        self.guest_seen = self.guest_look(cx);
-    }
-
     fn close_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.share_dialog.take().is_some() {
             self.restore_focus(window, cx);
@@ -9532,6 +9410,7 @@ impl AppWindow {
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
             "share.uninvite" => "Couldn't turn the invite off",
+            "share.settings" => "Couldn't turn sharing on",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9712,7 +9591,15 @@ impl AppWindow {
 
     /// The question before Stop sharing from the share chip. The command itself (`share.stop`) asks nothing: an agent's call or a key bound to it means it.
     fn ask_to_stop_share(&mut self, share: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask("Stop sharing?", "This ends the share now. Guests who are in lose access, and the code stops working.", "Stop sharing", "share.stop", json!({ "share": share }), window, cx);
+        self.ask(
+            "Stop sharing?",
+            "This ends the share now. Guests who are in lose access, and the code stops working.",
+            "Stop sharing",
+            "share.stop",
+            json!({ "share": share, "confirmed": true }),
+            window,
+            cx,
+        );
     }
 
     /// The question before Remove on a guest's row. Like Stop sharing, the command itself (`share.remove`) asks nothing.
@@ -9934,11 +9821,10 @@ impl AppWindow {
                     self.ask(&title, &detail, "Close", "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
-                let guests: Vec<String> = p.tabs.iter().flat_map(|t| guest_joined_of(t.root.panes())).collect();
                 self.record_closed_space(&id);
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, cx);
-                self.leave_guest_panes(guests, window, cx);
+                self.share_space_closed(&id, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to rename") };
@@ -10693,17 +10579,16 @@ impl AppWindow {
                 let is_session = crate::daemon::with_sessions(|d| d.items.contains_key(&p.id));
                 if p.tabs.len() == 1 && !is_session {
                     let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
+                    // Closing a share's last tab ends nothing, so there is nothing to ask.
+                    args["confirmed"] = if model::is_shared_space(&p.id) { json!(true) } else { a.get("confirmed").cloned().unwrap_or(Value::Null) };
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
-                let closing = self.model.tab(&id).map(|t| conversation_agents_of(t.root.panes())).unwrap_or_default();
-                let guests = self.model.tab(&id).map(|t| guest_joined_of(t.root.panes())).unwrap_or_default();
+                let closing = self.model.tab(&id).filter(|_| !model::is_shared_space(&p.id)).map(|t| conversation_agents_of(t.root.panes())).unwrap_or_default();
                 self.record_closed_tab(&id);
                 let shown = self.model.active.clone();
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
                 self.end_conversations(closing, window, cx);
-                self.leave_guest_panes(guests, window, cx);
                 self.keep_ended_session_shown(shown, window, cx);
             }
             "tab.close_others" | "tab.close_right" => {
@@ -10848,13 +10733,12 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
-                let closing = c.root.find(&pane).map(|n| conversation_agents_of([n])).unwrap_or_default();
-                let guests = c.root.find(&pane).map(|n| guest_joined_of([n])).unwrap_or_default();
+                let in_share = self.model.space_of(&pane).is_some_and(|s| model::is_shared_space(&s.id));
+                let closing = c.root.find(&pane).filter(|_| !in_share).map(|n| conversation_agents_of([n])).unwrap_or_default();
                 self.record_closed_pane(&pane);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
                 self.end_conversations(closing, window, cx);
-                self.leave_guest_panes(guests, window, cx);
             }
             "pane.menu" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane") };
@@ -11496,9 +11380,9 @@ impl AppWindow {
                 self.open_share_dialog(session, agent, window, cx);
                 return;
             }
-            "share.popover.open" => {
-                self.toggle_share_popover(window, cx);
-                return;
+            "share.show" => {
+                let r = self.show_share(a, window, cx);
+                self.answer(r);
             }
             "share.stop_all" => {
                 self.stop_all_shares(window, cx);
@@ -11562,6 +11446,9 @@ impl AppWindow {
             "share.allow" | "share.deny" | "share.remove" | "share.invite" | "share.extend" | "share.stop" => {
                 let op = name.to_owned();
                 let Some(share) = Self::owned(a, "share") else { return self.fail(format!("{name} needs share")) };
+                if name == "share.stop" && person && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    return self.ask_to_stop_share(&share, window, cx);
+                }
                 let mut params = json!({ "share": share });
                 if name == "share.invite" {
                     if let Some(role) = Self::owned(a, "role") {
@@ -12910,7 +12797,6 @@ impl AppWindow {
                 "session_edit" => self.close_item_edit(window, cx),
                 "pair_phone" => self.close_pair_phone(window, cx),
                 "share" => self.close_share_dialog(window, cx),
-                "share_popover" => self.close_share_popover(window, cx),
                 "join_share" => self.close_join_dialog(window, cx),
                 "repo_checkout" => self.close_repo_checkout(window, cx),
                 "action" => self.close_action_dialog(window, cx),
@@ -12955,9 +12841,6 @@ impl AppWindow {
         }
         if self.share_dialog.is_some() {
             open.push("share");
-        }
-        if self.share_popover.is_some() {
-            open.push("share_popover");
         }
         if self.join_dialog.is_some() {
             open.push("join_share");
@@ -14035,6 +13918,7 @@ impl AppWindow {
                         self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
                     }
                     (None, Some(id)) => self.render_empty_session(id, radius, cx),
+                    (None, None) if self.layout_name == share_page::PAGE => self.render_share_empty(radius, cx),
                     (None, None) if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     (None, None) => {
                         let hint = crate::keys::listing().iter().find(|(section, _, action)| section == "global" && action == "space.new").map_or_else(
@@ -15656,17 +15540,6 @@ fn conversation_agents_of<'a>(panes: impl IntoIterator<Item = &'a Node>) -> Vec<
         .collect()
 }
 
-/// The joined shares that the guest views among these panes show.
-fn guest_joined_of<'a>(panes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
-    panes
-        .into_iter()
-        .filter_map(|n| match n.content() {
-            Some(Content::View { view, props }) if view == crate::sharing::guest_view::VIEW => props["joined"].as_str().map(str::to_owned),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The tab tooltip of an agent terminal: the conversation it holds, as the daemon names it (`about` on its row).
 fn agent_terminal_tip(session: &str, address: &str) -> Option<String> {
     crate::daemon::with_sessions(|d| {
@@ -15971,7 +15844,6 @@ impl Render for AppWindow {
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.pair_phone.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.share_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
-            .children(self.share_popover.as_ref().map(|(popover, _)| popover.clone()))
             .children(self.join_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.repo_checkout.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -17189,6 +17061,9 @@ mod tests {
         assert!(!page_fits("tasks", "tasks", "s-1", false));
         assert!(page_fits("tasks", "tasks", &page, false));
         assert!(page_fits("my-chats", "my-chats", "s-1", true), "a person's page with a pane area keeps a session");
+        let share = crate::model::shared_space("local/sh-1");
+        assert!(page_fits("share", "share", &share, true));
+        assert!(!page_fits("share", "share", "s-1", true) && !page_fits("code", "code", &share, true), "a share's tabs and a session's never mix");
     }
 
     #[test]
@@ -22235,23 +22110,25 @@ mod tests {
                 .count();
             assert_eq!(tabs, 1);
         });
-        view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w1", true, window, cx).unwrap());
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-w1" }), window, cx));
         assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 1, "a share has one tab");
+        assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "share", "a join shows the Share page");
         view.update(cx, |this, _| {
             let share = this.model.space(&crate::model::shared_space("local/sj-w1")).expect("the share has its own space");
             assert_eq!(share.tabs.len(), 1);
             assert_eq!(this.model.active.as_deref(), Some(share.id.as_str()), "the join focuses the share's space");
             assert_eq!(share.active_tab().map(|t| t.id.clone()), Some(tab_of(this, "local/sj-w1")), "and its tab");
-            assert_eq!(share.active_tab().map(|t| t.name.clone()).as_deref(), Some("Priya / claude"));
+            assert_eq!(share.active_tab().map(|t| t.name.clone()).as_deref(), Some("claude"));
         });
 
         view.update(cx, |this, _| {
             let session = this.model.spaces.iter().find(|s| !s.is_window_space()).expect("a session space").id.clone();
             this.model.active = Some(session);
         });
-        let again = view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w1", true, window, cx)).unwrap();
+        let before = view.update(cx, |this, _| tab_of(this, "local/sj-w1"));
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-w1" }), window, cx));
         view.update(cx, |this, _| {
-            assert_eq!(again["tab"].as_str(), Some(tab_of(this, "local/sj-w1").as_str()), "a second open selects the same tab");
+            assert_eq!(before, tab_of(this, "local/sj-w1"), "a second open selects the same tab");
             assert_eq!(this.model.active.as_deref(), Some(crate::model::shared_space("local/sj-w1").as_str()), "and shows the share's space");
         });
         assert_eq!(session_tabs(&view, cx), others, "a session's tab count never changes for a share");
@@ -22275,8 +22152,8 @@ mod tests {
         reply["rows"] = json!([{ "id": "m1", "kind": "user", "text": "hi" }]);
         crate::daemon::apply_joined_for_test("local", reply.clone());
         crate::daemon::hold_joined_for_test("local/sj-w2", reply);
-        let opened = view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w2", true, window, cx)).unwrap();
-        let tab = opened["tab"].as_str().unwrap().to_owned();
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-w2" }), window, cx));
+        let tab = view.update(cx, |this, _| tab_of(this, "local/sj-w2"));
         let before = leaves(&fake);
 
         view.update_in(cx, |this, window, cx| {
@@ -22286,7 +22163,7 @@ mod tests {
         assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 0, "a layout reapply that drops the tab drops its view");
         assert_eq!(leaves(&fake), before, "and does not leave the share");
         crate::daemon::apply_joined_for_test("local", second("live"));
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
         cx.run_until_parked();
         assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 1, "the share is still live, so its tab comes back");
         assert_eq!(leaves(&fake), before);
@@ -22307,18 +22184,19 @@ mod tests {
         assert_eq!(leaves(&fake), before + 2, "Leave works again once the failed one cleared");
         *fake.fail.lock().unwrap() = None;
 
-        view.update_in(cx, |this, window, cx| this.run("tab.close", json!({ "id": tab_of(this, "local/sj-w2"), "confirmed": true }), window, cx));
+        view.update_in(cx, |this, window, cx| this.run("tab.close", json!({ "id": tab_of(this, "local/sj-w2") }), window, cx));
         cx.run_until_parked();
-        assert_eq!(leaves(&fake), before + 3, "closing the tab is the person's leave");
+        assert!(view.update(cx, |this, _| this.question.is_none()), "closing a share's last tab asks nothing");
+        assert_eq!(leaves(&fake), before + 2, "and does not leave the share: it is still in the tree");
         crate::daemon::apply_joined_for_test("local", second("live"));
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 0, "a share being left does not get its tab back");
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
+        assert_eq!(view.update(cx, |this, _| this.guest_views.len()), 0, "a tab the person closed does not come back by itself");
 
         let mut third = live("live", json!({ "id": "sj-w3" }));
         third["rows"] = json!([]);
         crate::daemon::apply_joined_for_test("local", third.clone());
         crate::daemon::hold_joined_for_test("local/sj-w3", third);
-        view.update_in(cx, |this, window, cx| this.open_guest_tab("local/sj-w3", true, window, cx)).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-w3" }), window, cx));
         crate::daemon::forget_joined("local/sj-w3");
         let guest = view.update(cx, |this, _| this.guest_views.values().next().expect("a guest view").0.clone());
         let redraw = |cx: &mut gpui::VisualTestContext| {
@@ -22345,15 +22223,13 @@ mod tests {
         cx.run_until_parked();
         assert!(view.update(cx, |this, _| this.join_dialog.is_none()), "Cancel closes the dialog");
         crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w4" })));
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
         cx.run_until_parked();
         assert_eq!(tabs_of(&view, cx, "local/sj-w4"), 0, "the host let the guest in before the leave landed: the cancelled share gets no tab");
 
         crate::daemon::apply_joined_for_test("local", live("live", json!({ "id": "sj-w5" })));
-        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the tab lives in the window's own space, so a machine without a document does not stop it");
-        view.update(cx, |this, _| assert!(this.model.space(&crate::model::shared_space("local/sj-w5")).is_some()));
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-w5" }), window, cx));
+        assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1);
 
         let session = view.update(cx, |this, _| {
             let session = this.model.spaces.iter().find(|s| !s.is_window_space()).expect("a session space").id.clone();
@@ -22365,10 +22241,10 @@ mod tests {
             this.model.remove_tab(&tab);
             this.sync_pane_views(window, cx);
         });
-        view.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
         assert_eq!(tabs_of(&view, cx, "local/sj-w5"), 1, "the dropped tab comes back");
         view.update(cx, |this, _| {
-            assert_eq!(this.model.active.as_deref(), Some(session.as_str()), "a reopen in the background does not switch the person away from their session");
+            assert_eq!(this.model.active.as_deref(), Some(session.as_str()), "a restore in the background does not switch the person away from their session");
             assert!(this.model.space(&crate::model::shared_space("local/sj-w5")).is_some());
         });
     }
@@ -22383,15 +22259,16 @@ mod tests {
     }
 
     #[test]
-    fn the_share_popover_lists_what_this_app_hosts_and_joined_counts_what_waits_and_stops_all_after_asking() {
-        in_own_process("share_popover");
+    fn the_share_page_lists_shares_keeps_their_tabs_and_ends_nothing_by_a_close() {
+        in_own_process("share_page");
     }
 
     #[gpui::test]
-    fn share_popover(cx: &mut gpui::TestAppContext) {
-        use crate::sharing::popover::SharePopoverEvent;
+    fn share_page(cx: &mut gpui::TestAppContext) {
+        use crate::conversation_view::VIEW;
+        use crate::model::shared_space;
         use serde_json::json;
-        if !running_alone("share_popover") {
+        if !running_alone("share_page") {
             return;
         }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
@@ -22400,144 +22277,107 @@ mod tests {
         view.update(cx, |this, _| {
             this.session_calls = fake.clone();
             this.join_backend = std::sync::Arc::new(JoinStub);
+            this.documents.entry(String::new()).or_default().available = true;
         });
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
         let drawn = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).is_some();
-        let question_cancel = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-            let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop all asks first").0.clone());
-            question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
-            cx.run_until_parked();
-        };
         let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn")).center();
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
         };
+        let calls = |fake: &FakeCalls, op: &str| fake.calls.lock().unwrap().iter().filter(|(o, _)| o == op).count();
+        crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "address-form", "state": "active", "machine": "local", "repo": "acme/web",
+            "agents": [{ "name": "claude", "driver": "claude", "state": "running", "status": "idle", "view": "conversation" }], "terminals": [] })]);
+
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "share" }), window, cx));
+        draw(cx);
+        assert!(!drawn(cx, "share-empty"), "nothing is claimed before the daemon answered");
+        crate::daemon::mark_joined_listed_for_test();
+        crate::daemon::replace_shares_for_test(json!({ "shares": [], "machines": [] }));
+        draw(cx);
+        assert!(drawn(cx, "share-empty"), "no share: the page says what it is for");
+        assert!(drawn(cx, "code-filter-field") && !drawn(cx, "code-filter-filter"), "shares have no repo:, tag: or status: to offer in a menu");
+
         let local = json!({
             "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "created_at": 5,
             "guests": [{ "id": 1, "name": "Alex", "state": "requesting" }, { "id": 2, "name": "Sam", "state": "allowed" }],
             "proposals": [{ "id": "p1", "guest": 2, "state": "waiting" }],
         });
-        let on_box = json!({
-            "id": "sh-2", "machine": "box", "session": "box/s-9", "agent": "claude", "state": "pending", "code": "7-amber-kelp-lemon", "created_at": 6,
-            "guests": [{ "id": 1, "name": "Kim", "state": "requesting" }],
-        });
-        let listed = |lab: &str| json!({ "shares": [local, on_box], "machines": [{ "name": "box", "state": "connected" }, { "name": "lab", "state": lab, "error": "ssh: timed out" }] });
-        crate::daemon::replace_shares_for_test(listed("offline"));
-        crate::daemon::apply_joined_for_test(
-            "local",
-            json!({ "id": "sj-p1", "machine": "local", "state": "live", "name": "Me", "host": "Priya", "agent": "claude", "path": { "direct": true, "rtt_ms": 12 }, "revision": 0, "created_at": 1 }),
-        );
-
+        let on_box =
+            json!({ "id": "sh-2", "machine": "box", "session": "box/s-9", "agent": "claude", "state": "pending", "created_at": 6, "guests": [{ "id": 1, "name": "Kim", "state": "requesting" }] });
+        let listed = json!({ "shares": [local, on_box], "machines": [{ "name": "box", "state": "connected" }, { "name": "lab", "state": "offline", "error": "ssh: timed out" }] });
+        crate::daemon::replace_shares_for_test(listed.clone());
+        crate::daemon::apply_joined_for_test("local", json!({ "id": "sj-p1", "machine": "local", "state": "live", "name": "Me", "host": "Priya", "agent": "claude", "revision": 0, "created_at": 1 }));
         assert_eq!(crate::daemon::sharing_waiting(), 3, "an ask and a message on this computer, and an ask on box");
-        crate::mods::publish_sharing(crate::daemon::sharing_changes(), crate::daemon::sharing_waiting(), crate::daemon::sharing_on());
-        assert_eq!(crate::mods::published_sharing()["waiting"], 3, "the page bar's button reads the same count");
-        assert_eq!(crate::mods::published_sharing()["on"], true, "a hosted share announces sharing");
-
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
         draw(cx);
-        assert!(drawn(cx, "share-popover-host-0") && drawn(cx, "share-popover-host-1") && !drawn(cx, "share-popover-host-2"), "one row per hosted share, on every machine");
-        assert!(drawn(cx, "share-popover-code-0") && !drawn(cx, "share-popover-code-1"), "box's share waits for its code; this computer's has a guest tile");
-        assert!(drawn(cx, "share-popover-count-0") && drawn(cx, "share-popover-count-1"), "each row counts what waits on it");
-        assert!(drawn(cx, "share-popover-joined-0") && drawn(cx, "share-popover-leave-0"), "the joined share has its row and Leave");
-        assert!(drawn(cx, "share-popover-strip"), "lab did not answer: the strip says so");
-        let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
-        let cursor = |cx: &mut gpui::VisualTestContext| popover.read_with(cx, |p, _| p.cursor());
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<SharePopoverEvent>::new()));
-        let seen = events.clone();
-        cx.update(|_, cx| cx.subscribe(&popover, move |_, event: &SharePopoverEvent, _| seen.borrow_mut().push(event.clone())).detach());
-        assert_eq!(cursor(cx), None, "no cursor until a key moves it");
-        cx.simulate_keystrokes("end");
-        assert_eq!(cursor(cx), Some(5), "End goes to Stop all");
-        cx.simulate_keystrokes("up up");
-        assert_eq!(cursor(cx), Some(2), "Up passes over the faded Share this pane to the joined row");
-        cx.simulate_keystrokes("down down");
-        assert_eq!(cursor(cx), Some(5), "Down passes over it too");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(events.borrow().last(), Some(&SharePopoverEvent::StopAll), "End then Enter runs the last enabled action");
-        question_cancel(&view, cx);
+        assert!(drawn(cx, "share-tree-local/sh-1") && drawn(cx, "share-tree-box/sh-2") && drawn(cx, "share-tree-local/sj-p1"), "every machine's shares have a row");
+        assert!(drawn(cx, "share-tree-local/sh-1-agent-count"), "the agent's row counts what waits in the conversation");
+        assert!(drawn(cx, "shares-hosting-strip") && !drawn(cx, "shares-joined-strip"), "lab did not answer: the strip says so");
 
-        for keys in ["down enter", "escape"] {
-            view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-            draw(cx);
-            let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
-            let seen = events.clone();
-            cx.update(|_, cx| cx.subscribe(&popover, move |_, event: &SharePopoverEvent, _| seen.borrow_mut().push(event.clone())).detach());
-            cx.simulate_keystrokes(keys);
-            assert!(view.update(cx, |this, _| this.share_popover.is_none()), "{keys} closes the popover");
+        click(cx, "share-tree-local/sh-1");
+        let panes = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.model.space(&shared_space("local/sh-1")).map_or(0, |s| s.tabs.iter().map(|t| t.root.panes().len()).sum::<usize>()))
+        };
+        view.update(cx, |this, _| {
+            assert_eq!(this.model.active, Some(shared_space("local/sh-1")));
+            assert!(this.view_blocks(VIEW).iter().any(|(_, props)| props["session"] == "s-1"), "the share opens on its conversation");
+        });
+        click(cx, "share-tree-local/sh-1");
+        assert!(!drawn(cx, "share-tree-local/sh-1-agent"), "a click on the shown share folds it");
+        click(cx, "share-tree-local/sh-1");
+        click(cx, "share-tree-local/sh-1-agent");
+        assert_eq!(panes(&view, cx), 1, "a part that is open is shown, not opened twice");
+
+        for (command, args) in [("tab.new", json!({})), ("pane.split", json!({ "direction": "right" })), ("tab.new", json!({ "view": "tasks" }))] {
+            let answer = view.update_in(cx, |this, window, cx| this.run_as(command, args, false, window, cx));
+            assert!(answer["error"].is_string(), "{command} puts nothing else in a share: {answer}");
         }
-        assert_eq!(
-            events.borrow()[1..],
-            [SharePopoverEvent::ShowShare { session: "box/s-9".to_owned(), agent: "claude".to_owned() }, SharePopoverEvent::Dismiss],
-            "Down then Enter shows the first hosted share; Escape dismisses"
-        );
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1", "part": "agent", "split": true }), window, cx));
+        assert_eq!(panes(&view, cx), 2, "split puts it beside the focused pane");
 
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        draw(cx);
-        click(cx, "share-popover-share-pane");
-        assert!(view.update(cx, |this, _| this.share_popover.is_some() && this.share_dialog.is_none()), "no conversation has the keyboard: Share this pane is faded and does nothing");
-        click(cx, "share-popover-leave-0");
-        assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.leave".to_owned(), json!({ "joined": "local/sj-p1" }))));
+        // An app that starts again has the saved layout and no space yet.
+        view.update_in(cx, |this, window, cx| {
+            this.model.remove_space(&shared_space("local/sh-1"));
+            this.sync(window, cx);
+            this.guest_seen = Default::default();
+            this.sync_share_spaces(window, cx);
+        });
+        assert_eq!(panes(&view, cx), 2, "the splits of a share come back");
+        assert_eq!(view.update(cx, |this, _| this.model.active.clone()), Some(shared_space("local/sh-1")), "and the page shows them");
 
-        let stops =
-            |fake: &FakeCalls| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.stop").map(|(_, p)| p["share"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
-        click(cx, "share-popover-stop-all");
-        let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop all asks first").0.clone());
-        assert_eq!(question.read_with(cx, |q, _| (q.title().to_owned(), q.is_danger())), ("Stop all sharing?".to_owned(), true));
-        assert!(stops(&fake).is_empty(), "asking ends nothing");
-        assert!(view.update(cx, |this, _| this.share_popover.is_none()), "the popover gives way to the question");
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1" }), window, cx));
+        let pane = view.update(cx, |this, _| this.model.focused_pane().unwrap());
+        view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": pane }), window, cx));
+        assert_eq!(panes(&view, cx), 1);
+        let tab = view.update(cx, |this, _| this.model.active_tab().unwrap().id.clone());
+        view.update_in(cx, |this, window, cx| this.run("tab.close", json!({ "id": tab }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(panes(&view, cx), 0);
+        assert_eq!((calls(&fake, "conversation.close"), calls(&fake, "share.stop")), (0, 0), "a close on the Share page ends neither the agent nor the share");
+        assert!(view.update(cx, |this, _| this.question.is_none()), "so it asks nothing");
+
+        view.update_in(cx, |this, window, cx| this.run("share.stop", json!({ "share": "local/sh-1" }), window, cx));
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop sharing asks a person first").0.clone());
+        assert_eq!(calls(&fake, "share.stop"), 0);
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
         cx.run_until_parked();
-        assert_eq!(stops(&fake), ["box/sh-2".to_owned(), "local/sh-1".to_owned()].into_iter().collect(), "Stop all ends every hosted share by its machine-qualified id");
+        assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.stop".to_owned(), json!({ "share": "local/sh-1" }))));
 
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1" }), window, cx));
+        let mut ended = listed["shares"][0].clone();
+        ended["state"] = json!("ended");
+        crate::daemon::apply_share_for_test(ended);
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
         draw(cx);
-        click(cx, "share-popover-stop-1");
-        let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop on a row asks first").0.clone());
-        assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Stop sharing?");
-        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
-
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        draw(cx);
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        assert!(view.update(cx, |this, _| this.share_popover.is_none()), "the command opens it and closes it again");
-
-        crate::daemon::replace_shares_for_test(listed("connected"));
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        draw(cx);
-        assert!(!drawn(cx, "share-popover-strip"), "every machine answers: no strip");
-        let popover = view.update(cx, |this, _| this.share_popover.as_ref().expect("open").0.clone());
-        popover.update(cx, |_, cx| cx.emit(SharePopoverEvent::Join));
-        cx.run_until_parked();
-        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join opens the Join dialog");
-
-        crate::daemon::replace_shares_for_test(json!({ "shares": [], "machines": [{ "name": "box", "state": "connected" }, { "name": "lab", "state": "connected" }] }));
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        draw(cx);
-        assert!(!drawn(cx, "share-popover-host-0"), "nothing hosted");
-        let before = fake.calls.lock().unwrap().len();
-        click(cx, "share-popover-stop-all");
-        assert!(view.update(cx, |this, _| this.question.is_none()), "Stop all is faded while nothing is shared");
-        assert_eq!(fake.calls.lock().unwrap().len(), before);
-
-        view.update_in(cx, |this, window, cx| {
-            this.close_join_dialog(window, cx);
-            this.share_popover = None;
-        });
-        crate::daemon::apply_joined_for_test(
-            "local",
-            json!({ "id": "sj-p1", "machine": "local", "state": "ended", "ended": { "reason": "left", "at": 5 }, "name": "Me", "host": "Priya", "agent": "claude", "revision": 1, "created_at": 1 }),
-        );
-        crate::mods::publish_sharing(crate::daemon::sharing_changes(), crate::daemon::sharing_waiting(), crate::daemon::sharing_on());
-        assert_eq!(crate::mods::published_sharing()["on"], false, "sharing is off on every machine, nothing is hosted and nothing is joined");
-        view.update_in(cx, |this, window, cx| this.run("share.popover.open", json!({}), window, cx));
-        draw(cx);
-        assert!(drawn(cx, "share-popover-join"), "the popover opens with no sharing at all");
-        click(cx, "share-popover-join");
-        assert!(view.update(cx, |this, _| this.share_popover.is_none() && this.join_dialog.is_some()), "Join works without turning sharing on");
+        view.update(cx, |this, _| assert!(this.model.space(&shared_space("local/sh-1")).is_none() && this.stopped_share.is_some(), "a share that ended leaves no tabs"));
+        assert!(drawn(cx, "share-empty"), "and the page says so");
+        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
+        assert_eq!(panes(&view, cx), 0, "its layout is forgotten");
     }
 
     #[test]
@@ -22588,11 +22428,11 @@ mod tests {
         };
         let second_tabs = |cx: &mut gpui::VisualTestContext| second.update(cx, |this, _, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == "local/sj-o1").count()).unwrap();
 
-        first.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
-        second.update(cx, |this, window, cx| this.reopen_guest_tabs(window, cx)).unwrap();
-        assert_eq!((tabs(&first, cx), second_tabs(cx)), (1, 0), "a live share gets one tab in one window, not one in each");
+        first.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-o1" }), window, cx));
+        second.update(cx, |this, window, cx| this.sync_share_spaces(window, cx)).unwrap();
+        assert_eq!((tabs(&first, cx), second_tabs(cx)), (1, 0), "a live share has its tabs in one window, not in each");
         ready(cx);
-        let refused = second.update(cx, |this, window, cx| this.open_guest_tab("local/sj-o1", true, window, cx)).unwrap();
+        let refused = second.update(cx, |this, window, cx| this.show_share(&json!({ "share": "local/sj-o1" }), window, cx)).unwrap();
         assert!(refused.is_err_and(|e| e.contains("another window")), "the other window refuses to open it by hand");
 
         let tab = first.update(cx, |this, _| tab_of(this, "local/sj-o1"));
@@ -22600,28 +22440,28 @@ mod tests {
         cx.run_until_parked();
         live["revision"] = json!(2);
         crate::daemon::apply_joined_for_test("local", live.clone());
-        second.update(cx, |this, window, cx| this.reopen_guest_tabs(window, cx)).unwrap();
-        assert_eq!(second_tabs(cx), 0, "the tab was closed to leave the share: no other window opens it");
-        assert!(owners::owned_elsewhere("local/sj-o1", second_key), "the claim stays with the window that left");
+        second.update(cx, |this, window, cx| this.sync_share_spaces(window, cx)).unwrap();
+        assert_eq!(second_tabs(cx), 0, "a closed tab opens nowhere by itself");
+        assert!(!owners::owned_elsewhere("local/sj-o1", second_key), "and the share is free for any window");
 
         let mut other = live.clone();
         other["id"] = json!("sj-o2");
         crate::daemon::apply_joined_for_test("local", other.clone());
         crate::daemon::hold_joined_for_test("local/sj-o2", other);
-        first.update_in(cx, |this, window, cx| this.reopen_guest_tabs(window, cx));
+        first.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sj-o2" }), window, cx));
         let on_first = |cx: &mut gpui::VisualTestContext| first.update(cx, |this, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == "local/sj-o2").count());
-        assert_eq!(on_first(cx), 1, "a second share gets its tab in the window that looks first");
+        assert_eq!(on_first(cx), 1, "a second share has its tab in the window that opened it");
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         ready(cx);
-        second.update(cx, |this, window, cx| this.reopen_guest_tabs(window, cx)).unwrap();
+        second.update(cx, |this, window, cx| this.sync_share_spaces(window, cx)).unwrap();
         let on_second = second.update(cx, |this, _, _| this.view_blocks(VIEW).into_iter().filter(|(_, props)| props["joined"] == "local/sj-o2").count()).unwrap();
         assert_eq!(on_second, 1, "the first window closed: the share it owned opens in the other");
 
         live["state"] = json!("ended");
         live["ended"] = json!({ "reason": "left", "at": 5 });
         crate::daemon::apply_joined_for_test("local", live);
-        second.update(cx, |this, window, cx| this.reopen_guest_tabs(window, cx)).unwrap();
+        second.update(cx, |this, window, cx| this.sync_share_spaces(window, cx)).unwrap();
         assert!(!owners::owned_elsewhere("local/sj-o1", first_key), "a share that is over has no owner");
     }
 

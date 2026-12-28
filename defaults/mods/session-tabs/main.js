@@ -2,7 +2,7 @@
 // (its program's icon, its name, its status), and + to start a shell or an agent.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
+import { spaces, panes, props, run, openOverlay, theme, shell } from "ktrlr";
 import { Reorder, Rename } from "ktrlr-ui";
 import { newTab, newMenu, newTip } from "./new.js";
 
@@ -87,11 +87,12 @@ export default class SessionTabs extends View {
       // The session's color, as its row in the sessions tree shows it.
       .when(Boolean(space?.color), el => el.child(div().size(8).mr(4).flex_none().rounded(2).bg(t[space.color] ?? space.color)))
       .children(tabs.map(item))
-      .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).text_color(t.muted)
+      // A page whose tabs hold only its own things (Share) has no + (`props.new` false in its layout).
+      .when(props()?.new !== false, el => el.child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).text_color(t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(newTip(space))
         .on_mouse_down("left", stop)
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space); })
         .on_click(() => newTab(space))
-        .child(svg("icons/ui/plus.svg").size(14)));
+        .child(svg("icons/ui/plus.svg").size(14))));
   }
 }

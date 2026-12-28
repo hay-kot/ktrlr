@@ -188,6 +188,7 @@ mod tests {
     fn shipped_page_layouts_use_the_shell_bar() {
         let pages = [
             ("code", include_str!("../../defaults/layouts/code.json")),
+            ("share", include_str!("../../defaults/layouts/share.json")),
             ("tasks", include_str!("../../defaults/layouts/tasks.json")),
             ("drive", include_str!("../../defaults/layouts/drive.json")),
             ("runs", include_str!("../../defaults/layouts/runs.json")),
@@ -209,6 +210,7 @@ mod tests {
     fn shipped_page_layouts_draw_a_line_under_the_page_bar() {
         let pages = [
             ("code", include_str!("../../defaults/layouts/code.json")),
+            ("share", include_str!("../../defaults/layouts/share.json")),
             ("tasks", include_str!("../../defaults/layouts/tasks.json")),
             ("drive", include_str!("../../defaults/layouts/drive.json")),
             ("runs", include_str!("../../defaults/layouts/runs.json")),

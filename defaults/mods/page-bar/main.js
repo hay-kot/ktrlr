@@ -2,7 +2,7 @@
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
 // opens the page menu, as the terminal tabs' + does. The Share button, left of the bell,
-// opens the app's sharing popover and counts what waits for the host. The bell opens the
+// opens the Share page and counts what waits for the host. The bell opens the
 // notification history and counts the unread rows; the machine picker sits at the far right. A page tab closes
 // (its X, middle-click) like a session tab, unless it is pinned; the page menu opens any page again.
 // A double-click or the tab's menu renames it in place; an empty name gives
@@ -210,11 +210,10 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
     // What waits for the host across every share this app hosts: guests who ask to get in and their messages. No count at 0.
-    // The popover is the app's (share.popover.open): it lists and links, and each answer stays where its context is.
-    // Always drawn: joining a share needs no opt-in, and the popover is the only way to join with an invite link.
+    // Always drawn: joining a share needs no opt-in, and the Share page is where a person joins with an invite link.
     const waiting = sharing().waiting ?? 0;
     const share = () => div().id("page-share").flex_none()
-      .on_mouse_down("left", stop).on_click(() => run("share.popover.open"))
+      .on_mouse_down("left", stop).on_click(() => run("page.open", { kind: "share" }))
       .child(BarButton.new("page-share-button", { icon: "icons/ui/share.svg", label: "Sharing", count: waiting }));
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `icons/ui/win-${name}.svg`, label, () => run(command));

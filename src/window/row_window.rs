@@ -5,9 +5,9 @@ use crate::ui::tree::SESSIONS;
 
 /// The room above a repo or workspace group that follows other rows (t-5wkczafk, `sessions::tree::spaced_groups`), in
 /// place of the tree's usual gap.
-pub(super) const GROUP_SPACE: f32 = 14.0;
+pub(crate) const GROUP_SPACE: f32 = 14.0;
 /// A repo or workspace group's label row (Hayden's D1, t-8bishrsw), shorter than a session row.
-pub(super) const GROUP_ROW: f32 = 26.0;
+pub(crate) const GROUP_ROW: f32 = 26.0;
 
 /// A row's height before zoom, gap above included. Keep it in step with the row builders (`tree_shape`,
 /// `terminal_row_body`): the `sidebar_rows_window` test checks them against the rows drawn.

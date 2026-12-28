@@ -422,7 +422,7 @@ pub fn node_enabled(id: &str) -> bool {
 /// group's own kinds, or in a group of its own name after the built-in ones.
 /// Any other page, a mod's that names no group or a person's own layout, goes
 /// in [`OTHER_PAGES`], last.
-pub const PAGE_GROUPS: &[(&str, &[&str])] = &[("Work", &["code", "tasks"]), ("Docs", &["drive"]), ("Activity", &["runs"])];
+pub const PAGE_GROUPS: &[(&str, &[&str])] = &[("Work", &["code", "share", "tasks"]), ("Docs", &["drive"]), ("Activity", &["runs"])];
 pub const OTHER_PAGES: &str = "Mods";
 
 /// A page kind's group and its sort key in the page lists: the group's rank,
