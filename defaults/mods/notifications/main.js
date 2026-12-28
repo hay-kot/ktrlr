@@ -82,20 +82,27 @@ function fold(rows) {
 // The row an entry shows, with the pending ask (ask.list) it offers: the newest unread `ask` row whose question still
 // waits, so a newer row of the same session never hides it. Without one, the entry shows its latest row.
 function shownRow(entry, asks) {
-  const waiting = entry.rows.filter(n => n.source === "ask" && !n.read_at && n.session);
-  for (const n of waiting) {
-    const ask = asksOf(n, asks).find(a => a.questions[0].question === n.body);
+  for (const n of entry.rows) {
+    const ask = askOf(n, asks);
     if (ask) return { n, ask };
   }
-  const [n = entry.latest] = waiting;
-  return { n, ask: waiting.length > 0 ? asksOf(n, asks)[0] ?? null : null };
+  return { n: entry.latest, ask: null };
 }
 
-// The pending asks of a row's session. Ids from the daemon may carry the machine (`box/s-1`, `local/s-1`); rows carry it apart.
-function asksOf(n, asks) {
+// A linked machine sends only the start of a question when its waiting asks are too large for one message (`shortened` in
+// ktrlr-daemon's asks.rs), and the row's text has that length then.
+const CUT_QUESTION = 200;
+
+// The pending ask behind an unread `ask` row: the same machine, session and question. Never another question of the session:
+// its answers would stand under the wrong words. Ids from the daemon may carry the machine (`box/s-1`, `local/s-1`); rows
+// carry it apart.
+function askOf(n, asks) {
+  if (n.source !== "ask" || n.read_at || !n.session || !n.body) return null;
   const bare = id => String(id ?? "").split("/").pop();
   // A linked machine with an older ktrl lists its asks without `questions`; its session still answers them.
-  return asks.filter(a => a.questions?.length && (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
+  const mine = asks.filter(a => a.questions?.length && (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
+  const cut = [...n.body].length === CUT_QUESTION;
+  return mine.find(a => a.questions[0].question === n.body) ?? (cut ? mine.find(a => a.questions[0].question.startsWith(n.body)) : null) ?? null;
 }
 
 const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell" };

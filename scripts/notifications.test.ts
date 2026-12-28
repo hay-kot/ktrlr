@@ -19,11 +19,13 @@ const scrollHandle = {
   content_size: () => ({ width: 360, height: scrollState.content }),
 };
 const pathBuilder: any = new Proxy({}, { get: (_, key) => key === "build" ? () => "path" : () => pathBuilder });
+const { relativeTime } = await loadUi();
+const timed: string[] = [];
 const globals = {
   window: { paint_path: (_path: unknown, background: unknown) => Object.assign(element(), { background }) },
   PathBuilder: { fill: () => pathBuilder }, ScrollHandle: { new: () => scrollHandle },
   Background: { linear_gradient: (angle: number, from: string, to: string) => ({ angle, from, to }) },
-  relativeTime: (await loadUi()).relativeTime,
+  relativeTime: (at: Date, now: Date) => { timed.push(at.toISOString()); return relativeTime(at, now); },
   tint: (color: string, level: string) => `${color}/${level}`, shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
   featureEnabled: (id: string) => features.includes(id),
@@ -154,35 +156,65 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
 });
 
+const askRowOf = (id: string, minute: string, body: string, more = {}) => ({ id, at: `2026-12-08T12:${minute}:00.000Z`, event: "raised", level: "needs", title: `fix asks: ${body}`, body, source: "ask", machine: "box", session: "s-1", read_at: null, ...more });
+const askWith = (id: string, question: string) => ({ id: `box/${id}`, machine: "box", session: "box/s-1", questions: [{ question, options: [{ label: "Yes" }] }] });
+const older = askRowOf("8", "00", "Older?");
+const newer = askRowOf("9", "05", "Newer?");
+const build = askRowOf("9", "05", "Build failed", { source: "ktrl", level: "error", terminal: "t9" });
+function drawn(rows: any[], asks: any[]) {
+  const view = new Notifications();
+  view.init({}, cx0);
+  view.rows = rows;
+  view.asks = asks;
+  timed.length = 0;
+  return view.render({ notify() {} });
+}
+
 test("an entry shows the session's question that is still open, not the newer row that hides it", () => {
-  const row = (id: string, minute: string, body: string, more = {}) => ({ id, at: `2026-12-08T12:${minute}:00Z`, event: "raised", level: "needs", title: `fix asks: ${body}`, body, source: "ask", machine: "box", session: "s-1", read_at: null, ...more });
-  const ask = (id: string, question: string) => ({ id: `box/${id}`, machine: "box", session: "box/s-1", questions: [{ question, options: [{ label: "Yes" }] }] });
-  const older = row("8", "00", "Older?");
-  const newer = row("9", "05", "Newer?");
-  const drawn = (rows: any[], asks: any[]) => {
-    const view = new Notifications();
-    view.init({}, cx0);
-    view.rows = rows;
-    view.asks = asks;
-    return view.render({ notify() {} });
-  };
   const hiddenBy = {
     "an answered question": { ...newer, read_at: "2026-12-08T12:06:00Z" },
     "a question whose row is not read yet": newer,
-    "a plain notification": row("9", "05", "Build done", { source: "ktrl", level: "info" }),
+    "a plain notification": build,
   };
   for (const [what, latest] of Object.entries(hiddenBy)) {
-    const tree = drawn([latest, older], [ask("ask-8", "Older?")]);
+    const tree = drawn([latest, older], [askWith("ask-8", "Older?")]);
     const entry = find(tree, "notif-9-8");
     expect(find(entry, "ask-box/ask-8"), what).toBeDefined();
     expect(words(entry), what).toContain("fix asks: Older?");
-    expect(words(entry), what).not.toContain(latest.title);
+    expect(words(entry), what).toContain("Older? · ask · box");
+    expect(words(entry).join(), what).not.toContain(latest.body);
+    expect(timed, what).toEqual([older.at]);
+    ran.length = 0;
+    entry.calls.on_click[0]();
+    expect(ran, what).toEqual([["nav.go", { session: "box/s-1" }]]);
   }
-  const both = drawn([newer, older], [ask("ask-8", "Older?"), ask("ask-9", "Newer?")]);
+  const both = drawn([newer, older], [askWith("ask-8", "Older?"), askWith("ask-9", "Newer?")]);
   expect(find(both, "ask-box/ask-9")).toBeDefined();
   expect(find(both, "ask-box/ask-8")).toBeUndefined();
   const none = drawn([{ ...newer, read_at: "x" }, { ...older, read_at: "x" }], []);
   expect(words(find(none, "notif-9-8"))).toContain("fix asks: Newer?");
+});
+
+test("an entry with no question to offer shows its latest row, and never answers under another question's words", () => {
+  const withoutAsk = {
+    "no ask waits": [],
+    "an older ktrl lists no questions": [{ id: "box/ask-8", machine: "box", session: "box/s-1", question: "Older?" }],
+    "only another question of the session waits": [askWith("ask-7", "Unseen?")],
+  };
+  for (const [what, asks] of Object.entries(withoutAsk)) {
+    const entry = find(drawn([build, older], asks), "notif-9-8");
+    expect(words(entry), what).toContain("fix asks: Build failed");
+    expect(words(entry), what).not.toContain("Yes");
+    expect(timed, what).toEqual([build.at]);
+  }
+});
+
+test("a question that a linked machine cut to its start still offers its answers", () => {
+  const long = "é".repeat(150) + "?".repeat(100);
+  const row = askRowOf("8", "00", [...long].slice(0, 200).join(""));
+  expect(find(drawn([row], [askWith("ask-8", long)]), "ask-box/ask-8")).toBeDefined();
+  const short = askRowOf("8", "00", "Older?");
+  expect(find(drawn([short], [askWith("ask-8", "Older? Or newer?")]), "ask-box/ask-8")).toBeUndefined();
 });
 
 test("an ask of several questions is not answered from its row, which opens Needs you instead", () => {
