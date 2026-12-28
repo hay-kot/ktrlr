@@ -16,9 +16,9 @@ use common::Conn;
 
 /// CPU seconds the opening of a daemon may use before the quiet window starts: scans and first reads.
 const SETTLE: Duration = Duration::from_secs(5);
-const WINDOW: Duration = Duration::from_secs(15);
+const WINDOW: Duration = Duration::from_secs(5);
 /// A spinning thread uses all of `WINDOW`. A quiet daemon uses a few hundredths of a second; the rest is room for a loaded machine.
-const LIMIT_SECS: f64 = 1.0;
+const LIMIT_SECS: f64 = 0.35;
 
 fn process_cpu_secs() -> f64 {
     let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
