@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.350] - 2026-12-28
+
 ### Notifications
 
 #### Fixes
