@@ -499,7 +499,8 @@ impl InboxView {
             error: None,
             problem: None,
             notify: None,
-            cards: "full".to_owned(),
+            // None yet: a feed reads as full until its row says, and its first value is no change of size.
+            cards: String::new(),
             settings: None,
             selected: kept_open.clone(),
             archived: Vec::new(),
@@ -624,15 +625,18 @@ impl InboxView {
             self.notify = feed.notify.or(self.notify.take());
             // A machine that is away names no feed, so what it said last stays.
             if let Some(cards) = feed.cards.filter(|cards| *cards != self.cards) {
+                // The panel stays as it was across a change of size, open with the same card or closed (Hayden, t-v9nrwsai). Full shows it
+                // only for an opened card, and Short also for `details`, so both are set to what showed.
+                let (known, shown) = (!self.cards.is_empty(), self.shows_details() && self.selected.is_some());
                 self.cards = cards;
-                // The card a short feed showed beside the list is whole in the list now.
-                if !self.is_short() {
-                    self.opened = false;
-                    self.keep_opened(cx);
-                    if std::mem::take(&mut self.moved_unseen) {
-                        self.scroll_to = self.selected.clone();
-                    }
+                if known {
+                    self.opened = shown;
                 }
+                if known && !shown && !self.opens_on_ask() && self.details {
+                    self.details = false;
+                    cx.emit(InboxViewEvent::Keep("details", json!(false)));
+                }
+                self.keep_opened(cx);
                 self.list.remeasure();
                 self.load_opened(cx);
             }
@@ -2220,6 +2224,9 @@ mod tests {
 
         view.update(visual, |v, cx| v.apply(read_full(cards()), cx));
         draw(visual);
+        assert!(drawn(visual, "inbox-opened") && drawn(visual, "inbox-chart"), "the panel stays open as the card gets whole in the list");
+        act(&view, visual, "inbox.escape", json!({})).unwrap();
+        draw(visual);
         click(visual);
         assert!(!drawn(visual, "inbox-opened") && drawn(visual, "inbox-chart"), "a full card is only selected");
         act(&view, visual, "inbox.details", json!({"show": true})).unwrap();
@@ -2277,6 +2284,39 @@ mod tests {
                     draw(visual);
                     click(visual);
                     assert!(drawn(visual, "inbox-opened"), "{case}: a click opens it in a narrow pane");
+                }
+            }
+        }
+    }
+
+    /// t-v9nrwsai: a change between Short and Full keeps the panel as it was, open with the same card or closed, and the tab keeps
+    /// that for a restart.
+    #[gpui::test]
+    fn a_change_of_card_size_keeps_the_panel_open_or_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let cards = || vec![note("a", DAY, false), note("b", DAY, false)];
+        for (from, to) in [("short", "full"), ("full", "short")] {
+            for open in [true, false] {
+                let case = format!("{from} to {to}, panel {}", if open { "open" } else { "closed" });
+                let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "local/in-a"}), window, cx));
+                let read = |cards_of: &str| Loaded { feed: Some(feed_of(cards_of)), items: Ok(cards()), actions: None };
+                view.update(visual, |v, cx| v.apply(read(from), cx));
+                draw(visual);
+                act(&view, visual, "inbox.next", json!({})).unwrap();
+                act(&view, visual, "inbox.details", json!({"show": open})).unwrap();
+                draw(visual);
+                assert_eq!(drawn(visual, "inbox-opened"), open, "{case}: before");
+                view.update(visual, |v, cx| v.apply(read(to), cx));
+                draw(visual);
+                assert_eq!(drawn(visual, "inbox-opened"), open, "{case}: after");
+                view.read_with(visual, |v, _| {
+                    assert_eq!(v.selected.as_deref(), Some("a"), "{case}: the same card");
+                    assert_eq!(v.kept_open.is_some(), open, "{case}: the tab keeps it for a restart");
+                });
+                if open {
+                    act(&view, visual, "inbox.escape", json!({})).unwrap();
+                    draw(visual);
+                    assert!(!drawn(visual, "inbox-opened"), "{case}: Esc still closes it");
                 }
             }
         }
