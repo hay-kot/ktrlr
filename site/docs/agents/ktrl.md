@@ -208,9 +208,11 @@ ktrl ask create "How should tags be stored?" --option "Join table::easy to filte
 
 `ktrl ask create` waits until the ask settles and prints it. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting.
 
-Read `status`. Only `answered` is an answer. `cancelled` (skipped, or your session stopped or your agent closed), `expired` (nobody answered in time) and `withdrawn` (taken back) are never a yes. `settled_by` says who answered, skipped or withdrew the ask, when known.
+Read `status`. Only `answered` is an answer. `replied` means the person sent words back: read `note`, and ask again only if you still need an answer. `cancelled` (skipped, or your session stopped or your agent closed), `expired` (nobody answered in time) and `withdrawn` (taken back) are never a yes. `settled_by` says who answered, replied to, skipped or withdrew the ask, when known.
 
 A pending ask stays over a daemon restart, and a waiting `ktrl` waits for the daemon to come back. `--expires 3600` ends an ask that nobody answers within an hour. An ask with a session never expires without it. `ktrl ask withdraw <id>` takes back a question you no longer need answered.
+
+If you can go on without the answer, ask with `--wait 0`. Read it later with `ktrl ask wait <id> --wait 0`, for up to 90 days after it settles. `--outlives-session` keeps a request open after your session ends. See [Reply and add context](../guides/conversation-view.md#reply-and-add-context) for `--recommend`, `--body` and `--link`.
 
 Put several questions in one ask, not one ask each. The person gets one card that steps through them and answers all at once:
 
@@ -225,6 +227,18 @@ EOF
 ```
 
 The answer has `answers`, one entry per question in the order asked, with the picked labels in `picked` and typed text in `other`. The MCP tool takes the same `questions`.
+
+## Post a card
+
+To leave a result for the person to read later, post a card to your session's inbox:
+
+```sh
+ktrl inbox item post "CSV export is ready for review" --key csv-export
+```
+
+Say the outcome in the title, and never post progress. Name an inbox before the title only when the card matters outside the session. The app does not show session inboxes yet. See [A session's own inbox](../guides/inbox.md#a-sessions-own-inbox).
+
+## Notify the person
 
 To tell the person something without a wait:
 
@@ -280,6 +294,7 @@ ktrl events --topic sessions
 | `ktrl kv set\|get\|list\|delete` | Shared JSON records with versions. |
 | `ktrl drive init\|path\|show\|comments` | Link a checkout to Drive, and use its documents. |
 | `ktrl ask create\|wait` | Ask the person a question. |
+| `ktrl inbox item post` | Post a card to your session's inbox or a named one. |
 | `ktrl notify` | Raise a notification. |
 | `ktrl core stdio` | Relay stdin and stdout to the machine's herdr-core, for a client over ssh. |
 | `ktrl ops`, `ktrl events` | The op catalog and the event stream. |

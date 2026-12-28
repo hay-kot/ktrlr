@@ -240,9 +240,35 @@ The ask shows in the notification bell, and as the same question card in the Con
 - `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it, and `ktrl ask withdraw <id>` takes it back.
 - `--expires <seconds>` ends an ask that nobody answers, from 60 seconds to 7 days. An ask with no session expires after 24 hours. One with a session never expires without this flag.
 
-The `status` of an ask says how it ended. Only `answered` is an answer. `cancelled` (you skipped it, the session stopped or the agent closed), `expired` and `withdrawn` are never a yes. `settled_by` says who answered, skipped or withdrew it: a person, an agent or unknown, with a name and a device when known.
+The `status` of an ask says how it ended. Only `answered` is an answer. `replied`, `cancelled` (you skipped it, the session stopped or the agent closed), `expired` and `withdrawn` are never a yes. `settled_by` says who answered, replied to, skipped or withdrew it: a person, an agent or unknown, with a name and a device when known.
 
-A pending ask stays over a daemon restart, and after `/clear`, `/new` or `/resume`. When the pending asks on a machine take 4 MiB together, a new one is refused until you answer or skip some.
+A pending ask stays over a daemon restart, and after `/clear`, `/new` or `/resume`. A settled ask is kept for 90 days. When the pending asks on a machine take 4 MiB together, a new one is refused until you answer or skip some. Each ask of a session is also a [card in the session's inbox](inbox.md#questions-as-cards).
+
+### Reply and add context
+
+These are on the command line and for agents. The app and the iPhone app do not show replies, notes, links, the body or recommended options yet. Read them with `ktrl ask list --all`.
+
+To send words back without an answer, run this, where `<id>` is the id of the ask:
+
+```sh
+ktrl ask reply <id> "Which database do you mean?"
+```
+
+The wait ends with `status` `replied`, and your words are in `note`. `--note <words>` also adds words to `ask answer`, `ask cancel` and `ask withdraw`.
+
+An agent can give you more to decide with:
+
+```sh
+ktrl ask create "Ship the release?" --option Yes --option No --recommend Yes --body "All checks pass." --link "https://github.com/acme/api/pull/7::The change"
+```
+
+- `--recommend <label>` marks the option the agent would take. Repeat it only with `--multi`.
+- `--body` takes Markdown, at most 16 KiB.
+- `--link <url>` adds a link, up to 8 times. It is an http or https address, or an absolute path on the ask's machine. `::<title>` names it.
+- `--outlives-session` keeps the ask open when the session or its agent ends. The ask needs a session.
+- `--wait 0` returns at once. The agent reads the answer later with `ktrl ask wait <id> --wait 0`.
+
+### Ask several questions at once
 
 An agent that has several questions sends them in one ask. You get one card that steps through them, as above, and **Answer** on the last one sends every answer together. The agent gives the questions as JSON, in a file or on stdin:
 

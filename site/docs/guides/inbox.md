@@ -5,7 +5,7 @@ description: Read what agents and workflows report as cards, in inboxes and fold
 
 # Inbox
 
-An inbox is a feed of cards to read. A card is a note, a release, a pull request, an issue, a chart or an image. Agents and scripts post cards, and [workflows](workflows.md) deliver them. Read them in the Inbox section of the Code sidebar or in an inbox tab.
+An inbox is a feed of cards to read. A card is a note, a release, a pull request, an issue, a chart, an image or a question. Agents and scripts post cards, and [workflows](workflows.md) deliver them. Read them in the Inbox section of the Code sidebar or in an inbox tab.
 
 ## Turn it on
 
@@ -16,6 +16,7 @@ To show or hide the sections, click **Sidebar sections** (the layers button) in 
 ## How inboxes fit together
 
 - An **inbox** lives on one machine and has a title, an id such as `box/in-3k9x0abq` and an optional folder.
+- A **session** can have [an inbox of its own](#a-sessions-own-inbox), for its results and questions.
 - A **workflow** delivers cards into inboxes. See [Workflows](workflows.md).
 - A **card** is unread until you read it, and it has one read mark for every inbox it is in. It keeps a history of updates, merges, closes and reopens.
 - A card of a merged or closed pull request or issue **archives** itself. A reopened one comes back. You can also archive by hand. The daemon deletes an archived item after 90 days.
@@ -68,7 +69,7 @@ The title is one line that says the outcome. `--body` takes Markdown, and `--url
 
 - `--level` says what happened: `info` (the default), `success` or `error`.
 - `--urgent` says the card is worth interrupting you for.
-- `--key` names the card. A post with a key that the inbox already holds replaces the whole card and moves it to the top. Without a key, every post adds a card.
+- `--key` names the card. A post with a key that the inbox holds replaces the whole card and moves it to the top. Without a key, every post adds a card.
 
 `--kind` picks what the card shows:
 
@@ -81,6 +82,49 @@ The title is one line that says the outcome. `--body` takes Markdown, and `--url
 | An image | `--image <file>` in place of `--kind`: a PNG, JPEG, GIF or WebP file of at most 2 MiB. `--data '{"alt": "..."}'` describes it. |
 
 Post what you want to read hours later: something shipped, broke or needs a decision. Leave out progress and plans.
+
+## A session's own inbox
+
+A session has an inbox of its own for its results and questions. It is on the command line and for agents. The app and the iPhone app do not show it yet.
+
+To post a card there, leave out the inbox. Inside a session, run:
+
+```sh
+ktrl inbox item post "Nightly build fixed" --level success --key nightly
+```
+
+To post for another session, add `--session <session>`, where `<session>` is its id or name. To put the card in a named inbox too, give both:
+
+```sh
+ktrl inbox item post <inbox> "Release is blocked" --session <session> --key release
+```
+
+To read the inbox, find its id, then list its cards:
+
+```sh
+ktrl inbox list --session <session>
+ktrl inbox item list <inbox>
+```
+
+- The inbox appears with its first card. A plain `ktrl inbox list` leaves it out.
+- It never notifies, also for `--urgent` cards.
+- You cannot rename, move, delete or tag it. Workflows and plugins cannot use it.
+- A stopped session keeps it. It goes when the session is recycled or deleted. Cards that are also in another inbox stay there.
+- A `--key` finds the card in the named inbox first, then in the session's inbox.
+
+### Cards in an inbox on another machine
+
+When the named inbox is on another machine than the session, each machine keeps a copy with the same key. Each copy has its own read mark and archive.
+
+- A later post with the key and the inbox updates both copies.
+- A later post without the inbox updates only the session's copy.
+- The machine that takes the post must be linked to both.
+
+## Questions as cards
+
+Each [question an agent asks](conversation-view.md#questions-from-any-agent) from a session is also a card in that session's inbox. `ktrl inbox item list` and `ktrl inbox item show` give the card with its `ask`: the question, its status and the answer.
+
+The card stays after the question is settled. It goes after 90 days, with the question. These cards are on the command line and for agents only. The bell and the question card in a session work as before.
 
 ## Choose what notifies you
 
@@ -176,7 +220,7 @@ The item's **⋮** menu also lists the actions in `actions.yml` that apply to it
 
 | Command | What it does |
 | --- | --- |
-| `ktrl inbox list` | Folders and inboxes of every machine, with `unread` and `open` counts. |
+| `ktrl inbox list` | Folders and inboxes of every machine, with `unread` and `open` counts. `--session <session>` shows only that session's inbox. |
 | `ktrl inbox create <title>` | Make an inbox. `--folder` and `--machine` place it. |
 | `ktrl inbox update <inbox>` | Rename it (`--title`), move it (`--folder`), reorder it (`--before`) choose what notifies (`--notify`) or how much of a card its list shows (`--cards`). |
 | `ktrl inbox delete <inbox>` | Delete it. `--force` while a workflow still delivers to it. |
@@ -186,7 +230,7 @@ The item's **⋮** menu also lists the actions in `actions.yml` that apply to it
 | `ktrl inbox item show <item>` | One item with its inboxes and its events. |
 | `ktrl inbox item archive <item>` | Archive an item. `--archived false` brings it back. |
 | `ktrl inbox item mark <item>` | Mark a card read. `--read false` marks it unread. |
-| `ktrl inbox item post <inbox> <title>` | Post a card, or update one by its `--key`. |
+| `ktrl inbox item post [<inbox>] <title>` | Post a card to the session's inbox, and to `<inbox>` when given. `--key` updates one. |
 | `ktrl inbox item image <item>` | The picture of an image card. |
 | `ktrl inbox item pr <item>` | A pull request item's reviewers and checks. |
 

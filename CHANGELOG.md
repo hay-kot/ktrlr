@@ -8,18 +8,34 @@
 
 - The bell could not answer an agent that asked several questions at once. Its row now opens the session, where you can answer them all.
 
+### Inbox
+
+#### Features
+
+- [CLI only] A session now has an inbox of its own. `ktrl inbox item post <title>` posts a card there, `--session` picks another session, and a named inbox gets the card too. `ktrl inbox list --session <id>` shows it. It never notifies, and it goes when the session is recycled or deleted.
+- [CLI only] Every question a session asks is now also a card in its inbox. `ktrl inbox item list` and `show` give the question, its status and the answer.
+
+#### Improvements
+
+- Breaking change: the reply of `inbox_item.post` has `inboxes` in place of `inbox`. Update Ktrlr on all your machines together.
+
 ### CLI
 
 #### Features
 
-- `ktrl ask withdraw <id>` takes a question back, and `ktrl ask create --expires <seconds>` ends one that nobody answers.
-- `ktrl ask reply <id> <text>` sends words back to the agent without an answer, and `--note` adds words beside an answer, a skip or a withdraw.
-- `ktrl ask create` can mark an option with `--recommend`, add `--body` and `--link`, and keep a request open after its session ends with `--outlives-session`.
+- [CLI only] `ktrl ask withdraw <id>` takes a question back, and `ktrl ask create --expires <seconds>` ends one that nobody answers.
+- [CLI only] `ktrl ask reply <id> <text>` sends words back to the agent without an answer, and `--note` adds words beside an answer, a skip or a withdraw.
+- [CLI only] `ktrl ask create` can mark an option with `--recommend`, add `--body` and `--link`, and keep a request open after its session ends with `--outlives-session`.
 
 #### Improvements
 
 - A question from `ktrl ask` now stays over a daemon restart, and a settled ask says who answered, skipped or withdrew it. It is kept for 90 days in place of an hour, so an agent that did not wait can read the answer later.
 - Breaking change: an ask no longer has `question`, `header`, `options`, `multi`, `other` and `answer`. Read `questions` and `answers`. Update Ktrlr on all your machines together.
+
+#### Fixes
+
+- `ktrl ask create --input` no longer drops `--agent`.
+- `ktrl ask create` now says the question's id as soon as it starts to wait. An agent whose shell stops the command after two minutes can go on with `ktrl ask wait <id>`.
 
 ## [0.1.349] - 2026-12-28
 

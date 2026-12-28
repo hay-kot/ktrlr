@@ -4171,9 +4171,9 @@ unavailable (exit 5) with the reason and both paths.
   answers all at once. The ask lists them in `questions` (`id` q1, q2...). The
   answered ask has `answers`, one entry per question in the order asked (`id`,
   `question`, `picked` labels, `other` typed text; a question the person
-  skipped has neither). `settled_by` says who answered, skipped or withdrew it
-  (`kind` person, agent or unknown, with `name` and `device` when known). It is a
-  record, not a permission. With `--wait`,
+  skipped has neither). `settled_by` says who answered, replied to, skipped or
+  withdrew it (`kind` person, agent or unknown, with `name` and `device` when
+  known). It is a record, not a permission. With `--wait`,
   or as the MCP tool `ask_create` (default 50 s, under codex's tool timeout), it
   answers `status` pending after that long: `ktrl ask wait <id> [--wait <s>]`
   (or `ask_wait`) keeps waiting. `--expires` takes 60 to 604800 seconds; an ask
@@ -4183,13 +4183,15 @@ unavailable (exit 5) with the reason and both paths.
   several questions takes `ktrl ask answer <id> --to q1="Join table" --to
   q2=Yes` (`answers` in the op), all in one call. `ktrl ask reply <id> <text>`
   sends words back without an answer: `status` `replied`, the words in `note`.
-  Only `answered` is an answer. `ktrl ask withdraw <id>` takes back a question
+  `ktrl ask withdraw <id>` takes back a question
   that no longer needs an answer. `answer`, `cancel` and `withdraw` take
   `--note <words>`. `create` takes `--recommend <label>`, `--body <markdown>`,
   up to 8 `--link <url>[::<title>]` (http, https or an absolute path on the
   ask's machine) and `--outlives-session`, for a request somebody else acts on
-  after the session. An agent that can go on asks with `--wait 0` and reads
-  later with `ktrl ask wait <id> --wait 0`. `ktrl ask
+  after the session; it needs a session. The app and the iPhone app do not show
+  replies, notes, links, bodies or recommended options yet. An agent that can go
+  on asks with `--wait 0` and reads later with `ktrl ask wait <id> --wait 0`.
+  `ktrl ask
   list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last 90 days, which is how
   long a settled ask is kept). The person sees
@@ -5161,17 +5163,21 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
-- `ktrl inbox item post <machine>/<inbox> <title> [--body ..] [--level info|success|error]
+- `ktrl inbox item post [<machine>/<inbox>] <title> [--session <id>] [--body ..] [--level info|success|error]
   [--urgent] [--url ..] [--key ..] [--kind note|release|pr|chart] [--data '{..}'] [--image <file>]`
-  posts a card. Post a result a person would want hours later: something shipped, broke or
+  posts a card to your session's own inbox (below). Name an inbox only when the card matters
+  outside the session: it is then in both. With neither a session nor an inbox the call is
+  refused. Post a result a person would want hours later: something shipped, broke or
   needs a decision. Do not post progress, plans or that work started. The title says the
   outcome in one line (at most 500 characters), and the body is Markdown of at most 64 KiB.
   `--level` says what happened, and `--urgent` that it is worth interrupting someone for, so
-  most cards are not urgent. Keep one card per thing: a post with a `--key` the inbox holds
-  replaces that whole card, moves it to the top and makes it unread when something changed, and
-  brings it back when it was archived. The same card again changes nothing. A key names
-  a card in its own inbox only; without one every post adds a card. The answer has `id`, `key`
-  and `created` (false for an update). The kinds:
+  most cards are not urgent. Keep one card per thing: a post with a `--key` that the named inbox
+  or your session's inbox holds replaces that whole card, moves it to the top and makes it unread
+  when something changed, and brings it back when it was archived. The same card again changes
+  nothing. When the two hold different cards with the key, the named inbox's card wins and the
+  session's goes. A card that reaches an inbox it was not in is new there. Without a key every
+  post adds a card. The answer has `id`, `inboxes`, `key`, `created` (false for an update) and
+  sometimes `copy`. The kinds:
   - `note` (the default) takes no `--data`.
   - `release`: `{"version": "2.14.0", "highlights": ["Faster search"]}`, with up to three highlights.
   - `pr`: `--url` is the pull request, and it is the key too. The daemon reads its state, checks,
@@ -5180,6 +5186,20 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   - `chart`: the fields of a `ktrlr-chart` fence, as JSON.
   - an image: `--image <file>` (PNG, JPEG, GIF or WebP, at most 2 MiB) with `--data '{"alt": "what
     it shows"}'`. Over MCP it is `kind` `image` with `data.base64`.
+- A session has an inbox of its own, made with its first card or ask.
+  `ktrl inbox list --session <id>` answers it, with no row before that. A plain `inbox list`
+  leaves it out. It never notifies, also for `--urgent` cards. The app and the iPhone app do not
+  show it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
+  it. A stop keeps it. It goes when the session is recycled or deleted, with every card that is
+  in no other inbox.
+- Every ask of a session is a card of kind `question` in that inbox. `inbox item list` and
+  `show` answer it with `ask`, the whole ask as it stands. You cannot post this kind. The card
+  stays after the ask settles, and goes with it after 90 days.
+- A named inbox on another machine than the session gets the card first, and the session's inbox
+  gets a copy with the same key (`copy` in the answer). Each has its own read mark and archive.
+  A later post with the key and the inbox updates both; without the inbox, only the session's.
+  An error says when a post may be on one side only: post again with the key it names. A machine
+  reaches only the machines it links to.
 - `ktrl inbox item image <item>` answers the picture of an image card: its `media_type` and `base64`.
 - `ktrl inbox item pr <item>` asks GitHub for a pull request item's reviewers
   (`approved`, `changes_requested`, `commented`, `dismissed`, `requested`) and
