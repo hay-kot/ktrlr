@@ -110,7 +110,7 @@ ktrl inbox item list <inbox>
 - It never notifies, also for `--urgent` cards.
 - You cannot rename, move, delete or tag it. Workflows and plugins cannot use it.
 - A stopped session keeps it. It goes when the session is recycled or deleted. Cards that are also in another inbox stay there.
-- A `--key` finds the card in the named inbox first, then in the session's inbox. When the session posts the same key to a second inbox, the card in the first one stays as it is.
+- A `--key` finds the card in the named inbox first, then in the session's inbox. When the session posts the same key to a second inbox, the card in the first one stays as it is. New words in a post that names no inbox do not change a card in another inbox either: the session's inbox gets a new card.
 - Sessions that post the same key to the same inbox share its card. Each session's inbox then shows the last post.
 
 ### Cards in an inbox on another machine

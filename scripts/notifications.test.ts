@@ -160,6 +160,18 @@ test("an ask of several questions is not answered from its row, which opens the 
   expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
 });
 
+test("an ask without questions, from a machine with an older ktrl, leaves the bell and the other asks working", () => {
+  const view = new Notifications();
+  view.init({}, cx0);
+  view.rows = [{ id: "5", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks asks", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null }];
+  const old = { id: "box/ask-4", machine: "box", session: "box/s-1", question: "How?", options: [{ label: "A" }] };
+  view.asks = [old];
+  expect(find(view.render({ notify() {} }), "notif-5")).toBeTruthy();
+  expect(find(view.render({ notify() {} }), "ask-box/ask-4")).toBeFalsy();
+  view.asks = [old, { id: "box/ask-5", machine: "box", session: "box/s-1", questions: [{ question: "How?", options: [{ label: "A" }] }] }];
+  expect(find(view.render({ notify() {} }), "ask-box/ask-5")).toBeTruthy();
+});
+
 test("a bell row goes to its agent or session through nav.go, which picks the page tab", () => {
   const view = new Notifications();
   view.init({}, cx0);

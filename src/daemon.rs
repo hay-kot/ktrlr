@@ -2896,7 +2896,9 @@ fn ask_loop() {
 pub fn asks_of_agent(session: &str, agent: &str) -> Vec<Value> {
     let takes_unowned = with_sessions(|sessions| crate::sessions::agents::last_active(sessions.items.get(session)?)).as_deref() == Some(agent);
     pending_asks(|ask| {
-        ask["session"].as_str() == Some(session)
+        // A linked machine with an older ktrl lists its asks without `questions`: an empty card would hide the ones that can be answered.
+        ask["questions"].as_array().is_some_and(|questions| !questions.is_empty())
+            && ask["session"].as_str() == Some(session)
             && match ask["agent"].as_str() {
                 Some(asker) => asker == agent,
                 None => takes_unowned,
@@ -3673,7 +3675,8 @@ mod tests {
         answer.send(()).unwrap();
         shows("s-1", &["ask-1"]);
 
-        *waiting.lock().unwrap() = json!([local("pending"), remote]);
+        let without_questions = json!({ "id": "box/ask-0", "session": "box/s-1", "agent": "claude", "question": "Ship it?", "options": [], "status": "pending", "created_at": "2026-12-24T09:00:00Z" });
+        *waiting.lock().unwrap() = json!([local("pending"), without_questions, remote]);
         send("snapshot", gap(10, "box"));
         list_asked("after a snapshot of a linked machine");
         answer.send(()).unwrap();

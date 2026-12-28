@@ -86,7 +86,8 @@ function fold(rows) {
 function askOf(n, asks) {
   if (n.source !== "ask" || n.read_at || !n.session) return null;
   const bare = id => String(id ?? "").split("/").pop();
-  const mine = asks.filter(a => (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
+  // A linked machine with an older ktrl lists its asks without `questions`; its session still answers them.
+  const mine = asks.filter(a => a.questions?.length && (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
   return mine.find(a => a.questions[0].question === n.body) ?? mine[0] ?? null;
 }
 
