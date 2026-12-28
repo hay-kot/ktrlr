@@ -224,9 +224,7 @@ struct QuestionOptions: View {
                     TextField("Your answer", text: $text, axis: .vertical)
                         .lineLimit(1...4)
                         .focused($focused)
-                        .padding(10)
-                        .background(theme.color("input"), in: RoundedRectangle(cornerRadius: 10))
-                        .foregroundStyle(theme.color("foreground"))
+                        .modifier(QuestionField())
                         .accessibilityIdentifier("\(idStem)-text")
                     if !multi {
                         Button(goesOn ? "Next" : "Send") { submit([], typed) }
@@ -285,6 +283,20 @@ struct AnswerRowStyle: ButtonStyle {
             .overlay { shape.strokeBorder(theme.color("foreground").opacity(0.2)) }
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
+    }
+}
+
+/// A text field on a question. It has the answer rows' outline: the themes' field fill is close to the page in light, and the same as a raised card.
+struct QuestionField: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        content
+            .padding(10)
+            .foregroundStyle(theme.color("foreground"))
+            .background(theme.color("input"), in: shape)
+            .overlay { shape.strokeBorder(theme.color("foreground").opacity(0.2)) }
     }
 }
 

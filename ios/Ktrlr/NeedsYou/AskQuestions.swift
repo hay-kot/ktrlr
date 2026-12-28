@@ -176,9 +176,7 @@ struct AskQuestions: View {
         TextField(prompt, text: text, axis: .vertical)
             .lineLimit(1...4)
             .focused($focus, equals: beside)
-            .padding(10)
-            .background(theme.color("input"), in: RoundedRectangle(cornerRadius: 10))
-            .foregroundStyle(theme.color("foreground"))
+            .modifier(QuestionField())
             .accessibilityIdentifier("\(idStem)-\(beside == .note ? "note" : "reply")-text")
     }
 }
