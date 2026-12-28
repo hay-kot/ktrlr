@@ -444,8 +444,7 @@ pub struct GuestRow {
     /// The guest and the proposal's id, for selectors.
     pub tag: String,
     pub id: String,
-    /// The author's name, on another guest's row only.
-    pub author: Option<String>,
+    pub author: String,
     pub mine: bool,
     pub text: String,
     pub look: GuestLook,
@@ -475,7 +474,7 @@ pub fn guest_rows(owner: &str, proposals: &[Proposal], over: bool, dismissed: &H
                 ProposalState::Rejected if p.mine => GuestLook::Rejected,
                 _ => return None,
             };
-            Some(GuestRow { key: p.qualified(owner), tag: p.key(), id: p.id.clone(), author: (!p.mine).then(|| p.author()), mine: p.mine, text: p.text.clone(), look })
+            Some(GuestRow { key: p.qualified(owner), tag: p.key(), id: p.id.clone(), author: p.author(), mine: p.mine, text: p.text.clone(), look })
         })
         .collect()
 }
@@ -894,8 +893,8 @@ mod tests {
         let rows = guest_rows("local/sj-1", &all, false, &HashSet::new(), no_row);
         let looks: Vec<(&str, GuestLook)> = rows.iter().map(|r| (r.id.as_str(), r.look)).collect();
         assert_eq!(looks, [("w", GuestLook::Waiting), ("o", GuestLook::Waiting), ("r", GuestLook::Rejected), ("s", GuestLook::Sent), ("n", GuestLook::NotSent)]);
-        assert_eq!(rows[0].author, None, "a guest's own row has no name");
-        assert_eq!(rows[1].author.as_deref(), Some("Alex Kim"), "another guest's row names its author");
+        assert_eq!(rows[0].author, "Me", "a guest's own row names its author");
+        assert_eq!(rows[1].author, "Alex Kim", "another guest's row names its author");
         let over = guest_rows("local/sj-1", &all, true, &HashSet::new(), no_row);
         assert!(over.iter().filter(|r| r.look == GuestLook::NotSent).count() == 3, "what waited when the share ended is not sent");
         let hidden: HashSet<String> = [all[2].qualified("local/sj-1")].into();

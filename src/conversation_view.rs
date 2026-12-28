@@ -2183,6 +2183,7 @@ impl ConversationView {
                     .flex_col()
                     .items_end()
                     .gap(z(space::STACK))
+                    .children(self.author_label(&id))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
                     .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, window, cx)))
                     .children(self.approval_caption(&id))

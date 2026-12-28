@@ -988,10 +988,12 @@ mod tests {
         let (host, cx) = open(cx, &id);
         assert!(drawn(cx, "conversation-proposal-caption-2-p1"), "waiting: the caption is under it");
         let waiting = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the waiting bubble is drawn");
+        assert!(drawn(cx, "conversation-author-proposal-2-p1"), "the waiting bubble names its author");
         news(&host, cx, "sj-ok", "live", proposals(vec![mine_as("p1", text, "m3")]));
         assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)]);
         assert!(!drawn(cx, "conversation-proposal-caption-2-p1") && !drawn(cx, "conversation-withdraw-2-p1"), "approved: no caption and no Withdraw");
         let sent = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the sent bubble is drawn");
+        assert!(drawn(cx, "conversation-author-proposal-2-p1"), "the stand-in keeps the author's name after approval");
         assert_eq!((sent.origin, sent.size), (waiting.origin, waiting.size), "the bubble does not move when the host approves");
         daemon::apply_joined_row_for_test("local", "sj-ok", message("m0", "user", text));
         sync(&host, cx);
@@ -1001,6 +1003,8 @@ mod tests {
         sync(&host, cx);
         assert!(!drawn(cx, "conversation-proposal-2-p1") && proposal_rows(&host, cx).is_empty(), "the row goes once the transcript has its own");
         let real = cx.debug_bounds("conversation-bubble-m3").expect("the real row is drawn");
+        assert!(drawn(cx, "conversation-author-m3"), "the transcript row keeps the author's name");
+        assert!(!drawn(cx, "conversation-author-m0"), "an unrelated message with the same words is not attributed to the guest");
         assert_eq!((real.origin, real.size), (sent.origin, sent.size), "the real row stands exactly where the sent one did: no flash and no jump");
     }
 

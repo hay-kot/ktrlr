@@ -4,7 +4,7 @@
 //! them and never move the composer. The conversation never answers a proposal itself: it asks the window, which runs the
 //! `share.*` op, and the daemon's news changes the rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -46,8 +46,14 @@ pub(super) struct Proposals {
     measured: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// What the tail drew last, so a change remeasures the row that holds it.
     drawn: String,
-    /// The captions the transcript rows drew last, by item id: a row grows by a line when its caption comes, so it is measured again.
-    captions: Vec<(String, String)>,
+    /// Labels by transcript row id. A row is measured again when its labels change.
+    labels: HashMap<String, MessageLabels>,
+}
+
+#[derive(PartialEq, Eq)]
+struct MessageLabels {
+    author: String,
+    approval: Option<String>,
 }
 
 #[derive(Debug)]
@@ -92,25 +98,14 @@ impl ConversationView {
         with_shell_note(cards, waiting)
     }
 
-    /// Who approved each transcript row that came from a guest's proposal, as words, by the row's id. The daemon keeps the last decided
-    /// proposals of a live share; an older row has no caption.
-    fn approval_captions(&self) -> Vec<(String, String)> {
-        let mut captions: Vec<(String, String)> = daemon::with_shares(|shares| {
-            shares
-                .live_of_conversation(&self.session, &self.agent)
-                .into_iter()
-                .flat_map(|share| share.proposals.iter())
-                .filter(|p| p.state == ProposalState::Approved)
-                .filter_map(|p| Some((p.item.clone()?, p.decision_words()?)))
-                .collect()
-        });
-        captions.sort();
-        captions
+    /// Match the daemon's proposal to its transcript row, not to the words in the bubble.
+    pub(super) fn author_label(&self, item: &str) -> Option<AnyElement> {
+        Some(author_line(&slug(item), self.proposals.labels.get(item)?.author.clone()))
     }
 
     /// The caption under a user row that came from an approved proposal.
     pub(super) fn approval_caption(&self, item: &str) -> Option<AnyElement> {
-        let words = self.proposals.captions.iter().find(|(id, _)| id == item)?.1.clone();
+        let words = self.proposals.labels.get(item)?.approval.clone()?;
         Some(approval_line(&format!("conversation-approval-{}", slug(item)), words))
     }
 
@@ -152,11 +147,16 @@ impl ConversationView {
         if self.proposals.shown.is_empty() {
             self.proposals.hovering = false;
         }
-        let captions = self.approval_captions();
-        let captioned_moved = captions != self.proposals.captions;
-        if captioned_moved {
-            let was = std::mem::replace(&mut self.proposals.captions, captions);
-            let moved: HashSet<&str> = was.iter().chain(&self.proposals.captions).filter(|pair| !was.contains(pair) || !self.proposals.captions.contains(pair)).map(|(id, _)| id.as_str()).collect();
+        let labels: HashMap<_, _> = held
+            .iter()
+            .map(|(_, p)| p)
+            .filter(|p| p.state == ProposalState::Approved)
+            .filter_map(|p| Some((p.item.clone()?, MessageLabels { author: p.author(), approval: if self.guest.is_none() { p.decision_words() } else { None } })))
+            .collect();
+        let labels_changed = labels != self.proposals.labels;
+        if labels_changed {
+            let was = std::mem::replace(&mut self.proposals.labels, labels);
+            let moved: HashSet<&str> = was.keys().chain(self.proposals.labels.keys()).filter(|id| was.get(*id) != self.proposals.labels.get(*id)).map(String::as_str).collect();
             let rows: Vec<usize> = daemon::with_conversation(&self.session, &self.agent, |c| {
                 c.map(|c| c.items.iter().enumerate().filter(|(_, item)| item["id"].as_str().is_some_and(|id| moved.contains(id))).map(|(ix, _)| ix).collect()).unwrap_or_default()
             });
@@ -166,7 +166,7 @@ impl ConversationView {
         }
         let drawn = format!("{:?}", self.tail());
         if drawn == self.proposals.drawn {
-            return captioned_moved;
+            return labels_changed;
         }
         self.proposals.drawn = drawn;
         let tail = self.seen_items.len();
@@ -243,7 +243,7 @@ impl ConversationView {
         let slug = slug(&row.tag);
         let sent = row.look == GuestLook::Sent;
         let selector = format!("conversation-proposal-{slug}");
-        let author = row.author.clone().filter(|_| !sent).map(|name| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(name));
+        let author = author_line(&format!("proposal-{slug}"), row.author.clone());
         let bubble = if row.mine || sent { self.proposal_bubble(&row.tag, &row.text, window, cx) } else { self.plain_proposal(&slug, &row.text) };
         div()
             .id(SharedString::from(selector.clone()))
@@ -253,7 +253,7 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap(z(space::STACK))
-            .child(div().w_full().flex().flex_col().items_end().gap(z(space::TIGHT)).when(!sent, |d| d.opacity(tokens::fade::INACTIVE)).children(author).child(bubble))
+            .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).when(!sent, |d| d.opacity(tokens::fade::INACTIVE)).child(author).child(bubble))
             .children(self.guest_caption(row, host, offline, &slug, cx))
             .into_any_element()
     }
@@ -315,12 +315,14 @@ impl ConversationView {
                 .debug_selector(move || selector.clone())
                 .px(self.lane_padding())
                 .pt(z(top))
-                .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).child(bubble).children(match &card.not_sent {
-                    Some(why) => {
-                        Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), not_delivered_words(self.joined_share().is_some(), &crate::programs::name(&self.agent), why)))
-                    }
-                    None => card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words)),
-                }))
+                .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).child(author_line(&format!("proposal-{slug}"), card.author.clone())).child(bubble).children(
+                    match &card.not_sent {
+                        Some(why) => {
+                            Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), not_delivered_words(self.joined_share().is_some(), &crate::programs::name(&self.agent), why)))
+                        }
+                        None => card.decided.clone().map(|words| approval_line(&format!("conversation-card-approval-{slug}"), words)),
+                    },
+                ))
                 .into_any_element();
         }
         let gone = card.look == CardLook::Gone;
@@ -491,6 +493,19 @@ impl ConversationView {
             _ => Vec::new(),
         }
     }
+}
+
+fn author_line(slug: &str, name: String) -> AnyElement {
+    let selector = format!("conversation-author-{slug}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .max_w(relative(0.8))
+        .truncate()
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("muted"))
+        .child(name)
+        .into_any_element()
 }
 
 /// The words under an approved message: who approved it. Metadata beside the message, never part of what was sent.
@@ -948,13 +963,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_approved_guest_message_keeps_the_sender_in_the_host_transcript(cx: &mut TestAppContext) {
+        let guests = arr(vec![guest(1, "Alex Kim", "allowed")]);
+        let proposals = arr(vec![with(proposal("p1", 1, "Alex Kim", "approved", "Print the rates"), json!({ "item": "u2" }))]);
+        let (host, cx) = open(cx, "card-sender", guests, proposals);
+        assert!(drawn(cx, "conversation-author-proposal-1-p1"), "the sent stand-in names the guest even without an approval caption");
+        hold_items("card-sender", items(&[("u1", "user", "Print the rates"), ("u2", "user", "Print the rates")]));
+        follow(&host, cx);
+        assert!(drawn(cx, "conversation-author-u2"), "the real transcript row names the guest");
+        assert!(!drawn(cx, "conversation-author-u1"), "matching text does not make the host's message a guest's");
+    }
+
+    #[gpui::test]
     fn a_role_approved_row_gets_the_quiet_line_and_one_that_did_not_reach_the_agent_says_so_in_place_of_it(cx: &mut TestAppContext) {
         let sam = guest(1, "Sam Ortiz", "allowed");
         let by_role = json!({ "kind": "role", "name": "Editor Sam Ortiz" });
         let sent = |extra: Value| with(proposal("p1", 1, "Sam Ortiz", "approved", "Print the rates"), with(json!({ "by_role": true, "decided_by": by_role }), extra));
         let (host, cx) = open(cx, "card-role-sent", arr(vec![sam.clone()]), arr(vec![sent(json!({ "item": "u2" }))]));
-        let captions = host.read_with(cx, |host, cx| host.view.read(cx).approval_captions());
-        assert_eq!(captions, [("u2".to_owned(), "Sent without your approval".to_owned())], "the host's transcript row says it went without Approve");
+        let caption = host.read_with(cx, |host, cx| host.view.read(cx).proposals.labels.get("u2").and_then(|label| label.approval.clone()));
+        assert_eq!(caption.as_deref(), Some("Sent without your approval"), "the host's transcript row says it went without Approve");
 
         news(&host, cx, arr(vec![sam.clone()]), arr(vec![sent(json!({}))]));
         assert!(drawn(cx, "conversation-card-approval-1-p1") && !drawn(cx, "conversation-card-not-delivered-1-p1"), "a stand-in not in the transcript yet says the same");
