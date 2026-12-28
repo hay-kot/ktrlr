@@ -5,8 +5,10 @@
 #   scripts/green <kind> head      prints HEAD when the worktree holds no change to the inputs, so a run can name what it tests
 #   scripts/green <kind> record <commit>   records a commit the run passed on
 #
-# A kind's inputs are git pathspecs: `ios` takes them from scripts/ios-inputs. The log is shared by every checkout of this
-# Mac (${XDG_STATE_HOME:-~/.local/state}/ktrlr/green/<kind>, or KTRLR_GREEN_DIR): a commit is the same code in any clone. The
+# A kind's inputs are git pathspecs: `ios` takes them from scripts/ios-inputs. `full` is the whole of `mise run test`: every
+# file but the notes and docs that no test reads. In both, a change that only moves a version (the release's bump of
+# Cargo.toml and Cargo.lock) counts as none. The log is shared by every checkout of this Mac
+# (${XDG_STATE_HOME:-~/.local/state}/ktrlr/green/<kind>, or KTRLR_GREEN_DIR): a commit is the same code in any clone. The
 # last release counts as green too, since a release runs the full tests first.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,6 +16,8 @@ cd "$(dirname "$0")/.."
 kind=${1:?usage: green <kind> base|head|record <commit>}
 case $kind in
   ios) inputs=${KTRLR_GREEN_INPUTS:-$(sh scripts/ios-inputs)} ;;
+  # THIRD-PARTY-NOTICES names the workspace's own crates with their version, so a release rewrites it.
+  full) inputs=${KTRLR_GREEN_INPUTS:-". :(exclude)CHANGELOG.md :(exclude)README.md :(exclude)AGENTS.md :(exclude)docs :(exclude)site/docs :(exclude)THIRD-PARTY-NOTICES :(exclude)deploy/cloud/THIRD-PARTY-NOTICES"} ;;
   *) echo "green: unknown kind $kind" >&2; exit 2 ;;
 esac
 log=${KTRLR_GREEN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ktrlr/green}/$kind
@@ -21,14 +25,20 @@ log=${KTRLR_GREEN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ktrlr/green}/$kind
 # shellcheck disable=SC2086
 clean() { [ -z "$(git status --porcelain -- $inputs)" ]; }
 
+# Whether HEAD differs from $1 in the inputs by nothing but version lines.
+same_code() {
+  # shellcheck disable=SC2086
+  changed=$(git diff -U0 "$1" HEAD -- $inputs | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^[+-]version = "[0-9][0-9.]*"$' || true)
+  [ -z "$changed" ]
+}
+
 case ${2:-} in
   base)
     clean || exit 1
     release=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
     for base in $(tail -n 50 "$log" 2>/dev/null) $release; do
       git cat-file -e "$base^{commit}" 2>/dev/null || continue
-      # shellcheck disable=SC2086
-      if git diff --quiet "$base" HEAD -- $inputs; then git rev-parse "$base^{commit}"; exit 0; fi
+      if same_code "$base"; then git rev-parse "$base^{commit}"; exit 0; fi
     done
     exit 1 ;;
   head)

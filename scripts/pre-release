@@ -3,6 +3,13 @@
 # what changed since the last release, to review by hand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A full run that passed on the same code, as the gate's on main, needs no second one: only the version, the notes or
+# docs may differ (scripts/green). KTRLR_RETEST=1 runs the tests anyway.
+if [ "${KTRLR_RETEST:-}" != 1 ] && green=$(sh scripts/green full base); then
+  echo "pre-release: tests SKIPPED: mise run test passed on $(git rev-parse --short "$green"), the same code but for the version, notes and docs. KTRLR_RETEST=1 runs them."
+else
+  mise run test
+fi
 if ! cmp -s api/gpui-kit.d.ts api/released/gpui-kit.d.ts || ! cmp -s api/ktrlr.d.ts api/released/ktrlr.d.ts; then
   echo "error: api/released/ is behind api/: run \`mise run api-bless\` before tagging so shipped API additions become part of the compatibility floor." >&2
   exit 1

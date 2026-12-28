@@ -73,16 +73,21 @@ description = "Bun script tests plus the Rust tests"
 alias = "check"
 depends = ["git-setup"]
 run = [
+  # The commit this run tests, when the worktree holds no other change: the last step records it as green, and
+  # pre-release then skips a second run of the same code (scripts/green).
+  'mkdir -p target && { sh scripts/green full head >target/green-full-head 2>/dev/null || rm -f target/green-full-head; }',
   "bun install --frozen-lockfile",
   "bun install --frozen-lockfile --cwd web/cloud",
   "bun run test:scripts",
-  'scripts/cargo test --locked -p ktrlr -p ktrlr-shell $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
+  # Builds like cargo test, then runs the test binaries several at a time (KTRLR_TEST_JOBS).
+  'bun scripts/test-rust.ts --locked -p ktrlr -p ktrlr-shell $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
   # The ktrlr tests above build target/debug/ktrlr, which the check reads. CI is off, so this is where a new op without
   # a row in docs/ktrl-protocol.md, or a stale docs/commands.md, fails.
   "bun scripts/docs.ts check",
   '[ "$(uname)" != Linux ] || nice -n 10 bash scripts/test-base',
   # The iOS app has its own cargo workspace and an Xcode project, so nothing above builds or tests it.
   '[ "$(uname)" != Darwin ] || sh scripts/mobile-tests',
+  '[ ! -s target/green-full-head ] || sh scripts/green full record "$(cat target/green-full-head)"',
 ]
 run_windows = [
   "bun install --frozen-lockfile",
@@ -164,8 +169,8 @@ description = "Check every image in a CHANGELOG entry: <version>"
 run = "bun scripts/notes-media.ts check"
 
 [tasks.pre-release]
-description = "Before a release: tests, docs, the next version's notes and clips, then what changed since the last release"
-depends = ["test", "docs-check"]
+description = "Before a release: tests (unless green on the same code), docs, the next version's notes and clips, then what changed since the last release"
+depends = ["docs-check"]
 run = "scripts/pre-release"
 
 [tasks.release]
