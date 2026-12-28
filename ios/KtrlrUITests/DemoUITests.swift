@@ -16,13 +16,13 @@ final class DemoUITests: XCTestCase {
         app.launchEnvironment = ["KTRLR_RESET_DEVICES": "1"]
         app.launchArguments = arguments
         app.launch()
-        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 60), "the app starts at first run")
+        XCTAssertTrue(app.buttons["empty-add-device"].appears(within: 60), "the app starts at first run")
         return app
     }
 
     private func startDemo(_ app: XCUIApplication) {
         let button = app.buttons["empty-try-demo"]
-        XCTAssertTrue(button.waitForExistence(timeout: 30))
+        XCTAssertTrue(button.appears(within: 30))
         button.tap()
         app.waitUntilConnected()
     }
@@ -31,12 +31,12 @@ final class DemoUITests: XCTestCase {
     private func checkStrip(_ app: XCUIApplication, above below: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let strip = app.descendants(matching: .any)["demo-strip"].firstMatch
         let leave = app.buttons["demo-leave"]
-        XCTAssertTrue(strip.waitForExistence(timeout: 30), "the strip is on the page", file: file, line: line)
+        XCTAssertTrue(strip.appears(within: 30), "the strip is on the page", file: file, line: line)
         XCTAssertTrue(leave.isHittable, "Leave can be tapped", file: file, line: line)
         XCTAssertGreaterThanOrEqual(leave.frame.height, 44, file: file, line: line)
         XCTAssertGreaterThanOrEqual(leave.frame.width, 44, file: file, line: line)
         XCTAssertTrue(app.staticTexts["Demo. Nothing here is real."].exists, file: file, line: line)
-        XCTAssertTrue(below.waitForExistence(timeout: 30), file: file, line: line)
+        XCTAssertTrue(below.appears(within: 30), file: file, line: line)
         XCTAssertGreaterThanOrEqual(below.frame.minY, leave.frame.maxY - 1, "the strip covers nothing", file: file, line: line)
     }
 
@@ -50,16 +50,16 @@ final class DemoUITests: XCTestCase {
         openDiff(app)
 
         send(app, "Add a switch too")
-        XCTAssertTrue(text(app, containing: "Add your computer to ktrlr").waitForExistence(timeout: 60), "the streamed answer arrives whole")
+        XCTAssertTrue(text(app, containing: "Add your computer to ktrlr").appears(within: 60), "the streamed answer arrives whole")
         XCTAssertTrue(text(app, containing: "no agent read your message").exists)
         app.goBack()
 
         openSession(app, "import-from-url")
         let allow = element(app, "chat-ask-option-1")
-        XCTAssertTrue(allow.waitForExistence(timeout: 30), "the permission is docked")
+        XCTAssertTrue(allow.appears(within: 30), "the permission is docked")
         try save(app, "demo-permission-dark.png")
         allow.tap()
-        XCTAssertTrue(text(app, containing: "The migration ran.").waitForExistence(timeout: 60), "the agent goes on")
+        XCTAssertTrue(text(app, containing: "The migration ran.").appears(within: 60), "the agent goes on")
         app.waitUntilGone(element(app, "chat-ask"), "the dock leaves with the answer")
     }
 
@@ -70,9 +70,9 @@ final class DemoUITests: XCTestCase {
         openNeedsYou(app)
         checkStrip(app, above: app.buttons["page-back"])
         let family = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-' AND identifier ENDSWITH '-2' AND label CONTAINS 'Family'")).firstMatch
-        XCTAssertTrue(family.waitForExistence(timeout: 30), "the ask lists its options")
+        XCTAssertTrue(family.appears(within: 30), "the ask lists its options")
         askButton(app, "reply").tap()
-        XCTAssertTrue(askField(app, "reply").waitForExistence(timeout: 30), "Reply opens its field")
+        XCTAssertTrue(askField(app, "reply").appears(within: 30), "Reply opens its field")
         XCTAssertFalse(family.isEnabled, "no option answers while a reply is written")
         askButton(app, "reply").tap()
         app.waitUntilGone(askField(app, "reply"), "Reply closes its field")
@@ -81,11 +81,11 @@ final class DemoUITests: XCTestCase {
         app.waitUntilGone(family, "the answered ask leaves the list")
         // The turn the answer started finishes elsewhere, so a banner comes, under the strip.
         let banner = app.buttons["banner-finished"]
-        XCTAssertTrue(banner.waitForExistence(timeout: 60), "the turn finishes while another page shows")
+        XCTAssertTrue(banner.appears(within: 60), "the turn finishes while another page shows")
         checkStrip(app, above: banner)
         try save(app, "demo-banner-dark.png")
         banner.tap()
-        XCTAssertTrue(text(app, containing: "it is. I put it in the middle").waitForExistence(timeout: 60), "the agent took the answer")
+        XCTAssertTrue(text(app, containing: "it is. I put it in the middle").appears(within: 60), "the agent took the answer")
         app.goBack()
 
         openTerminal(app)
@@ -102,7 +102,7 @@ final class DemoUITests: XCTestCase {
             for (beside, words, last) in [("note", "Not in red, please.", "note-text"), ("reply", line, "send-reply"), ("reply", line + line, "send-reply")] {
                 askButton(app, beside).tap()
                 let field = askField(app, beside)
-                XCTAssertTrue(field.waitForExistence(timeout: 30))
+                XCTAssertTrue(field.appears(within: 30))
                 let lowest = askElement(app, last)
                 field.typeText(words)
                 checkAboveKeyboard(app, field, "the \(beside) field, \(name)")
@@ -115,7 +115,7 @@ final class DemoUITests: XCTestCase {
             for _ in 0..<6 where !own.isHittable { app.swipeUp() }
             own.tap()
             let typed = askElement(app, "text")
-            XCTAssertTrue(typed.waitForExistence(timeout: 30))
+            XCTAssertTrue(typed.appears(within: 30))
             typed.typeText(line + line)
             checkAboveKeyboard(app, typed, "an answer in your own words, \(name)")
             checkAboveKeyboard(app, askElement(app, "send"), "its button, \(name)")
@@ -123,12 +123,12 @@ final class DemoUITests: XCTestCase {
 
             askElement(app, "send").tap()
             let submit = askElement(app, "submit")
-            XCTAssertTrue(submit.waitForExistence(timeout: 30), "the next question takes several picks")
+            XCTAssertTrue(submit.appears(within: 30), "the next question takes several picks")
             app.waitUntilGone(typed, "the first answer's field goes with its question")
             for _ in 0..<6 where !own.isHittable { app.swipeUp() }
             app.waitUntilStill(own)
             own.tap()
-            XCTAssertTrue(typed.waitForExistence(timeout: 30))
+            XCTAssertTrue(typed.appears(within: 30))
             typed.typeText(line + line)
             checkAboveKeyboard(app, submit, "Submit under an answer in your own words, \(name)")
             try save(app, "demo-needs-you-submit-\(name).png")
@@ -138,16 +138,14 @@ final class DemoUITests: XCTestCase {
 
     private func checkAboveKeyboard(_ app: XCUIApplication, _ element: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 30), "the keyboard is up", file: file, line: line)
+        XCTAssertTrue(keyboard.appears(within: 30), "the keyboard is up", file: file, line: line)
         // The keyboard's frame leaves out the row of suggestions over its keys.
         let suggestions: CGFloat = 44
         // The simulator keeps it under the screen until the first letter is typed.
-        let above = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                element.exists && keyboard.exists && keyboard.frame.maxY <= app.frame.maxY && element.frame.maxY <= keyboard.frame.minY - suggestions
-            }, object: nil)
-        let result = XCTWaiter().wait(for: [above], timeout: 15)
-        XCTAssertEqual(result, .completed, "\(what) is above the keyboard: \(element.exists ? element.frame : .null) and \(keyboard.frame)", file: file, line: line)
+        let above = poll(15) {
+            element.exists && keyboard.exists && keyboard.frame.maxY <= app.frame.maxY && element.frame.maxY <= keyboard.frame.minY - suggestions
+        }
+        XCTAssertTrue(above, "\(what) is above the keyboard: \(element.exists ? element.frame : .null) and \(keyboard.frame)", file: file, line: line)
     }
 
     func testAFeedACardAndItsArchive() throws {
@@ -157,32 +155,32 @@ final class DemoUITests: XCTestCase {
         checkStrip(app, above: app.buttons["page-back"])
 
         let note = backupNote(app)
-        XCTAssertTrue(note.waitForExistence(timeout: 30), "the feed lists its cards")
+        XCTAssertTrue(note.appears(within: 30), "the feed lists its cards")
         note.tap()
-        XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
-        XCTAssertTrue(text(app, containing: "Old photo copies take 96 GB").waitForExistence(timeout: 30), "with its whole text")
+        XCTAssertTrue(element(app, "card-title").appears(within: 30), "the card opens")
+        XCTAssertTrue(text(app, containing: "Old photo copies take 96 GB").appears(within: 30), "with its whole text")
         app.buttons["card-archive"].tap()
-        XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 30), "the hub's answer shows on the card")
+        XCTAssertTrue(app.staticTexts["Archived"].appears(within: 30), "the hub's answer shows on the card")
         app.buttons["page-back"].tap()
         app.waitUntilGone(note, "an archived card leaves the feed")
         // It is under the last card, and the list draws only the rows near the screen.
         for _ in 0..<12 where !app.buttons["feed-archived"].isHittable { app.swipeUp() }
         app.buttons["feed-archived"].tap()
         for _ in 0..<3 where !note.exists { app.swipeUp() }
-        XCTAssertTrue(note.waitForExistence(timeout: 30), "and is under Archived")
+        XCTAssertTrue(note.appears(within: 30), "and is under Archived")
         note.swipeLeft()
         app.buttons["Bring back"].tap()
         // The card goes back to the top of the feed, and the list can then stand anywhere above its end.
         let empty = text(app, containing: "Nothing is archived")
-        for _ in 0..<12 where !empty.waitForExistence(timeout: 1) { app.swipeUp() }
+        for _ in 0..<12 where !empty.appears(within: 1) { app.swipeUp() }
         XCTAssertTrue(empty.exists, "it is back in the feed")
 
         app.buttons["feed-settings"].tap()
         let muted = app.buttons.matching(NSPredicate(format: "identifier == 'notify-muted' OR label BEGINSWITH 'Muted'")).firstMatch
-        XCTAssertTrue(muted.waitForExistence(timeout: 30), "the menu lists the choices")
+        XCTAssertTrue(muted.appears(within: 30), "the menu lists the choices")
         muted.tap()
-        let quiet = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH 'Muted'"), object: app.buttons["feed-settings"])
-        XCTAssertEqual(XCTWaiter().wait(for: [quiet], timeout: 30), .completed, "the choice comes back from the hub")
+        let settings = app.buttons["feed-settings"]
+        XCTAssertTrue(poll(30) { (settings.value as? String)?.hasPrefix("Muted") == true }, "the choice comes back from the hub")
     }
 
     func testAPairingLinkFromOutsideAsksBeforeItConnects() throws {
@@ -193,17 +191,16 @@ final class DemoUITests: XCTestCase {
         // iOS asks first when another app opens the link.
         let confirm = app.buttons["trust-confirm"]
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        let either = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in confirm.exists || open.exists }, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [either], timeout: 30), .completed, "the link opens the app")
+        XCTAssertTrue(poll(30) { confirm.exists || open.exists }, "the link opens the app")
         if !confirm.exists { open.tap() }
-        XCTAssertTrue(confirm.waitForExistence(timeout: 30), "the sheet asks whether to trust the hub")
+        XCTAssertTrue(confirm.appears(within: 30), "the sheet asks whether to trust the hub")
         XCTAssertTrue(confirm.isEnabled, "and nothing connects yet")
         XCTAssertTrue(text(app, containing: "This key is from a link that opened Ktrlr").exists)
         try save(app, "pairing-link-outside.png")
         app.buttons["trust-cancel"].tap()
-        XCTAssertTrue(app.buttons["add-device-by-hand"].waitForExistence(timeout: 30), "Cancel forgets the hub")
+        XCTAssertTrue(app.buttons["add-device-by-hand"].appears(within: 30), "Cancel forgets the hub")
         app.buttons["add-device-cancel"].tap()
-        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30), "and none was added")
+        XCTAssertTrue(app.buttons["empty-add-device"].appears(within: 30), "and none was added")
     }
 
     /// With the long note open the row leaves the screen before the list is put right, and without it the row stays on it.
@@ -218,9 +215,9 @@ final class DemoUITests: XCTestCase {
                 let card = card(app, title)
                 for _ in 0..<12 where !card.exists || !card.isHittable { nudge(app) }
                 card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 30)).tap()
-                XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
+                XCTAssertTrue(element(app, "card-title").appears(within: 30), "the card opens")
                 app.buttons["card-archive"].tap()
-                XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 30), "the hub's answer shows on the card")
+                XCTAssertTrue(app.staticTexts["Archived"].appears(within: 30), "the hub's answer shows on the card")
                 app.buttons["page-back"].tap()
                 app.waitUntilGone(card, "an archived card leaves the feed")
                 app.swipeDown()
@@ -233,15 +230,14 @@ final class DemoUITests: XCTestCase {
             let folded = above.frame.minY
             let archived = backupNote(app)
             fold.tap()
-            let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Open'"), object: fold)
-            XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 30), .completed, "the archive opens")
+            XCTAssertTrue(poll(30) { fold.value as? String == "Open" }, "the archive opens")
             app.waitUntilStill(above)
             XCTAssertEqual(above.frame.minY, folded, accuracy: 2, "and moves nothing over it, \(name)")
             for _ in 0..<12 where !archived.exists || archived.frame.midY > app.frame.height * 0.7 { nudge(app) }
             XCTAssertTrue(above.exists && above.isHittable, "an open card shows over the archive")
             // The rows leave under an opened card and come back where they were.
             above.tap()
-            XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
+            XCTAssertTrue(element(app, "card-title").appears(within: 30), "the card opens")
             app.buttons["page-back"].tap()
             app.waitUntilGone(element(app, "card-title"), "the card closes")
             app.waitUntilStill(above)
@@ -250,11 +246,10 @@ final class DemoUITests: XCTestCase {
 
             drag(archived, from: 0.8, to: 0.45)
             let back = app.buttons["Bring back"]
-            XCTAssertTrue(back.waitForExistence(timeout: 30))
+            XCTAssertTrue(back.appears(within: 30))
             back.tap()
-            let left = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !archived.exists || !above.exists || archived.frame.minY < above.frame.minY }, object: nil)
-            XCTAssertEqual(XCTWaiter().wait(for: [left], timeout: 30), .completed, "the card leaves the archive")
-            XCTAssertTrue(above.waitForExistence(timeout: 30), "the card over the archive is still on the screen")
+            XCTAssertTrue(poll(30) { !archived.exists || !above.exists || archived.frame.minY < above.frame.minY }, "the card leaves the archive")
+            XCTAssertTrue(above.appears(within: 30), "the card over the archive is still on the screen")
             app.waitUntilStill(above)
             try save(app, "bring-back-\(name)-after.png")
             XCTAssertEqual(above.frame.minY, before, accuracy: 2, "and has not moved, \(name)")
@@ -277,39 +272,39 @@ final class DemoUITests: XCTestCase {
             let app = launch(look)
             startDemo(app)
             openNeedsYou(app)
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-'")).firstMatch.waitForExistence(timeout: 30), "the ask lists its answers")
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-'")).firstMatch.appears(within: 30), "the ask lists its answers")
             try save(app, "answers-\(name).png")
             app.buttons["page-back"].tap()
             openFeed(app, "Website")
             let first = app.buttons["card-note"].firstMatch
-            XCTAssertTrue(first.waitForExistence(timeout: 30), "the feed lists its cards")
+            XCTAssertTrue(first.appears(within: 30), "the feed lists its cards")
             let note = backupNote(app)
-            XCTAssertTrue(note.waitForExistence(timeout: 30))
+            XCTAssertTrue(note.appears(within: 30))
             try save(app, "feed-full-\(name).png")
 
             drag(note, from: 0.2, to: 0.55)
             let mark = app.buttons.matching(NSPredicate(format: "label == 'Read' OR label == 'Unread'")).firstMatch
-            XCTAssertTrue(mark.waitForExistence(timeout: 30), "the swipe right offers the mark")
+            XCTAssertTrue(mark.appears(within: 30), "the swipe right offers the mark")
             try save(app, "swipe-read-\(name).png")
             let offered = mark.label
             mark.tap()
             app.waitUntilGone(mark, "the row closes")
             drag(note, from: 0.2, to: 0.55)
             let back = app.buttons[offered == "Read" ? "Unread" : "Read"]
-            XCTAssertTrue(back.waitForExistence(timeout: 30), "the mark is the other way now")
+            XCTAssertTrue(back.appears(within: 30), "the mark is the other way now")
             back.tap()
 
             drag(note, from: 0.8, to: 0.45)
             let archive = app.buttons["Archive"]
-            XCTAssertTrue(archive.waitForExistence(timeout: 30), "the swipe left offers Archive")
+            XCTAssertTrue(archive.appears(within: 30), "the swipe left offers Archive")
             try save(app, "swipe-archive-\(name).png")
             archive.tap()
             let undo = app.buttons["Undo"]
-            XCTAssertTrue(undo.waitForExistence(timeout: 30), "an archived card can come back")
+            XCTAssertTrue(undo.appears(within: 30), "an archived card can come back")
             app.waitUntilGone(note, "the card left the feed")
             try save(app, "archive-undo-\(name).png")
             undo.tap()
-            XCTAssertTrue(note.waitForExistence(timeout: 30), "and it is back")
+            XCTAssertTrue(note.appears(within: 30), "and it is back")
         }
     }
 
@@ -328,7 +323,7 @@ final class DemoUITests: XCTestCase {
         var app = launch()
         app.openSettings()
         let tryDemo = app.buttons["settings-try-demo"]
-        XCTAssertTrue(tryDemo.waitForExistence(timeout: 30), "Settings offers the demo too")
+        XCTAssertTrue(tryDemo.appears(within: 30), "Settings offers the demo too")
         tryDemo.tap()
         app.waitUntilConnected()
 
@@ -345,14 +340,14 @@ final class DemoUITests: XCTestCase {
 
         startDemo(app)
         let section = app.buttons["section-Sessions"]
-        XCTAssertTrue(section.waitForExistence(timeout: 30))
+        XCTAssertTrue(section.appears(within: 30))
         section.tap()
         XCTAssertEqual(section.value as? String, "Folded")
         app.buttons["demo-leave"].tap()
         checkFirstRun(app)
 
         startDemo(app)
-        XCTAssertTrue(section.waitForExistence(timeout: 30))
+        XCTAssertTrue(section.appears(within: 30))
         XCTAssertEqual(section.value as? String, "Open", "a fold ends with the demo it was made in")
         openSession(app, "dark-mode")
         app.buttons["demo-leave"].tap()
@@ -400,7 +395,7 @@ final class DemoUITests: XCTestCase {
         app.goBack()
 
         openNeedsYou(app)
-        XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
+        XCTAssertTrue(element(app, "needs-you-list").appears(within: 30))
         try save(app, "demo-needs-you-\(name).png")
         let gone = text(app, containing: "What should happen to the photos")
         for _ in 0..<6 where !gone.isHittable { app.swipeUp() }
@@ -416,7 +411,7 @@ final class DemoUITests: XCTestCase {
                 try save(app, "demo-feed-question-\(name).png")
             }
             app.buttons["page-back"].tap()
-            XCTAssertTrue(element(app, "feed-list").waitForExistence(timeout: 30))
+            XCTAssertTrue(element(app, "feed-list").appears(within: 30))
             try save(app, "demo-inbox-\(name).png")
             app.buttons["page-back"].tap()
         }
@@ -427,7 +422,7 @@ final class DemoUITests: XCTestCase {
         app.goBack()
 
         app.openSettings()
-        XCTAssertTrue(app.buttons["settings-leave-demo"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["settings-leave-demo"].appears(within: 30))
         try save(app, "demo-settings-\(name).png")
     }
 
@@ -439,7 +434,7 @@ final class DemoUITests: XCTestCase {
         }
         var app = launch(Self.dark)
         app.buttons["empty-add-device"].tap()
-        XCTAssertTrue(app.buttons["add-device-by-hand"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["add-device-by-hand"].appears(within: 30))
         try take("5-pair.png", app)
         app.terminate()
 
@@ -451,7 +446,7 @@ final class DemoUITests: XCTestCase {
         try take("2-chat.png", app)
         app.goBack()
         openNeedsYou(app)
-        XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
+        XCTAssertTrue(element(app, "needs-you-list").appears(within: 30))
         try take("3-needs-you.png", app)
         app.buttons["page-back"].tap()
         openTerminal(app)
@@ -473,14 +468,14 @@ final class DemoUITests: XCTestCase {
 
         openSession(app, "dark-mode")
         send(app, "Hello")
-        XCTAssertTrue(text(app, containing: "no agent read your message").waitForExistence(timeout: 60), "the demo answers")
+        XCTAssertTrue(text(app, containing: "no agent read your message").appears(within: 60), "the demo answers")
         app.goBack()
 
         openSession(app, "import-from-url")
         let allow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow'")).firstMatch
-        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        XCTAssertTrue(allow.appears(within: 30))
         allow.tap()
-        XCTAssertTrue(text(app, containing: "The migration ran.").waitForExistence(timeout: 60))
+        XCTAssertTrue(text(app, containing: "The migration ran.").appears(within: 60))
         app.goBack()
 
         app.reach(app.buttons["section-Terminals"], "the tree has its Terminals section")
@@ -492,7 +487,7 @@ final class DemoUITests: XCTestCase {
     }
 
     private func checkFirstRun(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30), "back at first run", file: file, line: line)
+        XCTAssertTrue(app.buttons["empty-add-device"].appears(within: 30), "back at first run", file: file, line: line)
         XCTAssertFalse(app.buttons["demo-leave"].exists, "no strip", file: file, line: line)
         XCTAssertFalse(app.buttons["page-back"].exists, "no page is left pushed", file: file, line: line)
         XCTAssertFalse(app.buttons["branch-back"].exists, "no chat is left pushed", file: file, line: line)
@@ -502,18 +497,18 @@ final class DemoUITests: XCTestCase {
         let row = app.buttons["session-\(name)"]
         app.reach(row, "\(name) is in the tree")
         row.tap()
-        XCTAssertTrue(element(app, "chat-composer").waitForExistence(timeout: 60), "\(name) opens on its chat")
+        XCTAssertTrue(element(app, "chat-composer").appears(within: 60), "\(name) opens on its chat")
     }
 
     /// The edit of the dark-mode chat is folded with the calls around it.
     private func openDiff(_ app: XCUIApplication) {
         let run = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat-run-'")).firstMatch
-        XCTAssertTrue(run.waitForExistence(timeout: 30), "the calls fold into one line")
+        XCTAssertTrue(run.appears(within: 30), "the calls fold into one line")
         run.tap()
         let edit = element(app, "chat-tool-seed-3")
-        XCTAssertTrue(edit.waitForExistence(timeout: 30), "the edit has its row")
+        XCTAssertTrue(edit.appears(within: 30), "the edit has its row")
         edit.tap()
-        XCTAssertTrue(element(app, "chat-diff-file").waitForExistence(timeout: 30), "the diff shows")
+        XCTAssertTrue(element(app, "chat-diff-file").appears(within: 30), "the diff shows")
     }
 
     private func send(_ app: XCUIApplication, _ message: String) {
@@ -521,15 +516,15 @@ final class DemoUITests: XCTestCase {
         composer.tap()
         composer.typeText(message)
         let send = app.buttons["chat-send"]
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send)], timeout: 30), .completed)
+        XCTAssertTrue(poll(30) { send.isEnabled })
         send.tap()
-        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 30), "the message shows")
+        XCTAssertTrue(app.staticTexts[message].appears(within: 30), "the message shows")
     }
 
     private func openNeedsYou(_ app: XCUIApplication) {
         app.openSidebar()
         app.buttons["sidebar-needs-you"].tap()
-        XCTAssertTrue(app.buttons["page-back"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["page-back"].appears(within: 30))
     }
 
     /// The Add a note or Reply button of the first ask in Needs you.
@@ -547,24 +542,23 @@ final class DemoUITests: XCTestCase {
         app.openSidebar()
         app.buttons["sidebar-inbox"].tap()
         let feed = app.buttons["feed-\(name)"]
-        XCTAssertTrue(feed.waitForExistence(timeout: 30), "\(name) is in the feed list")
+        XCTAssertTrue(feed.appears(within: 30), "\(name) is in the feed list")
         feed.tap()
-        XCTAssertTrue(element(app, "feed-cards").waitForExistence(timeout: 30))
+        XCTAssertTrue(element(app, "feed-cards").appears(within: 30))
     }
 
     private func openTerminal(_ app: XCUIApplication) {
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'terminal-'")).firstMatch
         app.reach(row, "the plain terminal is in the tree")
         row.tap()
-        XCTAssertTrue(app.terminalView.waitForExistence(timeout: 60), "the terminal opens")
+        XCTAssertTrue(app.terminalView.appears(within: 60), "the terminal opens")
     }
 
     private func typeHelp(_ app: XCUIApplication) {
         let terminal = app.terminalView
         terminal.tap()
         terminal.typeText("help\n")
-        let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'This shell is part of the demo'"), object: terminal)
-        XCTAssertEqual(XCTWaiter().wait(for: [answered], timeout: 30), .completed, "the shell answers: \(String(describing: terminal.value))")
+        XCTAssertTrue(poll(30) { (terminal.value as? String)?.contains("This shell is part of the demo") == true }, "the shell answers: \(String(describing: terminal.value))")
     }
 
     private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
