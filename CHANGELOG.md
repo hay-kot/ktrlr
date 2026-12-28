@@ -6,21 +6,21 @@
 
 #### Improvements
 
-- A Mermaid diagram in a conversation now opens in the full view with its card's full-screen button, as in Drive: zoom, pan, fit and Esc work the same. Esc closes the diagram only, the keyboard and the scroll position stay where they were, and an agent that keeps writing does not close or reset it. Inbox cards, tasks, reviews and memories get the same button.
+- A Mermaid diagram in a conversation now opens full screen from its card's button, as in Drive, with the same zoom, pan, fit and Esc. Esc closes only the diagram and the keyboard goes back where it was. A reply that keeps coming does not close or reset it. Diagrams in Inbox cards, tasks, reviews and memories open the same way.
 
 ### Notifications
 
 #### Fixes
 
-- In the iPhone app, the banner for a new question could cover the back button and the header, so you could not move on until you answered or dismissed it. It now sits under the header on every screen, the sidebar too, and the rest of the screen stays usable while it shows. A burst of questions shows once, as one banner with "+N more", and the banner goes sooner (8 seconds, or when you go to another screen). Needs you keeps every question.
+- For the iPhone app only; it comes with the app's next build, not on the dev channel. The banner for a new question no longer covers the back button and the header: it sits under the header on every screen, and the rest of the screen stays usable. A burst of questions shows once, as one banner with "+N more", and the banner leaves sooner: after 8 seconds, or when you go to another screen. Needs you keeps every question.
 
 ### Inbox
 
 #### Fixes
 
-- The Mac feed fills its pane, with no centred column, and a card takes one line: its icon, title, **Urgent**, time and unread dot, with the body under the title and kept to a readable width. The icon says what happened in its shape and colour, and its tooltip gives the word. A pull request or issue shows its state in the icon and its repository, number, author and checks on one quiet line. A day heading shows only when the feed has more than one, and has the Archived row's shape.
-- An opened card, and a card in the iPhone app, leads with one icon and one label: a note says **Done** or **Problem**, or **Note** without a level, and never "Note" beside a level. Another kind keeps its label, such as **Release · v2.14.0**. Urgent, the time and the unread dot sit on the right, and the iPhone card text lines up with the feed's headings.
-- In the iPhone app's Inbox, a feed at a large text size could cut a card's bullets and text to one line. They now wrap.
+- The Mac feed fills its pane, with no centred column. A card's first line holds its icon, title, **Urgent**, time and unread dot, with the body under it at a readable width. The icon's shape and colour say what happened, and its tooltip gives the word. A pull request or issue shows its state in the icon, and its repository, number, author and checks on one quiet line. A day heading shows only when the feed has more than one day.
+- An opened card leads with one icon and one label: a note says **Done** or **Problem**, or **Note** when it has no level, never "Note" beside a level. Other kinds keep their label, such as **Release · v2.14.0**. **Urgent**, the time and the unread dot sit on the right. The iPhone app gets the same with its next build.
+- For the iPhone app only, with its next build: at a large text size, a feed card no longer cuts its bullets and text to one line.
 
 ## [0.1.347] - 2026-12-28
 
