@@ -579,7 +579,9 @@ export default class Palette extends View {
 
   status(t, st) {
     if (st === "working") return svg("icons/ui/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    if (st === "blocked" || st === "done") return div().size(7).flex_none().rounded(RADIUS.sm).bg(t[st]);
+    // As wide as the dot, so a row keeps its place when its agent asks and when it finishes.
+    if (st === "blocked") return h_flex().w(7).flex_none().justify_center().font_bold().text_color(t.blocked).child("!");
+    if (st === "done") return div().size(7).flex_none().rounded(RADIUS.sm).bg(t.done);
     return null;
   }
 

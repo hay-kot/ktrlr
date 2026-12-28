@@ -298,6 +298,14 @@ test("go to lists sessions' tabs, the ones that need you first, then new work", 
   expect(ran).toEqual([["space.new", { machine: "cloud" }], ["nav.go", { tab: "b1" }]]);
 });
 
+test("a row that needs you shows an exclamation mark and a finished one a dot, in the same width", () => {
+  const view = palette("goto");
+  const [needs, done] = ["blocked", "done"].map((status) => view.status({ blocked: "blocked", done: "done" }, status) as Element);
+  expect(needs.text()).toBe("!");
+  expect(done.text()).toBe("");
+  expect(needs.calls.w).toEqual(done.calls.size);
+});
+
 test("go to lists the daemon's sessions and chats with no tab open here, and goes there with nav.go", () => {
   testSpaces = [
     { id: "s1", name: "web", title: "web", session: true, kind: "code", tabs: [tab("t1", "web")] },
