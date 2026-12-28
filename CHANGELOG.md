@@ -21,6 +21,7 @@
 - The color `done` now colors the mark of a finished agent as well as its word. Before, only the word took it and the dot always took the accent. If your own theme or `colors` sets `done`, the dot changes to that color. Without it, both follow `accent`.
 - Checks that still run and changed files take the color `warning`, no longer the one of an agent that needs you. If your own theme sets `blocked` and you want the old look, set `ci_pending` and `git_modified` to the same color. A merged pull request and a required review show in the accent.
 - Quiet text, error text and status marks are easier to read in the shipped themes that were too faint: Tokyo Night Day, Rosé Pine Dawn, Solarized, Catppuccin Latte, Nord, Kanagawa, Gruvbox Dark, Atom One Dark and Windows 98, and the hints in Graphite, Ink and Moss. Each color moved only as far as it had to. A theme of your own, or a shipped one you edited, does not change.
+- Windows 98 in the normal layout: the names on a session's tabs, a pane's header and the status line were black on black, and now sit on gray. A new theme color, `pane_bar`, sets those bars. It follows `background` in every other theme.
 
 #### Fixes
 

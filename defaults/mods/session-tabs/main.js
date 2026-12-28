@@ -81,7 +81,7 @@ export default class SessionTabs extends View {
         .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .child(close(`stab-close-${c.id}`, shown || this.hovered === c.id, "Close tab", "tab.close", { id: c.id }));
     };
-    return h_flex().id("stab-row").size_full().px(10).gap(GAP).items_center().border_b_1().border_color(t.border).bg(t.background)
+    return h_flex().id("stab-row").size_full().px(10).gap(GAP).items_center().border_b_1().border_color(t.border).bg(t.pane_bar)
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
       // The session's color, as its row in the sessions tree shows it.

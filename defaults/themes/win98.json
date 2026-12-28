@@ -13,6 +13,7 @@
     "background": "#000000",
     "foreground": "#000000",
     "surface": "#c0c0c0",
+    "pane_bar": "#c0c0c0",
     "popover": "#c0c0c0",
     "raised": "#dfdfdf",
     "hover": "#dfdfdf",

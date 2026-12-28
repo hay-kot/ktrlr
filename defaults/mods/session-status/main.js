@@ -221,7 +221,7 @@ export default class SessionStatus extends View {
     const tags = space.tags ?? [];
     const actions = this.actions[machineOf(space)] ?? [];
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
-      .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
+      .bg(t.pane_bar).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
         .when(Boolean(git) || Boolean(space.branch), (el) => el.child(branchChip(t, space)))

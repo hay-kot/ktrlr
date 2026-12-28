@@ -90,6 +90,7 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | `accent`, `accent_foreground` | Buttons, focus, selected rows, switches, ticks, and the text on them. |
 | `primary`, `primary_foreground` | The filled button of a dialog or form, and its label. They follow `accent` and `accent_foreground`. A label that would be hard to read turns near-black or white, unless you set it. |
 | `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
+| `pane_bar` | The bars around a terminal: a session's tabs, a pane's header and the status line. It follows `background`. Set it when your terminal is dark and your panels are light. |
 | `focus` | The ring of the field or button that has the keyboard, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
 | `code`, `code_foreground` | Code blocks in Markdown. |
 | `working`, `blocked`, `done` | Agent status colours: it runs, it needs you, it finished. Buttons and focus never use them. Pick a `blocked` that stands apart from `accent` and `danger`. `done` follows `accent` unless you set it. |

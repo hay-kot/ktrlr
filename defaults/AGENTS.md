@@ -3335,7 +3335,7 @@ Rules:
   for the ring of a focused control, the bar on the row the keys act on
   and what is selected, `field_border` for the edge of a field or an
   outlined button without the keyboard, `info` for a
-  plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
+  plain notice, `label` for a section heading, `pane_bar` for the bars around a terminal, `tab_selected`/`tab_hover`
   for a tab, `panel_border` for the rim of a panel that floats over the page,
   `popover_hover` for a floating control under the pointer (`hover` is
   translucent in dark themes and lets the page show through).

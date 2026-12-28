@@ -796,7 +796,7 @@ export function placement(): {
  *  is selected), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
  *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
- *  under the pointer). Use the role, not a base color, so mods and views match.
+ *  under the pointer), pane_bar (the bars around a terminal: a session's tabs, a pane's header, the status line). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 

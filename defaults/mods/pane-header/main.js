@@ -90,7 +90,7 @@ export default class Pane extends View {
       .px(14)
       .gap(8)
       .items_center()
-      .when(!background, el => el.bg(t.background))
+      .when(!background, el => el.bg(t.pane_bar))
       .text_size(TEXT.body)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))

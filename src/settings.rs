@@ -232,6 +232,7 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     ("solarized-light", include_str!("themes/shipped/solarized-light-1.json")),
     ("tokyo-night-day", include_str!("themes/shipped/tokyo-night-day-1.json")),
     ("win98", include_str!("themes/shipped/win98-5.json")),
+    ("win98", include_str!("themes/shipped/win98-6.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-2.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-3.json")),
@@ -843,6 +844,9 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("danger", "ansi1"),
     // Something to look at that is neither failing nor waiting on the person (status::Level::Warning).
     ("warning", "ansi3"),
+    // The bars around a terminal: a session's tabs, a pane's header and the status line. The terminal's own page, so they are
+    // one sheet. A theme with a dark terminal and dark panel text (win98) needs its own.
+    ("pane_bar", "background"),
     // A selected page or pane tab, and a tab under the pointer: one tab style for both bars (ui::shell).
     ("tab_selected", "raised"),
     ("tab_hover", "hover"),
@@ -1743,6 +1747,9 @@ fn every_theme_holds_the_contrast_floors() {
         };
         for token in ["foreground", "muted", "danger"] {
             hold(token, "surface", TEXT_CONTRAST);
+        }
+        for token in ["foreground", "muted", "blocked", "done"] {
+            hold(token, "pane_bar", EDGE_CONTRAST);
         }
         for token in ["foreground", "muted", "danger", "dim", "accent", "done", "blocked", "working", "warning", "info"] {
             // Hive Light's amber is part of its look: a fill or a dot, with `done` and `focus` for words and rings.
