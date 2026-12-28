@@ -7,6 +7,7 @@
 #### Improvements
 
 - The main button of Settings, of the commit, pull request and machine dialogs and of a prompt takes the theme's accent, as in the app's other dialogs. It was white in dark themes and black in light ones. While it cannot be pressed it is gray. For a theme or `colors` of your own: these buttons no longer take `solid`, but `primary`, which follows your `accent`. Set `primary` and `primary_foreground` to the colors of your `solid` and `solid_foreground` to get the old look back. A plugin of yours that reads `solid` does not change.
+- Windows 98 in the Main layout: the name on the shown tab was black on black. The tab now takes `pane_bar`, as the other bars around a terminal do.
 
 ## [0.1.354] - 2026-12-28
 
