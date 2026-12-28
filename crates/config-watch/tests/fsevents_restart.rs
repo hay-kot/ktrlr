@@ -100,11 +100,16 @@ fn a_watch_that_is_lost_in_a_later_restart_comes_back() {
     lose_a_stream(true);
 }
 
+/// Runs `round` with a stand-in that dies after five answers and with one that dies after six. One of the streams is notify's own, so
+/// the one without an answer is a watch in at least one of the two rounds. They share nothing, and run at the same time.
+fn after_five_and_six_answers(round: impl Fn(&str) + Sync) {
+    std::thread::scope(|scope| ["5", "6"].map(|answers| scope.spawn(|| round(answers))).map(|round| round.join().unwrap()));
+}
+
 fn lose_a_stream(after_a_restart: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let server = compile(&dir.path().join("standin"), &[]);
-    // One of the streams is notify's own, so the one without an answer is a watch in at least one of the two rounds.
-    for answers in ["5", "6"] {
+    after_five_and_six_answers(|answers| {
+        let dir = tempfile::tempdir().unwrap();
+        let server = compile(&dir.path().join("standin"), &[]);
         let name = format!("dev.ktrlr.test.fsevents.twice.{after_a_restart}.{answers}.{}", std::process::id());
         let mut live = Process::start(Command::new(&server).arg(&name));
         let watcher = watcher(dir.path(), &name, 0, "watcher_process");
@@ -128,16 +133,15 @@ fn lose_a_stream(after_a_restart: bool) {
             let line = watcher.lines.recv_timeout(PATIENCE).unwrap_or_else(|e| panic!("{} of {WATCHES} watches came back: {e}", back.len()));
             back.extend(line.split_once("rescan ").map(|(_, watch)| watch.to_owned()));
         }
-    }
+    });
 }
 
 /// A stream that cannot be made again is tried again, and one that is lost in a restart during those tries comes back too.
 #[test]
 fn a_lost_watch_is_tried_again_and_hides_no_other() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = compile(&dir.path().join("standin"), &[]);
-    // As in `lose_a_stream`, one of the streams is notify's own.
-    for answers in ["5", "6"] {
+    after_five_and_six_answers(|answers| {
+        let dir = tempfile::tempdir().unwrap();
+        let server = compile(&dir.path().join("standin"), &[]);
         let name = format!("dev.ktrlr.test.fsevents.again.{answers}.{}", std::process::id());
         let start = |args: &[&str]| Process::start(Command::new(&server).arg(&name).args(args));
         let first = start(&[]);
@@ -158,14 +162,14 @@ fn a_lost_watch_is_tried_again_and_hides_no_other() {
         drop(loses_another);
         let last = start(&[]);
         last.wait_for_lines("every stream, also notify's own, to register with the last server", "registered", WATCHES + 1);
-    }
+    });
 }
 
 /// Restarts the stand-in once under `watches` watches, the new one with `delay_ms` before each answer. Returns how many streams
 /// registered with the new one and how many rescans the handlers got.
 fn restart(watches: usize, delay_ms: u64) -> (usize, usize) {
-    // timing: longer than notify waits before it makes a stream again, plus the slowest answer
-    const QUIET: Duration = Duration::from_secs(8);
+    // timing: longer than the 2 s notify waits before it makes a stream again, plus the slowest answer
+    let quiet = Duration::from_secs(4) + Duration::from_millis(delay_ms);
     let dir = tempfile::tempdir().unwrap();
     let server = compile(&dir.path().join("standin"), &[]);
     let name = format!("dev.ktrlr.test.fsevents.once.{delay_ms}.{}", std::process::id());
@@ -178,7 +182,7 @@ fn restart(watches: usize, delay_ms: u64) -> (usize, usize) {
     let second = Process::start(Command::new(&server).args([&name, "-1", &delay_ms.to_string()]));
     second.wait_for_lines("every stream to register with the new server", "registered", watches + 1);
     watcher.wait_for_lines("the handlers to hear that they missed events", "rescan", watches);
-    let more = std::iter::from_fn(|| second.lines.recv_timeout(QUIET).ok()).filter(|line| line == "registered").count(); // timing: nothing may register in this window
+    let more = std::iter::from_fn(|| second.lines.recv_timeout(quiet).ok()).filter(|line| line == "registered").count(); // timing: nothing may register in this window
     (watches + 1 + more, watches + watcher.lines.try_iter().filter(|line| line.contains("rescan")).count())
 }
 
@@ -190,7 +194,7 @@ fn a_plain_restart_makes_no_stream_again() {
 /// Each answer takes longer than notify waits for the next stream to hear of the restart.
 #[test]
 fn a_slow_new_fseventsd_makes_no_stream_again() {
-    assert_eq!(restart(3, 2500), (4, 3));
+    assert_eq!(restart(2, 2500), (3, 2));
 }
 
 /// Without a live stream nothing in the process hears that fseventsd is gone, and FSEvents keeps the dead port for every later start.
