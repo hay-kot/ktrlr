@@ -139,7 +139,10 @@ export default class BranchPicker extends View {
     this.root = null;
     this.committing = false;
     this.asking = false;
-    this.typing = false;
+    // Uncommitted work makes Commit the due step: its field takes the keys. Otherwise the search does. The focus event of
+    // a field that has the keyboard from the start does not reach the popup, so these start with the answer.
+    this.typing = (this.git()?.dirty ?? 0) > 0;
+    this.searching = !this.typing;
     this.input = InputState.new({ placeholder: "Find or create a branch" });
     this.input.on("change", (_e, cx) => {
       this.query = this.input.value();
@@ -148,6 +151,8 @@ export default class BranchPicker extends View {
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.pick(this.items()[this.at], cx));
+    this.input.on("focus", (_e, cx) => { this.searching = true; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.searching = false; cx.notify(); });
     this.commitInput = InputState.new({ placeholder: COMMIT_PLACEHOLDER });
     this.commitInput.on("change", (_e, cx) => {
       const had = Boolean(this.message.trim());
@@ -158,9 +163,7 @@ export default class BranchPicker extends View {
     this.commitInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.commitInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.at = this.dueAt();
-    // Uncommitted work makes Commit the due step: its field takes the keys. Otherwise the search does.
-    if ((this.git()?.dirty ?? 0) > 0) this.commitInput.focus();
-    else this.input.focus();
+    (this.typing ? this.commitInput : this.input).focus();
     this.load(cx);
     // The git record is read by the daemon every few seconds; the popup shows what it says.
     this.seen = JSON.stringify(this.git());
@@ -383,7 +386,7 @@ export default class BranchPicker extends View {
       .child(this.commitBlock(t))
       .children(actions.map((row, i) => this.actionRow(t, row, i, cx)))
       .child(div().h(1).mx(4).my(2).flex_none().bg(t.border))
-      .child(Input.new(this.input).h(28).px(9).items_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_color(t.foreground))
+      .child(Input.new(this.input).h(28).px(9).items_center().rounded(RADIUS.control).border_1().border_color(this.searching ? t.focus : t.field_border).bg(t.background).text_color(t.foreground))
       .when(Boolean(note), (el) => el.child(div().id("branch-note").px(9).py(4).text_size(TEXT.caption)
         .text_color(this.failed || this.error ? t.danger : t.dim).child(note)))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()

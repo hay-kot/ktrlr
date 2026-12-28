@@ -55,7 +55,7 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
     props: () => ({ ...given, overlay: "o1" }),
     spaces: () => [{ id: "local/s-9", session: true, active: false }, { id: "local/s-2", session: true, active: true },
       { id: "box/s-1", session: true, active: false, folder: "/work/app", machine: "box", branch: "feat/x", git, ...extra }],
-    theme: () => ({}), shell: () => shellStub(), settings: () => ({}),
+    theme: () => new Proxy({}, { get: (_t, name) => name }), shell: () => shellStub(), settings: () => ({}),
     agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: given.agent }] })).agentOf,
   };
   const Picker = modFunction(values, source);
@@ -66,6 +66,22 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
 }
 
 const click = (el: Element, cx: unknown) => (el.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
+
+test("the search and the commit field show the focus edge only with the keyboard", async () => {
+  const p = await picker({}, undefined, undefined, { dirty: 2, next: "commit" });
+  const edges = () => {
+    const found: unknown[] = [];
+    const walk = (el: Element) => { if (el?.calls?.border_color) found.push(el.calls.border_color[0]); el?.nodes?.forEach(walk); };
+    walk(p.render());
+    return found.filter((color) => color === "focus").length;
+  };
+  const [search, commit] = FakeInput.all;
+  expect([search.focused, commit.focused, edges()]).toEqual([false, true, 1]);
+  commit.handlers.blur({}, p.cx);
+  expect(edges()).toBe(0);
+  search.handlers.focus({}, p.cx);
+  expect(edges()).toBe(1);
+});
 
 test("the popup lists the current branch first, then the others, then the remote ones, read on the session's machine", async () => {
   const p = await picker({ current: "feat/b", local: ["main", "feat/b"], remote: ["origin/fix-c"] });

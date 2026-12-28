@@ -32,7 +32,12 @@ export default class OpenPr extends View {
     this.title = InputState.new({ placeholder: "Title", value: ship?.draft_pr?.title ?? "" });
     this.body = TextareaState.new({ placeholder: "What changed and why", value: ship?.draft_pr?.body ?? "", rows: 8 });
     for (const field of [this.title, this.body]) field.on("change", (_e, cx) => { this.touched = true; cx.notify(); });
+    for (const field of [this.title, this.body]) {
+      field.on("focus", (_e, cx) => { this.focused = field; cx.notify(); });
+      field.on("blur", (_e, cx) => { if (this.focused === field) this.focused = null; cx.notify(); });
+    }
     this.title.on("submit", (_e, cx) => this.open(cx));
+    this.focused = this.title;
     this.title.focus();
     this.seen = JSON.stringify(ship?.draft_pr ?? null);
     // The draft comes from the agent through the daemon; the dialog takes a new one while the person has not typed.
@@ -117,7 +122,7 @@ export default class OpenPr extends View {
         .child(div().id("open-pr-close").text_size(TEXT.caption).text_color(t.dim).cursor_pointer().on_click(() => this.close()).child("Esc")))
       .child(v_flex()
         .child(this.label(t, "Title"))
-        .child(Input.new(this.title).h(34).px(10).rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_size(TEXT.field)))
+        .child(Input.new(this.title).h(34).px(10).rounded(RADIUS.control).border_1().border_color(this.focused === this.title ? t.focus : t.field_border).bg(t.background).text_size(TEXT.field)))
       .child(v_flex()
         .child(h_flex().items_center()
           .child(div().flex_1().child(this.label(t, "Description")))
@@ -125,7 +130,7 @@ export default class OpenPr extends View {
             .when(!this.asking, (el) => el.cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => this.ask(cx)))
             .tooltip("Ask the session's agent to write the title and description; they show here when it is done")
             .child(askLabel)))
-        .child(Textarea.new(this.body).h(170).px(10).py(8).rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_size(TEXT.body)))
+        .child(Textarea.new(this.body).h(170).px(10).py(8).rounded(RADIUS.control).border_1().border_color(this.focused === this.body ? t.focus : t.field_border).bg(t.background).text_size(TEXT.body)))
       .child(h_flex().id("open-pr-draft").gap(8).items_center().text_size(TEXT.body).text_color(t.muted)
         .child(Switch.new("open-pr-draft-switch").checked(this.draft).on_change((_next, cx) => { this.draft = !this.draft; cx.notify(); })
           .flex_none().cursor_pointer().rounded_full().p(1).border_1().border_color("#00000000").focus((el) => el.border_color(t.focus))

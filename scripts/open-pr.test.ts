@@ -94,6 +94,20 @@ test("Ask agent sends the draft request, and the draft fills the fields when it 
   expect(d.title.text).toBe("Mine");
 });
 
+test("only the field with the keyboard has the focus edge", async () => {
+  const d = await dialog(SHIP);
+  const edges = () => {
+    const found: unknown[] = [];
+    const walk = (el: Element) => { if (el?.calls?.border_color && !el.calls.id) found.push(el.calls.border_color[0]); el?.nodes?.forEach(walk); };
+    walk(d.render());
+    return found.filter((color) => color === "focus" || color === "field_border");
+  };
+  expect(edges()).toEqual(["focus", "field_border"]);
+  d.title.handlers.blur({}, d.cx);
+  d.body.handlers.focus({}, d.cx);
+  expect(edges()).toEqual(["field_border", "focus"]);
+});
+
 test("the draft switch starts on, and turning it off goes with the call", async () => {
   const d = await dialog({ ...SHIP, draft_pr: { title: "T", body: "" } });
   const toggle = d.render().findById("open-pr-draft")!.nodes[0];
