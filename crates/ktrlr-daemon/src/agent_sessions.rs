@@ -2344,14 +2344,22 @@ mod tests {
                 std::fs::create_dir_all(&checkout).unwrap();
                 test_support::repo_with_commit(&checkout);
                 std::fs::write(checkout.join("new.txt"), "x").unwrap();
-                let session = sessions::new_session(id.into(), id.into(), checkout.to_string_lossy().into_owned(), String::new(), false, Default::default(), Timestamp(1));
-                daemon.inner.state().sessions.save(&session).unwrap();
             }
             (daemon, home)
         };
-        let ((one, home), (two, _)) = (open("one"), open("two"));
+        let add_sessions = |daemon: &crate::Daemon, home: &Path| {
+            for id in ["s-slow", "s-quick"] {
+                let checkout = home.join(id);
+                let session = sessions::new_session(id.into(), id.into(), checkout.to_string_lossy().into_owned(), String::new(), false, Default::default(), Timestamp(1));
+                daemon.inner.state().sessions.save(&session).unwrap();
+            }
+        };
+        let ((one, home), (two, other_home)) = (open("one"), open("two"));
         let slow = one.inner.checkout_turns.of(&home.join("s-slow"));
         let _reading = lock(&slow);
+        // Only now: the daemon's own git poll reads every session it has, and would read the slow one before its checkout is held.
+        add_sessions(&one, &home);
+        add_sessions(&two, &other_home);
 
         for (daemon, id) in [(&one, "s-quick"), (&two, "s-slow")] {
             let inner = Arc::clone(&daemon.inner);
