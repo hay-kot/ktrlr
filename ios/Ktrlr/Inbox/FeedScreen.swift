@@ -92,9 +92,15 @@ struct FeedCards: View {
     @State private var reading = ReadingPlace()
     /// Where the cards start on the screen, under the day that is held there.
     @State private var top: CGFloat = 0
+    @State private var hold = ListHold()
 
     private var view: FeedView { model.view }
     private var isShort: Bool { feed?.cards == "short" }
+
+    /// The rows that come and go, in the order of the list.
+    private var rows: [String] {
+        (view.open.cards.isEmpty ? ["empty"] : []) + view.open.cards.map(\.row) + (view.open.hasMore ? ["more"] : []) + (showsArchived ? view.archived.cards.map(\.row) : [])
+    }
 
     private func readMore(_ archived: Bool) async { await model.readMore(archived: archived) }
 
@@ -163,6 +169,8 @@ struct FeedCards: View {
             .listSectionSeparator(.hidden)
         }
         .treeList()
+        .held(by: hold)
+        .onChange(of: rows) { old, new in hold.rowsChange(from: old, to: new, under: top + DayBand.height) }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top = $0 }
         .onChange(of: reading) {
             guard isWatched else { return }
@@ -231,8 +239,15 @@ struct FeedCards: View {
         } action: { sight in
             if card.archived == nil { reading.place(card.id, at: sight) }
         }
-        .onAppear { reading.comeBack(card.id) }
-        .onDisappear { reading.leave(card.id) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { hold.place(card.row, at: $0) }
+        .onAppear {
+            reading.comeBack(card.id)
+            hold.comeBack(card.row)
+        }
+        .onDisappear {
+            reading.leave(card.id)
+            hold.leave(card.row)
+        }
         .treeRow()
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(card.archived == nil ? "Archive" : "Bring back", systemImage: card.archived == nil ? "archivebox" : "tray.and.arrow.up") {
@@ -277,6 +292,11 @@ struct FeedCards: View {
         let count: Int
         let isLive: Bool
     }
+}
+
+private extension Card {
+    /// Names its row in the list, which is another one in the archive.
+    var row: String { (archived == nil ? "open " : "archived ") + id }
 }
 
 /// Which cards are on the screen, to tell which went off its top. A card is read once the person scrolled past it: one that was never on the

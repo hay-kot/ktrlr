@@ -206,6 +206,72 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30), "and none was added")
     }
 
+    /// With the long note open the row leaves the screen before the list is put right, and without it the row stays on it.
+    func testBringBackLeavesTheListWhereItStands() throws {
+        for (name, first) in [("short", ["How the search move went"]), ("long", ["The new pricing page", "The weekly export finished"])] {
+            let app = launch(Self.dark)
+            startDemo(app)
+            openFeed(app, "Website")
+            // The others go first, so they are under the backup note in the archive: without them the list would end where it stands, and
+            // move because it got shorter.
+            for title in first + ["The nightly backup did not finish"] {
+                let card = card(app, title)
+                for _ in 0..<12 where !card.exists || !card.isHittable { nudge(app) }
+                card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 30)).tap()
+                XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
+                app.buttons["card-archive"].tap()
+                XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 30), "the hub's answer shows on the card")
+                app.buttons["page-back"].tap()
+                app.waitUntilGone(card, "an archived card leaves the feed")
+                app.swipeDown()
+                app.swipeDown()
+            }
+            let fold = app.buttons["feed-archived"]
+            for _ in 0..<25 where !fold.exists || !fold.isHittable { nudge(app) }
+            let above = card(app, "Rotate the deploy key before Friday")
+            app.waitUntilStill(above)
+            let folded = above.frame.minY
+            let archived = backupNote(app)
+            fold.tap()
+            let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Open'"), object: fold)
+            XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 30), .completed, "the archive opens")
+            app.waitUntilStill(above)
+            XCTAssertEqual(above.frame.minY, folded, accuracy: 2, "and moves nothing over it, \(name)")
+            for _ in 0..<12 where !archived.exists || archived.frame.midY > app.frame.height * 0.7 { nudge(app) }
+            XCTAssertTrue(above.exists && above.isHittable, "an open card shows over the archive")
+            // The rows leave under an opened card and come back where they were.
+            above.tap()
+            XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
+            app.buttons["page-back"].tap()
+            app.waitUntilGone(element(app, "card-title"), "the card closes")
+            app.waitUntilStill(above)
+            let before = above.frame.minY
+            try save(app, "bring-back-\(name)-before.png")
+
+            drag(archived, from: 0.8, to: 0.45)
+            let back = app.buttons["Bring back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 30))
+            back.tap()
+            let left = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !archived.exists || !above.exists || archived.frame.minY < above.frame.minY }, object: nil)
+            XCTAssertEqual(XCTWaiter().wait(for: [left], timeout: 30), .completed, "the card leaves the archive")
+            XCTAssertTrue(above.waitForExistence(timeout: 30), "the card over the archive is still on the screen")
+            app.waitUntilStill(above)
+            try save(app, "bring-back-\(name)-after.png")
+            XCTAssertEqual(above.frame.minY, before, accuracy: 2, "and has not moved, \(name)")
+            app.terminate()
+        }
+    }
+
+    private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card-' AND label CONTAINS %@", title)).firstMatch
+    }
+
+    /// Scrolls a feed by a part of the screen, with no swing after it.
+    private func nudge(_ app: XCUIApplication) {
+        let place = { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: $0)) }
+        place(0.7).press(forDuration: 0.05, thenDragTo: place(0.5), withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
     func testACardsSwipesAndUndo() throws {
         for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
             let app = launch(look)

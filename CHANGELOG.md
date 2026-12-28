@@ -7,6 +7,7 @@
 #### Fixes
 
 - iPhone app only, in its next build (the dev channel does not deliver it): a link in a card, a question or a reply can no longer open **Add a device**. A pairing link from the Camera app, Messages or another app still does.
+- iPhone app only, in its next build (the dev channel does not deliver it): when you bring back an archived card, or a new card comes in above, the cards you are reading in a feed stay where they are. At the very end of a feed they can still move, when the list gets shorter.
 
 ## [0.1.352] - 2026-12-28
 

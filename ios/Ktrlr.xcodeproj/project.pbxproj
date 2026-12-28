@@ -52,6 +52,7 @@
 		3CB60A68AB461EC708C696AC /* DemoStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB6AB589CCDCECF3541B0A06 /* DemoStrip.swift */; };
 		3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 480218415D3E42BC2774C85D /* KtrlrApp.swift */; };
 		3EB8D1FCFDCB972714647369 /* KeyAccessoryBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */; };
+		3F68B3ECA0FBD688EC1BD789 /* ListHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62948DB91D22930D656DE6EB /* ListHold.swift */; };
 		3FA35662C68DE720E950DECD /* KeyCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45547DF0C25A7916C81492A5 /* KeyCard.swift */; };
 		4043BE0FDDC993F9E298BF5B /* AddDeviceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F9C33845197B11FD035A2EA /* AddDeviceModel.swift */; };
 		4125EAB0ABAD14844C69B090 /* HubStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 249A9FCE925861E49DB2A146 /* HubStore.swift */; };
@@ -146,6 +147,7 @@
 		B209152721DA0F9C8716D57B /* MarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF43C77E448EB96B00FB7352 /* MarkdownTests.swift */; };
 		B404381BB16E23DEDD50E3AD /* SettingsSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D88A7804BA324C8D93D7E6 /* SettingsSnapshotTests.swift */; };
 		B58F4E4218BFDB2FC203EBD9 /* PageHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4FDF5F2EE054A5FA70F2A1E /* PageHeader.swift */; };
+		B734E4B5A88814C437325F5C /* ListHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D351B6563DD87FB9B4B7A05 /* ListHoldTests.swift */; };
 		B8AB0D526D1A14E67EC9A2BD /* PushKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D36DAED42C0F26C17C1E24D /* PushKeyStore.swift */; };
 		B8F56A01E97DA0903850D2FA /* AttachmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E8BB891892734C3B21BD0F /* AttachmentTests.swift */; };
 		B90426BB6E7FAC9A4BE00A14 /* ComposeSend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1904C8EF24A1D7A67526ACA2 /* ComposeSend.swift */; };
@@ -261,6 +263,7 @@
 		0AEB6393D3B2059262BCAE81 /* WaitingRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitingRule.swift; sourceTree = "<group>"; };
 		0B1D050B308B590F26B82F61 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		0B9E2A4A4301D6391E555C7A /* KexChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KexChip.swift; sourceTree = "<group>"; };
+		0D351B6563DD87FB9B4B7A05 /* ListHoldTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListHoldTests.swift; sourceTree = "<group>"; };
 		10127B1664E5F6336E8E5BBC /* Licences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Licences.swift; sourceTree = "<group>"; };
 		10DFF3D858B9AF82DE5EE44C /* PushKeyStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushKeyStoreTests.swift; sourceTree = "<group>"; };
 		114F361AD599E12916262964 /* PushRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRelay.swift; sourceTree = "<group>"; };
@@ -328,6 +331,7 @@
 		59D90961E9EB12CF0E42A37C /* KeyAccessoryBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyAccessoryBar.swift; sourceTree = "<group>"; };
 		60526C2F1DB65D5D94406A13 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		60ED00BE0122414D16710C3A /* AppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceTests.swift; sourceTree = "<group>"; };
+		62948DB91D22930D656DE6EB /* ListHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListHold.swift; sourceTree = "<group>"; };
 		63C3C602D278C315C77D1712 /* NewSessionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewSessionUITests.swift; sourceTree = "<group>"; };
 		66C7CBFCA4E6881CD8161256 /* KtrlrPush.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = KtrlrPush.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		6B2C9185D9DB150488B9624E /* DeviceRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceRoute.swift; sourceTree = "<group>"; };
@@ -600,6 +604,7 @@
 				94F920D7953C1F913882FF0C /* FeedModels.swift */,
 				F47CA7AB9B02A21CBEF70736 /* FeedScreen.swift */,
 				FD1208C3B344424D8A467C12 /* InboxScreen.swift */,
+				62948DB91D22930D656DE6EB /* ListHold.swift */,
 			);
 			path = Inbox;
 			sourceTree = "<group>";
@@ -771,6 +776,7 @@
 				7752CECAFE0170BF115A81DC /* KeyBarTests.swift */,
 				20EE0C2633F4AB4BDCA4857D /* KeyStoreTests.swift */,
 				EB8E4816AEDB9FC32F948E2B /* LicenceTests.swift */,
+				0D351B6563DD87FB9B4B7A05 /* ListHoldTests.swift */,
 				97B7704AACD1DFA829EB47C1 /* MarkdownSnapshotTests.swift */,
 				FF43C77E448EB96B00FB7352 /* MarkdownTests.swift */,
 				AFA672EE1CDC317B43698693 /* NerdFontTests.swift */,
@@ -1107,6 +1113,7 @@
 				491F13E031EBB7BD1ECF4AEE /* KeyBarTests.swift in Sources */,
 				9A471E74F4622E17780AB737 /* KeyStoreTests.swift in Sources */,
 				94DB509E7A129D3F6445677A /* LicenceTests.swift in Sources */,
+				B734E4B5A88814C437325F5C /* ListHoldTests.swift in Sources */,
 				FA41604EEFEF38237F8AA65C /* MarkdownSnapshotTests.swift in Sources */,
 				B209152721DA0F9C8716D57B /* MarkdownTests.swift in Sources */,
 				4628FE8D86235268D81B73B6 /* NerdFontTests.swift in Sources */,
@@ -1199,6 +1206,7 @@
 				3D0E4C34E81B8C3CEBE3CFC2 /* KtrlrApp.swift in Sources */,
 				7B7328BC08AAF999BA159A09 /* Licences.swift in Sources */,
 				860BFC65C1918725851FD75F /* LicencesScreen.swift in Sources */,
+				3F68B3ECA0FBD688EC1BD789 /* ListHold.swift in Sources */,
 				7DE616B0046C6BFD806A1727 /* LockAfterScreen.swift in Sources */,
 				CBBC1829AA5BAFB92418FF3D /* LockCover.swift in Sources */,
 				D1B7CE135FD906E28E043A44 /* LockPolicy.swift in Sources */,
