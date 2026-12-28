@@ -7,6 +7,7 @@
 #### Fixes
 
 - The notification of an inbox card showed raw Markdown, such as `**212 GB**`. The toast, the bell and the desktop notification now show plain words. The `body` of a workflow's `notify` node does too, also on the iPhone.
+- When a session asked two questions and you answered the newer one, its row in the bell had no answers for the older one. The row now shows the newest question that still waits, with its answers.
 
 ## [0.1.351] - 2026-12-28
 

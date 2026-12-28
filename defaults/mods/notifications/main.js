@@ -79,14 +79,23 @@ function fold(rows) {
   return entries;
 }
 
-// The pending ask (ask.list) behind an unread `ask` row: the same machine and session, the same question when
-// that session has several. Ids from the daemon may carry the machine (`box/s-1`, `local/s-1`); rows carry it apart.
-function askOf(n, asks) {
-  if (n.source !== "ask" || n.read_at || !n.session) return null;
+// The row an entry shows, with the pending ask (ask.list) it offers: the newest unread `ask` row whose question still
+// waits, so a newer row of the same session never hides it. Without one, the entry shows its latest row.
+function shownRow(entry, asks) {
+  const waiting = entry.rows.filter(n => n.source === "ask" && !n.read_at && n.session);
+  for (const n of waiting) {
+    const ask = asksOf(n, asks).find(a => a.questions[0].question === n.body);
+    if (ask) return { n, ask };
+  }
+  const [n = entry.latest] = waiting;
+  return { n, ask: waiting.length > 0 ? asksOf(n, asks)[0] ?? null : null };
+}
+
+// The pending asks of a row's session. Ids from the daemon may carry the machine (`box/s-1`, `local/s-1`); rows carry it apart.
+function asksOf(n, asks) {
   const bare = id => String(id ?? "").split("/").pop();
   // A linked machine with an older ktrl lists its asks without `questions`; its session still answers them.
-  const mine = asks.filter(a => a.questions?.length && (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
-  return mine.find(a => a.questions[0].question === n.body) ?? mine[0] ?? null;
+  return asks.filter(a => a.questions?.length && (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
 }
 
 const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell" };
@@ -285,7 +294,7 @@ export default class Notifications extends View {
     return div().id("notif-fade").absolute().left(0).bottom(0).w_full().h(FADE_HEIGHT).child(layer);
   }
   entry(t, entry, now, programs) {
-    const n = entry.latest;
+    const { n, ask } = shownRow(entry, this.asks);
     const unread = entry.rows.some(m => !m.read_at);
     const needs = n.level === "needs" || n.event === "needs_you";
     const bad = !needs && n.level === "error";
@@ -299,7 +308,6 @@ export default class Notifications extends View {
     const count = entry.rows.length;
     const id = entry.rows.map(m => m.id).join("-");
     const hovered = this.hovered === id;
-    const ask = askOf(n, this.asks);
     // Over the time, not beside it: both end on the row's inset. Faded in, so hovering never shifts the row; a keyboard focus shows it too.
     const dismiss = div().id(`notif-dismiss-${id}`).size(18).absolute().top(0).right(0).flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).opacity(hovered ? 1 : 0)
@@ -315,7 +323,7 @@ export default class Notifications extends View {
       .when(needs || bad, el => el.child(div().id(`notif-bar-${id}`).absolute().left(0).top(0).bottom(0).w(UNREAD_BAR).bg(bar)))
       .cursor_pointer().hover(s => s.bg(t.row_step))
       .on_hover(this.hover(id))
-      .on_click(() => this.open(entry))
+      .on_click(() => this.open({ ...entry, latest: n }))
       .child(div().mt(1).child(this.icon(t, n, program)))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(6).items_center()

@@ -154,6 +154,37 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
 });
 
+test("an entry shows the session's question that is still open, not the newer row that hides it", () => {
+  const row = (id: string, minute: string, body: string, more = {}) => ({ id, at: `2026-12-08T12:${minute}:00Z`, event: "raised", level: "needs", title: `fix asks: ${body}`, body, source: "ask", machine: "box", session: "s-1", read_at: null, ...more });
+  const ask = (id: string, question: string) => ({ id: `box/${id}`, machine: "box", session: "box/s-1", questions: [{ question, options: [{ label: "Yes" }] }] });
+  const older = row("8", "00", "Older?");
+  const newer = row("9", "05", "Newer?");
+  const drawn = (rows: any[], asks: any[]) => {
+    const view = new Notifications();
+    view.init({}, cx0);
+    view.rows = rows;
+    view.asks = asks;
+    return view.render({ notify() {} });
+  };
+  const hiddenBy = {
+    "an answered question": { ...newer, read_at: "2026-12-08T12:06:00Z" },
+    "a question whose row is not read yet": newer,
+    "a plain notification": row("9", "05", "Build done", { source: "ktrl", level: "info" }),
+  };
+  for (const [what, latest] of Object.entries(hiddenBy)) {
+    const tree = drawn([latest, older], [ask("ask-8", "Older?")]);
+    const entry = find(tree, "notif-9-8");
+    expect(find(entry, "ask-box/ask-8"), what).toBeDefined();
+    expect(words(entry), what).toContain("fix asks: Older?");
+    expect(words(entry), what).not.toContain(latest.title);
+  }
+  const both = drawn([newer, older], [ask("ask-8", "Older?"), ask("ask-9", "Newer?")]);
+  expect(find(both, "ask-box/ask-9")).toBeDefined();
+  expect(find(both, "ask-box/ask-8")).toBeUndefined();
+  const none = drawn([{ ...newer, read_at: "x" }, { ...older, read_at: "x" }], []);
+  expect(words(find(none, "notif-9-8"))).toContain("fix asks: Newer?");
+});
+
 test("an ask of several questions is not answered from its row, which opens Needs you instead", () => {
   const view = new Notifications();
   view.init({}, cx0);
