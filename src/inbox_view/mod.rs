@@ -2231,6 +2231,57 @@ mod tests {
         assert_eq!(selected(&view, visual), Some("a".to_owned()), "Esc closes the panel first");
     }
 
+    /// t-lmbqn3bu: in a Short feed a click on a card opens it beside the list, whatever its kind, wherever on the card, also after
+    /// the panel was closed, after the feed came from Full, and in a narrow pane.
+    #[gpui::test]
+    fn a_click_on_a_short_card_always_opens_it(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let rows = [
+            json!({"id": "a", "title": "a", "kind": "note", "body": "Two lines of words.", "last_event_at": 1, "data": {}}),
+            json!({"id": "a", "title": "a", "kind": "note", "url": "https://example.com/a", "body": "A link.", "last_event_at": 1, "data": {}}),
+            json!({"id": "a", "title": "a", "kind": "chart", "last_event_at": 1, "body": "p95", "data": {"title": "p95", "start": 0, "step": 60, "series": [{"name": "p95", "values": [1, 2]}]}}),
+            json!({"id": "a", "title": "a", "kind": "pr", "url": "https://github.com/o/r/pull/1", "last_event_at": 1, "data": {}}),
+        ];
+        for row in rows {
+            for details in [true, false] {
+                for part in ["inbox-card-title", "inbox-short", "inbox-card-a"] {
+                    let kind = row["kind"].as_str().unwrap().to_owned();
+                    let cards = || vec![Item::from_row(&row).unwrap()];
+                    let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": details}), window, cx));
+                    let click = |visual: &mut gpui::VisualTestContext| {
+                        let Some(at) = visual.debug_bounds(part).or_else(|| visual.debug_bounds("inbox-card-title")) else { panic!("{kind}: no {part}") };
+                        // The card's own room: its left edge, under the title.
+                        let point = if part == "inbox-card-a" { gpui::point(at.left() + gpui::px(4.0), at.bottom() - gpui::px(4.0)) } else { at.center() };
+                        visual.simulate_click(point, gpui::Modifiers::none());
+                        draw(visual);
+                    };
+                    let case = format!("{kind}, details {details}, a click on {part}");
+                    view.update(visual, |v, cx| v.apply(read_full(cards()), cx));
+                    draw(visual);
+                    view.update(visual, |v, cx| v.apply(read(cards()), cx));
+                    draw(visual);
+                    click(visual);
+                    assert!(drawn(visual, "inbox-opened"), "{case}: the card opens");
+                    let close = visual.debug_bounds("inbox-close").unwrap();
+                    visual.simulate_click(close.center(), gpui::Modifiers::none());
+                    draw(visual);
+                    assert!(!drawn(visual, "inbox-opened"), "{case}: Close closes it");
+                    click(visual);
+                    assert!(drawn(visual, "inbox-opened"), "{case}: a click opens it again after Close");
+                    act(&view, visual, "inbox.escape", json!({})).unwrap();
+                    draw(visual);
+                    click(visual);
+                    assert!(drawn(visual, "inbox-opened"), "{case}: a click opens it again after Esc");
+                    resize(visual, 400.0);
+                    act(&view, visual, "inbox.escape", json!({})).unwrap();
+                    draw(visual);
+                    click(visual);
+                    assert!(drawn(visual, "inbox-opened"), "{case}: a click opens it in a narrow pane");
+                }
+            }
+        }
+    }
+
     /// Reads of the cards run side by side, so an older one can answer last. It holds the cards from before a change, so it is
     /// dropped (t-hql4c3a6).
     #[gpui::test]
