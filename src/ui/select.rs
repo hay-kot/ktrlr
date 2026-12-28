@@ -467,7 +467,7 @@ impl Select {
                         })
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
-                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, c("focus"))))
+                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, c("accent"))))
                         .into_any_element();
                     header.into_iter().chain(Some(item_row))
                 }))

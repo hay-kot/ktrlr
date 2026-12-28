@@ -272,7 +272,7 @@ pub fn control(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
         .px(z(9.0))
         .rounded(z(tokens::radius::CONTROL))
         .border_1()
-        .border_color(if open { c("focus") } else { c("border") })
+        .border_color(form::ring(open))
         .cursor_pointer()
         .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))

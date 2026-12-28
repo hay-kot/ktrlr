@@ -87,10 +87,10 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | `foreground`, `muted`, `dim` | Panel text, quieter text, the quietest text. |
 | `surface`, `chrome`, `canvas` | Pages, the sidebars and bars, behind cards. |
 | `raised`, `popover`, `border`, `input` | Raised fills, menus and dialogs, dividers, small marks at rest. |
-| `accent`, `accent_foreground` | Buttons, focus, selected rows, switches, and the text on them. |
+| `accent`, `accent_foreground` | Buttons, focus, selected rows, switches, ticks, and the text on them. |
 | `primary`, `primary_foreground` | The filled button of a dialog or form, and its label. They follow `accent` and `accent_foreground`. A label that would be hard to read turns near-black or white, unless you set it. |
 | `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
-| `focus` | The ring of the field or button that has the keyboard, ticks, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
+| `focus` | The ring of the field or button that has the keyboard, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
 | `code`, `code_foreground` | Code blocks in Markdown. |
 | `working`, `blocked`, `done` | Agent status colours: it runs, it needs you, it finished. Buttons and focus never use them. Pick a `blocked` that stands apart from `accent` and `danger`. `done` follows `accent` unless you set it. |
 | `warning` | Cautions. Changed files (`git_modified`) and checks that still run (`ci_pending`) follow it. |

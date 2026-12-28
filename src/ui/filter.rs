@@ -316,6 +316,7 @@ impl FilterMenu {
 }
 
 pub fn checkbox(checked: bool) -> Div {
+    let fill = c("accent");
     div()
         .flex()
         .flex_none()
@@ -324,8 +325,8 @@ pub fn checkbox(checked: bool) -> Div {
         .size(z(15.0))
         .rounded(z(tokens::radius::SM))
         .border_1()
-        .border_color(if checked { c("focus") } else { c("field_border") })
-        .when(checked, |d| d.child(icon(Icon::Check, 11.0, c("focus"))))
+        .border_color(if checked { fill } else { c("field_border") })
+        .when(checked, |d| d.bg(fill).child(icon(Icon::Check, 11.0, super::button::ink_on(fill))))
 }
 
 fn row_element(menu: &Entity<FilterMenu>, id: &SharedString, index: usize, view: &RowView, at: bool) -> Stateful<Div> {

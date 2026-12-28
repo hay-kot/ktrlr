@@ -3637,7 +3637,7 @@ export default class Settings extends View {
       choices.map(([value, label]) => {
         const on = selected.includes(value);
         return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
-          .child(div().w(16).h(16).rounded(RADIUS.sm).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
+          .child(div().w(16).h(16).rounded(RADIUS.sm).border_1().border_color(on ? t.accent : t.field_border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
             .when(on, (el) => el.child(svg("icons/ui/check.svg").size(11).text_color(t.accent_foreground))))
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
       }),
