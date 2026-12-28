@@ -560,6 +560,10 @@ impl Harness {
         options.local_bin = paths.data_home.join("local-bin");
         options.pr_poll = Duration::from_millis(200);
         options.background_run_poll = Duration::from_millis(100);
+        // Only a test of what the poll finds drops this marker in `prepare`: each read starts git processes.
+        if paths.data_home.join("quick-git-poll").exists() {
+            options.git_status_poll = Duration::from_millis(200);
+        }
         // A test of the replay after a moved start drops this marker in `prepare`.
         if paths.data_home.join("compact-at-once").exists() {
             options.conversation_compact_after = 1;
@@ -5936,7 +5940,7 @@ fn recycling_a_session_ends_its_space_only_terminals() {
 
 #[test]
 fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
-    let h = Harness::start();
+    let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("quick-git-poll"), "").unwrap());
     let mut conn = h.conn();
     let folder = h.folder("w");
     let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
@@ -6794,7 +6798,7 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
 
 #[test]
 fn a_diff_read_after_an_outside_edit_shows_the_edit_once_diff_changed_says_so() {
-    let h = Harness::start();
+    let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("quick-git-poll"), "").unwrap());
     let mut conn = h.conn();
     let folder = review_checkout_with(&h, &[("notes.txt", "first\n")], |work| std::fs::write(work.join("notes.txt"), "second\n").unwrap());
     let mut sub = h.conn();
@@ -6805,13 +6809,18 @@ fn a_diff_read_after_an_outside_edit_shows_the_edit_once_diff_changed_says_so() 
     sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && !data["git"].is_null());
     let files = |conn: &mut Conn| conn.call("diff.files", json!({"session": id, "paths": ["notes.txt"]})).unwrap().to_string();
     let before = files(&mut conn);
+    let first = conn.call("diff.changes", json!({"session": id})).unwrap();
+    assert!(!first.to_string().contains("added.txt"), "{first}");
     assert!(before.contains("second") && !before.contains("third"), "{before}");
     assert_eq!(files(&mut conn), before, "an unchanged checkout reads the same");
 
+    std::fs::write(std::path::Path::new(&folder).join("added.txt"), "new\n").unwrap();
     std::fs::write(std::path::Path::new(&folder).join("notes.txt"), "third and longer\n").unwrap();
     sub.event_matching(|kind, data| kind == "diff.changed" && data["session"].as_str().is_some_and(|session| id.ends_with(session)));
     let after = files(&mut conn);
     assert!(after.contains("third and longer"), "the read after diff.changed has the edit: {after}");
+    let listed = conn.call("diff.changes", json!({"session": id})).unwrap();
+    assert!(listed["files"].as_array().unwrap().iter().any(|file| file["path"] == "added.txt"), "and its file list has the new file: {listed}");
 }
 
 #[test]
@@ -8624,7 +8633,11 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     let mornings = new_inbox(&mut conn, "Mornings");
     let started = h.paths.data_home.join("slow-started");
     let done = h.paths.data_home.join("slow-done");
-    write_workflow(&h, "ci", &exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci));
+    write_workflow(
+        &h,
+        "ci",
+        &exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; while [ ! -e \"$LIST_DIR/slow-release\" ]; do sleep 0.05; done; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci),
+    );
     wait_until("the slow command to start", || started.exists());
 
     let cron = format!(
@@ -8633,6 +8646,7 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     write_workflow(&h, "mornings", &cron);
     wait_until("the due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
     assert!(!done.exists(), "the cron landed while the exec command still ran");
+    std::fs::write(h.paths.data_home.join("slow-release"), "").unwrap();
     wait_until("the slow command's answer", || source_row(&mut conn, "local/personal:ci/builds")["last_poll_at"].is_number());
     assert!(source_row(&mut conn, "local/personal:ci/builds")["error"].is_null());
     let triggers = ["workflow:personal:ci", "workflow:personal:mornings"].map(|job| job_row(&mut conn, job)["trigger"].clone());
@@ -9755,11 +9769,11 @@ fn an_exec_command_that_outlives_its_timeout_is_a_source_error_and_its_children_
     let ci = new_inbox(&mut conn, "Builds");
     // The subshell is a child of `sh`: killing only `sh` would leave it to write the file after the timeout.
     let late = h.paths.data_home.join("late");
-    write_workflow(&h, "ci", &exec_workflow(&h, "(sleep 2; touch \"$LIST_DIR/late\"); echo []", "1s", &ci));
-    wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms")));
+    write_workflow(&h, "ci", &exec_workflow(&h, "(sleep 1; touch \"$LIST_DIR/late\"); echo []", "500ms", &ci));
+    wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("500 ms")));
     assert!(item_titles(&mut conn, &ci).is_empty());
     // timing: the killed command's child must not write the file after the timeout
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(1500));
     assert!(!late.exists(), "the command's child outlived the timeout");
 }
 
@@ -13052,7 +13066,7 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
     assert!(terminal.argv.iter().any(|a| a.contains("--model opus --effort high") && a.contains(&format!("--resume {conversation}"))), "{:?}", terminal.argv);
 }
 
-/// A `claude` that streams one answer as a quick burst of deltas, then is quiet for a while before the turn ends.
+/// A `claude` that streams one answer as a quick burst of deltas, then is quiet until the test writes `<it>.end`, which ends the turn.
 const STUB_CLAUDE_BURST: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
 while IFS= read -r line; do
@@ -13063,7 +13077,7 @@ while IFS= read -r line; do
       for part in a b c d; do
         printf '%s\n' "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$part\"}}}"
       done
-      sleep 2
+      while [ ! -e "$0.end" ]; do sleep 0.05; done
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"abcd"}' ;;
   esac
 done
@@ -13084,6 +13098,7 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
     conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
     let whole = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["text"] == "abcd");
     assert_eq!(whole["item"]["streaming"], true, "the whole burst went out while the answer still streams: {whole}");
+    std::fs::write(format!("{}.end", claude.display()), "").unwrap();
     let settled = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "assistant" && data["item"]["streaming"].is_null());
     assert_eq!(settled["item"]["text"], "abcd", "the turn's end settles the answer for clients too: {settled}");
 }
@@ -13746,9 +13761,12 @@ fn deaf_pi_from(h: &Harness, name: &str, script: &str) -> (String, PathBuf, Stri
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let image = h.dir.path().join("big.png");
-    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; 2 * 1024 * 1024]].concat()).unwrap();
+    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; STUCK_IMAGE]].concat()).unwrap();
     (id, pi, image.to_string_lossy().into_owned())
 }
+
+/// Bytes of an image that no pipe holds, so a send waits until the agent reads. The shell agents read one byte at a time: more only takes longer.
+const STUCK_IMAGE: usize = 256 * 1024;
 
 /// How long the next daemon waits for an agent, in milliseconds (`AgentPatience`): to read, to start, to take a stop, to stop.
 #[cfg(unix)]
@@ -13917,7 +13935,7 @@ fn cold_pi_from(h: &Harness, name: &str, script: &str) -> (String, PathBuf, Stri
     let id = create_id(&mut conn, json!({"name": name, "path": folder, "agent": pi.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let image = h.dir.path().join("big.png");
-    std::fs::write(&image, vec![7u8; 2 * 1024 * 1024]).unwrap();
+    std::fs::write(&image, vec![7u8; STUCK_IMAGE]).unwrap();
     (id, pi, image.to_string_lossy().into_owned())
 }
 
@@ -15373,7 +15391,7 @@ fn a_message_that_does_not_go_in_leaves_the_running_turn_alone() {
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
     conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 1".to_owned()));
     let image = h.dir.path().join("big.png");
-    std::fs::write(&image, vec![7u8; 2 * 1024 * 1024]).unwrap();
+    std::fs::write(&image, vec![7u8; STUCK_IMAGE]).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [image]})).ok();
     let view = conversation_until(&mut conn, &id, |v| !unsent(v).is_empty());
     assert_eq!(view["status"], "working", "{view}");
@@ -25404,7 +25422,7 @@ fn a_queued_prompt_the_agent_never_takes_ends_up_as_not_sent_and_leaves_the_queu
     let (id, pi) = queue_pi(&h, "fails");
     let mut conn = h.conn();
     let image = h.dir.path().join("big.png");
-    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; 2 * 1024 * 1024]].concat()).unwrap();
+    std::fs::write(&image, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![7u8; STUCK_IMAGE]].concat()).unwrap();
     let image = image.to_string_lossy().into_owned();
     conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
     wait_for_prompts(&pi, &["one"]);

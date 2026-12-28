@@ -284,6 +284,8 @@ pub struct DaemonOptions {
     pub tea_config: PathBuf,
     /// How often the daemon reads each session's pull request. GitHub rate limits calls and a view of one machine needs no faster answer, so production reads every minute; tests shorten it.
     pub pr_poll: Duration,
+    /// How often the daemon reads the git status of a session that an agent works in or an app shows. Tests shorten it.
+    pub git_status_poll: Duration,
     /// How far a hosted conversation agent's log grows past where a reattach starts its replay before an idle send moves
     /// that start up to the send (claude and pi, `conversation::host`). The replay after a restart then reads only the
     /// log since. Tests shorten it.
@@ -356,6 +358,7 @@ impl DaemonOptions {
             curl_program: PathBuf::from("curl"),
             tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"),
             pr_poll: Duration::from_secs(60),
+            git_status_poll: Duration::from_secs(5),
             conversation_compact_after: 8 * 1024 * 1024,
             background_run_poll: Duration::from_secs(3),
             agent_patience: AgentPatience::default(),

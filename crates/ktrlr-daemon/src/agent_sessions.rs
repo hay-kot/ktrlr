@@ -405,17 +405,14 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
     }
 }
 
-/// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
-/// A session an agent works in or an app shows is checked this often; a quiet one waits longer (`quiet_gap`).
-const GIT_STATUS_INTERVAL: Duration = Duration::from_secs(5);
 /// A stopped session's checkout changes only when a person works in it by hand, so the poll checks it less often.
 const STOPPED_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 /// The longest wait between two checks of a quiet session nobody looks at (Hayden, 2026-12-16: its counts may be a minute late).
 const QUIET_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 
-/// How long to wait after `unchanged` checks in a row that found nothing new: 5, 10, 20, 40, then 60 s.
-fn quiet_gap(unchanged: u32) -> Duration {
-    GIT_STATUS_INTERVAL.saturating_mul(1 << unchanged.min(6)).min(QUIET_GIT_STATUS_INTERVAL)
+/// How long to wait after `unchanged` checks in a row that found nothing new: 5, 10, 20, 40, then 60 s with the default `poll`.
+fn quiet_gap(poll: Duration, unchanged: u32) -> Duration {
+    poll.saturating_mul(1 << unchanged.min(6)).min(QUIET_GIT_STATUS_INTERVAL)
 }
 
 /// Whether a session's counts must stay current: an agent works in it, or an app shows it.
@@ -423,20 +420,22 @@ fn watched_closely(state: &State, session: &str) -> bool {
     state.apps.shows(session) || state.live.published.get(session).is_some_and(|view| agents_at(view).iter().any(|(_, status, _)| *status == Some("working")))
 }
 
-fn git_status_gap(state: &State, session: &Session) -> Duration {
+fn git_status_gap(state: &State, session: &Session, poll: Duration) -> Duration {
     if session.state == SessionState::Stopped {
         STOPPED_GIT_STATUS_INTERVAL
     } else if watched_closely(state, &session.id) {
-        GIT_STATUS_INTERVAL
+        poll
     } else {
-        quiet_gap(state.live.git_quiet.get(&session.id).copied().unwrap_or(0))
+        quiet_gap(poll, state.live.git_quiet.get(&session.id).copied().unwrap_or(0))
     }
 }
 
+/// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
+/// A session an agent works in or an app shows is checked every `DaemonOptions::git_status_poll`; a quiet one waits longer (`quiet_gap`).
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
         read_git_status(inner);
-        inner.nap_until_git_check(GIT_STATUS_INTERVAL);
+        inner.nap_until_git_check(inner.options.git_status_poll);
     }
 }
 
@@ -524,7 +523,7 @@ enum Reading {
 fn read_checkout(inner: &Arc<Inner>, listed: &Session, reading: Reading) {
     let turn = inner.checkout_turns.of(Path::new(&listed.path));
     let _turn = lock(&turn);
-    let (previous, due) = next_read(&inner.state(), listed);
+    let (previous, due) = next_read(&inner.state(), listed, inner.options.git_status_poll);
     let due = due || reading == Reading::Full;
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
     let read = if due { git::read_status(Path::new(&listed.path), previous.as_ref().filter(|_| reading == Reading::IfDue)) } else { previous.clone() };
@@ -536,11 +535,11 @@ fn read_checkout(inner: &Arc<Inner>, listed: &Session, reading: Reading) {
 }
 
 /// The last read of `listed`'s checkout, and whether the next one is due.
-fn next_read(state: &State, listed: &Session) -> (Option<git::StatusRead>, bool) {
+fn next_read(state: &State, listed: &Session, poll: Duration) -> (Option<git::StatusRead>, bool) {
     let previous = state.live.git_reads.get(&listed.id).cloned();
-    let gap = git_status_gap(state, listed);
+    let gap = git_status_gap(state, listed, poll);
     // Passes are a little more or less than their interval apart: half of one is close enough to count.
-    let due = previous.as_ref().is_none_or(|read| read.checked_at.elapsed() + GIT_STATUS_INTERVAL / 2 >= gap);
+    let due = previous.as_ref().is_none_or(|read| read.checked_at.elapsed() + poll / 2 >= gap);
     (previous, due)
 }
 
@@ -2366,7 +2365,7 @@ mod tests {
 
     #[test]
     fn a_quiet_checkouts_next_check_waits_longer_each_time_up_to_a_minute() {
-        let gaps: Vec<u64> = [0, 1, 2, 3, 4, 5, 500].map(|unchanged| quiet_gap(unchanged).as_secs()).into();
+        let gaps: Vec<u64> = [0, 1, 2, 3, 4, 5, 500].map(|unchanged| quiet_gap(Duration::from_secs(5), unchanged).as_secs()).into();
         assert_eq!(gaps, [5, 10, 20, 40, 60, 60, 60]);
     }
 
@@ -2391,7 +2390,7 @@ mod tests {
 
         /// One pass of the poll. Whether it ran git.
         fn pass(&mut self) -> bool {
-            let (previous, due) = next_read(&self.state, &self.session);
+            let (previous, due) = next_read(&self.state, &self.session, Duration::from_secs(5));
             if due {
                 let read = git::read_status(self.checkout.path(), previous.as_ref());
                 count_quiet(&mut self.state, "s-1", previous.as_ref(), read.as_ref());
