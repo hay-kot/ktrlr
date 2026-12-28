@@ -22,6 +22,7 @@
     "input": "#1e1e1e",
     "focus": "#507ff3",
     "ring": "#507ff3",
+    "field_border": "#616161",
     "accent": "#507ff3",
     "accent_foreground": "#0a0a0a",
     "info": "#51a2ff",

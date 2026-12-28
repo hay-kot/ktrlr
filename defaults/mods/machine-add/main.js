@@ -318,7 +318,7 @@ export default class MachineAdd extends View {
               .items_center()
               .rounded(RADIUS.control)
               .border_1()
-              .border_color(t.input)
+              .border_color(t.field_border)
               .bg(t.raised)
               .text_size(TEXT.body)
               .font_medium()
@@ -399,7 +399,7 @@ export default class MachineAdd extends View {
               .items_center()
               .rounded(RADIUS.lg)
               .border_1()
-              .border_color(this.inputFocused ? t.accent : t.input)
+              .border_color(this.inputFocused ? t.focus : t.field_border)
               .bg(t.background)
               .text_size(TEXT.field)
               .text_color(t.foreground),

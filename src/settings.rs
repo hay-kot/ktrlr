@@ -213,6 +213,11 @@ fn theme_path(name: &str) -> std::path::PathBuf {
 
 // Only these exact shipped versions may be replaced; personal themes stay intact. A name can have several.
 const PREVIOUS_THEMES: &[(&str, &str)] = &[
+    ("win98", include_str!("themes/shipped/win98-1.json")),
+    ("win98", include_str!("themes/shipped/win98-2.json")),
+    ("win98", include_str!("themes/shipped/win98-3.json")),
+    ("t3-dark", include_str!("themes/shipped/t3-dark-1.json")),
+    ("t3-dark", include_str!("themes/shipped/t3-dark-2.json")),
     (
         "atom-one-dark",
         r##"{
@@ -423,7 +428,8 @@ fn shipped_theme_upgrades_preserve_personal_edits() {
         std::fs::write(&path, previous).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
+        let edited = previous.replacen("\"selection\": \"#", "\"selection\": \"#abcdef\", \"was\": \"#", 1);
+        assert_ne!(edited, *previous);
         std::fs::write(&path, &edited).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
@@ -572,12 +578,31 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     {
         t.insert(DRAG.to_owned(), accent);
     }
+    // `ring` was the only name of the border at rest, so a theme that sets it keeps its look.
+    if !t.contains_key("field_border")
+        && let Some(ring) = overrides.get("ring")
+    {
+        t.insert("field_border".into(), ring.clone());
+    }
     add_component_tokens(&mut t);
     t
 }
 
+/// A theme's colors with the person's over them. Their `ring` is the border at rest also over a theme that sets `field_border`.
+fn with_own_colors(mut theme: BTreeMap<String, String>, own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    if own.contains_key("ring") {
+        theme.remove("field_border");
+    }
+    theme.extend(own.clone());
+    theme
+}
+
 /// The least contrast of text on what it sits on (WCAG AA).
 const TEXT_CONTRAST: f32 = 4.5;
+/// The least contrast of a control's edge (WCAG 1.4.11).
+const EDGE_CONTRAST: f32 = 3.0;
+/// The least contrast of the focus ring: a step over `EDGE_CONTRAST`, so focus is the strongest edge of a form.
+const FOCUS_CONTRAST: f32 = 3.5;
 
 /// The WCAG contrast of two opaque colors, 1 to 21.
 fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
@@ -587,6 +612,19 @@ fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
         crate::vt::Rgb(byte(c.r), byte(c.g), byte(c.b))
     };
     crate::vt::contrast(rgb(a), rgb(b))
+}
+
+/// How `color` reads on the theme's page or on its popover, whichever is worse.
+fn least_contrast(t: &Theme, color: gpui::Hsla) -> Option<f32> {
+    let on = |page: &str| t.get(page).and_then(|v| parse_hex(v)).map(|page| contrast(page.blend(color), page));
+    Some(on("surface")?.min(on("popover")?))
+}
+
+/// The first color on the way from `from` to the theme's `foreground` with `least` contrast on its page and its popover.
+fn toward_ink(t: &Theme, from: &str, least: f32) -> Option<String> {
+    let rgb = |key: &str| t.get(key).and_then(|v| rgba(v)).map(|(rgb, _)| rgb);
+    let (from, ink) = (rgb(from)?, rgb("foreground")?);
+    (0..=100).map(|step| hex(mix(from, ink, step as f32 / 100.0))).find(|v| parse_hex(v).and_then(|c| least_contrast(t, c)).is_some_and(|c| c >= least))
 }
 
 /// The shared components' colors, each from a final base color unless the
@@ -604,6 +642,19 @@ fn add_component_tokens(t: &mut Theme) {
         && contrast(ink, fill) < TEXT_CONTRAST
     {
         t.insert("primary_foreground".into(), crate::ui::button::hex_of(crate::ui::button::ink_on(fill)));
+    }
+    if !t.contains_key("field_border")
+        // A page whose text is fainter than that has no stronger ink to give.
+        && let Some(edge) = toward_ink(t, "surface", EDGE_CONTRAST).or_else(|| t.get("foreground").cloned())
+    {
+        t.insert("field_border".into(), edge);
+    }
+    if !t.contains_key("focus")
+        && let Some(accent) = t.get("accent").cloned()
+    {
+        let reads = parse_hex(&accent).and_then(|a| least_contrast(t, a)).is_some_and(|c| c >= FOCUS_CONTRAST);
+        let ring = if reads { None } else { toward_ink(t, "accent", FOCUS_CONTRAST) };
+        t.insert("focus".into(), ring.unwrap_or(accent));
     }
     for (token, from) in COMPONENT_TOKENS {
         if !t.contains_key(*token)
@@ -760,8 +811,6 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("code_foreground", "foreground"),
     // A section's sentence-case heading.
     ("label", "dim"),
-    // The bar on the row the keys act on, and on a selected row.
-    ("focus", "accent"),
     // The rim of a floating panel (dialogs, popups, Settings): over the scrim it must show where `border`, a
     // divider inside a surface, is too faint.
     ("panel_border", "border"),
@@ -1621,6 +1670,37 @@ fn every_theme_draws_primaries_and_focus_apart_from_blocked_with_a_readable_labe
     }
 }
 
+/// In a form the field with the keyboard has the strongest edge (t-ybmusves). Hive's own quiet edge at rest is part of its look.
+#[test]
+fn every_theme_draws_the_focus_ring_stronger_than_a_field_at_rest() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let on_page = |token: &str| ["surface", "popover"].map(|page| contrast(parse_hex(&t[token]).unwrap(), parse_hex(&t[page]).unwrap())).into_iter().fold(f32::MAX, f32::min);
+        let (rest, focus) = (on_page("field_border"), on_page("focus"));
+        assert!(focus >= FOCUS_CONTRAST, "{name}: the focus ring {} has {focus:.2}:1", t["focus"]);
+        assert!(focus > rest * 1.1, "{name}: focus has {focus:.2}:1 and a field at rest {rest:.2}:1");
+        assert!(rest >= EDGE_CONTRAST || name.starts_with("hive"), "{name}: a field at rest has {rest:.2}:1");
+    }
+}
+
+#[test]
+fn a_theme_keeps_its_own_ring_and_focus_and_an_accent_that_reads() {
+    let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    assert_eq!(resolve(&GRAPHITE, &colors(&[("ring", "#ffffff")]))["field_border"], "#ffffff");
+    assert_eq!(resolve(&GRAPHITE, &colors(&[("ring", "#ffffff"), ("field_border", "#777777")]))["field_border"], "#777777");
+    assert_eq!(resolve(&GRAPHITE, &colors(&[("accent", "#22aa55")]))["focus"], "#22aa55");
+    assert_eq!(resolve(&GRAPHITE, &colors(&[("accent", "#ffffffcc")]))["focus"], "#ffffffcc");
+    assert_eq!(resolve(&GRAPHITE, &colors(&[("focus", "#222222")]))["focus"], "#222222");
+    assert_ne!(resolve(&GRAPHITE, &colors(&[("accent", "#222222")]))["focus"], "#222222", "a ring nobody can see");
+    let (p, win98) = parse_theme_file("win98", THEMES.iter().find(|(n, _)| *n == "win98").unwrap().1).unwrap();
+    let own = |pairs| resolve(&p, &with_own_colors(win98.clone(), &colors(pairs)))["field_border"].clone();
+    assert_eq!(own(&[]), win98["field_border"]);
+    assert_eq!(own(&[("ring", "#ff00ff")]), "#ff00ff");
+    assert!(resolve(&GRAPHITE, &colors(&[("foreground", "#2a2a2a")])).contains_key("field_border"), "faint text still leaves an edge");
+}
+
 #[test]
 fn a_primary_label_reads_on_an_accent_set_alone_and_an_own_one_stays() {
     let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
@@ -2034,9 +2114,8 @@ pub fn set(s: Settings) -> bool {
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
-        colors.extend(s.colors.clone());
-        let theme = resolve(&p, &colors);
+        let (p, colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let theme = resolve(&p, &with_own_colors(colors, &s.colors));
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }

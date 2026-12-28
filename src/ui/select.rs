@@ -529,7 +529,7 @@ fn group_header(before_row: usize, group: SharedString) -> AnyElement {
 /// The box every popover list sits in: border, fill, rounded corners and the
 /// two shadows. The caller places it and fills it.
 pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).occlude().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::XL)).border_1().border_color(c("ring")).bg(c("popover")).shadow(vec![
+    div().id(id).occlude().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::XL)).border_1().border_color(c("field_border")).bg(c("popover")).shadow(vec![
         BoxShadow { color: c("shadow"), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
         BoxShadow { color: Hsla { a: c("shadow").a * 0.6, ..c("shadow") }, offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
     ])

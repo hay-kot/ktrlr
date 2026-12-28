@@ -312,10 +312,10 @@ export default class BranchPicker extends View {
     const agent = agentButtonState({ session: session(), dirty: git?.dirty, sending: this.asking });
     const ready = Boolean(this.message.trim() && this.root && !this.committing);
     return v_flex().id("branch-commit").px(4).pb(6).gap(6).flex_none()
-      .child(div().id("commit-message").h(30).px(9).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input).bg(t.background).cursor_text()
+      .child(div().id("commit-message").h(30).px(9).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.focus : t.field_border).bg(t.background).cursor_text()
         .child(Input.new(this.commitInput).h_full().w_full().text_size(TEXT.body).text_color(t.foreground)))
       .child(h_flex().gap(6).justify_end()
-        .child(h_flex().id("commit-agent").h(26).px(12).items_center().justify_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.raised).text_color(t.foreground).text_size(TEXT.body)
+        .child(h_flex().id("commit-agent").h(26).px(12).items_center().justify_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.raised).text_color(t.foreground).text_size(TEXT.body)
           .when(agent.enabled, (e) => e.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click((_e, cx) => this.askAgent(cx)))
           .when(!agent.enabled, (e) => e.opacity(FADE.disabled))
           .when(Boolean(agent.why), (e) => e.tooltip(agent.why))
@@ -383,7 +383,7 @@ export default class BranchPicker extends View {
       .child(this.commitBlock(t))
       .children(actions.map((row, i) => this.actionRow(t, row, i, cx)))
       .child(div().h(1).mx(4).my(2).flex_none().bg(t.border))
-      .child(Input.new(this.input).h(28).px(9).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_color(t.foreground))
+      .child(Input.new(this.input).h(28).px(9).items_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_color(t.foreground))
       .when(Boolean(note), (el) => el.child(div().id("branch-note").px(9).py(4).text_size(TEXT.caption)
         .text_color(this.failed || this.error ? t.danger : t.dim).child(note)))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()

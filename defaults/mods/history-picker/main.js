@@ -254,7 +254,7 @@ export default class HistoryPicker extends View {
         cx.notify();
       })
       .child(this.header(t))
-      .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).flex_none()
+      .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).flex_none()
         .child(svg(icon("search")).size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().text_color(t.foreground))
         .child(div().size(12).flex_none().when(this.pending && state === "ready", (el) => el.child(this.spinner(t, "history-searching")))))

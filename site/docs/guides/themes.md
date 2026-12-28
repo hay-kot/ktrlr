@@ -86,10 +86,11 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | --- | --- |
 | `foreground`, `muted`, `dim` | Panel text, quieter text, the quietest text. |
 | `surface`, `chrome`, `canvas` | Pages, the sidebars and bars, behind cards. |
-| `raised`, `popover`, `border`, `input` | Raised fills, menus and dialogs, dividers, fields. |
+| `raised`, `popover`, `border`, `input` | Raised fills, menus and dialogs, dividers, small marks at rest. |
 | `accent`, `accent_foreground` | Buttons, focus, selected rows, switches, and the text on them. |
 | `primary`, `primary_foreground` | The filled button of a dialog or form, and its label. They follow `accent` and `accent_foreground`. A label that would be hard to read turns near-black or white, unless you set it. |
-| `focus` | The ring of the field or button that has the keyboard, ticks, and the bar on a selected row. It follows `accent`. |
+| `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
+| `focus` | The ring of the field or button that has the keyboard, ticks, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
 | `code`, `code_foreground` | Code blocks in Markdown. |
 | `working`, `blocked`, `done` | Agent status colours. Buttons and focus never use them. |
 | `syntax_keyword`, `syntax_storage`, `syntax_string`, `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`, `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`, `syntax_tag`, `syntax_attribute`, `syntax_variable` | Code in Drive, diffs and conversations. |

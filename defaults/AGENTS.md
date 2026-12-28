@@ -3333,7 +3333,8 @@ Rules:
   not a base color: `primary`/`primary_foreground` for a row's one filled
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
   for the ring of a focused control, the bar on the row the keys act on
-  and what is selected, `info` for a
+  and what is selected, `field_border` for the edge of a field or an
+  outlined button without the keyboard, `info` for a
   plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
   for a tab, `panel_border` for the rim of a panel that floats over the page,
   `popover_hover` for a floating control under the pointer (`hover` is

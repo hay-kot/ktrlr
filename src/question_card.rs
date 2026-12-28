@@ -843,7 +843,7 @@ impl Render for QuestionCard {
                         .py(z(space::TIGHT))
                         .rounded(z(tokens::radius::CONTROL))
                         .border_1()
-                        .border_color(c("ring"))
+                        .border_color(c("field_border"))
                         .text_size(z(tokens::text::FIELD))
                         .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| {
                             if this.replying {
@@ -938,8 +938,9 @@ impl Render for QuestionCard {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Answers, AskContext, Link, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
+    use super::{Answers, AskContext, Link, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record, pick_mark};
     use gpui::AppContext as _;
+    use gpui::Styled as _;
     use serde_json::json;
 
     fn show<'a>(cx: &'a mut gpui::TestAppContext, card: QuestionCard) -> (gpui::Entity<QuestionCard>, &'a mut gpui::VisualTestContext) {
@@ -947,6 +948,19 @@ mod tests {
         let (card, cx) = cx.add_window_view(|_, _| card);
         cx.run_until_parked();
         (card, cx)
+    }
+
+    #[test]
+    fn a_picked_mark_follows_the_accent_and_not_blocked() {
+        use crate::settings::{self, Settings};
+        let colors = [("accent", "#22aa55"), ("blocked", "#ff00ff")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        settings::set(Settings { theme: "graphite".into(), colors, ..Settings::default() });
+        let accent = settings::parse_hex("#22aa55").unwrap();
+        for multi in [true, false] {
+            let mut mark = pick_mark(multi, true);
+            assert_eq!(mark.style().background, Some(accent.into()));
+            assert_eq!(mark.style().border_color, Some(accent));
+        }
     }
 
     fn press(card: &gpui::Entity<QuestionCard>, cx: &mut gpui::VisualTestContext, key: &'static str) -> bool {

@@ -43,7 +43,7 @@ export default class CatchUpConflicts extends View {
 
   button(t, id, label, primary, enabled, onClick) {
     const b = h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.lg).border_1()
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
+      .border_color(primary ? t.solid : t.field_border).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
     return enabled ? b.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click(onClick) : b.opacity(FADE.disabled);
   }
 

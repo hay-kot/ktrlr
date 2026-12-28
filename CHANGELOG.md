@@ -10,6 +10,10 @@
 
 ### Settings
 
+#### Improvements
+
+- The field you type in now has the strongest border of its form. In most themes the other fields had a near-white or near-black border that drew the eye more. A new theme color, `field_border`, sets the quiet one; a theme that sets `ring` keeps its look in the app's forms. Two things differ for a theme or `colors` of your own: fields in Settings and in plugins take `field_border` (or your `ring`) and `focus`, where they took `input` and `accent`, and an accent too faint for a focus ring gets a stronger `focus` unless you set one.
+
 #### Fixes
 
 - Buttons, focused fields and dialog icons follow the theme's accent. In Graphite, Ink, Moss, Paper, Atom One Dark and other themes they had the color of an agent that needs you, so **Create session** and the field you type in looked like errors. The mark of a picked answer in a question follows the accent too.

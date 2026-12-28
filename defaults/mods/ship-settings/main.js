@@ -65,7 +65,7 @@ export default class ShipSettings extends View {
     const open = this.picking === row.key;
     const label = row.choices.find(([value]) => value === current)?.[1] ?? current;
     const trigger = h_flex().id(id).flex_none().min_w(PICKER_WIDTH).h(28).px(12).gap(8).items_center().justify_between().rounded(RADIUS.control).border_1()
-      .border_color(open ? t.accent : t.ring).text_size(TEXT.field).text_color(t.foreground)
+      .border_color(open ? t.focus : t.field_border).text_size(TEXT.field).text_color(t.foreground)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.picking = open ? null : row.key; cx.notify(); })
       .child(div().child(label))
@@ -114,7 +114,7 @@ export default class ShipSettings extends View {
   // Settings' button at the shell's button height: `primary` is the row's one filled button, the other an outline.
   button(t, id, label, onClick, { primary = false, disabled = false, tip = null } = {}) {
     return h_flex().id(id).flex_none().h(28).px(12).items_center().rounded(RADIUS.control).border_1()
-      .border_color(primary ? t.solid : t.ring).when(primary, (el) => el.bg(t.solid))
+      .border_color(primary ? t.solid : t.field_border).when(primary, (el) => el.bg(t.solid))
       .text_size(TEXT.field).text_color(primary ? t.solid_foreground : t.foreground)
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(disabled, (el) => el.opacity(FADE.disabled))

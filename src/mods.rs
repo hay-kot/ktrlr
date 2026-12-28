@@ -2700,7 +2700,7 @@ pub fn apply_theme(cx: &mut App) {
         "muted": g("raised"), "muted_foreground": g("muted"),
         "accent": g("hover"), "accent_foreground": g("foreground"),
         "destructive": g("danger"), "destructive_foreground": g("background"),
-        "border": g("border"), "input": g("input"), "ring": g("ring"),
+        "border": g("border"), "input": g("input"), "ring": g("focus"),
         "selection": g("selection"),
     });
     match serde_json::from_value::<gpui_base::ColorTokens>(palette) {

@@ -193,7 +193,7 @@ impl RenderOnce for Button {
             // reads as a weaker version of the enabled one.
             .when(primary && !self.disabled, |d| d.bg(fill).hover(move |s| s.bg(shade(0.06))).active(move |s| s.bg(shade(-0.06))))
             .when(primary && self.disabled, |d| d.bg(c("raised")).border_1().border_color(c("border")))
-            .when(!primary, |d| d.border_1().border_color(c("ring")))
+            .when(!primary, |d| d.border_1().border_color(c("field_border")))
             .when(!primary && self.selected, |d| d.bg(c("selected")).border_color(c("selected")))
             .when(primary && focus.is_some(), |d| d.border_1().border_color(transparent_black()))
             .when_some(focus, |d, focus| d.track_focus(&focus).focus_visible(move |s| s.border_color(ring_of(kind))))

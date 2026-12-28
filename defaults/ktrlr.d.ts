@@ -790,7 +790,7 @@ export function placement(): {
  *  The shared components' roles, each from a base color unless the theme sets it: badge and
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
- *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
+ *  buttons), field_border (the edge of a field or an outlined button at rest), code and code_foreground (Markdown code blocks), label (a section heading), focus
  *  (the ring of the field or control with the keyboard, the bar on the row the keys act on, and what
  *  is selected), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and

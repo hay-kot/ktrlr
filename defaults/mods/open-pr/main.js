@@ -89,7 +89,7 @@ export default class OpenPr extends View {
 
   button(t, id, label, primary, enabled, onClick) {
     const b = h_flex().id(id).h(32).px(14).flex_none().items_center().justify_center().rounded(RADIUS.lg).border_1()
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
+      .border_color(primary ? t.solid : t.field_border).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
     return enabled ? b.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click(onClick) : b.opacity(FADE.disabled);
   }
 
@@ -115,7 +115,7 @@ export default class OpenPr extends View {
         .child(div().id("open-pr-close").text_size(TEXT.caption).text_color(t.dim).cursor_pointer().on_click(() => this.close()).child("Esc")))
       .child(v_flex()
         .child(this.label(t, "Title"))
-        .child(Input.new(this.title).h(34).px(10).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.field)))
+        .child(Input.new(this.title).h(34).px(10).rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_size(TEXT.field)))
       .child(v_flex()
         .child(h_flex().items_center()
           .child(div().flex_1().child(this.label(t, "Description")))
@@ -123,7 +123,7 @@ export default class OpenPr extends View {
             .when(!this.asking, (el) => el.cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => this.ask(cx)))
             .tooltip("Ask the session's agent to write the title and description; they show here when it is done")
             .child(askLabel)))
-        .child(Textarea.new(this.body).h(170).px(10).py(8).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.body)))
+        .child(Textarea.new(this.body).h(170).px(10).py(8).rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).text_size(TEXT.body)))
       .child(h_flex().id("open-pr-draft").gap(8).items_center().text_size(TEXT.body).text_color(t.muted)
         .child(Switch.new("open-pr-draft-switch").checked(this.draft).on_change((_next, cx) => { this.draft = !this.draft; cx.notify(); })
           .flex_none().cursor_pointer().rounded_full().p(1).border_1().border_color("#00000000").focus((el) => el.border_color(t.focus))

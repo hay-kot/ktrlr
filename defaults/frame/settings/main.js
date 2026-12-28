@@ -514,7 +514,7 @@ export default class Settings extends View {
       .items_center()
       .rounded(RADIUS.control)
       .border_1()
-      .border_color(primary ? t.solid : t.ring)
+      .border_color(primary ? t.solid : t.field_border)
       .when(primary, (el) => el.bg(t.solid))
       .text_size(TEXT.field)
       .text_color(primary ? t.solid_foreground : disabled ? t.dim : t.foreground)
@@ -750,7 +750,7 @@ export default class Settings extends View {
       .py(6)
       .rounded(RADIUS.control)
       .border_1()
-      .border_color(open ? t.accent : t.border)
+      .border_color(open ? t.focus : t.field_border)
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -1648,7 +1648,7 @@ export default class Settings extends View {
     if (!editing) return row;
     const busy = Boolean(this.inputBusy[id]);
     return row.child(h_flex().px(SETTING.padX).pb(SETTING.padY).gap(6).items_center()
-      .child(Input.new(this.inputField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+      .child(Input.new(this.inputField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.inputFocused ? t.focus : t.field_border).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
       .child(this.button(t, `st-input-cancel-${id}`, "Cancel", (_e, cx) => { this.inputEdit = null; this.handle.focus(); cx.notify(); }))
       .child(this.button(t, `st-input-save-${id}`, busy ? "Saving..." : "Save", (_e, cx) => this.saveTypedInput(cx), busy, true)));
   }
@@ -1734,7 +1734,7 @@ export default class Settings extends View {
     const open = this.picking === id;
     const text = div().min_w(0).truncate().text_color(disabled ? t.dim : color ?? t.foreground).child(label);
     const trigger = h_flex().id(id).flex_none().h(28).px(12).gap(8).items_center()
-      .rounded(RADIUS.control).border_1().border_color(open ? t.accent : t.ring)
+      .rounded(RADIUS.control).border_1().border_color(open ? t.focus : t.field_border)
       .text_size(TEXT.field)
       .when(maxWidth !== null, (el) => el.max_w(maxWidth).tooltip(label))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
@@ -2470,7 +2470,7 @@ export default class Settings extends View {
 
   addField(t, id, input, focused, tip = null) {
     return div().id(id).w_full().when(Boolean(tip), (el) => el.tooltip(tip))
-      .child(Input.new(input).w_full().h(32).px(10).rounded(RADIUS.control).border_1().border_color(focused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground));
+      .child(Input.new(input).w_full().h(32).px(10).rounded(RADIUS.control).border_1().border_color(focused ? t.focus : t.field_border).bg(t.background).text_size(TEXT.field).text_color(t.foreground));
   }
 
   addLabel(t, text) {
@@ -3207,8 +3207,8 @@ export default class Settings extends View {
   // The address as a field: a field while sharing is on, the same box faded in place with the reason while it is off.
   sharingField(t, id, key, input, settings, on) {
     const box = (el) => el.w_full().h(32).px(10).rounded(RADIUS.control).border_1().bg(t.background).text_size(TEXT.field).text_color(t.foreground);
-    if (on) return box(Input.new(input)).border_color(this.sharingFocused === key ? t.accent : t.input);
-    return box(div().id(id).flex().items_center().overflow_hidden().border_color(t.input).opacity(FADE.disabled).tooltip("Turn on sharing to change this")).child(settings?.[key] ?? "");
+    if (on) return box(Input.new(input)).border_color(this.sharingFocused === key ? t.focus : t.field_border);
+    return box(div().id(id).flex().items_center().overflow_hidden().border_color(t.field_border).opacity(FADE.disabled).tooltip("Turn on sharing to change this")).child(settings?.[key] ?? "");
   }
 
   sharingBlocks(t, cx) {
@@ -3465,7 +3465,7 @@ export default class Settings extends View {
       row.child(v_flex().gap(6)
         .child(div().text_size(TEXT.body).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.renameFocused ? t.focus : t.field_border).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(h_flex().gap(8).items_center()
@@ -3502,7 +3502,7 @@ export default class Settings extends View {
       .justify_between()
       .rounded(RADIUS.control)
       .border_1()
-      .border_color(open ? t.accent : t.border)
+      .border_color(open ? t.focus : t.field_border)
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -3645,7 +3645,7 @@ export default class Settings extends View {
   }
 
   clockField(t, state, faded) {
-    return Input.new(state).w(64).h(28).px(8).rounded(RADIUS.control).border_1().border_color(this.quietFocused === state ? t.accent : t.input).bg(t.background)
+    return Input.new(state).w(64).h(28).px(8).rounded(RADIUS.control).border_1().border_color(this.quietFocused === state ? t.focus : t.field_border).bg(t.background)
       .text_size(TEXT.field).text_color(t.foreground).when(faded, (el) => el.opacity(0.4));
   }
 
