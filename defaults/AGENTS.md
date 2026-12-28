@@ -605,9 +605,12 @@ applies today), so the root sets the layout's look:
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
-- `themes/<name>.json`: `{ "background", "foreground", "selection",
-  "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
-  colors are derived from these, `colors` overrides them. Code in Markdown,
+- `themes/<name>.json`: `{ "background", "foreground", "selection"?,
+  "cursor"?, "ansi"?: [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
+  colors are derived from these, `colors` overrides them. Three colors make a
+  theme: `background`, `foreground` and `colors.accent`. `ansi` and `selection`
+  left out come from Graphite, or Paper on a light background, and the text and
+  status colors are then moved until they read there. Code in Markdown,
   Drive and diffs takes `syntax_keyword`, `syntax_storage`, `syntax_string`,
   `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`,
   `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`,

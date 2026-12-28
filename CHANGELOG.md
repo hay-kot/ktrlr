@@ -4,6 +4,10 @@
 
 ### Settings
 
+#### Features
+
+- A theme file needs only three colors: `background`, `foreground` and `accent` under `colors`. The 16 terminal colors and the selection are now optional. Left out, they come from Graphite, or from Paper on a light background, and the quiet text and status colors are moved until they read on your background. A theme file that has `ansi` looks as before.
+
 #### Improvements
 
 - An agent that needs you shows a "!" in the command palette too, where a finished one shows a dot.

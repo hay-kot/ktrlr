@@ -54,6 +54,20 @@ The names are the theme tokens in the [App and mod guide](../docs/guide.md). A l
 
 A theme is a JSON file, `themes/<name>.json` in your config home. `<name>` is the name Settings shows, with each word capitalized. Settings puts it under **Dark** or **Light** from its `background`.
 
+Three colours are enough:
+
+```json
+{
+  "background": "#282a36",
+  "foreground": "#f8f8f2",
+  "colors": { "accent": "#ff79c6" }
+}
+```
+
+The terminal colours and the selection then come from Graphite, or from Paper on a light background. ktrlr moves the borrowed text and status colours until they read on your background. Colours you set stay as they are.
+
+To set more, add the keys you want:
+
 ```json
 {
   "background": "#282828",
@@ -76,8 +90,8 @@ A theme is a JSON file, `themes/<name>.json` in your config home. `<name>` is th
 | Key | What it sets |
 | --- | --- |
 | `background`, `foreground` | The terminal's page and text. |
-| `selection`, `cursor` | Selected text and the cursor. `cursor` is optional. |
-| `ansi` | The 16 terminal colours: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones. |
+| `selection`, `cursor` | Optional. Selected text and the cursor. Without them, `selection` comes from Graphite or Paper and `cursor` is the `foreground`. |
+| `ansi` | Optional, all 16 or none. The terminal colours: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones. |
 | `colors` | Optional. Any theme token, as `#rrggbb` or `#rrggbbaa`. |
 
 ktrlr derives the panel colours from the palette. `colors` sets the ones you want to choose yourself. These tokens change the most:

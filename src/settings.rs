@@ -28,11 +28,14 @@ struct Palette {
     status: Option<[u32; 2]>,
     /// Colors set outright instead of derived, as a theme file's `colors`.
     colors: &'static [(&'static str, &'static str)],
+    /// The 16 terminal colors come from a preset, so nobody picked them for this background.
+    borrowed_ansi: bool,
 }
 
 const DARK_STATUS: Option<[u32; 2]> = Some([0xe5c07b, 0xee8f4a]);
 
 const GRAPHITE: Palette = Palette {
+    borrowed_ansi: false,
     background: 0x17191d,
     foreground: 0xd2d4d9,
     selection: 0x394454,
@@ -42,6 +45,7 @@ const GRAPHITE: Palette = Palette {
     ansi: [0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef, 0xcbb7e6, 0xa4d5db, 0xf0f0f2],
 };
 const INK: Palette = Palette {
+    borrowed_ansi: false,
     background: 0x111720,
     foreground: 0xcdd6e4,
     selection: 0x344861,
@@ -51,6 +55,7 @@ const INK: Palette = Palette {
     ansi: [0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa, 0xd0b7f4, 0xa0dce5, 0xf0f5fc],
 };
 const MOSS: Palette = Palette {
+    borrowed_ansi: false,
     background: 0x151c19,
     foreground: 0xcdd7ce,
     selection: 0x354a40,
@@ -64,6 +69,7 @@ const MOSS: Palette = Palette {
 /// Light: white paper, dark ink. Every ANSI color stays readable on white
 /// (bright white is ink, not white: programs write it as "strong" text).
 const PAPER: Palette = Palette {
+    borrowed_ansi: false,
     background: 0xffffff,
     foreground: 0x25272c,
     selection: 0xcfdcf5,
@@ -79,6 +85,7 @@ const PAPER: Palette = Palette {
 /// are set outright.
 /// `.hive/research/hive-theme-map.md` maps each slot to its Hive token.
 const HIVE: Palette = Palette {
+    borrowed_ansi: false,
     background: 0x111318,
     foreground: 0xc9ccd1,
     // The accent at about 35% over the background.
@@ -120,6 +127,7 @@ const HIVE: Palette = Palette {
 /// in every theme, except `working`: it is also text (run checks, diff counts,
 /// spinners), and Hive's #4ade80 reads at about 1.6:1 on white.
 const HIVE_LIGHT: Palette = Palette {
+    borrowed_ansi: false,
     background: 0xffffff,
     foreground: 0x121722,
     selection: 0xfce0b2,
@@ -196,15 +204,16 @@ const THEMES: &[(&str, &str)] = &[
     ("t3-dark", include_str!("../defaults/themes/t3-dark.json")),
 ];
 
-/// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
+/// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's. `ansi` and `selection` left out come from
+/// Graphite or Paper, by the background's lightness, so three colors make a theme: background, foreground and `colors.accent`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeFile {
     background: String,
     foreground: String,
-    selection: String,
+    selection: Option<String>,
     cursor: Option<String>,
-    ansi: [String; 16],
+    ansi: Option<[String; 16]>,
     #[serde(default)]
     colors: BTreeMap<String, String>,
 }
@@ -421,18 +430,54 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
         let h = v.trim().trim_start_matches('#');
         (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
     };
-    let mut ansi = [0; 16];
-    for (i, v) in f.ansi.iter().enumerate() {
+    let background = c("background", &f.background)?;
+    let base = if is_light(background) { &PAPER } else { &GRAPHITE };
+    let mut ansi = base.ansi;
+    for (i, v) in f.ansi.iter().flatten().enumerate() {
         ansi[i] = c(&format!("ansi[{i}]"), v)?;
     }
+    let selection = f.selection.as_deref().map(|v| c("selection", v)).transpose()?.unwrap_or(base.selection);
+    let borrowed_ansi = f.ansi.is_none();
     for (k, v) in &f.colors {
         if parse_hex(v).is_none() {
             return Err(format!("themes/{name}.json: colors.{k}: {v:?} is not #rrggbb or #rrggbbaa"));
         }
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
-    let p = Palette { background: c("background", &f.background)?, foreground: c("foreground", &f.foreground)?, selection: c("selection", &f.selection)?, cursor, ansi, status: None, colors: &[] };
+    let status = if borrowed_ansi { base.status } else { None };
+    let p = Palette { background, foreground: c("foreground", &f.foreground)?, selection, cursor, ansi, status, colors: &[], borrowed_ansi };
     Ok((p, f.colors))
+}
+
+#[test]
+fn three_colors_make_a_theme_that_holds_the_contrast_floors() {
+    for (background, foreground, accent) in
+        [("#282a36", "#f8f8f2", "#ff79c6"), ("#000000", "#ffffff", "#00aaff"), ("#3b4252", "#eceff4", "#88c0d0"), ("#fdf6e3", "#586e75", "#268bd2"), ("#e8e8f0", "#222233", "#7a45c8")]
+    {
+        let text = serde_json::json!({"background": background, "foreground": foreground, "colors": {"accent": accent}}).to_string();
+        let (p, o) = parse_theme_file("mine", &text).unwrap();
+        let t = resolve(&p, &o);
+        assert_eq!((t["background"].as_str(), t["terminal_foreground"].as_str(), t["accent"].as_str()), (background, foreground, accent));
+        for (token, least) in [("foreground", 4.5), ("muted", 4.5), ("danger", 4.5), ("dim", 3.0), ("blocked", 3.0), ("working", 3.0), ("warning", 3.0), ("info", 3.0), ("focus", 3.0)] {
+            let got = least_contrast(&t, parse_hex(&t[token]).unwrap()).unwrap();
+            assert!(got >= least, "{background}: {token} {} has {got:.2}:1", t[token]);
+        }
+        assert!(contrast(parse_hex(&t["primary_foreground"]).unwrap(), parse_hex(accent).unwrap()) >= TEXT_CONTRAST, "{background}: the label of a button");
+        assert!(apart(&t["blocked"], &t["danger"]) >= 8.0, "{background}: needs you {} and Delete {}", t["blocked"], t["danger"]);
+    }
+}
+
+#[test]
+fn a_theme_with_its_own_terminal_colors_keeps_them_and_a_set_color_is_never_lifted() {
+    let own = r##"{"background": "#282a36", "foreground": "#f8f8f2", "colors": {"accent": "#ff79c6", "dim": "#30323e"}}"##;
+    let (p, o) = parse_theme_file("mine", own).unwrap();
+    assert_eq!(resolve(&p, &o)["dim"], "#30323e");
+    let faint = serde_json::json!({"background": "#282a36", "foreground": "#f8f8f2", "ansi": vec!["#303240"; 16]}).to_string();
+    let (p, o) = parse_theme_file("mine", &faint).unwrap();
+    let t = resolve(&p, &o);
+    assert_eq!((t["blocked"].as_str(), t["danger"].as_str()), ("#303240", "#303240"));
+    assert_eq!(t["selection"], hex(GRAPHITE.selection), "selection is optional by itself");
+    assert!(parse_theme_file("mine", r##"{"background": "#282a36", "foreground": "#f8f8f2", "ansi": ["#000000"]}"##).is_err(), "a short ansi list is a mistake, not a choice");
 }
 
 #[test]
@@ -588,6 +633,9 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    if p.borrowed_ansi {
+        lift_borrowed_colors(&mut t, overrides);
+    }
     // One drag color for every edge, divider, grip and tab (Hayden: the
     // Agents panel's blue). It follows the final accent unless a theme sets it.
     if !t.contains_key(DRAG)
@@ -603,6 +651,26 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     }
     add_component_tokens(&mut t);
     t
+}
+
+/// Brings the text and status colors that a theme did not pick up to the contrast floors on its own page. Only for a theme
+/// without `ansi`: in one that has it, the colors are the author's, and a change would alter themes people already use.
+fn lift_borrowed_colors(t: &mut Theme, set: &BTreeMap<String, String>) {
+    for (token, from, least) in [
+        ("muted", "muted", TEXT_CONTRAST),
+        ("dim", "dim", EDGE_CONTRAST),
+        ("working", "working", EDGE_CONTRAST),
+        ("blocked", "blocked", EDGE_CONTRAST),
+        ("danger", "ansi1", TEXT_CONTRAST),
+        ("warning", "ansi3", EDGE_CONTRAST),
+        ("info", "ansi4", EDGE_CONTRAST),
+    ] {
+        if !set.contains_key(token)
+            && let Some(color) = toward_ink(t, from, least)
+        {
+            t.insert(token.to_owned(), color);
+        }
+    }
 }
 
 /// A theme's colors with the person's over them. Their `ring` is the border at rest also over a theme that sets `field_border`,
