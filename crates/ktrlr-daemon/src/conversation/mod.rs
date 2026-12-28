@@ -5906,7 +5906,7 @@ pub fn conversation_handlers(router: &mut Router) {
     });
     router.bind_free::<ConversationQueueRemove>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;
-        queue::remove(inner, input)
+        queue::remove(inner, caller, input)
     });
     router.bind_free::<ConversationQueueSend>(|inner, caller, mut input| {
         input.terminal = agent_of(inner, caller, &input.session, &input)?;

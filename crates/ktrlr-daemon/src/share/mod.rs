@@ -28,7 +28,7 @@ use ktrlr_proto::Topic;
 use serde_json::json;
 
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
-pub(crate) use self::ops::{forwarded_decider, person_says_yes, share_handlers};
+pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, share_handlers};
 use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
@@ -1333,6 +1333,22 @@ pub(crate) fn editor_wrote(state: &mut State, ticket: &str, item: &str) {
     changed(state, vec![id]);
 }
 
+/// The host took the Editor's queued message with ticket `ticket` out of the queue (`conversation.queue_remove`, which the app's Edit runs too):
+/// the guest's proposal is turned down by `by`, the caller as `caller_decider` reads it, and logged so.
+pub(crate) fn editor_taken_out(state: &mut State, ticket: &str, by: ShareDecider) {
+    let now = state.shares.now();
+    let Some((id, proposal)) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.turn_down_ticket(ticket, now, by.clone()).map(|proposal| (id.clone(), proposal))) else { return };
+    ops::log_rejected(state, &id, &proposal);
+    changed(state, vec![id]);
+}
+
+/// The queued write of the Editor's message with ticket `ticket` failed before the message had a row, so the conversation parks it as not
+/// sent (`why`). The guest's proposal reads as not delivered, and the ticket goes with it.
+pub(crate) fn editor_not_sent(state: &mut State, ticket: &str, why: &str) {
+    let Some(id) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.ticket_not_sent(ticket, why).then(|| id.clone())) else { return };
+    changed(state, vec![id]);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ConversationStep<'a> {
     Keep,
@@ -1538,6 +1554,7 @@ fn release_idle_engine(inner: &Arc<Inner>) {
 mod tests {
     use ::share::EndpointConfig;
     use ktrlr_ops::agent::conversation::ItemKind;
+    use ktrlr_ops::agent::share::ShareDeciderKind;
 
     use std::sync::atomic::AtomicU64;
 
@@ -2646,6 +2663,30 @@ mod tests {
             assert_eq!(proposal_state(&state).0, ProposalState::Dropped, "{how}");
             assert!(editor_may_write(&state, &ticket).is_err(), "{how}: the write that comes later sends nothing");
         }
+    }
+
+    #[test]
+    fn a_queued_message_the_host_takes_out_is_turned_down_by_the_host_and_lowering_brings_no_card() {
+        let (mut state, _key, ticket, guest) = an_editors_message_with_a_ticket();
+        editor_taken_out(&mut state, &ticket, ShareDecider { kind: ShareDeciderKind::Person, name: "Priya".to_owned() });
+        let view = &state.shares.hosted["sh-1"].proposals[0].view;
+        assert_eq!((view.state, view.by_role, view.decided_by.as_ref().map(|by| (by.kind, by.name.as_str()))), (ProposalState::Rejected, false, Some((ShareDeciderKind::Person, "Priya"))));
+        assert!(editor_may_write(&state, &ticket).is_err(), "no write of the row sends it later");
+        let now = state.shares.now();
+        state.shares.hosted.get_mut("sh-1").unwrap().set_role(guest, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
+        assert_eq!(proposal_state(&state).0, ProposalState::Rejected, "no card comes back for a message the host took out");
+    }
+
+    #[test]
+    fn a_queued_write_that_fails_before_its_row_reads_as_not_delivered_and_lowering_brings_no_second_copy() {
+        let (mut state, _key, ticket, guest) = an_editors_message_with_a_ticket();
+        editor_not_sent(&mut state, &ticket, "the agent did not start");
+        let view = &state.shares.hosted["sh-1"].proposals[0].view;
+        assert_eq!((view.state, view.item.as_deref(), view.not_sent.as_deref()), (ProposalState::Approved, None, Some("the agent did not start")), "never read as sent");
+        assert!(editor_may_write(&state, &ticket).is_err());
+        let now = state.shares.now();
+        state.shares.hosted.get_mut("sh-1").unwrap().set_role(guest, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
+        assert_eq!(proposal_state(&state).0, ProposalState::Approved, "the parked row is the only copy: no card beside it");
     }
 
     #[test]

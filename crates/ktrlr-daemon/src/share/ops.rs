@@ -532,6 +532,11 @@ pub(super) fn log_written(state: &mut State, id: &str, proposal: &str, item: &st
     }
 }
 
+/// Logs that the host took an Editor's queued message out before it reached the agent (`super::editor_taken_out`).
+pub(super) fn log_rejected(state: &mut State, id: &str, proposal: &str) {
+    log_decision(state, id, proposal, None);
+}
+
 fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Option<&str>) {
     let Some(row) = state.shares.hosted.get(id).and_then(|hosted| hosted.decision_row(proposal, on_behalf_of)) else { return };
     if let Err(e) = state.sessions.record_share_decision(&row) {
@@ -806,6 +811,11 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
         return (ShareDecider { kind: ShareDeciderKind::Agent, name: name.clone() }, Some(name));
     }
     (ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }, None)
+}
+
+/// Who a call that is no `share.approve` or `share.reject` but still decides a proposal is recorded as: the same rule, with no name given.
+pub(crate) fn caller_decider(state: &State, caller: Option<&Caller>) -> ShareDecider {
+    decider(state, caller, None).0
 }
 
 /// The person who says yes to editors' messages going straight to the agent in every mode (Hayden, #430). An agent session's call, a

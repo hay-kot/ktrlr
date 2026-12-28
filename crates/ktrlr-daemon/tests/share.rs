@@ -2959,6 +2959,69 @@ fn with_the_yes_an_editors_message_waits_in_the_queue_and_a_lowered_role_or_an_e
 }
 
 #[test]
+fn a_host_who_removes_or_edits_an_editors_queued_message_turns_it_down_and_the_agent_gets_only_the_hosts_words() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shows_its_env = HOLDING_ACP.replacen("#!/bin/sh\n", "#!/bin/sh\nprintf '%s\\n%s\\n' \"$KTRLR_SESSION\" \"$KTRLR_TOKEN\" > \"$0.env\"\n", 1);
+    let agent = executable(&host.paths.config_home.join("bin/gemini"), &shows_its_env);
+    let shared = in_conversation_view(&host, &mut hconn, &agent.to_string_lossy());
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle");
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", agent.display())).map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    let queue = |v: &Value| v["queue"].as_array().cloned().unwrap_or_default();
+    hconn.call("conversation.send", json!({"session": shared, "text": "one"})).unwrap();
+    wait_for("the agent reads the first prompt", || prompts().len() == 1);
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": made["code"], "name": "Alex Kim"})).unwrap();
+    let mut p = Pair { share: made["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared };
+    let (gid, _) = p.live("Alex Kim");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "editor", "straight_to_agent": true})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["can"].as_array().is_some_and(|can| can.contains(&json!("send"))));
+
+    let removed = p.propose("drop this");
+    p.host_sees(&removed, "approved");
+    let edited = p.propose("fix the parser");
+    p.host_sees(&edited, "approved");
+    let waits = conversation_until(&mut p.hconn, &p.shared, |v| queue(v).len() == 2);
+    let row = |text: &str| queue(&waits).iter().find(|row| row["text"].as_str().is_some_and(|t| t.contains(text))).map(|row| row["id"].as_str().unwrap().to_owned()).unwrap();
+
+    // An agent can take a row out too (ktrl or MCP): the log names that agent, not the person.
+    let env = test_support::wait_for_some("the agent wrote its session and token", || {
+        let text = std::fs::read_to_string(format!("{}.env", agent.display())).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2 && !lines[1].is_empty()).then_some(lines)
+    });
+    let mut session = Conn::connect(&p.host.paths.socket);
+    session.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
+    session.call("conversation.queue_remove", json!({"session": p.shared, "id": row("drop this")})).unwrap();
+    let turned_down = p.host_sees(&removed, "rejected");
+    let by_agent = &proposal_in(&turned_down, &removed)["decided_by"];
+    assert_eq!(by_agent["kind"], "agent", "{turned_down}");
+    assert!(by_agent["name"].as_str().unwrap().contains(&p.shared), "a verified session is recorded as itself: {turned_down}");
+    // The app's Edit is the same remove, by the person, and the words go to the agent as the host's own message.
+    p.hconn.call("conversation.queue_remove", json!({"session": p.shared, "id": row("fix the parser")})).unwrap();
+    let edited_view = p.host_sees(&edited, "rejected");
+    assert_eq!(proposal_in(&edited_view, &edited)["decided_by"]["kind"], "person", "{edited_view}");
+    p.hconn.call("conversation.queue", json!({"session": p.shared, "id": "q-edited", "text": "fix the parser, and the lexer"})).unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| queue(v).len() == 1);
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
+    let after = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
+    assert!(listed(&after).iter().all(|x| x["state"] != "waiting"), "lowering brings no card back for a message the host took out: {after}");
+    std::fs::write(format!("{}.go1", agent.display()), "").unwrap();
+    wait_for("the agent reads the host's words", || prompts().len() == 2);
+    let sent: Value = serde_json::from_str(&prompts()[1]).unwrap();
+    assert_eq!(sent["params"]["prompt"], json!([{"text": "fix the parser, and the lexer", "type": "text"}]), "only the host's words, with no guest's name on them: {:?}", prompts());
+    let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+    let decided: Vec<(&str, &str)> = log["decisions"].as_array().unwrap().iter().map(|d| (d["decision"].as_str().unwrap(), d["decided_by"]["kind"].as_str().unwrap())).collect();
+    assert_eq!(decided.len(), 2, "{log}");
+    for kind in ["agent", "person"] {
+        assert!(decided.contains(&("rejected", kind)), "the log keeps who took each row out: {log}");
+    }
+}
+
+#[test]
 fn with_the_yes_an_editors_message_queued_behind_a_turn_goes_when_the_turn_ends_and_is_logged_then() {
     let host = Host::start();
     let mut hconn = host.conn();

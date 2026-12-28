@@ -11,6 +11,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::{QueueState, QueuedPrompt, Timestamp};
 
 use super::{ConvKey, HandedBack, Inner, adapter, agent_word, now_ms, publish_changed, publish_item, publish_restarted, resolve, slot, take_unsent, unsent, view_of};
+use crate::Caller;
 use crate::errors::store_error;
 
 /// The id prefix of a message that `hold_until_turn_ends` queued, as opposed to a prompt the person queued.
@@ -252,10 +253,14 @@ pub(super) fn move_prompts(inner: &Arc<Inner>, input: ConversationQueueMoveIn) -
 }
 
 /// `conversation.queue_remove`.
-pub(super) fn remove(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Result<ConversationQueueRemoved, RpcError> {
+pub(super) fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationQueueItemIn) -> Result<ConversationQueueRemoved, RpcError> {
     let (key, ..) = key_of(inner, &input.session, input.terminal.as_deref())?;
     let mut state = inner.state();
     let removed = state.sessions.queue_remove(&key.session, &key.agent, &input.id).map_err(store_error)?;
+    if crate::share::is_editor_prompt(&input.id) {
+        let by = crate::share::caller_decider(&state, caller);
+        crate::share::editor_taken_out(&mut state, &input.id, by);
+    }
     publish_changed(&mut state, &key);
     let view = view_of(&state, &key, agent_word(&state, &key), false)?;
     Ok(ConversationQueueRemoved { view, removed: message(removed) })
@@ -369,6 +374,9 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
         && !taken_back
     {
         park_as_not_sent(inner, &mut state, key, prompt, &error.message);
+        if crate::share::is_editor_prompt(&prompt.id) {
+            crate::share::editor_not_sent(&mut state, &prompt.id, &error.message);
+        }
     }
     publish_changed(&mut state, key);
     drop(state);

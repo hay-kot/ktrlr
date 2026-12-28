@@ -292,6 +292,36 @@ impl Hosted {
         !taken.is_empty()
     }
 
+    /// The host took the Editor's message with ticket `ticket` out of the queue before it reached the agent: Remove, or Edit, which sends the
+    /// words as the host's own message. The proposal is turned down by `by`, so it reads neither as approved nor as sent, and no lowering
+    /// brings it back as a card. Answers the proposal, none when the ticket is not this share's.
+    pub(super) fn turn_down_ticket(&mut self, ticket: &str, now: u64, by: ShareDecider) -> Option<String> {
+        let (_, proposal) = self.tickets.remove(ticket)?;
+        self.queue_moved = true;
+        let at = self.proposals.iter().position(|p| p.view.id == proposal && p.view.state == ProposalState::Approved && p.view.item.is_none())?;
+        self.proposals[at].settled = Some(self.next_settled());
+        let view = &mut self.proposals[at].view;
+        view.state = ProposalState::Rejected;
+        view.by_role = false;
+        view.not_sent = None;
+        view.decided_by = Some(by);
+        view.decided_at = Some(now);
+        self.tell(&self.proposals[at]);
+        Some(proposal)
+    }
+
+    /// The write of the Editor's message with ticket `ticket` failed before the message had a row: the conversation shows it to the host as
+    /// not sent. The ticket goes, so a later lowering brings no second copy as a card, and the proposal stays approved with `not_sent`, as a
+    /// failed `share.approve` leaves it. Answers whether the ticket was this share's.
+    pub(super) fn ticket_not_sent(&mut self, ticket: &str, why: &str) -> bool {
+        let Some((_, proposal)) = self.tickets.remove(ticket) else { return false };
+        if let Some(at) = self.proposals.iter().position(|p| p.view.id == proposal && p.view.state == ProposalState::Approved && p.view.item.is_none()) {
+            self.proposals[at].view.not_sent = Some(why.to_owned());
+            self.tell(&self.proposals[at]);
+        }
+        true
+    }
+
     /// A guest takes back one of its own waiting proposals.
     pub(super) fn withdraw(&mut self, now: u64, guest: u8, id: &str) -> bool {
         self.guests.iter().any(|g| g.id == guest && g.state == ShareGuestState::Allowed) && self.settle_waiting(now, |p| p.guest == guest && p.id == id, ProposalState::Withdrawn, true)
