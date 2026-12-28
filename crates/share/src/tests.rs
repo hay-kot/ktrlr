@@ -36,7 +36,7 @@ async fn loopback() -> ShareEndpoint {
 }
 
 fn row(i: usize, text: String) -> Row {
-    Row { id: format!("i{i}"), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None, images: Vec::new() }
+    Row { id: format!("i{i}"), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None, images: Vec::new(), from: None }
 }
 
 /// The host's half of one share session: wait for the guest's hello, welcome it, stream rows, take a proposal.

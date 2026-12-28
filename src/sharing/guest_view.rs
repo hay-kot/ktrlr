@@ -997,9 +997,12 @@ mod tests {
         sync(&host, cx);
         assert_eq!(proposal_rows(&host, cx), [("p1".to_owned(), GuestLook::Sent)], "an older row with the same words is not the row the proposal became");
         let sent = cx.debug_bounds("conversation-bubble-proposal-2-p1").expect("the stand-in is still drawn");
-        daemon::apply_joined_row_for_test("local", "sj-ok", message("m3", "user", text));
+        let mut became = message("m3", "user", text);
+        became["from"] = json!({ "guest": 2, "name": "Alex" });
+        daemon::apply_joined_row_for_test("local", "sj-ok", became);
         sync(&host, cx);
         assert!(!drawn(cx, "conversation-proposal-2-p1") && proposal_rows(&host, cx).is_empty(), "the row goes once the transcript has its own");
+        assert!(drawn(cx, "conversation-sender-m3"), "it names its sender as the stand-in did");
         let real = cx.debug_bounds("conversation-bubble-m3").expect("the real row is drawn");
         assert_eq!((real.origin, real.size), (sent.origin, sent.size), "the real row stands exactly where the sent one did: no flash and no jump");
     }

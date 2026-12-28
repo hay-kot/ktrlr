@@ -27,6 +27,7 @@ mod history;
 mod proposals;
 mod queue;
 mod quotes;
+mod senders;
 mod session_info;
 mod share;
 mod shells;
@@ -313,6 +314,8 @@ pub struct ConversationView {
     list: ListState,
     /// What the items say as a whole, for `seen_revision`.
     facts: Facts,
+    /// People share the conversation now, as the name lines were last measured (`senders`).
+    shared_now: bool,
     /// The held conversation's `revision` the list matches, and each item's, so a change remeasures only what moved.
     seen_revision: u64,
     seen_items: Vec<daemon::ItemMark>,
@@ -1182,6 +1185,7 @@ impl ConversationView {
             plan_notes: std::collections::HashMap::new(),
             list,
             facts: Facts::default(),
+            shared_now: false,
             seen_revision: 0,
             seen_items: Vec::new(),
             seen_live: false,
@@ -1322,7 +1326,8 @@ impl ConversationView {
         for ix in facts.turn_cards.moved(&self.facts.turn_cards) {
             self.list.remeasure_items(ix..ix + 1);
         }
-        self.facts = facts;
+        let was = std::mem::replace(&mut self.facts, facts);
+        self.remeasure_senders(&was.senders, self.shared_now);
         self.seen_revision = revision;
         self.seen_items = items;
         true
@@ -2180,6 +2185,7 @@ impl ConversationView {
                     .flex_col()
                     .items_end()
                     .gap(z(space::STACK))
+                    .children(self.sender_line(&id))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
                     .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, window, cx)))
                     .children(self.approval_caption(&id))
@@ -4020,6 +4026,7 @@ struct Facts {
     /// Background shells, the dismissed ones too.
     shells: Vec<shells::Shell>,
     turn_cards: turn_card::Cards,
+    senders: senders::Senders,
 }
 
 impl Facts {
@@ -4034,6 +4041,7 @@ impl Facts {
             subagents: session_info::shown(session_info::lineage(&c.items, stopped)),
             shells: shells::shells(&c.items, stopped),
             turn_cards: turn_card::Cards::of(&c.items, &c.view),
+            senders: senders::Senders::of(&c.items),
         }
     }
 }

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::senders::Sender;
 use super::{ConversationView, ConversationViewEvent, bubble_segments, capped_to, gap_before, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
@@ -142,6 +143,7 @@ impl ConversationView {
     /// Takes the daemons' proposals in: notes the ones that start to wait, and remeasures the feed's last row when what it draws
     /// changed. Whether it did.
     pub(super) fn sync_proposals(&mut self) -> bool {
+        let shared_moved = self.sync_shared();
         let held = self.held_proposals();
         let known: HashSet<String> = held.iter().map(|(owner, p)| p.qualified(owner)).collect();
         let waiting: HashSet<String> = held.iter().filter(|(_, p)| p.state == ProposalState::Waiting).map(|(owner, p)| p.qualified(owner)).collect();
@@ -166,7 +168,7 @@ impl ConversationView {
         }
         let drawn = format!("{:?}", self.tail());
         if drawn == self.proposals.drawn {
-            return captioned_moved;
+            return captioned_moved || shared_moved;
         }
         self.proposals.drawn = drawn;
         let tail = self.seen_items.len();
@@ -185,15 +187,25 @@ impl ConversationView {
             *before = Some("user".to_owned());
             gap
         };
+        // The sender of the row above, among the rows drawn here: a stand-in names its sender as its message will once it is a row.
+        let mut above: Option<Sender> = None;
         match tail {
             Tail::Guest { host, offline, rows: guest } => {
                 for row in &guest {
-                    rows.push(self.guest_row(row, &host, offline, top(&mut before), window, cx));
+                    let sender = Sender::Guest { id: row.guest, name: row.name.clone() };
+                    let line = self.tail_line(&row.tag, &sender, above.as_ref());
+                    rows.push(self.guest_row(row, line, &host, offline, top(&mut before), window, cx));
+                    above = Some(sender);
                 }
             }
             Tail::Host { cards } => {
                 for card in &cards {
-                    rows.push(self.host_card(card, top(&mut before), window, cx));
+                    let sender = Sender::Guest { id: card.guest, name: card.author.clone() };
+                    let line = (card.look == CardLook::Sent).then(|| self.tail_line(&card.tag, &sender, above.as_ref())).flatten();
+                    rows.push(self.host_card(card, line, top(&mut before), window, cx));
+                    if card.look == CardLook::Sent {
+                        above = Some(sender);
+                    }
                 }
             }
         }
@@ -239,11 +251,12 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn guest_row(&self, row: &GuestRow, host: &str, offline: bool, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A guest's row, under `line`, the name line of its author (`tail_line`).
+    #[allow(clippy::too_many_arguments)]
+    fn guest_row(&self, row: &GuestRow, line: Option<AnyElement>, host: &str, offline: bool, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let slug = slug(&row.tag);
         let sent = row.look == GuestLook::Sent;
         let selector = format!("conversation-proposal-{slug}");
-        let author = row.author.clone().filter(|_| !sent).map(|name| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(name));
         let bubble = if row.mine || sent { self.proposal_bubble(&row.tag, &row.text, window, cx) } else { self.plain_proposal(&slug, &row.text) };
         div()
             .id(SharedString::from(selector.clone()))
@@ -253,7 +266,7 @@ impl ConversationView {
             .flex()
             .flex_col()
             .gap(z(space::STACK))
-            .child(div().w_full().flex().flex_col().items_end().gap(z(space::TIGHT)).when(!sent, |d| d.opacity(tokens::fade::INACTIVE)).children(author).child(bubble))
+            .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).when(!sent, |d| d.opacity(tokens::fade::INACTIVE)).children(line).child(bubble))
             .children(self.guest_caption(row, host, offline, &slug, cx))
             .into_any_element()
     }
@@ -305,7 +318,8 @@ impl ConversationView {
     }
 
     /// The host's card for one proposal, drawn like a tool's permission card: who wrote it, the whole text, Reject and Approve.
-    fn host_card(&self, card: &Card, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The host's card, or the stand-in of an approved one under `line`, the name line of its author (`tail_line`).
+    fn host_card(&self, card: &Card, line: Option<AnyElement>, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let slug = slug(&card.tag);
         if card.look == CardLook::Sent {
             let selector = format!("conversation-proposal-{slug}");
@@ -315,7 +329,7 @@ impl ConversationView {
                 .debug_selector(move || selector.clone())
                 .px(self.lane_padding())
                 .pt(z(top))
-                .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).child(bubble).children(match &card.not_sent {
+                .child(div().w_full().flex().flex_col().items_end().gap(z(space::STACK)).children(line).child(bubble).children(match &card.not_sent {
                     Some(why) => {
                         Some(not_delivered_line(&format!("conversation-card-not-delivered-{slug}"), not_delivered_words(self.joined_share().is_some(), &crate::programs::name(&self.agent), why)))
                     }
@@ -702,10 +716,13 @@ mod tests {
         news(&host, cx, arr(vec![alex.clone()]), approved("p1", text));
         assert!(!drawn(cx, "conversation-card-1-p1") && !drawn(cx, "conversation-card-approve-1-p1"), "the card's buttons are gone");
         let sent = cx.debug_bounds("conversation-bubble-proposal-1-p1").expect("the text that went out is drawn as the message it becomes");
-        hold_items("card-ok", items(&[("u1", "user", "Fix the QC checkout"), ("a1", "assistant", "Mapped QC to CA-QC."), ("u2", "user", text)]));
+        let mut rows = items(&[("u1", "user", "Fix the QC checkout"), ("a1", "assistant", "Mapped QC to CA-QC."), ("u2", "user", text)]);
+        rows[2]["from"] = json!({"guest": 1, "name": "Alex Kim"});
+        hold_items("card-ok", rows);
         follow(&host, cx);
         assert!(!drawn(cx, "conversation-proposal-1-p1"), "the real row has arrived, so the stand-in goes");
         let real = cx.debug_bounds("conversation-bubble-u2").expect("the real row is drawn");
+        assert!(drawn(cx, "conversation-sender-u2"), "it names its sender as the stand-in did");
         assert_eq!((real.origin, real.size), (sent.origin, sent.size), "the real row stands where the sent text stood");
         assert_eq!(cx.debug_bounds("conversation-composer-area"), Some(composer));
     }

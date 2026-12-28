@@ -124,6 +124,29 @@ pub(super) fn sent_text(author_name: &str, text: &str) -> String {
     crate::conversation::plain_for_agent(&format!("<guest name=\"{name}\">\n{}\n</guest>", escape_guest_tags(text)))
 }
 
+/// The guest's words in `sent`, a text `sent_text` made: the block taken off and each `&lt;` that `escape_guest_tags` put before a tag
+/// turned back into `<`. None for text of any other shape. This reads the shape only: it is for text the daemon already knows it sent
+/// (`super::sender_of`), never a reason on its own to believe a name. A guest who typed `&lt;guest` itself gets `<guest` back.
+pub(super) fn words_of(sent: &str) -> Option<String> {
+    // `sent_text` puts the block behind the one plain-text character of `plain_for_agent`.
+    let rest = sent.strip_prefix('\u{200B}')?.strip_prefix("<guest name=\"")?;
+    let (_, rest) = rest.split_once("\">\n")?;
+    let body = rest.strip_suffix("\n</guest>")?;
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at..].starts_with(&['&', 'l', 't', ';']) && starts_guest_tag(&chars[at + 4..]) {
+            out.push('<');
+            at += 4;
+        } else {
+            out.push(chars[at]);
+            at += 1;
+        }
+    }
+    Some(out)
+}
+
 /// The digest of a proposal's exact text: SHA-256, in lower-case hex. A host that approves with the digest it was shown can never send other text.
 pub(super) fn digest_of(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))

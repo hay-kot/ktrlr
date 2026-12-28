@@ -94,11 +94,11 @@ impl Proposal {
         shown_name(&self.author_name)
     }
 
-    /// The text the host decides on: what the daemon says the agent gets, or the guest's words from a daemon that does not say.
-    /// The daemon starts every approved message with one U+200B so the agent's CLI takes it as words, never as a command
-    /// (`plain_for_agent`). It is the daemon's mark, not the guest's, so the card does not show it as a hidden character.
+    /// The text the host decides on: the guest's words as typed. The daemon makes what the agent gets from them alone, the words in a
+    /// block that names the author the card shows (`sent`), and an approval carries the digest of that text, so the card need not show
+    /// the block.
     pub fn approved_text(&self) -> &str {
-        if self.sent.is_empty() { &self.text } else { self.sent.strip_prefix('\u{200B}').unwrap_or(&self.sent) }
+        &self.text
     }
 
     /// Who answered it, in words; none while it waits.
@@ -444,9 +444,10 @@ pub struct GuestRow {
     /// The guest and the proposal's id, for selectors.
     pub tag: String,
     pub id: String,
-    /// The author's name, on another guest's row only.
-    pub author: Option<String>,
     pub mine: bool,
+    /// The author, for the name line a sent row's stand-in draws as its message will.
+    pub guest: u8,
+    pub name: String,
     pub text: String,
     pub look: GuestLook,
 }
@@ -475,7 +476,7 @@ pub fn guest_rows(owner: &str, proposals: &[Proposal], over: bool, dismissed: &H
                 ProposalState::Rejected if p.mine => GuestLook::Rejected,
                 _ => return None,
             };
-            Some(GuestRow { key: p.qualified(owner), tag: p.key(), id: p.id.clone(), author: (!p.mine).then(|| p.author()), mine: p.mine, text: p.text.clone(), look })
+            Some(GuestRow { key: p.qualified(owner), tag: p.key(), id: p.id.clone(), mine: p.mine, guest: p.guest, name: p.author(), text: p.text.clone(), look })
         })
         .collect()
 }
@@ -500,9 +501,10 @@ pub struct Card {
     pub share: String,
     pub guest: u8,
     pub author: String,
-    /// What the agent gets if the host approves it (`Proposal::approved_text`). The warnings in `notes` are about the guest's own words.
+    /// The guest's words (`Proposal::approved_text`), which the warnings in `notes` are about too.
     pub text: String,
-    /// The digest of `text`: the card sends this one, the one of the text it drew, and never asks for a fresh one at click time.
+    /// The digest of what the agent gets for `text`: the card sends this one, the one of the text it drew, and never asks for a fresh one
+    /// at click time.
     pub digest: Option<String>,
     pub at: u64,
     pub look: CardLook,
@@ -894,8 +896,8 @@ mod tests {
         let rows = guest_rows("local/sj-1", &all, false, &HashSet::new(), no_row);
         let looks: Vec<(&str, GuestLook)> = rows.iter().map(|r| (r.id.as_str(), r.look)).collect();
         assert_eq!(looks, [("w", GuestLook::Waiting), ("o", GuestLook::Waiting), ("r", GuestLook::Rejected), ("s", GuestLook::Sent), ("n", GuestLook::NotSent)]);
-        assert_eq!(rows[0].author, None, "a guest's own row has no name");
-        assert_eq!(rows[1].author.as_deref(), Some("Alex Kim"), "another guest's row names its author");
+        assert_eq!((rows[0].mine, rows[1].mine), (true, false));
+        assert_eq!((rows[1].guest, rows[1].name.as_str()), (3, "Alex Kim"), "each row names its author, for the name line over it");
         let over = guest_rows("local/sj-1", &all, true, &HashSet::new(), no_row);
         assert!(over.iter().filter(|r| r.look == GuestLook::NotSent).count() == 3, "what waited when the share ended is not sent");
         let hidden: HashSet<String> = [all[2].qualified("local/sj-1")].into();
@@ -951,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_shows_what_the_agent_gets_with_the_digest_that_names_it_and_warns_about_the_guests_words() {
+    fn the_card_shows_the_guests_words_with_the_digest_of_what_the_agent_gets_and_warns_about_them() {
         let share = share_with(
             "allowed",
             "allowed",
@@ -961,9 +963,9 @@ mod tests {
             ]),
         );
         let cards = host_cards(&share, &HashSet::new(), no_row);
-        assert_eq!((cards[0].text.as_str(), cards[0].digest.as_deref()), ("<guest name=\"Alex\">\nread @a.txt\n</guest>", Some("d-sent")), "the daemon's leading mark is not shown");
+        assert_eq!((cards[0].text.as_str(), cards[0].digest.as_deref()), ("read @a.txt", Some("d-sent")), "the words alone, never the block the agent gets");
         assert!(cards[0].notes.iter().any(|note| note.contains("@a.txt")), "the warnings read the guest's words: {:?}", cards[0].notes);
-        assert_eq!((cards[1].text.as_str(), cards[1].digest.as_deref()), ("older daemon", Some("d-text")), "an older daemon sends no sent text: the card shows the words");
+        assert_eq!((cards[1].text.as_str(), cards[1].digest.as_deref()), ("older daemon", Some("d-text")), "an older daemon sends no sent text: the same words");
     }
 
     #[test]

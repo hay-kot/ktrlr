@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
-use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
     ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView,
     MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
@@ -286,9 +286,11 @@ pub(super) fn item_of(row: Row) -> Item {
         nested_in: tool.nested_in,
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
+    // A host names only the sender of a user row, with a name it cleaned; a guest cleans it again, as it does a proposal's author.
+    let from = row.from.filter(|_| kind == ItemKind::User).map(|from| MessageFrom { guest: from.guest.0, name: ::share::wire::clean_name(&from.name).unwrap_or_else(|| "a guest".to_owned()) });
     let images =
         row.images.into_iter().take(MAX_ROW_IMAGES).map(|image| ImageRef { id: image.id, name: image.name, media_type: image.media_type, path: None, available: false, note: image.note }).collect();
-    Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None }
+    Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None, from }
 }
 
 /// Words from the host that a guest shows: no control characters, at most `MAX_REASON_CHARS`.
@@ -1837,7 +1839,7 @@ mod tests {
     use super::*;
 
     fn row(id: &str, text: &str) -> Row {
-        Row { id: id.into(), kind: RowKind::Assistant, text: text.into(), tool: None, event: None, streaming: false, parent: None, images: Vec::new() }
+        Row { id: id.into(), kind: RowKind::Assistant, text: text.into(), tool: None, event: None, streaming: false, parent: None, images: Vec::new(), from: None }
     }
 
     fn joined() -> Joined {
@@ -1882,6 +1884,7 @@ mod tests {
             streaming: true,
             parent: Some("agent-1".into()),
             images: Vec::new(),
+            from: None,
         };
         let item = item_of(tool);
         assert_eq!((item.id.as_str(), item.kind, item.streaming, item.parent.as_deref()), ("t1", ItemKind::Tool, true, Some("agent-1")));
@@ -1900,6 +1903,7 @@ mod tests {
             streaming: false,
             parent: None,
             images: Vec::new(),
+            from: None,
         };
         let event = item_of(event).event.expect("the event");
         assert_eq!((event.kind, event.summary.as_str(), event.failed), (EventKind::Task, "Background command failed", true));
@@ -2232,6 +2236,14 @@ mod tests {
     }
 
     #[test]
+    fn a_user_row_keeps_the_guest_the_host_named_with_the_name_cleaned_again() {
+        let said = |kind, name: &str| Row { kind, text: "hi".into(), from: Some(::share::wire::RowFrom { guest: ::share::wire::GuestId(2), name: name.into() }), ..row("u1", "hi") };
+        assert_eq!(item_of(said(RowKind::User, "Alex")).from, Some(MessageFrom { guest: 2, name: "Alex".into() }));
+        assert_eq!(item_of(said(RowKind::User, "Al\u{202e}ex")).from.map(|f| f.name).as_deref(), Some("a guest"), "a name the host should not have sent");
+        assert_eq!(item_of(said(RowKind::Assistant, "Alex")).from, None, "only a person's message has a sender");
+    }
+
+    #[test]
     fn a_kind_or_status_a_newer_host_sends_still_shows_as_something_readable() {
         let odd = Row {
             id: "x".into(),
@@ -2242,6 +2254,7 @@ mod tests {
             streaming: false,
             parent: None,
             images: Vec::new(),
+            from: None,
         };
         let item = item_of(odd);
         assert_eq!((item.kind, item.text.as_str()), (ItemKind::Notice, "hello"));

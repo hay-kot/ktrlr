@@ -10,7 +10,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use ::share::wire::{GuestMsg, HostMsg, Row, RowEvent, RowImage, RowKind, RowTool, RowToolStatus, Status};
+use ::share::wire::{GuestId, GuestMsg, HostMsg, Row, RowEvent, RowFrom, RowImage, RowKind, RowTool, RowToolStatus, Status};
 use ::share::{
     Code, EndpointId, Invite, Link, LinkError, LinkHandle, LinkReader, LinkWriter, Listener, Mailbox, MailboxChannel, MailboxError, Nameplate, PairError, Password, PeerAddr, RefuseWhy, RoomHost,
     ShareEndpoint, ShareRuntime, pairing,
@@ -815,6 +815,7 @@ pub(crate) fn row_of(item: &Item) -> Row {
         streaming: item.streaming,
         parent: item.parent.clone(),
         images: item.images.iter().take(::share::wire::MAX_ROW_IMAGES).map(image_of).collect(),
+        from: item.from.as_ref().map(|from| RowFrom { guest: GuestId(from.guest), name: from.name.clone() }),
     }
 }
 
@@ -890,7 +891,20 @@ mod tests {
     use ::share::RoomGuest;
 
     fn item(id: &str, kind: ItemKind) -> Item {
-        Item { id: id.into(), kind, text: String::new(), tool: None, event: None, images: Vec::new(), streaming: false, started_at: Some(1), ended_at: Some(2), parent: None, not_sent: None }
+        Item {
+            id: id.into(),
+            kind,
+            text: String::new(),
+            tool: None,
+            event: None,
+            images: Vec::new(),
+            streaming: false,
+            started_at: Some(1),
+            ended_at: Some(2),
+            parent: None,
+            not_sent: None,
+            from: None,
+        }
     }
 
     #[test]
@@ -1037,7 +1051,7 @@ mod tests {
     }
 
     fn row(id: &str, text: String) -> Row {
-        Row { id: id.into(), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None, images: Vec::new() }
+        Row { id: id.into(), kind: RowKind::Assistant, text, tool: None, event: None, streaming: false, parent: None, images: Vec::new(), from: None }
     }
 
     fn start(rt: &ShareRuntime, wired: &mut Wired, timing: Timing) -> (Outbox, std::sync::mpsc::Receiver<Report>, mpsc::Receiver<()>) {

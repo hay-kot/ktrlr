@@ -90,6 +90,13 @@ impl SessionStore {
         Ok(())
     }
 
+    /// The approved decision whose sent text has `digest`, on session `session`: how the daemon knows a user row is a guest's message
+    /// it sent, after a restart and after the share ended. The newest one when the same words went more than once.
+    pub fn approved_share_decision(&self, machine: &str, session: &str, digest: &str) -> Result<Option<ShareDecisionRow>, SessionError> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM share_decisions WHERE machine = ?1 AND session = ?2 AND digest = ?3 AND decision = 'approved' ORDER BY id DESC LIMIT 1"))?;
+        Ok(stmt.query_map(params![machine, session, digest], row)?.next().transpose()?)
+    }
+
     /// The newest decisions first, at most `limit`, of one share and one session when given.
     pub fn share_decisions(&self, machine: &str, share: Option<&str>, session: Option<&str>, limit: usize) -> Result<Vec<ShareDecisionRow>, SessionError> {
         let mut stmt =
@@ -156,6 +163,19 @@ mod tests {
         store.record_share_decision(&ShareDecisionRow { guest_role: Some("viewer".into()), ..decision("new", "rejected") }).unwrap();
         let kept = store.share_decisions("local", Some("sh-1"), None, 10).unwrap();
         assert_eq!(kept.iter().map(|d| (d.proposal.as_str(), d.guest_role.as_deref())).collect::<Vec<_>>(), [("new", Some("viewer")), ("old", None)]);
+    }
+
+    #[test]
+    fn only_an_approved_row_of_the_session_vouches_for_a_digest() {
+        let store = SessionStore::open_in_memory().unwrap();
+        store.record_share_decision(&ShareDecisionRow { digest: "d-ok".into(), ..decision("p1", "approved") }).unwrap();
+        store.record_share_decision(&ShareDecisionRow { digest: "d-no".into(), ..decision("p2", "rejected") }).unwrap();
+        store.record_share_decision(&ShareDecisionRow { digest: "d-ok".into(), guest: 3, guest_name: "Sam".into(), share: "sh-2".into(), ..decision("p1", "approved") }).unwrap();
+        let found = |session: &str, digest: &str| store.approved_share_decision("local", session, digest).unwrap().map(|d| (d.share, d.guest));
+        assert_eq!(found("s-1", "d-ok"), Some(("sh-2".into(), 3)), "the newest of the same words");
+        assert_eq!(found("s-1", "d-no"), None, "a rejected proposal never reached the agent");
+        assert_eq!(found("s-9", "d-ok"), None, "another session's row");
+        assert_eq!(store.approved_share_decision("box", "s-1", "d-ok").unwrap(), None, "another machine's row");
     }
 
     #[test]

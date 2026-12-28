@@ -5765,6 +5765,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -5863,6 +5874,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -5975,6 +6007,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -7094,6 +7137,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -7192,6 +7246,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -7304,6 +7379,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -8344,6 +8430,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -8442,6 +8539,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -8554,6 +8672,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -9912,6 +10041,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -10010,6 +10150,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -10122,6 +10283,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -11162,6 +11334,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -11260,6 +11443,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -11372,6 +11576,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -12421,6 +12636,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -12519,6 +12745,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -12631,6 +12878,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -13670,6 +13928,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -13768,6 +14037,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -13880,6 +14170,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -15108,6 +15409,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -15206,6 +15518,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -15318,6 +15651,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -16361,6 +16705,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -16459,6 +16814,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -16571,6 +16947,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -17611,6 +17998,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -17709,6 +18107,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -17821,6 +18240,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -18866,6 +19296,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -18964,6 +19405,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -19076,6 +19538,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -20134,6 +20607,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -20232,6 +20716,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -20344,6 +20849,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -21384,6 +21900,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -21482,6 +22009,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -21594,6 +22142,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -22629,6 +23188,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -22727,6 +23297,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -22839,6 +23430,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -23710,6 +24312,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -23808,6 +24421,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -24612,6 +25246,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -24710,6 +25355,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -24822,6 +25488,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -25883,6 +26560,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -25981,6 +26669,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -26093,6 +26802,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -27218,6 +27938,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -27316,6 +28047,27 @@
                 "type": "string"
               }
             ]
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "ModeInfo": {
             "description": "How a client shows one permission mode.",
@@ -27428,6 +28180,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on\nthe host's own prompts and from a daemon older than the field."
               },
               "id": {
                 "description": "The id the client gave it in `conversation.queue`.",
@@ -87266,6 +88029,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -87515,6 +88289,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -88329,6 +89124,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -88578,6 +89384,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -89397,6 +90224,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -89646,6 +90484,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -90578,6 +91437,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -90827,6 +91697,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -91678,6 +92569,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -92190,6 +93092,27 @@
             "required": [
               "name",
               "state"
+            ],
+            "type": "object"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
             ],
             "type": "object"
           },
@@ -93596,6 +94519,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -93845,6 +94779,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",
@@ -100018,6 +100973,17 @@
                 ],
                 "description": "What an `event` item is."
               },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MessageFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.\n`text` then holds the guest's words without the `<guest name=\"...\">` block the agent got. Text that only looks like such a\nblock is never trusted. Absent on the host's own messages and from a daemon older than the field."
+              },
               "id": {
                 "type": "string"
               },
@@ -100267,6 +101233,27 @@
               "failed"
             ],
             "type": "string"
+          },
+          "MessageFrom": {
+            "description": "Who sent a message that came from a share's guest.",
+            "properties": {
+              "guest": {
+                "description": "The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "The guest's name as the host shows it: cleaned and at most 40 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guest",
+              "name"
+            ],
+            "type": "object"
           },
           "NotSent": {
             "description": "A message that did not reach the agent. To send it again, call `conversation.send` with this text and these\nattachments and the item's id in `replaces`.",

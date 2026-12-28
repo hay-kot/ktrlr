@@ -110,7 +110,20 @@ mod tests {
     use serde_json::json;
 
     fn item(kind: ItemKind, text: &str) -> Item {
-        Item { id: text.to_owned(), kind, text: text.to_owned(), tool: None, event: None, images: Vec::new(), streaming: false, started_at: None, ended_at: None, parent: None, not_sent: None }
+        Item {
+            id: text.to_owned(),
+            kind,
+            text: text.to_owned(),
+            tool: None,
+            event: None,
+            images: Vec::new(),
+            streaming: false,
+            started_at: None,
+            ended_at: None,
+            parent: None,
+            not_sent: None,
+            from: None,
+        }
     }
 
     fn tool(name: &str, input: serde_json::Value, output: &str, status: ToolStatus) -> Item {

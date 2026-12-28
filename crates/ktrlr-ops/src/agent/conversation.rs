@@ -468,6 +468,20 @@ pub struct Item {
     /// Set on a message of the person's that the agent never took: why, and what to send again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_sent: Option<NotSent>,
+    /// The share guest who sent a `user` entry, set only on a message the host's daemon sent for that guest and logged as approved.
+    /// `text` then holds the guest's words without the `<guest name="...">` block the agent got. Text that only looks like such a
+    /// block is never trusted. Absent on the host's own messages and from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<MessageFrom>,
+}
+
+/// Who sent a message that came from a share's guest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageFrom {
+    /// The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.
+    pub guest: u8,
+    /// The guest's name as the host shows it: cleaned and at most 40 characters.
+    pub name: String,
 }
 
 /// A message that did not reach the agent. To send it again, call `conversation.send` with this text and these
@@ -624,6 +638,10 @@ pub struct QueuedMessage {
     pub attachments: Vec<String>,
     /// Its place in the conversation's queue, oldest first. Only the order of `seq` means something, not its size.
     pub seq: i64,
+    /// The share guest whose message this is, as on a user entry (`Item::from`); `text` then holds the guest's words alone. Absent on
+    /// the host's own prompts and from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<MessageFrom>,
 }
 
 /// What one finished turn changed in the session's checkout: the work tree when the turn ended against the work tree

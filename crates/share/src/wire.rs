@@ -303,6 +303,17 @@ pub struct Row {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<RowImage>,
+    /// The guest who sent a user row, when the host vouches for it; the row's text is then the guest's words alone. An older host never
+    /// sends it, and an older guest ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<RowFrom>,
+}
+
+/// The sender of a user row: a guest of the share, by its id and its name as the host shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowFrom {
+    pub guest: GuestId,
+    pub name: String,
 }
 
 /// The most images one row lists. The host cuts a longer list and a guest ignores the rest, so a row cannot make a guest hold
@@ -539,6 +550,7 @@ mod tests {
                 RowImage { id: "img-1".into(), name: "shot.png".into(), media_type: "image/png".into(), note: None },
                 RowImage { id: "img-2".into(), name: "gone.png".into(), media_type: String::new(), note: Some("Image not available".into()) },
             ],
+            from: None,
         };
         let frame = serde_json::to_value(HostMsg::Row { row: row.clone() }).unwrap();
         assert_eq!(frame["row"]["images"][1], json!({"id": "img-2", "name": "gone.png", "media_type": "", "note": "Image not available"}));
@@ -556,6 +568,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(plain, json!({"type": "row", "row": {"id": "a", "kind": "assistant"}}), "a row with no images has no images field");
+    }
+
+    #[test]
+    fn a_user_row_names_its_guest_and_a_row_from_an_older_host_has_no_sender() {
+        let frame = json!({"type": "row", "row": {"id": "u1", "kind": "user", "text": "hi", "from": {"guest": 2, "name": "Alex"}}});
+        let Some(HostMsg::Row { row }) = HostMsg::from_frame(frame.clone()).unwrap() else { panic!("a row") };
+        assert_eq!(row.from, Some(RowFrom { guest: GuestId(2), name: "Alex".into() }));
+        assert_eq!(serde_json::to_value(HostMsg::Row { row }).unwrap(), frame);
+        let older = HostMsg::from_frame(json!({"type": "row", "row": {"id": "u1", "kind": "user", "text": "hi"}})).unwrap();
+        assert!(matches!(older, Some(HostMsg::Row { row }) if row.from.is_none()));
     }
 
     #[test]

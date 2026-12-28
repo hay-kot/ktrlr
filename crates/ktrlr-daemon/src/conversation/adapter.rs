@@ -429,7 +429,7 @@ pub(super) fn todo_steps(input: &Value) -> Vec<TodoStep> {
 
 /// An empty item of `kind`: the starting point every fold fills in with struct update syntax.
 pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
-    Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None }
+    Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None, from: None }
 }
 
 /// Sets the kind and the todo list of `item`'s tool call from the agent's own tool names and input. Run wherever a

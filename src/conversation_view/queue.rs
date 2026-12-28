@@ -36,6 +36,8 @@ pub(super) struct Queued {
     pub text: String,
     pub attachments: Vec<String>,
     pub seq: i64,
+    /// The guest whose message it is, as the daemon names it.
+    pub from: Option<super::senders::Sender>,
 }
 
 impl Queued {
@@ -62,6 +64,7 @@ pub(super) fn items(view: &Value) -> Vec<Queued> {
                 text: item["text"].as_str().unwrap_or_default().to_owned(),
                 attachments: item["attachments"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
                 seq: item["seq"].as_i64().unwrap_or_default(),
+                from: Some(super::senders::sender_of(item)).filter(|sender| *sender != super::senders::Sender::Host),
             })
         })
         .collect();
@@ -505,6 +508,7 @@ impl ConversationView {
             .focus_visible(|s| s.bg(c("hover")))
             .when(busy, |d| d.opacity(tokens::fade::DISABLED))
             .child(self.anchors.track(anchor.clone()))
+            .children(item.from.as_ref().map(|from| super::senders::queued_tile(&id, from)))
             .child(
                 div()
                     .id(SharedString::from(format!("conversation-queue-text-{id}")))
@@ -580,7 +584,7 @@ mod tests {
     }
 
     fn queued(id: &str, text: &str, seq: i64) -> Queued {
-        Queued { id: id.to_owned(), text: text.to_owned(), attachments: Vec::new(), seq }
+        Queued { id: id.to_owned(), text: text.to_owned(), attachments: Vec::new(), seq, from: None }
     }
 
     #[test]

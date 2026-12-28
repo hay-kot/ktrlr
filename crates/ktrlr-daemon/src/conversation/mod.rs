@@ -2048,12 +2048,15 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
     let settings = settings_of(row);
     let status = replay.as_ref().map(|v| v.status).or_else(|| conversation.map(|c| c.status)).unwrap_or_default();
     let activity = replay.as_ref().map_or_else(|| conversation.and_then(|c| c.activity.clone()), |v| v.activity.clone());
-    let items = match (with_items, replay, conversation) {
+    let mut items = match (with_items, replay, conversation) {
         (false, _, _) => Vec::new(),
         (true, Some(view), _) => view.items,
         (true, None, Some(c)) => c.items(),
         (true, None, None) => Vec::new(),
     };
+    for item in &mut items {
+        name_sender(state, &key.session, item);
+    }
     ConversationView {
         session: session.id.clone(),
         machine: session.machine.clone(),
@@ -2063,7 +2066,7 @@ fn view_with(state: &State, key: &ConvKey, session: &Session, row: &AgentRecord,
         status,
         agent: agent.to_owned(),
         agent_session_id: row.conversation.clone(),
-        first_prompt: conversation.and_then(|c| first_prompt(&c.transcript.items)),
+        first_prompt: conversation.and_then(|c| first_prompt(state, &key.session, &c.transcript.items)),
         last_used_ms: conversation.and_then(|c| c.transcript.items.iter().filter_map(|i| i.ended_at.or(i.started_at)).max()),
         items,
         error: conversation.and_then(|c| c.error.clone()),
@@ -2163,10 +2166,25 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
 }
 
+/// `item` as clients and guests see it: a guest's message that this daemon sent names the guest and holds the guest's words alone
+/// (`share::sender_of`). The transcript keeps the exact text the agent got, which matching a sent message to its row and a send again need.
+fn name_sender(state: &State, session: &str, item: &mut Item) {
+    if item.kind != ItemKind::User || item.from.is_some() {
+        return;
+    }
+    if let Some((from, words)) = crate::share::sender_of(state, session, &item.text) {
+        item.text = words;
+        item.from = Some(from);
+    }
+}
+
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
     if state.conversations.by_key.get(key).is_some_and(|conversation| conversation.unplaced.contains(&item.id)) {
         return;
     }
+    let mut item = item.clone();
+    name_sender(state, &key.session, &mut item);
+    let item = &item;
     if !held_from_guests(state, key, &item.id) {
         let sources = image_sources(state, key, std::slice::from_ref(item));
         state.shares.item(key, item, &sources);
@@ -2457,7 +2475,7 @@ pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTree
         let source = Slot { session: record.clone(), agent: held, key, command, identity };
         match agent.adapter().read_file_history(inner, &source) {
             Ok(history) => {
-                if let Some(first) = first_prompt(&history.items) {
+                if let Some(first) = first_prompt(&inner.state(), &record.id, &history.items) {
                     prompts.insert(id.clone(), first);
                 }
             }
@@ -2469,9 +2487,11 @@ pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTree
 
 const FIRST_PROMPT_CHARS: usize = 120;
 
-/// The person's first message, on one line and cut to `FIRST_PROMPT_CHARS`.
-fn first_prompt(items: &[Item]) -> Option<String> {
-    let text = items.iter().find(|i| i.kind == ItemKind::User && !i.text.trim().is_empty())?.text.split_whitespace().collect::<Vec<_>>().join(" ");
+/// The person's first message, on one line and cut to `FIRST_PROMPT_CHARS`: a guest's words alone when a guest sent it (`name_sender`).
+fn first_prompt(state: &State, session: &str, items: &[Item]) -> Option<String> {
+    let mut first = items.iter().find(|i| i.kind == ItemKind::User && !i.text.trim().is_empty())?.clone();
+    name_sender(state, session, &mut first);
+    let text = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(match text.char_indices().nth(FIRST_PROMPT_CHARS) {
         Some((cut, _)) => format!("{}…", text[..cut].trim_end()),
         None => text,
@@ -5308,6 +5328,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         if let Some(conversation) = state.conversations.by_key.get(key) {
             settled_for_guests.retain(|item| !conversation.unplaced.contains(&item.id));
         }
+        for item in &mut settled_for_guests {
+            name_sender(&state, &key.session, item);
+        }
         let sources = image_sources(&state, key, &settled_for_guests);
         for item in &settled_for_guests {
             state.shares.item(key, item, &sources);
@@ -6193,7 +6216,7 @@ mod tests {
     use ktrlr_ops::agent::conversation::{Subagent, ToolCall};
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
-        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None }
+        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None, not_sent: None, from: None }
     }
 
     #[test]
