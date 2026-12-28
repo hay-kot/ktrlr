@@ -61,7 +61,7 @@ impl Drop for Cloud {
 struct Harness {
     paths: Paths,
     daemon: Daemon,
-    _dir: tempfile::TempDir,
+    _dir: common::Home,
 }
 
 impl Harness {

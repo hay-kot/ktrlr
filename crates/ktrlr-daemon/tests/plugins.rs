@@ -12,7 +12,7 @@ use common::Conn;
 use test_support::wait_for;
 
 struct Harness {
-    dir: tempfile::TempDir,
+    dir: common::Home,
     paths: Paths,
     daemon: Daemon,
 }

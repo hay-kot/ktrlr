@@ -446,7 +446,7 @@ fn at(stamp: &str) -> ZonedDateTime {
 }
 
 struct Harness {
-    dir: tempfile::TempDir,
+    dir: common::Home,
     paths: Paths,
     daemon: Daemon,
     /// Ends once the daemon stopped, and with it a real one's process.
@@ -11779,7 +11779,7 @@ fn plant_conversation_host(data_home: &Path, session: &str, name: &str) -> (Path
     std::fs::create_dir_all(&dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("in")).status().unwrap().success());
     std::fs::write(dir.join("out"), "").unwrap();
-    let child = spawn::spawn(std::process::Command::new("sleep").arg("300").process_group(0)).unwrap();
+    let child = spawn::spawn(std::process::Command::new("sleep").arg("300").current_dir(&dir).process_group(0)).unwrap();
     let meta = json!({"session": session, "terminal": null, "agent": "claude", "pid": child.id(), "history_id": null, "history_len": 0});
     std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
     (dir, child)
@@ -18141,17 +18141,18 @@ impl GitDaemon {
         let exec_path =
             spawn::output(Command::new("git").arg("--exec-path").env("GIT_CONFIG_GLOBAL", &no_config).env("GIT_CONFIG_NOSYSTEM", "1").stdin(std::process::Stdio::null())).expect("git --exec-path");
         let git_daemon = Path::new(String::from_utf8_lossy(&exec_path.stdout).trim()).join("git-daemon");
-        let child = spawn::spawn(
-            Command::new(git_daemon)
-                .args(["--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
-                .arg(dir)
-                .env("GIT_CONFIG_GLOBAL", &no_config)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-        )
-        .expect("git daemon");
+        let mut command = Command::new(git_daemon);
+        command
+            .args(["--reuseaddr", "--export-all", "--listen=127.0.0.1", &format!("--port={port}"), &format!("--base-path={}", dir.display())])
+            .arg(dir)
+            .env("GIT_CONFIG_GLOBAL", &no_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // A group of its own, so it also ends with a test process that is killed (`common::processes`).
+        spawn::tree::own_tree(&mut command);
+        let child = spawn::spawn(&mut command).expect("git daemon");
         let mut served = GitDaemon(child, port);
         let probe = served.url("hay-kot-plugins");
         wait_until("git daemon answers", || {
@@ -22140,7 +22141,7 @@ fn a_command_and_a_message_sent_while_it_runs_keep_their_order_after_a_restart()
     let send = |conn: &mut Conn, text: &str| drop(conn.call("conversation.send", json!({"session": id, "text": text})).unwrap());
     send(&mut conn, "two");
     wait_until("codex to be asked for its thread", || beside(&codex, "threads").contains("thread/resume"));
-    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done", codex.display());
+    let running = until_flagged(&codex, "ran");
     conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
     // Rows that started in the same millisecond keep the order they came back in, and no person sends a message in the millisecond of a command.
     next_millisecond();
@@ -22166,7 +22167,7 @@ fn a_command_that_runs_when_codex_names_a_new_thread_still_reads_as_running() {
     flag(&codex, "asked");
     let id = create_id(&mut conn, json!({"name": "fresh", "path": h.folder("fresh"), "agent": codex.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done", codex.display());
+    let running = until_flagged(&codex, "ran");
     conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
@@ -26184,6 +26185,12 @@ fn flag(agent: &Path, name: &str) {
     std::fs::write(format!("{}.{name}", agent.display()), "").unwrap();
 }
 
+/// A shell command that waits for `flag(agent, name)`, for about two and a half minutes: longer than any test waits, and an orphan ends by itself.
+#[cfg(unix)]
+fn until_flagged(agent: &Path, name: &str) -> String {
+    format!("n=0; while [ ! -e '{}.{name}' ] && [ $n -lt 2400 ]; do n=$((n + 1)); sleep 0.05; done", agent.display())
+}
+
 #[cfg(unix)]
 fn flagged(agent: &Path, name: &str) -> bool {
     Path::new(&format!("{}.{name}", agent.display())).exists()
@@ -26333,7 +26340,7 @@ fn a_command_run_while_no_agent_process_runs_keeps_its_row_over_a_restart() {
 
         conn.call("conversation.shell", json!({"session": id, "command": "echo between"})).unwrap_or_else(|e| panic!("{program}: {e}"));
         shell_row(&mut conn, &id, "done");
-        let late = format!("while [ ! -e '{}.late' ]; do sleep 0.05; done; echo late", agent.display());
+        let late = format!("{}; echo late", until_flagged(&agent, "late"));
         conn.call("conversation.shell", json!({"session": id, "command": late})).unwrap_or_else(|e| panic!("{program}: {e}"));
         shell_row(&mut conn, &id, "running");
         conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap_or_else(|e| panic!("{program}: {e}"));
@@ -26486,7 +26493,7 @@ fn a_send_while_a_command_runs_keeps_its_row_over_a_restart() {
         json!({"type":"assistant","uuid":"a1","timestamp":"2030-01-01T00:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
     ];
     std::fs::write(claude_project(&h, &folder).join(format!("{conv}.jsonl")), turn.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done; echo ran", claude.display());
+    let running = format!("{}; echo ran", until_flagged(&claude, "ran"));
     conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
     shell_row(&mut conn, &id, "running");
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
@@ -26526,7 +26533,7 @@ fn a_command_run_before_codex_has_loaded_its_thread_keeps_its_row() {
     conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().filter(|i| i["tool"]["status"] == "done").count() == 2);
     flag(&codex, "open");
     wait_until("codex to be asked for its turns", || flagged(&codex, "paging"));
-    let running = format!("while [ ! -e '{}.ran' ]; do sleep 0.05; done; echo paged", codex.display());
+    let running = format!("{}; echo paged", until_flagged(&codex, "ran"));
     conn.call("conversation.shell", json!({"session": id, "command": running})).unwrap();
     flag(&codex, "page");
     conversation_until(&mut conn, &id, |v| v["status"] == "idle" && beside(&codex, "prompts").contains("two"));
@@ -29069,4 +29076,102 @@ fn an_ask_that_outlives_its_session_stays_over_an_agent_close_a_stop_a_delete_an
     conn.call("ask.answer", json!({"id": lasting, "answer": ["Yes"]})).unwrap();
     let late = read(&mut conn, &lasting);
     assert_eq!((late["status"].as_str(), late["answers"][0]["picked"][0].as_str(), late["session_name"].as_str()), (Some("answered"), Some("Yes"), Some("Fix menu")), "{late}");
+}
+
+#[cfg(unix)]
+const LEAVES: &str = "KTRLR_TEST_LEAVES";
+
+/// Not a test of its own: with `LEAVES` set it runs two agents, a `!command` and a git-daemon, writes its home and their process groups to
+/// that file and ends as `KTRLR_TEST_ENDS` says. When it is not killed, it looks at the groups itself once its harness dropped: the reaper
+/// ends them too, but only after this process.
+#[cfg(unix)]
+#[test]
+fn leaves_processes_running() {
+    let Some(leaves) = std::env::var_os(LEAVES).map(PathBuf::from) else { return };
+    let ends = std::env::var("KTRLR_TEST_ENDS").unwrap();
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut groups = Vec::new();
+    for (name, stub) in [("claude", STUB_CLAUDE), ("pi", STUB_PI)] {
+        let agent = executable(&h.dir.path().join("bin").join(name), stub);
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": agent.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        wait_until("the agent to run", || flagged(&agent, "args") && !conversation_hosts(&h, bare(&id)).is_empty());
+        groups.push(conversation_hosts(&h, bare(&id)).remove(0).1 as libc::pid_t);
+        if name == "pi" {
+            let command = format!("ps -o pgid= -p $$ > '{}.group'; {}", agent.display(), until_flagged(&agent, "never"));
+            conn.call("conversation.shell", json!({"session": id, "command": command})).unwrap();
+            wait_until("the command to run", || flagged(&agent, "group") && beside(&agent, "group").ends_with('\n'));
+            groups.push(beside(&agent, "group").trim().parse().unwrap());
+        }
+    }
+    let repo = graveyard_repo(h.dir.path());
+    let served = GitDaemon::serve(repo.parent().unwrap());
+    groups.push(served.0.id() as libc::pid_t);
+
+    // The daemon's own git runs in groups too, so there can be more.
+    let noted = common::processes::groups_of(&h.dir.name());
+    assert!(groups.iter().all(|id| noted.contains(id)), "{groups:?} are not all in {noted:?}");
+    std::fs::write(leaves.with_extension("part"), json!({"home": h.dir.path(), "groups": groups}).to_string()).unwrap();
+    std::fs::rename(leaves.with_extension("part"), &leaves).unwrap();
+    if ends == "is killed" {
+        std::thread::sleep(TIMEOUT * 10); // timing: the other process kills this one long before.
+    }
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        // They drop from the last to the first, as the locals of a test do.
+        let _h = h;
+        let _conn = conn;
+        let _served = served;
+        assert!(ends != "fails", "a test that fails");
+    }));
+    let left: Vec<_> = groups.iter().filter(|id| common::processes::group_exists(**id)).collect();
+    assert!(left.is_empty(), "the drop left {left:?} of {groups:?}");
+    std::fs::write(leaves.with_extension("dropped"), "").unwrap();
+    if let Err(panic) = ran {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// t-la0745j8: git-daemon, agents and their `!commands` ran on for hours after a test run.
+#[cfg(unix)]
+#[test]
+fn a_test_leaves_no_process_behind_when_it_passes_fails_or_is_killed() {
+    let out = tempfile::tempdir().unwrap();
+    for ends in ["passes", "fails", "is killed"] {
+        let leaves = out.path().join(ends);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "leaves_processes_running"]).env(LEAVES, &leaves).env("KTRLR_TEST_ENDS", ends);
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let mut test = spawn::spawn(&mut command).unwrap();
+        wait_until("the processes to run", || leaves.exists() || test.try_wait().unwrap().is_some());
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&leaves).expect("the test started its processes")).unwrap();
+        let groups: Vec<libc::pid_t> = serde_json::from_value(left["groups"].clone()).unwrap();
+        if ends == "is killed" {
+            test.kill().unwrap();
+        }
+        assert_eq!(test.wait().unwrap().success(), ends == "passes", "a test that {ends}");
+        assert_eq!(leaves.with_extension("dropped").exists(), ends != "is killed", "a test that {ends}: its processes end when its harness drops");
+        wait_until(&format!("the processes of a test that {ends} to end"), || !groups.iter().any(|id| common::processes::group_exists(*id)));
+        if ends == "is killed" {
+            // Nothing dropped the home of a test that was killed.
+            let home = Path::new(left["home"].as_str().unwrap());
+            wait_until("its home to go", || std::fs::remove_dir_all(home).is_ok() || !home.exists());
+        }
+    }
+}
+
+/// A daemon thread can still start a process while its test ends.
+#[cfg(unix)]
+#[test]
+fn a_process_that_starts_for_a_home_that_is_gone_is_killed() {
+    use std::os::unix::process::ExitStatusExt;
+    let home = common::socket_tempdir("ks");
+    let path = home.path().to_owned();
+    drop(home);
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 300"]).arg(&path).stdin(std::process::Stdio::null());
+    spawn::tree::own_tree(&mut command);
+    let mut late = spawn::spawn(&mut command).unwrap();
+    wait_until("the late process to end", || late.try_wait().unwrap().is_some());
+    assert_eq!(late.wait().unwrap().signal(), Some(libc::SIGKILL));
 }

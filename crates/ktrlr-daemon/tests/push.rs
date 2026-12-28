@@ -31,7 +31,7 @@ impl MachineCatalog for NoMachines {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
+    _dir: common::Home,
     paths: Paths,
     daemon: Daemon,
     core: Arc<Core>,

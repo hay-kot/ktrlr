@@ -165,7 +165,7 @@ async fn accept_loop(listener: tokio::net::TcpListener, server: MailboxServer, m
 }
 
 struct Host {
-    dir: tempfile::TempDir,
+    dir: common::Home,
     paths: Paths,
     daemon: Daemon,
     fake: Arc<Fake>,

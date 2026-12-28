@@ -15,7 +15,7 @@ mod common;
 use common::Conn;
 
 struct Harness {
-    _dir: tempfile::TempDir,
+    _dir: common::Home,
     paths: Paths,
     daemon: Daemon,
 }

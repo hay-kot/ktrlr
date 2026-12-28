@@ -3,6 +3,9 @@
 // Each `tests/*.rs` file is its own binary and uses a different part of this module.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod processes;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::thread::JoinHandle;
@@ -15,10 +18,36 @@ use serde_json::{Value, json};
 /// Generous on purpose: tests run while other sessions build, and on macOS a daemon waits seconds for its FSEvents streams.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A temp folder whose socket path stays under `sun_path`'s limit: macOS' own temp folder is too long for it, Windows' is short enough.
-pub fn socket_tempdir(prefix: &str) -> tempfile::TempDir {
+/// A test daemon's home folder. When it drops, also in a panic, the processes started for it end first and then the folder goes: a
+/// process that still writes there can put a file back, and an agent's host polls for as long as its folder stays. On Windows only the
+/// folder goes.
+pub struct Home(tempfile::TempDir);
+
+impl Home {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    #[cfg(unix)]
+    pub fn name(&self) -> String {
+        self.path().file_name().unwrap().to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Home {
+    fn drop(&mut self) {
+        processes::end(&self.name());
+    }
+}
+
+/// A home whose socket path stays under `sun_path`'s limit: macOS' own temp folder is too long for it, Windows' is short enough.
+pub fn socket_tempdir(prefix: &str) -> Home {
     let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    tempfile::Builder::new().prefix(prefix).tempdir_in(tmp).unwrap()
+    let home = Home(tempfile::Builder::new().prefix(prefix).tempdir_in(tmp).unwrap());
+    #[cfg(unix)]
+    processes::watch(&home.name());
+    home
 }
 
 /// Binds the daemon's socket and serves it on a thread of its own.

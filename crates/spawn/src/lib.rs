@@ -16,7 +16,7 @@ pub mod tree;
 use std::io::{self, Read};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -29,7 +29,20 @@ pub const PIPE_GRACE: Duration = Duration::from_millis(500);
 pub fn spawn(command: &mut Command) -> io::Result<Child> {
     let _held = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _span = meter::span("start", || meter::name(command));
-    command.spawn()
+    let child = command.spawn()?;
+    if let Some(note) = ON_START.get() {
+        note(command, child.id());
+    }
+    Ok(child)
+}
+
+static ON_START: OnceLock<fn(&Command, u32)> = OnceLock::new();
+
+/// Calls `note` with the command and the pid of each process `spawn` starts from now on, before `spawn` returns. The first call counts.
+/// `note` runs under the start lock, so it must not start a process.
+/// Production: unset. The daemon's tests note what to end with a test, since the daemon, not the test, starts it.
+pub fn on_start(note: fn(&Command, u32)) {
+    let _ = ON_START.set(note);
 }
 
 /// Like `Command::output`, with `spawn` and a bounded read: a pipe that stays open after the process
