@@ -786,15 +786,17 @@ export function placement(): {
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
- *  the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  the accent unless a theme sets it), selection, working, blocked, done (the accent unless a
+ *  theme sets it), idle, unknown, ansi0..ansi15.
  *  The shared components' roles, each from a base color unless the theme sets it: badge and
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
- *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
- *  (the bar on the row the keys act on, and what is selected), info (a plain notice, from ansi4),
+ *  buttons), field_border (the edge of a field or an outlined button at rest), code and code_foreground (Markdown code blocks), label (a section heading), focus
+ *  (the ring of the field or control with the keyboard, the bar on the row the keys act on, and what
+ *  is selected), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
  *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
- *  under the pointer). Use the role, not a base color, so mods and views match.
+ *  under the pointer), pane_bar (the bars around a terminal: a session's tabs, a pane's header, the status line). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
@@ -880,7 +882,7 @@ export function shell(): {
  *      off, `shell().switch` in size. Every on/off setting is a switch, never a checkbox. gpui-base's
  *      Switch around it owns the click, Enter, Space and the focus:
  *        Switch.new("dark").checked(on).on_change((next, cx) => ...).disabled(!can)
- *          .rounded_full().border_1().border_color("#00000000").focus(el => el.border_color(theme().blocked))
+ *          .rounded_full().p(1).border_1().border_color("#00000000").focus(el => el.border_color(theme().focus))
  *          .child(SwitchFace.new("dark-face", { on }))
  *      and fade it with `shell().fade.disabled` while it is disabled.
  *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:
