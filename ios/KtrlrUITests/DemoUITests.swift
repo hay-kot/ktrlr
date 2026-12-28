@@ -87,6 +87,35 @@ final class DemoUITests: XCTestCase {
         typeHelp(app)
     }
 
+    func testAFeedACardAndItsArchive() throws {
+        let app = launch(Self.dark)
+        startDemo(app)
+        openFeed(app, "Website")
+        checkStrip(app, above: app.buttons["page-back"])
+
+        let note = app.buttons["card-note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 30), "the feed lists its cards")
+        note.tap()
+        XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
+        XCTAssertTrue(text(app, containing: "Old photo copies take 96 GB").waitForExistence(timeout: 30), "with its whole text")
+        app.buttons["card-archive"].tap()
+        XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 30), "the hub's answer shows on the card")
+        app.buttons["page-back"].tap()
+        app.waitUntilGone(note, "an archived card leaves the feed")
+        app.buttons["feed-archived"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 30), "and is under Archived")
+        note.swipeLeft()
+        app.buttons["Bring back"].tap()
+        XCTAssertTrue(text(app, containing: "Nothing is archived").waitForExistence(timeout: 30), "it is back in the feed")
+
+        app.buttons["feed-notify"].tap()
+        let muted = app.buttons.matching(NSPredicate(format: "identifier == 'notify-muted' OR label BEGINSWITH 'Muted'")).firstMatch
+        XCTAssertTrue(muted.waitForExistence(timeout: 30), "the menu lists the choices")
+        muted.tap()
+        let quiet = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Muted'"), object: app.buttons["feed-notify"])
+        XCTAssertEqual(XCTWaiter().wait(for: [quiet], timeout: 30), .completed, "the choice comes back from the hub")
+    }
+
     func testSettingsLeaveAndARelaunch() throws {
         var app = launch()
         app.openSettings()
@@ -166,6 +195,15 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(element(app, "needs-you-list").waitForExistence(timeout: 30))
         try save(app, "demo-needs-you-\(name).png")
         app.buttons["page-back"].tap()
+
+        for (feed, file) in [("Pull requests", "pulls"), ("Releases", "releases"), ("Numbers", "numbers"), ("Website", "website")] {
+            openFeed(app, feed)
+            try save(app, "demo-feed-\(file)-\(name).png")
+            app.buttons["page-back"].tap()
+            XCTAssertTrue(element(app, "feed-list").waitForExistence(timeout: 30))
+            try save(app, "demo-inbox-\(name).png")
+            app.buttons["page-back"].tap()
+        }
 
         openTerminal(app)
         typeHelp(app)
@@ -276,6 +314,15 @@ final class DemoUITests: XCTestCase {
         app.openSidebar()
         app.buttons["sidebar-needs-you"].tap()
         XCTAssertTrue(app.buttons["page-back"].waitForExistence(timeout: 30))
+    }
+
+    private func openFeed(_ app: XCUIApplication, _ name: String) {
+        app.openSidebar()
+        app.buttons["sidebar-inbox"].tap()
+        let feed = app.buttons["feed-\(name)"]
+        XCTAssertTrue(feed.waitForExistence(timeout: 30), "\(name) is in the feed list")
+        feed.tap()
+        XCTAssertTrue(element(app, "feed-cards").waitForExistence(timeout: 30))
     }
 
     private func openTerminal(_ app: XCUIApplication) {

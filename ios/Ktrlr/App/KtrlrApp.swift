@@ -10,6 +10,8 @@ struct KtrlrApp: App {
     @State private var navigation: AppNavigation
     @State private var memory = TrunkMemory()
     @State private var banners = BannerCenter()
+    @State private var pictures = CardPictures()
+    @State private var feedActions = FeedActions()
     @State private var lock: AppLock
     @Environment(\.scenePhase) private var scenePhase
 
@@ -60,6 +62,8 @@ struct KtrlrApp: App {
                 .environment(navigation)
                 .environment(memory)
                 .environment(banners)
+                .environment(pictures)
+                .environment(feedActions)
                 .environment(lock)
                 .environment(push)
                 .appearanceRoot()
@@ -84,6 +88,7 @@ struct RootView: View {
     @Environment(AppLock.self) private var lock
     @Environment(TrunkMemory.self) private var memory
     @Environment(PushCenter.self) private var push
+    @Environment(FeedActions.self) private var feedActions
     @Environment(\.scenePhase) private var scenePhase
 
     private var pushScene: PushScene {
@@ -121,6 +126,9 @@ struct RootView: View {
                         .navigationDestination(for: Place.self) { place in
                             switch place {
                             case .needsYou: NeedsYouScreen()
+                            case .inbox: InboxScreen()
+                            case .feed(let id): FeedScreen(id: id)
+                            case .card(let id): CardScreen(id: id)
                             case .settings: SettingsScreen()
                             case .machines: MachinesScreen()
                             case .routes(let device): RoutesScreen(deviceID: device)
@@ -141,7 +149,9 @@ struct RootView: View {
             nav.showTree()
             memory.setDemo(isDemo)
             banners.reset()
+            feedActions.failure = nil
         }
+        .feedFailure(feedActions)
         .onOpenURL { url in
             guard url.scheme == "ktrlr", url.host() == "pair" else { return }
             devices.pairingCode = url.absoluteString

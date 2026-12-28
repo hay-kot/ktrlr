@@ -43,6 +43,14 @@ protocol HubClient: AnyObject, Sendable {
     func renameTerminal(machine: String, address: String, name: String) async throws
     func agentsOn(machine: String) async throws -> [AgentChoice]
     func sessionConversations(session: String, agent: String, query: String) async throws -> PastConversations
+    func feed(_ inbox: String, listener: FeedListener) -> any OpenFeedProtocol
+    func card(_ item: String, listener: CardListener) -> any OpenCardProtocol
+    func archiveCard(item: String, archived: Bool) async throws
+    func setFeedNotify(inbox: String, notify: String) async throws
+    func cardImage(item: String) async throws -> Data
 }
 
-extension Hub: HubClient {}
+extension Hub: HubClient {
+    func feed(_ inbox: String, listener: FeedListener) -> any OpenFeedProtocol { openFeed(inbox: inbox, listener: listener) }
+    func card(_ item: String, listener: CardListener) -> any OpenCardProtocol { openCard(item: item, listener: listener) }
+}

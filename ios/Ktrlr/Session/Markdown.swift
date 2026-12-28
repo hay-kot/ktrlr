@@ -77,7 +77,7 @@ struct HorizontalCode<Content: View>: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             content
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize()
                 .frame(minWidth: width, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)

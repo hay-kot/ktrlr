@@ -307,6 +307,20 @@ final class HubStore {
         return try await client.openConversation(session: session, agent: agent, listener: listener)
     }
 
+    /// Opens a feed on what was read of it last, which needs no link. Nil without a hub.
+    func openFeed(_ inbox: String, listener: FeedListener) -> (any OpenFeedProtocol)? { client?.feed(inbox, listener: listener) }
+
+    func openCard(_ item: String, listener: CardListener) -> (any OpenCardProtocol)? { client?.card(item, listener: listener) }
+
+    func archiveCard(_ item: String, archived: Bool) async throws { try await writer().archiveCard(item: item, archived: archived) }
+
+    func setFeedNotify(_ inbox: String, _ notify: String) async throws { try await writer().setFeedNotify(inbox: inbox, notify: notify) }
+
+    func cardImage(_ item: String) async throws -> Data { try await writer().cardImage(item: item) }
+
+    /// The unread cards of every feed, for the sidebar.
+    var unreadCards: UInt64 { snapshot.feeds.reduce(0) { $0 + $1.unread } }
+
     /// The hub for a write. Nothing is queued: with the hub away the call fails and nothing is sent.
     private func writer() throws -> HubClient {
         guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }

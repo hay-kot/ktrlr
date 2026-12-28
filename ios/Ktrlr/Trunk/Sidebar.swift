@@ -127,6 +127,8 @@ private struct SidebarPanel: View {
                 .accessibilityAddTraits(.isHeader)
                 .overlay(alignment: .bottom) { Hairline() }
             row("Needs you", symbol: "exclamationmark.triangle", identifier: "sidebar-needs-you", count: store.needsYouCount) { nav.go(to: .needsYou) }
+            SidebarRow(title: "Inbox", symbol: "tray", unread: store.unreadCards) { nav.go(to: .inbox) }
+                .accessibilityIdentifier("sidebar-inbox")
             row("Sessions", symbol: "square.stack", identifier: "sidebar-sessions", isSelected: true) { nav.closeSidebar() }
             row("Machines", symbol: "server.rack", identifier: "sidebar-machines") { nav.go(to: .machines) }
             row("Settings", symbol: "gearshape", identifier: "sidebar-settings") { nav.go(to: .settings) }
@@ -146,8 +148,10 @@ private struct SidebarRow: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 28
     let title: String
     let symbol: String
-    let count: Int
-    let isSelected: Bool
+    var count = 0
+    /// Unread cards, which ask for nothing: they get the quiet pill.
+    var unread: UInt64 = 0
+    var isSelected = false
     let action: () -> Void
 
     var body: some View {
@@ -173,6 +177,7 @@ private struct SidebarRow: View {
                         .background(theme.color(StatusTable.agent["blocked"]?.token ?? "unknown"), in: Capsule())
                         .accessibilityHidden(true)
                 }
+                if unread > 0 { UnreadPill(label: unreadLabel(unread: unread)) }
             }
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
@@ -180,8 +185,13 @@ private struct SidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(count > 0 ? "\(title), \(count == 1 ? "1 needs you" : "\(count) need you")" : title)
+        .accessibilityLabel(spoken)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var spoken: String {
+        if count > 0 { return "\(title), \(count == 1 ? "1 needs you" : "\(count) need you")" }
+        return unread > 0 ? "\(title), \(unread) unread" : title
     }
 }
 

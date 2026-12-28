@@ -226,6 +226,75 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func renameTerminal(machine: String, address: String, name: String) async throws { try record(.renameTerminal(machine, address, name)) }
     func agentsOn(machine: String) async throws -> [AgentChoice] { [] }
     func sessionConversations(session: String, agent: String, query: String) async throws -> PastConversations { PastConversations(agent: agent, conversations: [], note: nil) }
+
+    enum FeedCall: Equatable {
+        case archive(String, Bool)
+        case notify(String, String)
+    }
+
+    @Guarded var feedViews: [String: FeedView] = [:]
+    @Guarded var cardViews: [String: CardView] = [:]
+    @Guarded private(set) var openedFeeds: [FakeFeed] = []
+    @Guarded private(set) var feedCalls: [FeedCall] = []
+    @Guarded var feedError: HubError? = nil
+    @Guarded var image: Data? = nil
+
+    func feed(_ inbox: String, listener: FeedListener) -> any OpenFeedProtocol {
+        let feed = FakeFeed(view: feedViews[inbox] ?? FeedView(open: CardList(cards: [], hasMore: false, isLoaded: false), archived: CardList(cards: [], hasMore: false, isLoaded: false), problem: nil, isCurrent: true), listener: listener)
+        openedFeeds.append(feed)
+        return feed
+    }
+
+    func card(_ item: String, listener: CardListener) -> any OpenCardProtocol {
+        FakeCard(shown: cardViews[item] ?? CardView(card: nil, updates: [], isLoaded: false, pull: nil, pullProblem: nil, problem: nil))
+    }
+
+    func archiveCard(item: String, archived: Bool) async throws {
+        feedCalls.append(.archive(item, archived))
+        if let feedError { throw feedError }
+    }
+
+    func setFeedNotify(inbox: String, notify: String) async throws {
+        feedCalls.append(.notify(inbox, notify))
+        if let feedError { throw feedError }
+    }
+
+    func cardImage(item: String) async throws -> Data {
+        guard let image else { throw HubError.Failed(kind: "not_found", message: "a fake has no image") }
+        return image
+    }
+}
+
+final class FakeFeed: OpenFeedProtocol, @unchecked Sendable {
+    @Guarded var shown: FeedView
+    let listener: FeedListener
+    @Guarded private(set) var seen = 0
+    @Guarded private(set) var reads = 0
+    @Guarded private(set) var more: [Bool] = []
+    /// `loadMore` does not return while this is set.
+    @Guarded var holdsMore = false
+
+    init(view: FeedView, listener: FeedListener) {
+        shown = view
+        self.listener = listener
+    }
+
+    func view() -> FeedView { shown }
+    func reload() async throws { reads += 1 }
+    func loadMore(archived: Bool) async throws {
+        more.append(archived)
+        while holdsMore { await Task.yield() }
+    }
+    func markSeen() async throws { seen += 1 }
+}
+
+final class FakeCard: OpenCardProtocol, @unchecked Sendable {
+    private let shown: CardView
+
+    init(shown: CardView) { self.shown = shown }
+
+    func view() -> CardView { shown }
+    func reload() async throws {}
 }
 
 extension FakeHub {

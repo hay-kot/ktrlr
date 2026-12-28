@@ -16,6 +16,11 @@ struct LooseTerminalRef: Hashable {
 /// The pages the sidebar and the marks lead to, pushed over the tree.
 enum Place: Hashable {
     case needsYou
+    case inbox
+    /// A feed, by its id.
+    case feed(String)
+    /// A card, by its id.
+    case card(String)
     case settings
     case machines
     case routes(UUID)
@@ -43,6 +48,12 @@ final class AppNavigation {
     /// Opens a screen from the tree. A second tap before the first screen is in does nothing, so the same screen is never pushed twice.
     func push(_ place: some Hashable) {
         guard path.isEmpty else { return }
+        path.append(place)
+    }
+
+    /// Opens a page from the one that lies `depth` deep. As with `push`, a second tap does nothing.
+    func push(_ place: Place, over depth: Int) {
+        guard path.count == depth else { return }
         path.append(place)
     }
 
