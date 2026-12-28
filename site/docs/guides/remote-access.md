@@ -103,10 +103,23 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 - Pull the tree down a little to show **Filter**. Type to search, or tap the funnel to pick a machine or a tag. **Cancel** puts it away. A longer pull refreshes.
 - Touch and hold a session to fold it, or to stop, start, rename or recycle it.
 - Touch and hold an agent or terminal to rename it, copy its name or close it. A swipe to the left on its row also closes it. The app asks first.
-- Tap the sidebar button at the top left, or swipe from the left edge, for the places of the app: **Needs you**, **Sessions**, **Machines** and **Settings**.
+- Tap the sidebar button at the top left, or swipe from the left edge, for the places of the app: **Needs you**, **Inbox**, **Sessions**, **Machines** and **Settings**.
 - Swipe from the left edge of any other page to go back.
 
 A message that the agent never got stays in the chat as **Not sent**, with the reason. Tap **Send again** to send it with its files, or **Dismiss** to drop it. The app never sends it again on its own.
+
+### Read your feeds on the iPhone
+
+Tap the sidebar button, then **Inbox**. The list has the [inboxes](inbox.md) of every machine, each with its count of unread cards.
+
+- Tap a feed to read its cards, newest first. A dot marks an unread card. The feed counts as read after about two seconds, on the desktop too. A card that arrives while you look at the feed stays unread.
+- Tap a card for its full text, its chart or picture and its updates. A pull request also lists its reviewers and checks.
+- Swipe a card to the left to archive it. To bring it back, open **Archived** under the cards and swipe it again.
+- Tap the bell at the top of a feed to choose which of its cards notify you.
+
+Without a connection, the feeds stay in the list. You can still read the cards that the app loaded since you opened it. A change you make then does not wait for the connection: the app says that it did not happen.
+
+Make, rename and delete inboxes on the computer.
 
 ### Start a terminal from the iPhone
 

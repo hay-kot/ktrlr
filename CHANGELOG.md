@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Features
+
+- The iPhone app has an Inbox: tap the sidebar button, then **Inbox**. It lists the feeds of every machine, shows their cards with charts and pictures, and opens a card with its full text and updates. You can archive a card, bring it back, and choose which cards of a feed notify you. Update Ktrlr on your computers together with the app.
+
 ## [0.1.346] - 2026-12-27
 
 ### Inbox

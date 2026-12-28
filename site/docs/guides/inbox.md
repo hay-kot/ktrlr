@@ -104,6 +104,8 @@ The panel's top line, and a card under the pointer, carry **Open in browser**, *
 
 When a machine cannot be reached, a line at the bottom says so and the cards you had stay, faded.
 
+The iPhone app shows the same cards. See [Read your feeds on the iPhone](remote-access.md#read-your-feeds-on-the-iphone).
+
 ### Keys
 
 These keys work in an inbox tab when the search box does not have the keyboard:

@@ -34,6 +34,8 @@ This page holds the text and the answers for App Store Connect, and the steps to
 >
 > See which agent needs you. Answer its question, read the conversation with its changes, or open the terminal and type. Start a session, rename it or stop it from your iPhone.
 >
+> Read the feeds your agents post to: notes, releases, pull requests, charts and images.
+>
 > Turn on notifications to hear when an agent needs you while the app is closed. Your computer encrypts them, and only your iPhone can read them.
 >
 > Your iPhone connects straight to your computer over SSH, with a key that stays in the Secure Enclave. There is no account.
