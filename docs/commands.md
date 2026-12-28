@@ -313,6 +313,16 @@ Experimental (feature conversation). Open the find bar of a conversation pane (d
 | `query` | no |
 | `step` | no |
 
+## `conversation.guests`
+
+Experimental (feature conversation). Show or hide the share popover of a shared conversation pane (default: the focused one, else the only one), as a click on the guests in its header does: shown true or false, else it toggles. role_list (a guest id) also opens that guest's role list; a list exists once the popover has drawn the guest. Answers { shown, share }. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `shown` | no |
+| `role_list` | no |
+
 ## `conversation.question`
 
 Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.
@@ -2112,6 +2122,17 @@ As a guest, suggest a message in a joined shared conversation (joined is `local/
 |---|---|
 | `joined` | yes |
 | `text` | yes |
+
+## `share.role`
+
+Change what a guest of a share may do, as a pick in the guest's role list of the conversation pane does (default: the focused one, else the only one): viewer, participant or editor. A person's pick of editor asks first with the daemon's warning when the agent does not ask and nobody said yes, and needs the pane. An agent's call runs at once; a failure shows on the guest's row when the pane's popover is open, else in a toast. Same ids as share.allow. Sharing is off by default and not usable yet.
+
+| Argument | Required |
+|---|---|
+| `share` | yes |
+| `guest` | yes |
+| `role` | yes |
+| `pane` | no |
 
 ## `share.withdraw`
 
