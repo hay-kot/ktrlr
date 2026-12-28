@@ -1,0 +1,10 @@
+[package]
+name = "ktrlr-card"
+version = "0.1.0"
+description = "How a card of an inbox reads: its words, its excerpt and its place under a day. The Mac app and the iPhone app draw cards with it."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json = "1"

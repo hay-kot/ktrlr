@@ -149,6 +149,15 @@ pub fn time_label(seconds: f64, interval: f64, offset: f64) -> String {
     format!("{:02}:{:02}", (into_day / 3600.0) as u32, (into_day % 3600.0 / 60.0) as u32)
 }
 
+/// The inverse of `civil_date`: days since the Unix epoch (Howard Hinnant's days_from_civil).
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
+}
+
 /// A moment on the clock `offset` seconds ahead of UTC, for a tooltip or a table row: "Dec 8 21:40:05".
 pub fn stamp(seconds: f64, offset: f64) -> String {
     let local = seconds + offset;

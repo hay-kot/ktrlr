@@ -115,7 +115,7 @@ const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
-    ("ktrlr", &["ktrlr-chart", "ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ktrlr-spawn", "ghostty-sys", "ktrlr-vt"]),
+    ("ktrlr", &["ktrlr-card", "ktrlr-chart", "ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ktrlr-spawn", "ghostty-sys", "ktrlr-vt"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
     (
         "ktrlr-daemon",
@@ -173,6 +173,8 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-kernel", &[]),
     ("ktrlr-tasks", &["ktrlr-kernel"]),
     ("ktrlr-flows", &[]),
+    // How a card of an inbox reads: the Mac app and the iPhone app draw cards with it.
+    ("ktrlr-card", &[]),
     // What a chart says, checked: the app draws it and the inbox checks a chart card with it.
     ("ktrlr-chart", &[]),
     // Delimited text tables read in place: a leaf the daemon's Drive ops use.
@@ -308,7 +310,7 @@ fn ktrlr_cloud_server_links_no_iroh() {
 
 /// The workspace crates the iOS core may path-depend on. It is built for iOS with its own lockfile, outside the
 /// workspace, so `ALLOWED_DEPS` and `workspace()` cannot see it and this check reads its manifest directly.
-const MOBILE_ALLOWED_PATH_DEPS: &[&str] = &["ktrlr-proto", "ktrlr-vt", "ghostty-sys", "ktrlr-core-client"];
+const MOBILE_ALLOWED_PATH_DEPS: &[&str] = &["ktrlr-proto", "ktrlr-vt", "ghostty-sys", "ktrlr-core-client", "ktrlr-card", "ktrlr-chart"];
 
 #[test]
 fn the_ios_core_path_depends_only_on_allowed_crates() {

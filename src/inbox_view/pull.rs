@@ -107,7 +107,7 @@ fn reviewer_row(reviewer: &Reviewer) -> AnyElement {
 
 fn check_row(index: usize, row: &CheckRow, open_url: impl Fn(String, &mut App) + 'static) -> AnyElement {
     let url = row.url.clone();
-    let can_open = url.starts_with("https://") || url.starts_with("http://");
+    let can_open = ktrlr_card::can_open(&url);
     div()
         .id(("inbox-check", index))
         .debug_selector(move || format!("inbox-check-{index}"))

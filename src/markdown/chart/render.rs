@@ -15,20 +15,13 @@ use gpui_base::plot::shape::{Area, Line};
 use gpui_base::plot::{Curve, Grid, PlotLabel};
 
 use super::interact::{self, Move, Side};
+use super::plot::{AREA_OPACITY, COMPACT_PLOT_HEIGHT, LINE_WIDTH, PLOT_HEIGHT, X_TICK_SPACING, Y_TICK_SPACING, full_span, with_thresholds};
 use super::{Chart, Kind, Series, bands, runs, scale};
 use crate::markdown::fences::{Density, frame};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, tokens};
 
-const PLOT_HEIGHT: f32 = 220.0;
-const COMPACT_PLOT_HEIGHT: f32 = 130.0;
-/// About one y tick per this many pixels.
-const Y_TICK_SPACING: f32 = 44.0;
-/// About one x tick per this many pixels: room for "HH:MM" and a gap.
-const X_TICK_SPACING: f32 = 84.0;
-const LINE_WIDTH: f32 = 1.5;
-const AREA_OPACITY: f32 = 0.14;
-const DOT_RADIUS: f32 = 3.5;
+pub(super) const DOT_RADIUS: f32 = 3.5;
 const TOOLTIP_GAP: f32 = 12.0;
 const TABLE_ROW: f32 = 22.0;
 const TABLE_TIME_WIDTH: f32 = 104.0;
@@ -73,23 +66,12 @@ thread_local! {
     pub(super) static SNAPSHOT: std::cell::RefCell<Option<Snapshot>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The value range widened to every threshold, so a limit the data has not reached stays in view.
-fn with_thresholds(chart: &Chart, range: (f64, f64)) -> (f64, f64) {
-    chart.thresholds.iter().fold(range, |(lo, hi), t| (lo.min(t.value), hi.max(t.value)))
-}
-
 fn set_view(state: &Entity<ChartState>, view: Option<(f64, f64)>, cx: &mut App) {
     state.update(cx, |s, cx| {
         s.view = view;
         s.drag = None;
         cx.notify();
     });
-}
-
-/// The time span every value covers. One value has no span, so it is centred in a minute.
-fn full_span(chart: &Chart) -> (f64, f64) {
-    let (first, last) = (chart.times[0], chart.times[chart.times.len() - 1]);
-    if last > first { (first, last) } else { (first - 30.0, first + 30.0) }
 }
 
 /// What a frame of the plot shows, read from the chart's state.
@@ -116,7 +98,7 @@ pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>
     if chart.kind == Kind::Stat {
         return super::stat::render(chart, key, density, machine);
     }
-    let height = bands::height(chart, if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT });
+    let height = ktrlr_chart::bands::height(chart, if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT });
     let state = window.use_keyed_state(SharedString::from(format!("fence-chart-{key}")), cx, |_, cx| ChartState {
         index: None,
         hidden: Vec::new(),

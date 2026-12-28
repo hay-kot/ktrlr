@@ -772,8 +772,10 @@ mod tests {
             out.push_str(&format!("    static let {family}: [String: StatusEntry] = [\n"));
             for (word, entry) in entries.as_object().unwrap() {
                 let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map_or("nil".to_owned(), quote);
+                // A level has no label in the shared table: only a card says it, and only for an outcome.
+                let label = if family == "level" { Level::parse(word).and_then(Level::outcome).map_or("nil".to_owned(), quote) } else { text("label") };
                 let rank = entry.get("rank").and_then(|v| v.as_u64()).map_or("nil".to_owned(), |r| r.to_string());
-                out.push_str(&format!("        {}: StatusEntry(word: {}, token: {}, label: {}, tone: {}, rank: {rank}),\n", quote(word), quote(word), text("token"), text("label"), text("tone")));
+                out.push_str(&format!("        {}: StatusEntry(word: {}, token: {}, label: {}, tone: {}, rank: {rank}),\n", quote(word), quote(word), text("token"), label, text("tone")));
             }
             out.push_str("    ]\n");
         }

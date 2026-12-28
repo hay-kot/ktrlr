@@ -9,7 +9,7 @@ use gpui_base::plot::scale::{Scale as _, ScaleLinear};
 use gpui_base::plot::shape::Line;
 
 use super::render::{caption, link_button};
-use super::{Chart, Series};
+use super::{Chart, Series, plot::current};
 use crate::markdown::fences::{Density, frame};
 use crate::settings::{color as c, z};
 use crate::ui::tokens;
@@ -18,11 +18,6 @@ const SPARK_HEIGHT: f32 = 26.0;
 const COMPACT_SPARK_HEIGHT: f32 = 18.0;
 const TILE_MIN_WIDTH: f32 = 140.0;
 const DOT_RADIUS: f32 = 2.5;
-
-/// The tile's figure: the last value that is not a gap.
-pub fn current(series: &Series) -> Option<f64> {
-    series.values.iter().rev().find_map(|v| *v)
-}
 
 pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>) -> AnyElement {
     let spark = if density == Density::Compact { COMPACT_SPARK_HEIGHT } else { SPARK_HEIGHT };
@@ -90,16 +85,4 @@ fn paint_spark(values: &[Option<f64>], bounds: Bounds<Pixels>, window: &mut Wind
     let radius = z(DOT_RADIUS);
     let centre = point(bounds.origin.x + px(last.0), bounds.origin.y + px(last.1));
     window.paint_quad(quad(Bounds::new(point(centre.x - radius, centre.y - radius), size(radius * 2.0, radius * 2.0)), radius, c("accent"), px(0.0), transparent_black(), BorderStyle::Solid));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Series, current};
-
-    #[test]
-    fn a_tile_shows_its_last_value_that_is_not_a_gap() {
-        let series = |values: Vec<Option<f64>>| Series { name: "a".into(), values, unit: None };
-        assert_eq!(current(&series(vec![Some(1.0), Some(2.0), None])), Some(2.0));
-        assert_eq!(current(&series(vec![None, None])), None);
-    }
 }

@@ -1,15 +1,15 @@
 //! Handing an inbox item to an agent: what Start session prefills in the New Session dialog, and the text Send to session types.
 
 use super::Item;
-use super::header::container_line;
 use crate::new_session::Prefill;
+use ktrlr_card::{cut_at_word, kind_label, place, without_comments};
 
 /// The most of an item's body a prompt or a send carries. The link has the rest.
 const SUMMARY_MAX: usize = 600;
 
 /// How a prompt or a picker names an item: `repo #num`, else its title.
 pub fn item_label(item: &Item) -> String {
-    let place = container_line(item);
+    let place = place(&item.data);
     if place.is_empty() { item.title.clone() } else { place }
 }
 
@@ -27,33 +27,6 @@ fn repo_of(item: &Item) -> Option<String> {
     })
 }
 
-/// A body without the HTML comments PR templates leave.
-pub fn without_comments(body: &str) -> String {
-    let mut plain = String::new();
-    let mut rest = body;
-    while let Some(start) = rest.find("<!--") {
-        plain.push_str(&rest[..start]);
-        rest = rest[start..].find("-->").map_or("", |end| &rest[start + end + 3..]);
-    }
-    plain.push_str(rest);
-    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
-    let mut joined = lines.join("\n");
-    while joined.contains("\n\n\n") {
-        joined = joined.replace("\n\n\n", "\n\n");
-    }
-    joined.trim().to_owned()
-}
-
-/// `text` cut at a word near `max` characters, with an ellipsis; as it is when it fits.
-pub fn cut_at_word(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(max).collect();
-    let at_word = cut.rfind(char::is_whitespace).filter(|&i| i > max / 2).map_or(cut.as_str(), |i| &cut[..i]);
-    format!("{}\u{2026}", at_word.trim_end())
-}
-
 /// The first part of a body for a prompt or a send.
 pub fn summary(body: &str) -> String {
     cut_at_word(&without_comments(body), SUMMARY_MAX)
@@ -61,8 +34,8 @@ pub fn summary(body: &str) -> String {
 
 /// What a person reads in an agent's first message or a send: the item's kind and place, its title, its link and a summary of its body.
 pub fn item_text(item: &Item) -> String {
-    let kind = super::card::kind_label(&item.kind);
-    let place = container_line(item);
+    let kind = kind_label(&item.kind);
+    let place = place(&item.data);
     let head = if place.is_empty() { format!("{kind}: {}", item.title) } else { format!("{kind} {place}: {}", item.title) };
     let mut out = head;
     if !item.url.is_empty() {

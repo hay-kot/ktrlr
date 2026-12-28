@@ -7,7 +7,6 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
 
-use super::unread_label;
 use crate::daemon;
 use crate::new_session::machine_label;
 use crate::run_view::text;
@@ -875,7 +874,13 @@ impl InboxPanel {
                         }),
                     )
                     .child(ui::hidden_on_hover(
-                        div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(unread_label(unread))),
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(z(6.0))
+                            .child(tag_slot(&tags))
+                            .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ktrlr_card::unread_label(unread))),
                         ROW,
                     ))
                     .child(self.more_button("inbox", id, cx));

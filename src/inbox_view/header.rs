@@ -25,10 +25,6 @@ impl Place {
     }
 }
 
-pub fn can_open(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
-}
-
 fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |_, cx| cx.new(|_| ui::Tip(text.into())).into()
 }
@@ -53,21 +49,12 @@ fn linked_to(sessions: &std::collections::BTreeMap<String, serde_json::Value>, i
     linked.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
-/// `repo #num`, as Hive writes an item's place.
-pub fn container_line(item: &Item) -> String {
-    match (item.data["repo"].as_str(), item.data["num"].as_u64()) {
-        (Some(repo), Some(num)) if num > 0 => format!("{repo} #{num}"),
-        (Some(repo), _) => repo.to_owned(),
-        _ => String::new(),
-    }
-}
-
 impl InboxView {
     /// Open in browser first (Hayden), then copy the link and archive. A button that cannot act stays in place, faded.
     pub(super) fn item_actions(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Div {
         let prefix = place.prefix();
         let url = item.url.clone();
-        let openable = can_open(&url);
+        let openable = ktrlr_card::can_open(&url);
         let (id, archived) = (item.id.clone(), !item.archived());
         let key = |what: &str| SharedString::from(format!("{prefix}-{what}-{}", item.id));
         let selector = |what: &'static str| move || format!("{prefix}-{what}");
@@ -161,18 +148,8 @@ impl InboxView {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_open, container_line, linked_to};
-    use crate::inbox_view::Item;
+    use super::linked_to;
     use serde_json::json;
-
-    #[test]
-    fn the_container_line_reads_repo_and_number_as_hive_does() {
-        let item = |data: serde_json::Value| Item::from_row(&json!({"id": "x", "kind": "pr", "state": "open", "data": data})).unwrap();
-        assert_eq!(container_line(&item(json!({"repo": "acme/api", "num": 412}))), "acme/api #412");
-        assert_eq!(container_line(&item(json!({"repo": "acme/api"}))), "acme/api");
-        assert_eq!(container_line(&item(json!({}))), "");
-        assert!(can_open("https://x") && !can_open("javascript:alert(1)") && !can_open(""));
-    }
 
     #[test]
     fn an_item_lists_the_sessions_started_from_it_on_any_machine() {

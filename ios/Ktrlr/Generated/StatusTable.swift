@@ -18,10 +18,10 @@ enum StatusTable {
     ]
     static let level: [String: StatusEntry] = [
         "needs": StatusEntry(word: "needs", token: "blocked", label: nil, tone: "warm", rank: nil),
-        "error": StatusEntry(word: "error", token: "danger", label: nil, tone: "danger", rank: nil),
+        "error": StatusEntry(word: "error", token: "danger", label: "Problem", tone: "danger", rank: nil),
         "warning": StatusEntry(word: "warning", token: "warning", label: nil, tone: "neutral", rank: nil),
         "info": StatusEntry(word: "info", token: "muted", label: nil, tone: "neutral", rank: nil),
-        "success": StatusEntry(word: "success", token: "working", label: nil, tone: "success", rank: nil),
+        "success": StatusEntry(word: "success", token: "working", label: "Done", tone: "success", rank: nil),
     ]
     static let pr: [String: StatusEntry] = [
         "open": StatusEntry(word: "open", token: "working", label: "Open", tone: "success", rank: nil),

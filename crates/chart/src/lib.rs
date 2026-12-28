@@ -1,7 +1,10 @@
 //! What a `ktrlr-chart` says: a chart of data that carries everything it draws. ktrlr never runs a query, so a chart reads the
 //! same offline and years later (`.hive/design-docs/2026-12-08-native-graph-views.md`, "Proposal 1"). `parse` reads the YAML of a
-//! document's fence and `from_json` the JSON of an inbox card, with the same checks. `scale` and `unit` hold the tick and number math.
+//! document's fence and `from_json` the JSON of an inbox card, with the same checks. `scale` and `unit` hold the tick and number math,
+//! `bands` where bars sit and `plot` the measures every drawing shares.
 
+pub mod bands;
+pub mod plot;
 pub mod scale;
 pub mod unit;
 

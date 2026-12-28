@@ -7,33 +7,17 @@ use std::hash::{Hash as _, Hasher as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
-use super::handoff::{cut_at_word, without_comments};
-use super::header::container_line;
-use super::{InboxView, Item, archived_badge, state_chip};
+use super::{InboxView, Item, state_chip};
 use crate::conversation_image::Loaded;
 use crate::markdown::{chart, fences::Density, reader};
 use crate::settings::{color as c, z};
 use crate::status::{CiState, Level, Review};
 use crate::ui::{self, Icon, Tone, sidebar_icons, tokens};
 
-/// The tallest an image is drawn.
-const IMAGE_MAX: f32 = 340.0;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Size {
     Column,
     Panel,
-}
-
-pub fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "pr" => "Pull request",
-        "issue" => "Issue",
-        "release" => "Release",
-        "chart" => "Chart",
-        "image" => "Image",
-        _ => "Note",
-    }
 }
 
 fn kind_icon(kind: &str) -> Icon {
@@ -45,15 +29,6 @@ fn kind_icon(kind: &str) -> Icon {
         "image" => Icon::Image,
         _ => Icon::Document,
     }
-}
-
-/// What the lead line says after the level: the kind, with a release's version and who opened a pull request or issue.
-fn about(item: &Item) -> String {
-    let more = match item.kind.as_str() {
-        "release" => item.field("version"),
-        _ => item.field("author"),
-    };
-    [kind_label(&item.kind), more].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 /// The first line of a card. `trailing` is what sits at its end: the age, or the age under a card's actions.
@@ -75,7 +50,7 @@ pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
         }
         None => div().flex_none().child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, c("dim"))),
     };
-    let archived = item.archived().then(|| ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
+    let archived = item.archived().then(|| ui::chip(ktrlr_card::archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
     div()
         .flex()
         .items_center()
@@ -86,7 +61,7 @@ pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
         .child(mark)
         .when(item.urgent, |d| d.child(ui::chip("Urgent", None, Tone::Danger).debug_selector(|| "inbox-card-urgent".into())))
         .children(archived)
-        .child(div().flex_1().min_w_0().truncate().child(about(item)))
+        .child(div().flex_1().min_w_0().truncate().child(ktrlr_card::about(&item.kind, &item.data)))
         .child(trailing)
 }
 
@@ -119,7 +94,7 @@ fn facts(item: &Item) -> Div {
         ),
         _ => None,
     };
-    let place = container_line(item);
+    let place = ktrlr_card::place(&item.data);
     div()
         .debug_selector(|| "inbox-status-line".into())
         .flex()
@@ -138,7 +113,7 @@ fn facts(item: &Item) -> Div {
 
 fn branch_and_labels(item: &Item) -> Option<Div> {
     let branch = item.field("branch");
-    let labels: Vec<&str> = item.data["labels"].as_array().into_iter().flatten().filter_map(|label| label.as_str()).collect();
+    let labels = ktrlr_card::texts(&item.data, "labels");
     if branch.is_empty() && labels.is_empty() {
         return None;
     }
@@ -157,53 +132,10 @@ fn branch_and_labels(item: &Item) -> Option<Div> {
 }
 
 fn highlights(item: &Item) -> Option<Div> {
-    let points: Vec<&str> = item.data["highlights"].as_array()?.iter().filter_map(|point| point.as_str()).collect();
+    let points = ktrlr_card::texts(&item.data, "highlights");
     let row = |point: &str| div().flex().items_start().gap(z(8.0)).child(div().flex_none().text_color(c("dim")).child("\u{2022}")).child(div().flex_1().min_w_0().child(point.to_owned()));
     let size = reader::settings_for(reader::Surface::Inbox).text_size;
     (!points.is_empty()).then(|| div().debug_selector(|| "inbox-highlights".into()).flex().flex_col().gap(z(2.0)).text_size(z(size)).text_color(c("prose")).children(points.into_iter().map(row)))
-}
-
-/// The most of a body the column shows. The opened card has the rest.
-const EXCERPT_CHARS: usize = 600;
-const EXCERPT_LINES: usize = 8;
-
-fn is_fence(line: &str) -> bool {
-    let line = line.trim_start();
-    line.starts_with("```") || line.starts_with("~~~")
-}
-
-/// The first Markdown blocks of a body, and whether there is more. A block is never cut in two, so a table or a code block stays
-/// one, unless the first block alone is too long.
-fn excerpt(body: &str) -> (String, bool) {
-    let body = without_comments(body);
-    let fits = |text: &str| text.chars().count() <= EXCERPT_CHARS && text.lines().count() <= EXCERPT_LINES;
-    if fits(&body) {
-        return (body, false);
-    }
-    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
-    let mut fenced = false;
-    for line in body.lines() {
-        fenced ^= is_fence(line);
-        if line.trim().is_empty() && !fenced {
-            blocks.push(Vec::new());
-        } else if let Some(block) = blocks.last_mut() {
-            block.push(line);
-        }
-    }
-    let mut shown = String::new();
-    for block in blocks.iter().filter(|block| !block.is_empty()) {
-        let next = if shown.is_empty() { block.join("\n") } else { format!("{shown}\n\n{}", block.join("\n")) };
-        if !fits(&next) {
-            break;
-        }
-        shown = next;
-    }
-    if shown.is_empty() {
-        let first = blocks.into_iter().find(|block| !block.is_empty()).unwrap_or_default();
-        let head = first.iter().take(EXCERPT_LINES).copied().collect::<Vec<_>>().join("\n");
-        shown = if is_fence(first[0]) { format!("{head}\n{}", first[0].trim_start().chars().take(3).collect::<String>()) } else { cut_at_word(&head, EXCERPT_CHARS) };
-    }
-    (shown, true)
 }
 
 /// A chart keeps its hover, zoom and hidden series under a number: one per card and place.
@@ -213,19 +145,9 @@ fn chart_key(item: &str, size: Size) -> usize {
     hasher.finish() as usize
 }
 
-/// The widest an image of this shape is drawn, and its shape, so its room is there before its bytes are. A small image is not blown
-/// up, and a tall one gets narrow rather than higher than `IMAGE_MAX`.
-fn picture_box(width: f64, height: f64) -> (f32, f32) {
-    if width <= 0.0 || height <= 0.0 {
-        return (IMAGE_MAX, 1.0);
-    }
-    let shape = (width / height) as f32;
-    ((width as f32).min(IMAGE_MAX * shape), shape)
-}
-
 impl InboxView {
     fn picture(&mut self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (widest, shape) = picture_box(item.data["width"].as_f64().unwrap_or(0.0), item.data["height"].as_f64().unwrap_or(0.0));
+        let (widest, shape) = ktrlr_card::picture_box(item.data["width"].as_f64().unwrap_or(0.0), item.data["height"].as_f64().unwrap_or(0.0));
         let loaded = self.picture_of(item, cx);
         let alt = item.field("alt").to_owned();
         div()
@@ -256,10 +178,7 @@ impl InboxView {
         let points = highlights(item);
         let (body, more) = match size {
             Size::Panel => (item.body.trim().to_owned(), false),
-            Size::Column if from_github => (String::new(), false),
-            // The highlights are the release in short; its notes are for whoever opens it.
-            Size::Column if points.is_some() => (String::new(), !item.body.trim().is_empty()),
-            Size::Column => excerpt(&item.body),
+            Size::Column => ktrlr_card::column_body(&item.kind, &item.data, &item.body),
         };
         let body = (!body.is_empty()).then(|| {
             let id = SharedString::from(format!("inbox-body-{}-{}-{}", if size == Size::Panel { "panel" } else { "card" }, item.id, body.len()));
@@ -287,49 +206,5 @@ impl InboxView {
             .children(drawn)
             .children(picture)
             .children(caption.map(|alt| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(alt)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{EXCERPT_LINES, IMAGE_MAX, about, excerpt, picture_box};
-    use crate::inbox_view::Item;
-    use serde_json::json;
-
-    #[test]
-    fn the_lead_line_names_the_kind_and_what_matters_about_it() {
-        let of = |kind: &str, data: serde_json::Value| about(&Item::from_row(&json!({"id": "i-1", "kind": kind, "data": data})).unwrap());
-        assert_eq!(of("release", json!({"version": "2.14.0"})), "Release \u{b7} 2.14.0");
-        assert_eq!(of("pr", json!({"author": "octo"})), "Pull request \u{b7} octo");
-        assert_eq!(of("note", json!({})), "Note");
-        assert_eq!(of("alert", json!({"kind": "alert"})), "Note", "a kind this app does not know reads as a note");
-    }
-
-    #[test]
-    fn a_long_body_shows_its_first_whole_blocks() {
-        assert_eq!(excerpt("Short.<!-- hidden -->"), ("Short.".to_owned(), false));
-        let paragraph = "word ".repeat(62).trim_end().to_owned();
-        let (shown, more) = excerpt(&format!("{paragraph}\n\n{paragraph}\n\n{paragraph}"));
-        assert!(more);
-        assert_eq!(shown, paragraph, "the second paragraph would pass the limit, so it is left out whole");
-        let table = "| a | b |\n| - | - |\n| 1 | 2 |";
-        assert_eq!(excerpt(&format!("Intro.\n\n{table}\n\n{paragraph}\n\n{paragraph}")).0, format!("Intro.\n\n{table}\n\n{paragraph}"));
-    }
-
-    #[test]
-    fn a_first_block_that_is_too_long_is_cut_and_a_code_block_stays_closed() {
-        let (code, more) = excerpt(&format!("```rust\n{}```", "let a = 1;\n\n".repeat(20)));
-        assert!(more && code.starts_with("```rust\n") && code.ends_with("\n```"), "{code}");
-        assert_eq!(code.lines().count(), EXCERPT_LINES + 1);
-        let (prose, _) = excerpt(&"word ".repeat(400));
-        assert!(prose.ends_with("word\u{2026}"), "{prose}");
-    }
-
-    #[test]
-    fn an_image_keeps_its_shape_until_it_would_be_too_tall() {
-        assert_eq!(picture_box(1280.0, 640.0), (680.0, 2.0));
-        assert_eq!(picture_box(100.0, 50.0), (100.0, 2.0), "a small image is not blown up");
-        assert_eq!(picture_box(400.0, 4000.0), (34.0, 0.1));
-        assert_eq!(picture_box(0.0, 0.0), (IMAGE_MAX, 1.0));
     }
 }

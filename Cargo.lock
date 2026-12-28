@@ -5319,6 +5319,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "gpui-pre-windows",
  "image",
+ "ktrlr-card",
  "ktrlr-chart",
  "ktrlr-client",
  "ktrlr-core-client",
@@ -5360,6 +5361,13 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "ktrlr-card"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

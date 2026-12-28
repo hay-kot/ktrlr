@@ -29,6 +29,7 @@ use crate::status::PrState;
 use crate::ui::side_width::{self, Side, SideWidth, Spec};
 use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
 use base64::Engine as _;
+use ktrlr_card::{Bucket, NOTIFY, SEEN_DWELL, group_by_day};
 use pull::PullDetail;
 use query::Query;
 
@@ -40,8 +41,6 @@ pub const VIEW: &str = "inbox";
 pub const SECTION: &str = "inbox";
 pub const PANEL_VIEW: &str = "inbox-panel";
 
-/// How long an inbox stays open before it counts as read: a glance does not clear it.
-const SEEN_DWELL: Duration = Duration::from_secs(2);
 /// How long a pull request stays selected before the pane asks GitHub about it, so `j` held down asks nothing.
 const PR_DWELL: Duration = Duration::from_millis(300);
 const UNREAD: &str = "is:unread";
@@ -55,13 +54,6 @@ const COLUMN: f32 = 720.0;
 const CARD_INSET: f32 = 40.0;
 /// Four card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
 const CARD_ACTIONS: f32 = 4.0 * sidebar_icons::ROW_BUTTON + 3.0 * 2.0;
-/// The notify settings of a feed: the daemon's word, the label, and what it does.
-const NOTIFY: [(&str, &str, &str); 3] = [
-    ("every", "Every card", "The bell and a desktop notification for each card"),
-    ("urgent", "Urgent cards only", "The other cards wait here, unread"),
-    ("muted", "Muted", "No card notifies, urgent or not"),
-];
-
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
     let parts: Vec<&str> = inbox.split('/').collect();
@@ -88,58 +80,6 @@ fn qualify(kind: &str, id: &str) -> Result<String, String> {
         [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(id.to_owned()),
         _ => Err(format!("{kind} {id:?} is <machine>/<id> or <id>, as `ktrl inbox list` shows it")),
     }
-}
-
-/// A count as the panel shows it: nothing at zero, `99+` past two digits.
-pub fn unread_label(unread: u64) -> String {
-    match unread {
-        0 => String::new(),
-        1..=99 => unread.to_string(),
-        _ => "99+".to_owned(),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bucket {
-    Today,
-    Yesterday,
-    ThisWeek,
-    Older,
-}
-
-impl Bucket {
-    pub fn label(self) -> &'static str {
-        match self {
-            Bucket::Today => "Today",
-            Bucket::Yesterday => "Yesterday",
-            Bucket::ThisWeek => "This week",
-            Bucket::Older => "Older",
-        }
-    }
-}
-
-/// The divider an item sits under. `offset_secs` is this computer's zone ahead of UTC, so "today" is the local day.
-pub fn bucket(at_ms: i64, now_ms: i64, offset_secs: i64) -> Bucket {
-    let day = |ms: i64| (ms.div_euclid(1000) + offset_secs).div_euclid(86_400);
-    match day(now_ms) - day(at_ms) {
-        ..=0 => Bucket::Today,
-        1 => Bucket::Yesterday,
-        2..=6 => Bucket::ThisWeek,
-        _ => Bucket::Older,
-    }
-}
-
-/// Item indexes by divider, in the order given (newest first); a divider with no items is left out.
-pub fn group_by_day(times_ms: &[i64], now_ms: i64, offset_secs: i64) -> Vec<(Bucket, Vec<usize>)> {
-    let mut groups: Vec<(Bucket, Vec<usize>)> = Vec::new();
-    for (i, at) in times_ms.iter().enumerate() {
-        let b = bucket(*at, now_ms, offset_secs);
-        match groups.last_mut() {
-            Some((last, items)) if *last == b => items.push(i),
-            _ => groups.push((b, vec![i])),
-        }
-    }
-    groups
 }
 
 /// How the open list is ordered under its dividers.
@@ -227,15 +167,6 @@ pub struct Item {
     pub tags: Vec<String>,
 }
 
-/// The quiet badge an archived row wears: why it left the open list.
-pub fn archived_badge(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("merged") => "Merged",
-        Some("closed") => "Closed",
-        _ => "Archived",
-    }
-}
-
 /// One line of the Updates timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
@@ -255,16 +186,7 @@ pub fn timeline(events: &[Value], now_secs: i64) -> Vec<Activity> {
         .into_iter()
         .map(|e| {
             let at = e["created_at"].as_i64().unwrap_or(0).div_euclid(1000);
-            Activity {
-                summary: text(e, "summary").to_owned(),
-                when: time::ago_at(at, now_secs),
-                marker: match text(e, "transition") {
-                    "entered-terminal" => Some("Finished"),
-                    "left-terminal" => Some("Reopened"),
-                    _ => None,
-                },
-                strong: text(e, "attention") == "activity",
-            }
+            Activity { summary: text(e, "summary").to_owned(), when: time::ago_at(at, now_secs), marker: ktrlr_card::update_marker(text(e, "transition")), strong: text(e, "attention") == "activity" }
         })
         .collect()
 }
@@ -650,13 +572,13 @@ impl InboxView {
 
     fn settings_entries(&self) -> Vec<ui::MenuEntry> {
         let now = self.notify.as_deref();
-        let choices = NOTIFY.iter().map(|(word, label, about)| ui::MenuEntry::item(*word, *label, None, now == Some(*word)).detail(*about));
+        let choices = NOTIFY.iter().map(|choice| ui::MenuEntry::item(choice.word, choice.label, None, now == Some(choice.word)).detail(choice.about));
         std::iter::once(ui::MenuEntry::Label("Notify me about".into())).chain(choices).collect()
     }
 
     fn pick_setting(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some((word, _, _)) = NOTIFY.iter().find(|(word, _, _)| *word == id) {
-            cx.emit(InboxViewEvent::Notify(word));
+        if let Some(choice) = NOTIFY.iter().find(|choice| choice.word == id) {
+            cx.emit(InboxViewEvent::Notify(choice.word));
         }
     }
 
@@ -1308,7 +1230,7 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, Feed, InboxView, InboxViewEvent, Item, Loaded, Row, Sort, archived_badge, arrange, bucket, changed_rows, check_inbox, group_by_day, state_look, timeline, unread_label};
+    use super::{Bucket, Feed, InboxView, InboxViewEvent, Item, Loaded, Row, Sort, arrange, changed_rows, check_inbox, state_look, timeline};
     use crate::status::PrState;
     use crate::ui::Tone;
     use serde_json::json;
@@ -1336,38 +1258,6 @@ mod tests {
     }
 
     #[test]
-    fn unread_counts_show_nothing_at_zero_and_cap_at_99() {
-        assert_eq!(unread_label(0), "");
-        assert_eq!(unread_label(7), "7");
-        assert_eq!(unread_label(99), "99");
-        assert_eq!(unread_label(100), "99+");
-    }
-
-    #[test]
-    fn dividers_follow_the_local_day_not_a_24_hour_window() {
-        // 01:00 local on day 20000 in a zone 2 hours ahead of UTC.
-        let offset = 2 * 3600;
-        let midnight_local = (20_000 * 86_400 - offset) * 1000;
-        let now = midnight_local + 3_600_000;
-        assert_eq!(bucket(now, now, offset), Bucket::Today);
-        assert_eq!(bucket(midnight_local, now, offset), Bucket::Today, "just after local midnight is today");
-        assert_eq!(bucket(midnight_local - 1, now, offset), Bucket::Yesterday, "a second before is yesterday, although it is 1 hour ago");
-        assert_eq!(bucket(now - 3 * DAY, now, offset), Bucket::ThisWeek);
-        assert_eq!(bucket(now - 6 * DAY, now, offset), Bucket::ThisWeek);
-        assert_eq!(bucket(now - 7 * DAY, now, offset), Bucket::Older);
-        assert_eq!(bucket(now + DAY, now, offset), Bucket::Today, "a clock that runs ahead does not make a future bucket");
-    }
-
-    #[test]
-    fn items_group_under_one_divider_each_and_empty_dividers_are_left_out() {
-        let now = 10 * DAY + 12 * 3_600_000;
-        let times = [now - 1000, now - 2000, now - DAY, now - 9 * DAY, now - 10 * DAY];
-        let groups = group_by_day(&times, now, 0);
-        assert_eq!(groups, vec![(Bucket::Today, vec![0, 1]), (Bucket::Yesterday, vec![2]), (Bucket::Older, vec![3, 4])]);
-        assert!(group_by_day(&[], now, 0).is_empty());
-    }
-
-    #[test]
     fn items_read_the_daemons_rows() {
         let row = json!({"id": "local/i-1", "title": "Fix it", "url": "https://x/1", "kind": "pr", "state": "open", "last_event_at": 5, "unread": true, "level": "error", "urgent": true, "body": "Broken.", "data": {"repo": "acme/app", "num": 7}});
         let item = Item::from_row(&row).unwrap();
@@ -1383,8 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn an_archived_row_wears_why_it_left_and_is_never_unread() {
-        assert_eq!((archived_badge(Some("merged")), archived_badge(Some("closed")), archived_badge(Some("manual")), archived_badge(None)), ("Merged", "Closed", "Archived", "Archived"));
+    fn an_archived_row_keeps_why_it_left_and_is_never_unread() {
         let row = json!({"id": "local/i-1", "unread": true, "archived_at": 5, "archived_reason": "merged", "data": {}});
         let item = Item::from_row(&row).unwrap();
         assert!(item.archived() && !item.unread, "an archived item never counts as unread");

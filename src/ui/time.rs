@@ -78,7 +78,7 @@ pub fn local_offset_now() -> i64 {
 
 /// Seconds this computer's zone is ahead of UTC at `at`. Windows has no `localtime_r` here: it shows UTC.
 #[cfg(unix)]
-fn local_offset(at: i64) -> i64 {
+pub fn local_offset(at: i64) -> i64 {
     let when = at as libc::time_t;
     // SAFETY: both pointers name live values of the right type; localtime_r writes only into `parts`.
     let mut parts: libc::tm = unsafe { std::mem::zeroed() };
@@ -89,7 +89,7 @@ fn local_offset(at: i64) -> i64 {
 }
 
 #[cfg(not(unix))]
-fn local_offset(_: i64) -> i64 {
+pub fn local_offset(_: i64) -> i64 {
     0
 }
 
