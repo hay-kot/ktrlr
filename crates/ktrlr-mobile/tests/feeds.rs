@@ -98,11 +98,12 @@ async fn a_feed_that_is_read_loses_its_count_everywhere_and_stays_bold_on_this_s
             "The nightly backup did not finish",
             "The weekly export finished",
             "How the search move went, and what is left to do before the old index can go",
+            "claude asked",
             "The new pricing page",
             "Rotate the deploy key before Friday"
         ]
     );
-    assert_eq!(shown.open.cards.iter().map(|c| c.unread).collect::<Vec<_>>(), [true, true, true, false, false]);
+    assert_eq!(shown.open.cards.iter().map(|c| c.unread).collect::<Vec<_>>(), [true, true, true, false, false, false]);
 
     screen.mark_read(shown.open.cards.iter().map(|card| card.id.clone()).collect()).await.unwrap();
     heard.snapshot(|s| feed(&s.feeds, "Website").unread == 0).await;
@@ -123,13 +124,13 @@ async fn a_card_is_marked_read_alone_and_unread_again() {
     let ids: Vec<String> = screen.view().open.cards.iter().map(|card| card.id.clone()).collect();
 
     screen.mark_read(vec![ids[1].clone(), ids[3].clone()]).await.unwrap();
-    assert_eq!(unread(&screen.view()), [true, false, true, false, false], "at once, and a card that was read is left alone");
+    assert_eq!(unread(&screen.view()), [true, false, true, false, false, false], "at once, and a card that was read is left alone");
     heard.snapshot(|s| feed(&s.feeds, "Website").unread == 2).await;
 
     screen.mark_unread(ids[3].clone()).await.unwrap();
     views.until(|view| view.open.cards[3].unread).await;
     screen.mark_unread(ids[1].clone()).await.unwrap();
-    assert_eq!(unread(&views.until(|view| view.open.cards[1].unread).await), [true, true, true, true, false]);
+    assert_eq!(unread(&views.until(|view| view.open.cards[1].unread).await), [true, true, true, true, false, false]);
 
     screen.mark_read(vec![ids[1].clone()]).await.unwrap();
     screen.reload().await.unwrap();

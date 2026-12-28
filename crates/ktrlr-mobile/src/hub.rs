@@ -1079,10 +1079,19 @@ fn digit_of(menu: &TerminalQuestion, words: &str) -> Result<u8, HubError> {
     }
 }
 
+fn with_note(mut params: Value, note: Option<&str>) -> Value {
+    if let Some(note) = note {
+        params["note"] = note.into();
+    }
+    params
+}
+
 /// The op and params that carry one answer. None for a terminal's menu, which takes several calls.
 pub fn answer_call(answer: &Answer) -> Option<(&'static str, Value)> {
     Some(match answer {
-        Answer::Ask { id, options } => ("ask.answer", json!({"id": id, "answer": options})),
+        Answer::Ask { id, options, note } => ("ask.answer", with_note(json!({"id": id, "answer": options}), note.as_deref())),
+        Answer::AskEach { id, answers, note } => ("ask.answer", with_note(json!({"id": id, "answers": answers}), note.as_deref())),
+        Answer::AskReply { id, text } => ("ask.reply", json!({"id": id, "text": text})),
         Answer::Permission { session, agent, request, allow } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "allow": allow})),
         Answer::Question { session, agent, request, answers } => ("conversation.answer", json!({"session": session, "agent": agent, "request": request, "answers": answers})),
         Answer::Terminal { .. } => return None,

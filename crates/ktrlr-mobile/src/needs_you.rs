@@ -4,11 +4,12 @@
 //! Sources, as the design lists them:
 //! - a terminal agent that is blocked (its report, and the menu on its screen when it draws one, answered with its keys),
 //! - a conversation session's pending question or permission request (`conversation.show`, answered with `conversation.answer`),
-//! - a `ktrl ask` question (`ask.list`, answered with `ask.answer`),
+//! - a `ktrl ask` question (`ask.list`, answered with `ask.answer` or sent words with `ask.reply`),
 //! - a plugin approval, which the daemon only sees as an unread notification: shown, never answered.
 //!
 //! Every blocked session gets at least one item, except while its terminal shows that the question is answered, so the Sessions "Needs you" chip and this list always agree.
 
+use crate::asks::{Ask, AskAnswerTo, AskOption, decode_ask, decode_options};
 use crate::model::{LooseTerminal, Session, SessionAgent, SessionTerminal, Snapshot, parse_rfc3339_ms};
 use crate::terminal_question::{self, Screen};
 use serde::{Deserialize, Serialize};
@@ -35,8 +36,17 @@ pub enum NeedsYouSource {
 /// What answers a question, one variant per way the hub gives it. Swift passes it back to `Hub::answer` untouched.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Enum)]
 pub enum Answer {
-    /// `ask.answer`.
-    Ask { id: String, options: Vec<String> },
+    /// `ask.answer` for an ask of one question.
+    Ask {
+        id: String,
+        options: Vec<String>,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// `ask.answer` for an ask of several questions: one call answers them all, and one left out counts as not answered.
+    AskEach { id: String, answers: Vec<AskAnswerTo>, note: Option<String> },
+    /// `ask.reply`: words back in place of an answer.
+    AskReply { id: String, text: String },
     /// `conversation.answer` with allow, to the agent whose conversation holds the request.
     Permission { session: String, agent: String, request: String, allow: bool },
     /// `conversation.answer` with answers by question id, to the agent whose conversation holds the request.
@@ -58,6 +68,10 @@ pub struct NeedsYouOption {
     #[serde(default)]
     #[uniffi(default = false)]
     pub picked: bool,
+    /// The flag of a `ktrl ask`. The other sources only have a mark at the label's end.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub recommended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -96,36 +110,16 @@ pub struct NeedsYouItem {
     #[serde(default)]
     #[uniffi(default = 0)]
     pub round: u32,
+    /// The whole ask of a `ktrl ask`, answered with `ask_answer` and `ask_reply`. The fields above are its first question's.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub ask: Option<Ask>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct NeedsYouGroup {
     pub machine: String,
     pub items: Vec<NeedsYouItem>,
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct AskOption {
-    pub label: String,
-    pub description: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Ask {
-    pub id: String,
-    pub machine: String,
-    pub session: Option<String>,
-    /// The agent that asks, by its name in the session.
-    pub agent: Option<String>,
-    pub terminal: Option<String>,
-    pub header: Option<String>,
-    pub question: String,
-    pub options: Vec<AskOption>,
-    pub multi: bool,
-    pub other: bool,
-    /// How many questions the ask holds. The fields above are its first.
-    pub questions: usize,
-    pub at_ms: i64,
 }
 
 /// An unread notification a plugin raised with level needs.
@@ -384,9 +378,7 @@ pub fn prune(snapshot: &Snapshot, evidence: &mut Evidence) {
 /// Every item that needs the person, newest first.
 pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
     let mut items = Vec::new();
-    for ask in &evidence.asks {
-        items.push(ask_item(ask, snapshot));
-    }
+    items.extend(evidence.asks.iter().filter_map(|ask| ask_item(ask, snapshot)));
     for session in snapshot.sessions.iter().filter(|s| !s.stale && is_needing(s.status.as_deref())) {
         let before = items.len();
         session_items(session, evidence, &mut items);
@@ -428,7 +420,7 @@ pub fn item_answer(item: NeedsYouItem, picks: Vec<u32>, text: Option<String>) ->
     let id = item.id.strip_prefix("ask:").filter(|_| item.source == NeedsYouSource::Ask)?;
     let mut options: Vec<String> = picked.iter().map(|o| o.label.clone()).collect();
     options.extend(text);
-    Some(Answer::Ask { id: id.to_owned(), options })
+    Some(Answer::Ask { id: id.to_owned(), options, note: None })
 }
 
 /// The items by machine, the hub's own first and the others A-Z, each machine's newest first.
@@ -457,39 +449,48 @@ fn session_matches(session: &Session, ask: &Ask) -> bool {
     ask.session.as_deref().is_some_and(|id| id == session.id || format!("{}/{id}", ask.machine) == session.id || session.id.rsplit('/').next() == Some(id))
 }
 
-fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
+fn ask_item(ask: &Ask, snapshot: &Snapshot) -> Option<NeedsYouItem> {
+    let first = ask.questions.first()?;
     let session = snapshot.sessions.iter().find(|s| session_matches(s, ask));
     let agent = ask.agent.clone().or_else(|| {
         let address = ask.terminal.as_deref()?;
         let session = session?;
         session.terminals.iter().find(|t| t.address == address).and_then(|t| agent_of_terminal(session, t))
     });
-    // One tap answers one question, so an ask of several lists its first question's words and opens the session.
-    let several = ask.questions > 1;
-    let one_pick = !ask.multi && !several;
-    let options = ask
+    // One tap answers one question, so an ask of several has its first question's words here and is answered from `ask`.
+    let several = ask.questions.len() > 1;
+    let one_pick = !first.multi && !several;
+    let options = first
         .options
         .iter()
-        .map(|o| NeedsYouOption { label: o.label.clone(), detail: o.description.clone(), answer: one_pick.then(|| Answer::Ask { id: ask.id.clone(), options: vec![o.label.clone()] }), picked: false })
+        .map(|o| NeedsYouOption {
+            label: o.label.clone(),
+            detail: o.description.clone(),
+            answer: one_pick.then(|| Answer::Ask { id: ask.id.clone(), options: vec![o.label.clone()], note: None }),
+            picked: false,
+            recommended: o.recommended,
+        })
         .collect();
-    NeedsYouItem {
+    let title = session.map(|s| titled(s, agent.as_deref())).or_else(|| ask.session_name.clone()).or_else(|| first.header.clone());
+    Some(NeedsYouItem {
         id: format!("ask:{}", ask.id),
         source: NeedsYouSource::Ask,
         machine: ask.machine.clone(),
         session: session.map(|s| s.id.clone()),
-        title: session.map(|s| titled(s, agent.as_deref())).or_else(|| ask.header.clone()).unwrap_or_else(|| "Question".into()),
+        title: title.unwrap_or_else(|| "Question".into()),
         repo: session.map(|s| s.repo.clone()).unwrap_or_default(),
         terminal: ask.terminal.clone(),
         agent,
-        question: ask.question.clone(),
+        question: first.question.clone(),
         options,
-        header: if several { Some(format!("{} questions", ask.questions)) } else { ask.header.clone() },
-        multi: ask.multi && !several,
-        other: ask.other && !several,
+        header: if several { Some(format!("{} questions", ask.questions.len())) } else { first.header.clone() },
+        multi: first.multi && !several,
+        other: first.other && !several,
         at_ms: ask.at_ms,
         seen: None,
         round: 0,
-    }
+        ask: Some(ask.clone()),
+    })
 }
 
 /// What each blocked terminal and each blocked conversation agent of the session waits on. Each agent counts for itself: a blocked terminal
@@ -542,6 +543,7 @@ fn terminal_item(session: &Session, terminal: &SessionTerminal, evidence: &Evide
         at_ms: session.updated_ms,
         seen,
         round: evidence.rounds.get(&terminal.address).copied().unwrap_or_default(),
+        ask: None,
     })
 }
 
@@ -564,6 +566,7 @@ fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> Option<NeedsYouI
         at_ms: 0,
         seen,
         round: evidence.rounds.get(&terminal.address).copied().unwrap_or_default(),
+        ask: None,
     })
 }
 
@@ -596,6 +599,7 @@ fn terminal_ask(address: &str, report: Option<&str>, reading: Option<&ScreenRead
                     detail: o.detail.clone(),
                     answer: one_tap.then(|| Answer::Terminal { terminal: address.to_owned(), seen: menu.seen.clone(), picks: vec![o.words()], text: None }),
                     picked: o.picked == Some(true),
+                    recommended: false,
                 })
                 .collect();
             let header = match menu.hidden {
@@ -611,7 +615,7 @@ fn terminal_ask(address: &str, report: Option<&str>, reading: Option<&ScreenRead
         Screen::Unreadable | Screen::Typing if asked => Some(words("Open the terminal to answer".into())),
         Screen::Quiet | Screen::Unreadable | Screen::Typing => Some(match report.and_then(terminal_question::parse_report) {
             Some((question, labels)) => {
-                let options = labels.into_iter().map(|label| NeedsYouOption { label, detail: None, answer: None, picked: false }).collect();
+                let options = labels.into_iter().map(|label| NeedsYouOption { label, detail: None, answer: None, picked: false, recommended: false }).collect();
                 TerminalAsk { options, ..words(question) }
             }
             None => words(report.filter(|r| !r.is_empty()).map_or_else(|| "Waiting for you".to_owned(), str::to_owned)),
@@ -629,6 +633,7 @@ pub fn request_options(session: &str, agent: &str, request: &ConversationRequest
                 detail: None,
                 answer: Some(Answer::Permission { session: session.to_owned(), agent: agent.to_owned(), request: request.request.clone(), allow }),
                 picked: false,
+                recommended: false,
             };
             (NeedsYouSource::Permission, question, vec![option("Allow", true), option("Deny", false)])
         }
@@ -650,6 +655,7 @@ pub fn request_options(session: &str, agent: &str, request: &ConversationRequest
                                 answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]),
                             }),
                             picked: false,
+                            recommended: false,
                         })
                         .collect()
                 })
@@ -680,6 +686,7 @@ fn request_item(session: &Session, agent: &str, request: &ConversationRequest) -
         at_ms,
         seen: None,
         round: 0,
+        ask: None,
     }
 }
 
@@ -703,6 +710,7 @@ fn fallback_item(session: &Session) -> NeedsYouItem {
         at_ms: session.updated_ms,
         seen: None,
         round: 0,
+        ask: None,
     }
 }
 
@@ -724,6 +732,7 @@ fn approval_item(approval: &Approval) -> NeedsYouItem {
         at_ms: approval.at_ms,
         seen: None,
         round: 0,
+        ask: None,
     }
 }
 
@@ -731,33 +740,9 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-fn options_of(value: &Value) -> Vec<AskOption> {
-    value["options"].as_array().into_iter().flatten().map(|o| AskOption { label: text(&o["label"]), description: o["description"].as_str().filter(|d| !d.is_empty()).map(str::to_owned) }).collect()
-}
-
 /// The pending asks of an `ask.list` reply.
 pub fn decode_asks(reply: &Value) -> Vec<Ask> {
-    reply["asks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| a["status"].as_str().is_none_or(|s| s == "pending"))
-        .map(|a| (a, &a["questions"][0]))
-        .map(|(a, first)| Ask {
-            id: text(&a["id"]),
-            machine: a["machine"].as_str().unwrap_or("local").to_owned(),
-            session: a["session"].as_str().map(str::to_owned),
-            agent: a["agent"].as_str().filter(|n| !n.is_empty()).map(str::to_owned),
-            terminal: a["terminal"].as_str().map(str::to_owned),
-            header: first["header"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
-            question: text(&first["question"]),
-            options: options_of(first),
-            multi: first["multi"] == true,
-            other: first["other"] == true,
-            questions: a["questions"].as_array().map_or(1, Vec::len).max(1),
-            at_ms: a["created_at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
-        })
-        .collect()
+    reply["asks"].as_array().into_iter().flatten().filter_map(decode_ask).filter(|ask| ask.end.is_none()).collect()
 }
 
 /// The unread rows a plugin raised that ask for action, from a `notification.list` reply.
@@ -802,7 +787,7 @@ pub fn decode_requests_in(items: &[Value]) -> Vec<ConversationRequest> {
                             .map(|q| RequestQuestion {
                                 id: if codex { text(&q["id"]) } else { text(&q["question"]) },
                                 question: text(&q["question"]),
-                                options: options_of(q),
+                                options: decode_options(q),
                                 multi: q["multiSelect"] == true,
                             })
                             .collect(),
@@ -963,7 +948,7 @@ mod tests {
         assert!(items[0].options[0].answer.is_none(), "a multi-pick ask is answered on the desktop");
         let ship = &items[1];
         assert_eq!((ship.machine.as_str(), ship.session.as_deref(), ship.title.as_str()), ("box", Some("box/s-9"), "deploy"));
-        assert_eq!(ship.options[1].answer, Some(Answer::Ask { id: "box/ask-1".into(), options: vec!["No".into()] }));
+        assert_eq!(ship.options[1].answer, Some(Answer::Ask { id: "box/ask-1".into(), options: vec!["No".into()], note: None }));
     }
 
     #[test]
@@ -979,7 +964,7 @@ mod tests {
         assert_eq!(items.len(), 1, "an ask whose session is not in the snapshot still shows");
         let item = &items[0];
         assert_eq!((item.id.as_str(), item.machine.as_str(), item.session.as_deref(), item.title.as_str()), ("ask:local/ask-pymnguol", "local", None, "Test"));
-        assert_eq!(item.options[0].answer, Some(Answer::Ask { id: "local/ask-pymnguol".into(), options: vec!["Yes, it shows".into()] }));
+        assert_eq!(item.options[0].answer, Some(Answer::Ask { id: "local/ask-pymnguol".into(), options: vec!["Yes, it shows".into()], note: None }));
     }
 
     /// An ask of one question with `extra` on it, or the questions `extra` gives.
@@ -993,6 +978,21 @@ mod tests {
             ask["questions"] = json!([question]);
         }
         derive(&snapshot(vec![]), &Evidence { asks: decode_asks(&json!({"asks": [ask]})), ..Evidence::default() }).remove(0)
+    }
+
+    #[test]
+    fn an_ask_without_questions_gives_no_item() {
+        let asks = decode_asks(&json!({"asks": [{"id": "local/ask-1", "status": "pending", "questions": []}, {"id": "local/ask-2", "status": "pending"}, {}]}));
+        assert_eq!(derive(&snapshot(vec![]), &Evidence { asks, ..Evidence::default() }), []);
+    }
+
+    #[test]
+    fn an_ask_whose_session_is_gone_has_that_sessions_name() {
+        let asks = decode_asks(&json!({"asks": [{"id": "box/ask-1", "machine": "box", "session": "box/s-9", "session_name": "menu photos", "status": "pending",
+            "questions": [{"id": "q1", "question": "Go?", "header": "Photos", "options": [{"label": "Yes", "recommended": true}]}]}]}));
+        let items = derive(&snapshot(vec![]), &Evidence { asks: asks.clone(), ..Evidence::default() });
+        assert_eq!((items[0].title.as_str(), items[0].session.as_deref(), items[0].options[0].recommended), ("menu photos", None, true));
+        assert_eq!(items[0].ask.as_ref(), Some(&asks[0]));
     }
 
     #[test]
@@ -1015,22 +1015,22 @@ mod tests {
         assert_eq!(item_answer(item, vec![], Some("mine".into())), None);
         let one = ask_item_of(json!({"questions": [{"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "other": false}]}));
         assert_eq!(one.header.as_deref(), Some("Test"));
-        assert_eq!(one.options[1].answer, Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }), "an ask of one question is unchanged");
+        assert_eq!(one.options[1].answer, Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()], note: None }), "an ask of one question is unchanged");
     }
 
     #[test]
     fn item_answer_builds_picks_and_typed_text_and_refuses_what_the_daemon_would() {
         let single = ask_item_of(json!({"other": true}));
         let said = |item: &NeedsYouItem, picks: Vec<u32>, text: Option<&str>| item_answer(item.clone(), picks, text.map(str::to_owned));
-        assert_eq!(said(&single, vec![1], None), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()] }));
-        assert_eq!(said(&single, vec![], Some("  my own  ")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["my own".into()] }));
+        assert_eq!(said(&single, vec![1], None), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["B".into()], note: None }));
+        assert_eq!(said(&single, vec![], Some("  my own  ")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["my own".into()], note: None }));
         assert_eq!(said(&single, vec![0], Some("and more")), None, "a single pick takes one answer");
         assert_eq!(said(&single, vec![], Some("   ")), None);
         assert_eq!(said(&single, vec![5], None), None);
         let closed = ask_item_of(json!({}));
         assert_eq!(said(&closed, vec![], Some("text")), None, "an ask with other false refuses typed text");
         let multi = ask_item_of(json!({"multi": true, "other": true}));
-        assert_eq!(said(&multi, vec![0, 1], Some("x")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["A".into(), "B".into(), "x".into()] }));
+        assert_eq!(said(&multi, vec![0, 1], Some("x")), Some(Answer::Ask { id: "local/ask-1".into(), options: vec!["A".into(), "B".into(), "x".into()], note: None }));
         assert_eq!(item_answer(NeedsYouItem { source: NeedsYouSource::Permission, ..single }, vec![0], None), None);
     }
 
@@ -1089,14 +1089,7 @@ mod tests {
     #[test]
     fn a_session_with_an_ask_does_not_also_get_a_blank_blocked_item() {
         let snap = snapshot(vec![session("local/s-1", "asker", "blocked", vec![], 1)]);
-        let asks = vec![Ask {
-            id: "ask-1".into(),
-            machine: "local".into(),
-            session: Some("s-1".into()),
-            question: "Go?".into(),
-            options: vec![AskOption { label: "Yes".into(), description: None }],
-            ..Ask::default()
-        }];
+        let asks = decode_asks(&json!({"asks": [{"id": "ask-1", "session": "s-1", "status": "pending", "questions": [{"id": "q1", "question": "Go?", "options": [{"label": "Yes"}]}]}]}));
         let items = derive(&snap, &Evidence { asks, ..Evidence::default() });
         assert_eq!(items.iter().map(|i| i.source).collect::<Vec<_>>(), [NeedsYouSource::Ask]);
     }
@@ -1240,6 +1233,7 @@ mod tests {
             at_ms,
             seen: None,
             round: 0,
+            ask: None,
         };
         let groups = group_by_machine(vec![item("a", "box", 9), item("b", "local", 1), item("c", "box", 5), item("d", "air", 7), item("e", "local", 3)]);
         assert_eq!(

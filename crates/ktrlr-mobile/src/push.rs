@@ -222,6 +222,7 @@ mod tests {
             at_ms,
             seen: None,
             round: 0,
+            ask: None,
         }
     }
 

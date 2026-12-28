@@ -31,6 +31,7 @@ const OPS: &[(&str, Handler)] = &[
     ("rules.resolve", rules_resolve),
     ("ask.list", conversation::ask_list),
     ("ask.answer", conversation::ask_answer),
+    ("ask.reply", conversation::ask_reply),
     ("conversation.show", conversation::show),
     ("conversation.send", conversation::send),
     ("conversation.dismiss", conversation::dismiss),

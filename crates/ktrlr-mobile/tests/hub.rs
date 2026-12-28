@@ -740,7 +740,7 @@ async fn an_answer_that_lost_the_race_keeps_the_daemons_kind_and_an_offline_hub_
     daemon.handshake(&blocked_replies()).await;
     rig.heard.connected().await;
 
-    let ask = ktrlr_mobile::needs_you::Answer::Ask { id: "ask-1".into(), options: vec!["Yes".into()] };
+    let ask = ktrlr_mobile::needs_you::Answer::Ask { id: "ask-1".into(), options: vec!["Yes".into()], note: None };
     let hub = rig.hub.clone();
     let sending = tokio::spawn({
         let ask = ask.clone();
@@ -846,7 +846,7 @@ async fn the_asks_of_a_machine_that_does_not_answer_stay_until_it_does() {
 
 #[tokio::test]
 async fn an_ask_of_a_machine_that_does_not_answer_follows_its_own_event() {
-    let ask = |id: &str, status: &str| json!({"id": id, "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
+    let ask = |id: &str, status: &str| json!({"id": id, "machine": "box", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}]}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
     let slow = json!({"asks": [], "machines": [{"name": "box", "state": "connected", "error": "box did not answer in time"}]});
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();
@@ -866,7 +866,8 @@ async fn an_ask_of_a_machine_that_does_not_answer_follows_its_own_event() {
 
 #[tokio::test]
 async fn a_reconnect_keeps_the_asks_of_a_machine_that_does_not_answer_then() {
-    let ask = json!({"id": "box/ask-1", "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+    let ask =
+        json!({"id": "box/ask-1", "machine": "box", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}]}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();
     rig.hub.start().await;
@@ -1028,7 +1029,7 @@ async fn lifecycle_calls_go_to_their_ops_and_a_refused_recycle_brings_back_the_r
 
 #[tokio::test]
 async fn a_refresh_in_flight_does_not_bring_back_an_ask_that_an_event_settled() {
-    let ask = |status: &str| json!({"id": "box/ask-1", "machine": "box", "question": "Ship it?", "options": [{"label": "Yes"}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
+    let ask = |status: &str| json!({"id": "box/ask-1", "machine": "box", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}]}], "status": status, "created_at": "2026-12-12T18:37:31Z"});
     let slow = json!({"asks": [], "machines": [{"name": "box", "state": "connected", "error": "box did not answer in time"}]});
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();
@@ -1093,7 +1094,7 @@ async fn a_read_of_the_asks_alone_keeps_the_approvals_that_a_refresh_brought_mea
     daemon.handshake(&now).await;
     rig.heard.connected().await;
 
-    let ask = json!({"id": "local/ask-1", "machine": "local", "question": "Ship it?", "options": [{"label": "Yes"}], "status": "answered", "created_at": "2026-12-12T18:37:31Z"});
+    let ask = json!({"id": "local/ask-1", "machine": "local", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}]}], "status": "answered", "created_at": "2026-12-12T18:37:31Z"});
     daemon.events.event("ask.changed", ask).await;
     let asks = daemon.calls.request().await;
     assert_eq!(asks["method"], "ask.list");

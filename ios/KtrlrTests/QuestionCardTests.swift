@@ -13,7 +13,7 @@ final class QuestionCardTests: XCTestCase {
     private func ask(multi: Bool = false, other: Bool = true) -> NeedsYouItem {
         let options = ["Yes, it shows (Recommended)", "Shows, but looks off", "Does not show"].enumerated().map { index, label in
             NeedsYouOption(label: label, detail: index == 0 ? "The card arrived and answering works" : index == 1 ? "It arrived but something about it needs fixing" : nil,
-                answer: multi ? nil : .ask(id: "local/ask-1", options: [label]))
+                answer: multi ? nil : .ask(id: "local/ask-1", options: [label], note: nil))
         }
         return NeedsYouItem(id: "ask:local/ask-1", source: .ask, machine: "local", session: "local/s-1", title: "Ktrlr Manager", repo: "hay-kot/ktrlr", terminal: nil, agent: nil,
             question: "Test from the orchestrator: did this question card reach your phone?", options: options, header: "Test", multi: multi, other: other, atMs: 1_797_100_651_780)

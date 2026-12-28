@@ -5,6 +5,7 @@
 //! read last stays with the hub, so a screen opens on it without a link. How a card reads is `ktrlr_card`'s to say, as on the
 //! desktop. Nothing is queued: an action without a link fails with `unavailable`.
 
+use crate::asks::{Ask, decode_ask};
 use crate::hub::{Hub, Inner};
 use crate::model::HubError;
 use crate::rpc::Notice;
@@ -164,6 +165,9 @@ pub struct Card {
     pub digest: String,
     /// Why it left the feed: Merged, Closed or Archived. None while it is in it.
     pub archived: Option<String>,
+    /// The ask of a `question` card as it is now, open or settled. None for the other kinds and for a question that is gone.
+    #[uniffi(default = None)]
+    pub ask: Option<Ask>,
 }
 
 pub(crate) fn decode_card(row: &Value) -> Option<Card> {
@@ -188,10 +192,11 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
             Picture { widest, shape }
         })
     };
+    let ask = decode_ask(&row["ask"]);
     let unread = row["unread"] == true && archived.is_none();
     Some(Card {
         id: row["id"].as_str()?.to_owned(),
-        title: word("title"),
+        title: ask.as_ref().map_or_else(|| word("title"), |_| ktrlr_card::who_asks(&row["ask"])),
         url: Some(word("url")).filter(|url| ktrlr_card::can_open(url)),
         level: word("level"),
         urgent: row["urgent"] == true,
@@ -201,7 +206,7 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
         lead: ktrlr_card::lead_label(&kind, &word("level"), data),
         excerpt,
         show_all: (left_out > 0).then(|| ktrlr_card::show_all_label(left_out)),
-        short: ktrlr_card::short_text(&kind, data, &body),
+        short: ask.as_ref().map_or_else(|| ktrlr_card::short_text(&kind, data, &body), |ask| ask.questions[0].question.clone()),
         highlights: ktrlr_card::texts(data, "highlights").into_iter().map(str::to_owned).collect(),
         facts,
         chart: (kind == "chart").then(|| data.to_string()),
@@ -210,6 +215,7 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
         alt: of("alt"),
         digest: of("digest"),
         archived,
+        ask,
         kind,
         body: body.trim().to_owned(),
     })

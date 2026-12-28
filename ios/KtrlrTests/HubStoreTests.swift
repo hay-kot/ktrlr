@@ -838,7 +838,7 @@ final class HubStoreTests: XCTestCase {
 
     func testAnAskAnsweredElsewhereStaysAwayAndIsReadAgain() async {
         let hub = FakeHub()
-        let one = item("ask:a", answer: .ask(id: "a", options: ["One"]), source: .ask)
+        let one = item("ask:a", answer: .ask(id: "a", options: ["One"], note: nil), source: .ask)
         let store = await connected(hub, items: [one])
         hub.answerError = .Failed(kind: "conflict", message: "answered already")
         await store.answer(one, option: 0)

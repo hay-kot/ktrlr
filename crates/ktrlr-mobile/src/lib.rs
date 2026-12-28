@@ -1,5 +1,6 @@
 //! The shared Rust core of the ktrlr iOS app: a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI.
 
+pub mod asks;
 pub mod chart;
 pub mod chat;
 pub mod commands;

@@ -1,7 +1,7 @@
 //! The demo's Inbox: feeds on both machines with one card of each kind, and the ops that read and change them.
 
 use super::link::Demo;
-use super::world::{BOX, LOCAL, World, not_found, now_ms, text};
+use super::world::{BOX, LOCAL, World, not_found, now_ms, rfc3339, text};
 use base64::Engine as _;
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
@@ -281,5 +281,13 @@ fn website(world: &mut World, inbox: &str) {
     let note = |level, title, body, ago| Card { kind: "note", level, title, body, ago, data: json!({}) };
     note("success", "The weekly export finished", "1,204 recipes and 88 shopping lists went to the archive in 41 seconds.", 50 * MINUTE).post(world, inbox);
     note("info", "How the search move went, and what is left to do before the old index can go", SEARCH_MOVE, 80 * MINUTE).post(world, inbox);
+    let item = Card { kind: "question", level: "info", title: "When should the old index go?", body: "", ago: 3 * HOUR, data: json!({"ask": format!("{BOX}/ask-index")}) }.post(world, inbox);
+    item.row["ask"] = json!({
+        "id": format!("{BOX}/ask-index"), "machine": BOX, "session": null, "session_name": "search-move", "agent": "claude", "status": "answered",
+        "questions": [{"id": "q1", "question": "When should the old index go?", "options": [{"label": "In a month", "recommended": true}, {"label": "Today"}], "other": false}],
+        "answers": [{"id": "q1", "question": "When should the old index go?", "picked": ["In a month"]}],
+        "note": "Tell me the day before.", "created_at": rfc3339(now_ms() - 3 * HOUR), "settled_at": rfc3339(now_ms() - 170 * MINUTE),
+        "settled_by": {"kind": "person", "name": "demo", "device": "iPhone"},
+    });
     note("info", "Rotate the deploy key before Friday", "The old one stops working on Saturday.", 26 * HOUR).post(world, inbox);
 }

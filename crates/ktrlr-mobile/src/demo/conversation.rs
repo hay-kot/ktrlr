@@ -3,7 +3,7 @@
 use super::link::Demo;
 use super::script::{self, Script};
 use super::sessions;
-use super::world::{HOME, LOCAL, World, not_found, now_ms, text};
+use super::world::{HOME, LOCAL, World, not_found, now_ms, rfc3339, text};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -122,19 +122,36 @@ pub(super) fn ask_list(_: &Arc<Demo>, world: &mut World, _: &Value) -> Reply {
     Ok(json!({"asks": world.asks}))
 }
 
-pub(super) fn ask_answer(demo: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+/// Takes the ask off the list as settled, and tells the session's agent about it. An ask outlives its session, and then nobody hears.
+fn settle(demo: &Arc<Demo>, world: &mut World, params: &Value, end: Value, answer: impl FnOnce(&Value) -> String) -> Reply {
     let at = world.asks.iter().position(|ask| ask["id"] == params["id"]).ok_or_else(|| not_found("that question"))?;
     let mut ask = world.asks.remove(at);
-    let picked: Vec<&str> = params["answer"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let picked = picked.join(", ");
-    ask["status"] = json!("answered");
-    ask["answers"] = json!([{"id": "q1", "question": ask["questions"][0]["question"], "picked": params["answer"]}]);
+    ask.as_object_mut().expect("an ask is an object").extend(end.as_object().expect("an end is an object").clone());
+    ask["note"] = params.get("note").or_else(|| params.get("text")).cloned().unwrap_or_default();
+    ask["settled_by"] = json!({"kind": "person", "name": "demo", "device": "iPhone"});
+    ask["settled_at"] = json!(rfc3339(now_ms()));
     world.publish(LOCAL, "ask.changed", ask.clone());
     let (session, agent) = (text(&ask, "session"), text(&ask, "agent"));
-    let waiting = world.agent(session, agent)?.items.iter().find(|item| item["tool"]["status"] == "running").and_then(|item| item["id"].as_str().map(str::to_owned));
-    let answer = format!("**{picked}** it is. I put it in the middle of `{HOME}/code/website/src/pages/pricing.astro`, gave it the accent border and moved the yearly toggle above the cards.");
-    script::start(demo, world, session, agent, Script { tool: waiting.map(|id| (id, "answered")), answer });
+    if let Ok(owner) = world.agent(session, agent) {
+        let waiting = owner.items.iter().find(|item| item["tool"]["status"] == "running").and_then(|item| item["id"].as_str().map(str::to_owned));
+        script::start(demo, world, session, agent, Script { tool: waiting.map(|id| (id, "answered")), answer: answer(&ask) });
+    }
     Ok(ask)
+}
+
+pub(super) fn ask_answer(demo: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    let answers = params.get("answers").cloned().unwrap_or_else(|| json!([{"id": "q1", "answer": params["answer"]}]));
+    let answers: Vec<Value> = answers.as_array().into_iter().flatten().map(|a| json!({"id": a["id"], "picked": a["answer"]})).collect();
+    let first = answers.first().map_or(&Value::Null, |a| &a["picked"]);
+    let picked = first.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+    let end = json!({"status": "answered", "answers": answers});
+    settle(demo, world, params, end, |_| {
+        format!("**{picked}** it is. I put it in the middle of `{HOME}/code/website/src/pages/pricing.astro`, gave it the accent border and moved the yearly toggle above the cards.")
+    })
+}
+
+pub(super) fn ask_reply(demo: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    settle(demo, world, params, json!({"status": "replied"}), |ask| format!("You wrote: \"{}\" I leave the page as it is until you choose.", text(ask, "note")))
 }
 
 fn set(world: &mut World, params: &Value, key: &str, field: fn(&mut super::world::Agent) -> &mut String) -> Result<(), RpcError> {

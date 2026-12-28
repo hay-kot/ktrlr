@@ -405,7 +405,7 @@ final class PushCenterTests: XCTestCase {
 
     func testAnAnsweredAskLeavesItsRowToTheDaemon() async {
         await connect()
-        try? await store.send(answer: .ask(id: "local/ask-1", options: ["Yes"]))
+        try? await store.send(answer: .ask(id: "local/ask-1", options: ["Yes"], note: nil))
         try? await store.send(answer: .terminal(terminal: "box/t7", seen: "Which?", picks: ["a"], text: nil))
         while hub.seen.isEmpty { await Task.yield() }
         await flush()

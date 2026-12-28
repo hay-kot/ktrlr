@@ -549,6 +549,7 @@ mod tests {
             at_ms: 0,
             seen: None,
             round: 0,
+            ask: None,
         }
     }
 

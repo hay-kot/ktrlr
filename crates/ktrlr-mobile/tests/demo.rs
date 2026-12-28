@@ -4,6 +4,7 @@
 
 mod support;
 
+use ktrlr_mobile::asks::{AskPicks, ask_answer};
 use ktrlr_mobile::chat::{ChatRole, ChatStatus, ChatTurn, ChatView};
 use ktrlr_mobile::conversation::{Conversation, ConversationListener, SendOutcome};
 use ktrlr_mobile::hub::{Hub, LinkState};
@@ -86,7 +87,9 @@ async fn the_first_snapshot_shows_two_machines_their_sessions_and_what_needs_you
     assert_eq!(snapshot.workspaces.len(), 2);
     assert_eq!(snapshot.feeds.len(), 4);
     assert!(snapshot.sessions.iter().all(|s| s.updated_ms > 0 && s.updated_ms <= snapshot.as_of_ms));
-    assert_eq!(snapshot.needs_you.len(), 2);
+    assert_eq!(snapshot.needs_you.len(), 3);
+    let gone = snapshot.needs_you.iter().find(|item| item.title == "old-photos").expect("the ask of a session that is gone");
+    assert_eq!((gone.session.as_deref(), gone.ask.as_ref().map(|ask| ask.questions.len())), (None, Some(2)));
     assert_eq!(item(&snapshot, NeedsYouSource::Permission).title, "import-from-url");
     assert_eq!(item(&snapshot, NeedsYouSource::Ask).options.len(), 3);
     assert!(snapshot.sessions.iter().any(|s| s.status.as_deref() == Some("working") && s.name == "fix-unit-conversion"));
@@ -121,6 +124,10 @@ async fn answering_the_permission_and_the_ask_clears_them_and_the_agents_finish(
     let ask = item(&hub.snapshot(), NeedsYouSource::Ask);
     let (_second, mut second) = open(&hub, ask.session.as_deref().unwrap(), "claude").await;
     hub.answer(ask.options[1].answer.clone().unwrap()).await.unwrap();
+    heard.snapshot(|s| s.needs_you.iter().all(|i| i.id != ask.id)).await;
+    let outlived = item(&hub.snapshot(), NeedsYouSource::Ask).ask.unwrap();
+    let picks = ["q1", "q2"].map(|question| AskPicks { question: question.into(), picks: vec![1], text: None });
+    hub.answer(ask_answer(outlived, picks.to_vec(), Some("Keep a copy".into())).unwrap()).await.unwrap();
     heard.snapshot(|s| s.needs_you.is_empty()).await;
     second.until(|v| says(v, "**Family** it is") && v.status == ChatStatus::Idle).await;
     heard.snapshot(|s| s.sessions.iter().filter(|s| s.status.as_deref() == Some("done")).count() == 3).await;
@@ -133,7 +140,7 @@ async fn a_message_to_the_agent_that_asks_withdraws_its_question() {
     let ask = item(&hub.snapshot(), NeedsYouSource::Ask);
     let (conversation, mut views) = open(&hub, ask.session.as_deref().unwrap(), "claude").await;
     conversation.send("Highlight none of them".into(), Vec::new()).await.unwrap();
-    heard.snapshot(|s| s.needs_you.iter().all(|i| i.source != NeedsYouSource::Ask)).await;
+    heard.snapshot(|s| s.needs_you.iter().all(|i| i.id != ask.id)).await;
     views.until(|v| says(v, "nothing ran") && v.status == ChatStatus::Idle).await;
 }
 
@@ -204,7 +211,7 @@ async fn a_session_stops_starts_renames_and_recycles_and_a_reconnect_keeps_it_so
     let id = named(&hub.snapshot(), "pricing-page").id.clone();
 
     hub.run_session_action(id.clone(), SessionAction::Stop).await.unwrap();
-    heard.snapshot(|s| named(s, "pricing-page").state == "stopped" && s.needs_you.len() == 1).await;
+    heard.snapshot(|s| named(s, "pricing-page").state == "stopped" && s.needs_you.len() == 2).await;
     hub.run_session_action(id.clone(), SessionAction::Start).await.unwrap();
     heard.snapshot(|s| named(s, "pricing-page").state == "active" && !named(s, "pricing-page").terminals.is_empty()).await;
     hub.rename_session(id.clone(), "plans-page".into()).await.unwrap();

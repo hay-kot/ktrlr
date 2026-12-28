@@ -77,7 +77,7 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
         }
         assert_eq!(demo.ok("inbox.update", json!({"inbox": feed["id"], "notify": "muted"})).await["unread"], 0);
     }
-    assert_eq!(kinds, ["chart", "image", "issue", "note", "pr", "release"].map(str::to_owned).into(), "the store's demo shows one card of each kind");
+    assert_eq!(kinds, ["chart", "image", "issue", "note", "pr", "question", "release"].map(str::to_owned).into(), "the store's demo shows one card of each kind");
     demo.ok("notification.list", json!({"unread": true, "kind": "mod"})).await;
     demo.ok("notification.read", json!({"machine": "local", "session": "s-none"})).await;
     assert_eq!(demo.ok("push.list", json!({"machine": "local"})).await["relay"], "");
@@ -107,8 +107,13 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
     assert_eq!(demo.refused(method, params).await, ErrorKind::NotFound, "it was answered");
 
     let asked = demo.ok("ask.list", json!({})).await["asks"][0]["id"].as_str().unwrap().to_owned();
-    let (method, params) = answer_call(&Answer::Ask { id: asked, options: vec!["Family".into()] }).unwrap();
-    demo.ok(method, params).await;
+    let (method, params) = answer_call(&Answer::Ask { id: asked, options: vec!["Family".into()], note: Some("Not red.".into()) }).unwrap();
+    assert_eq!(demo.ok(method, params).await["note"], "Not red.");
+    let outlived = demo.ok("ask.list", json!({})).await["asks"][0].clone();
+    assert_eq!(outlived["session_name"], "old-photos");
+    let (method, params) = answer_call(&Answer::AskReply { id: outlived["id"].as_str().unwrap().into(), text: "Later.".into() }).unwrap();
+    assert_eq!(demo.ok(method, params.clone()).await["status"], "replied");
+    assert_eq!(demo.refused(method, params).await, ErrorKind::NotFound);
 
     demo.ok("conversation.send", json!({"session": blocked, "agent": "claude", "text": "hi"})).await;
     demo.ok("conversation.interrupt", chat.clone()).await;
