@@ -31,6 +31,8 @@ To make an inbox:
 
 The folder button beside **+** makes a folder the same way. Folders nest.
 
+The section draws its folders as Drive draws files, and keeps the tree shallow. A folder that holds only one folder or one inbox shares that row: **Personal / scaffold** is the folder scaffold inside Personal. The row's menu, rename and fold act on the last name, here scaffold, and a drag moves the first one with what is in it. A drop in the middle of the row goes into the last folder. When a second inbox or folder goes into Personal, it gets its own row again. Each machine gets a heading only when more than one machine has inboxes, and a folded folder shows the unread count of everything in it.
+
 Right-click a row, or click its **⋮** button, for its menu:
 
 - An inbox: **Edit...** (name and tags), **Move to folder...** and **Delete inbox**.

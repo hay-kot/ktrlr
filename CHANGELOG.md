@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Improvements
+
+- The Inbox section draws its folders as Drive draws files: Drive's folder icons, indent lines and row spacing. It also uses fewer levels. A folder that holds only one folder or one inbox shares that row (**Personal / scaffold**), the machine heading shows only when more than one machine has inboxes, and a folded folder shows the unread count of everything in it. Your folders stay where they are.
+
 ## [0.1.348] - 2026-12-28
 
 ### Chats

@@ -39,21 +39,17 @@ pub struct Tree {
     connectors: bool,
 }
 
-/// Drive's and the diff pane's file trees.
+/// Drive's and the diff pane's file trees, and the Inbox section's folders (Hayden, t-78xcqkd8).
 pub const FILES: Tree = Tree { left: 10.0, right: 10.0, folds: true, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
 
 /// A flat list in a dialog's bordered box (Drive's Send to agent): one inset on both sides, so a row's text, its
 /// trailing columns and the section labels line up with the box's edge.
 pub const LIST: Tree = Tree { left: 12.0, right: 12.0, folds: false, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
 
-/// A session-like tree in a sidebar section: sessions, chats, terminals, agents, tasks, schedules, inboxes and
+/// A session-like tree in a sidebar section: sessions, chats, terminals, agents, tasks, schedules and
 /// workflows (Hayden, t-gyu0xfaq). Rows are 4 px apart and inset 14 px, a terminal is a 28 px leaf under an L
 /// connector, and no tree draws indent guides. Its levels do not fold.
 pub const SESSIONS: Tree = Tree { left: 14.0, right: 12.0, folds: false, gap_above: 4.0, part_gap: 8.0, leaf_height: 28.0, connectors: true };
-
-/// The Inbox section: `SESSIONS` with a fold chevron on its folders (t-xctgeb18). Inbox rows keep the chevron's place so
-/// their icons line up under their folder's.
-pub const INBOX: Tree = Tree { folds: true, ..SESSIONS };
 
 /// The column a connector is drawn in: the L's vertical starts under a session name's first letter and the
 /// leaf's icon follows it.
