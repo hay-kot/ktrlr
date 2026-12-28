@@ -137,6 +137,8 @@ impl Drop for CoreLease {
 struct RowTurns {
     /// The turn of the lists the rows come from.
     listed: u64,
+    /// The turn of the list the feeds come from.
+    feeds: u64,
     /// The turn of each session that an event changed since, also one that it deleted.
     sessions: HashMap<String, u64>,
 }
@@ -179,6 +181,7 @@ pub(crate) struct Inner {
     core: Mutex<std::sync::Weak<CoreLease>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) conversations: crate::conversation::Registry,
+    pub(crate) feeds: crate::feeds::Registry,
 }
 
 #[derive(uniffi::Object)]
@@ -213,6 +216,7 @@ impl Hub {
             core: Mutex::new(std::sync::Weak::new()),
             task: Mutex::new(None),
             conversations: Default::default(),
+            feeds: Default::default(),
         };
         Arc::new(Hub { inner: Arc::new(inner), ssh: std::sync::OnceLock::new() })
     }
@@ -337,6 +341,12 @@ impl Inner {
         self.state.lock().unwrap().client.clone()
     }
 
+    /// One call over the live link. Fails with `unavailable` without one.
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, HubError> {
+        let client = self.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        Ok(client.call(method, params).await?)
+    }
+
     /// Starts the link's task unless it runs. With `failed`, an attempt the caller made itself just ended that way: the task
     /// shows it and waits out the first backoff before its own attempt.
     pub(crate) fn begin(self: &Arc<Inner>, failed: Option<String>) {
@@ -386,6 +396,8 @@ impl Inner {
             let mut state = self.state.lock().unwrap();
             snapshot.as_of_ms = if rows.is_some() { now_ms() } else { state.snapshot.as_of_ms };
             snapshot.needs_you = needs_you::derive(&snapshot, &evidence);
+            // `complete` puts a newer list there at once, so another one that ends later cannot bring an older back.
+            snapshot.feeds = state.snapshot.feeds.clone();
             crate::parts::apply_names(&mut snapshot, &state.snapshot, &self.names.lock().unwrap());
             if crate::parts::has_new_parts(&snapshot, &state.snapshot) {
                 self.unnamed.notify_one();
@@ -564,7 +576,7 @@ impl Inner {
         let setup = async {
             let (client, call_notices) = self.open_client("calls").await?;
             let (events, notices) = self.open_client("events").await?;
-            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces, Topic::Inbox]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
             {
                 // A machine that is slow now does not list its asks, and they still wait.
                 let mut evidence = self.evidence.lock().unwrap();
@@ -589,6 +601,7 @@ impl Inner {
         let (kex, post_quantum) = self.links.negotiated().unwrap_or_else(|| (self.options.kex.clone(), self.options.post_quantum));
         self.set_link(LinkState::Connected { kex, post_quantum });
         self.conversations.reload();
+        self.feeds.reload();
         let _names = self.options.read_names.then(|| NamesTask(tokio::spawn(follow_names(self.clone()))));
 
         let mut deadline = Instant::now() + self.options.silence_limit;
@@ -662,6 +675,7 @@ impl Inner {
         let mut next = Some(first);
         while let Some(notice) = next.take() {
             self.conversations.route(&notice);
+            self.feeds.route(&notice);
             self.take_ask(&notice);
             self.take_row_turn(&notice);
             lost_events |= matches!(notice.method.as_str(), "missed" | "snapshot");
@@ -679,6 +693,7 @@ impl Inner {
         self.conversations.flush();
         if lost_events {
             self.conversations.reload();
+            self.feeds.reload();
         }
         let mut listed = None;
         if reread {
@@ -766,10 +781,19 @@ impl Inner {
         if rows.is_some() {
             evidence.screens.clear();
         }
-        let (workspaces, asks, approvals) =
-            tokio::join!(async { if dirty.workspaces { call("workspace.list", json!({})).await } else { None } }, async { if dirty.asks { call("ask.list", json!({})).await } else { None } }, async {
-                if dirty.approvals { call("notification.list", json!({"unread": true, "kind": "mod"})).await } else { None }
-            },);
+        let (workspaces, asks, approvals, feeds) = tokio::join!(
+            async { if dirty.workspaces { call("workspace.list", json!({})).await } else { None } },
+            async { if dirty.asks { call("ask.list", json!({})).await } else { None } },
+            async { if dirty.approvals { call("notification.list", json!({"unread": true, "kind": "mod"})).await } else { None } },
+            async { if dirty.feeds { call("inbox.list", json!({})).await } else { None } },
+        );
+        if let Some(Ok(reply)) = feeds {
+            let mut state = self.state.lock().unwrap();
+            if state.rows.feeds < turn {
+                state.rows.feeds = turn;
+                state.snapshot.feeds = crate::feeds::decode_feeds(&reply, &state.snapshot.feeds);
+            }
+        }
         match workspaces {
             Some(Ok(reply)) => snapshot.workspaces = model::decode_workspace_names(&reply),
             _ if dirty.workspaces => snapshot.workspaces = self.state.lock().unwrap().snapshot.workspaces.clone(),
@@ -829,10 +853,11 @@ struct Dirty {
     approvals: bool,
     requests: RequestsToRead,
     workspaces: bool,
+    feeds: bool,
 }
 
 impl Dirty {
-    const ALL: Dirty = Dirty { asks: true, approvals: true, requests: RequestsToRead::All, workspaces: true };
+    const ALL: Dirty = Dirty { asks: true, approvals: true, requests: RequestsToRead::All, workspaces: true, feeds: true };
 }
 
 /// A terminal's screen at one moment, with the turn the read started in.
@@ -1190,6 +1215,10 @@ fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value, dirty: &mut 
             }
             workspaces.extend(names);
             snapshot.workspaces = workspaces;
+            Applied::Changed
+        }
+        kind if crate::feeds::changes_the_list(kind) => {
+            dirty.feeds = true;
             Applied::Changed
         }
         // A link change moves a machine's rows between live and cached, which only session.list says.

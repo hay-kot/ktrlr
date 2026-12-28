@@ -20,6 +20,7 @@ pub fn answer(method: &str) -> Value {
         "workspace.list" => json!({"workspaces": []}),
         "ask.list" => json!({"asks": []}),
         "notification.list" => json!({"notifications": []}),
+        "inbox.list" => json!({"inboxes": [], "folders": [], "machines": []}),
         other => panic!("unexpected call {other}"),
     }
 }

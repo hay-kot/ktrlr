@@ -86,9 +86,9 @@ impl Daemon {
         self.answer(&hello, json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []})).await;
     }
 
-    /// The first snapshot's six reads: a working session raises no more.
+    /// The first snapshot's seven reads: a working session raises no more.
     async fn reads(&mut self) {
-        for _ in 0..6 {
+        for _ in 0..7 {
             let request = self.request().await;
             let result = match request["method"].as_str().unwrap() {
                 "session.list" => {
@@ -99,6 +99,7 @@ impl Daemon {
                 "workspace.list" => json!({"workspaces": []}),
                 "ask.list" => json!({"asks": []}),
                 "notification.list" => json!({"notifications": []}),
+                "inbox.list" => json!({"inboxes": [], "folders": [], "machines": []}),
                 other => panic!("unexpected call {other}"),
             };
             self.answer(&request, result).await;
@@ -542,6 +543,7 @@ async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
             "workspace.list" => json!({"workspaces": []}),
             "ask.list" => json!({"asks": []}),
             "notification.list" => json!({"notifications": []}),
+            "inbox.list" => json!({"inboxes": [], "folders": [], "machines": []}),
             other => panic!("unexpected {other}"),
         };
         rig.calls.answer(&request, result).await;

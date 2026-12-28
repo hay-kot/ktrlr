@@ -165,13 +165,17 @@ pub struct Snapshot {
     /// version leaves out the items that this one cannot read.
     #[serde(default, deserialize_with = "readable_items")]
     pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
+    /// The feeds of the Inbox, by machine and folder. A cache written before the field existed reads it as empty.
+    #[serde(default)]
+    #[uniffi(default = [])]
+    pub feeds: Vec<crate::feeds::Feed>,
 }
 
 impl Snapshot {
     /// Equal but for the time. Names every field, so that a new one has to be placed here too.
     pub(crate) fn same_state(&self, other: &Snapshot) -> bool {
-        let Snapshot { as_of_ms: _, sessions, machines, loose_terminals, workspaces, needs_you } = self;
-        (sessions, machines, loose_terminals, workspaces, needs_you) == (&other.sessions, &other.machines, &other.loose_terminals, &other.workspaces, &other.needs_you)
+        let Snapshot { as_of_ms: _, sessions, machines, loose_terminals, workspaces, needs_you, feeds } = self;
+        (sessions, machines, loose_terminals, workspaces, needs_you, feeds) == (&other.sessions, &other.machines, &other.loose_terminals, &other.workspaces, &other.needs_you, &other.feeds)
     }
 }
 

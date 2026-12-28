@@ -20,6 +20,8 @@ path = "src/bin/uniffi-bindgen.rs"
 anyhow = "1"
 base64 = "0.22"
 ghostty-sys = { path = "../ghostty-sys" }
+ktrlr-card = { path = "../card" }
+ktrlr-chart = { path = "../chart" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-vt = { path = "../vt" }

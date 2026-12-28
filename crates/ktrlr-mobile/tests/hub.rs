@@ -52,6 +52,7 @@ struct Replies {
     workspaces: Result<Value, ktrlr_proto::RpcError>,
     asks: Value,
     notifications: Value,
+    feeds: Value,
     /// What `terminal.read` answers for a blocked terminal.
     screen: String,
 }
@@ -69,6 +70,7 @@ fn replies(sessions: Vec<Value>) -> Replies {
         workspaces: Ok(json!({"workspaces": [{"id": "local/workspace/ops:desk", "name": "Desk"}]})),
         asks: json!({"asks": []}),
         notifications: json!({"notifications": []}),
+        feeds: json!({"inboxes": [], "folders": [], "machines": [{"name": "local", "state": "connected"}]}),
         screen: String::new(),
     }
 }
@@ -112,12 +114,12 @@ impl Daemon {
         vec![hello, subscribe]
     }
 
-    /// The reads of a snapshot, without the hello and subscribe of a new link: the three lists, the workspaces, the asks and the plugin
-    /// notifications, and a screen for each blocked terminal.
+    /// The reads of a snapshot, without the hello and subscribe of a new link: the three lists, the workspaces, the asks, the plugin
+    /// notifications and the feeds, and a screen for each blocked terminal.
     async fn handshake_reads(&mut self, replies: &Replies) -> Vec<Value> {
         let mut seen = Vec::new();
         let blocked = replies.sessions["sessions"].as_array().unwrap().iter().flat_map(|s| s["terminals"].as_array().unwrap().iter()).filter(|t| t["status"] == "blocked").count();
-        for _ in 0..6 + blocked {
+        for _ in 0..7 + blocked {
             let request = self.request().await;
             if request["method"] == "workspace.list" {
                 self.send(reply(request["id"].clone(), replies.workspaces.clone())).await;
@@ -130,6 +132,7 @@ impl Daemon {
                 "terminal.list" => replies.terminals.clone(),
                 "ask.list" => replies.asks.clone(),
                 "notification.list" => replies.notifications.clone(),
+                "inbox.list" => replies.feeds.clone(),
                 "terminal.read" => json!({"address": request["params"]["terminal"], "text": replies.screen, "complete": true}),
                 other => panic!("unexpected call {other}"),
             };
@@ -139,11 +142,11 @@ impl Daemon {
         seen
     }
 
-    /// Answers the six reads of a refresh except `held`, and returns the id of that one. `held` can also be the read of a blocked
-    /// conversation or terminal, which follows the six.
+    /// Answers the seven reads of a refresh except `held`, and returns the id of that one. `held` can also be the read of a blocked
+    /// conversation or terminal, which follows the seven.
     async fn reads_except(&mut self, replies: &Replies, held: &str) -> Value {
         let mut id = None;
-        for _ in 0..6 + usize::from(matches!(held, "conversation.show" | "terminal.read")) {
+        for _ in 0..7 + usize::from(matches!(held, "conversation.show" | "terminal.read")) {
             let request = self.request().await;
             let result = match request["method"].as_str().unwrap() {
                 method if method == held => {
@@ -156,6 +159,7 @@ impl Daemon {
                 "workspace.list" => replies.workspaces.clone().unwrap(),
                 "ask.list" => replies.asks.clone(),
                 "notification.list" => replies.notifications.clone(),
+                "inbox.list" => replies.feeds.clone(),
                 other => panic!("unexpected call {other}"),
             };
             self.send(reply(request["id"].clone(), Ok(result))).await;
@@ -230,7 +234,7 @@ async fn it_connects_reads_everything_and_pushes_the_first_snapshot() {
     let (calls, events) = daemon.handshake(&replies(vec![session("local/s-1", "api work", "blocked")])).await;
     assert_eq!(calls[0]["method"], "hello");
     assert_eq!(events[0]["method"], "hello");
-    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications", "workspaces"]}));
+    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications", "workspaces", "inbox"]}));
     assert!(calls.iter().all(|request| request["method"] != "events.subscribe"), "the calls connection never subscribes: the daemon would stop answering it");
 
     let snapshot = rig.heard.snapshot(|_| true).await;
@@ -1374,14 +1378,15 @@ async fn hold_sessions(daemon: &mut Daemon, first: &Replies) -> Value {
     held.unwrap()
 }
 
-/// Answers what follows the lists of that refresh: the three other reads, then the conversation of s-1.
+/// Answers what follows the lists of that refresh: the four other reads, then the conversation of s-1.
 async fn finish_refresh(daemon: &mut Daemon, first: &Replies) {
-    for _ in 0..3 {
+    for _ in 0..4 {
         let request = daemon.request().await;
         let result = match request["method"].as_str().unwrap() {
             "workspace.list" => first.workspaces.clone().unwrap(),
             "ask.list" => first.asks.clone(),
             "notification.list" => first.notifications.clone(),
+            "inbox.list" => first.feeds.clone(),
             other => panic!("unexpected call {other}"),
         };
         daemon.send(reply(request["id"].clone(), Ok(result))).await;
@@ -1550,6 +1555,7 @@ impl Play {
                     "workspace.list" => after.workspaces.unwrap(),
                     "ask.list" => after.asks,
                     "notification.list" => after.notifications,
+                    "inbox.list" => after.feeds,
                     other => panic!("unexpected call {other}"),
                 };
                 return reply(request["id"].clone(), Ok(result));
