@@ -4,6 +4,10 @@
 
 ### Inbox
 
+#### Improvements
+
+- A feed's day headings, such as **Yesterday**, and its **Archived** row are now a quiet label in the list's own color, not a tall filled band. The day held at the top keeps a line under it, so cards that scroll under it stay apart.
+
 #### Fixes
 
 - iPhone app only, in its next build (the dev channel does not deliver it): a link in a card, a question or a reply can no longer open **Add a device**. A pairing link from the Camera app, Messages or another app still does.

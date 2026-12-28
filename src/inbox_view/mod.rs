@@ -65,7 +65,7 @@ const NARROW_PANE: f32 = PANEL.min + 360.0;
 const FOLD_ACTIONS: f32 = 450.0;
 const FOLD_SHOW: f32 = 330.0;
 /// The room a day heading takes, also while it stays at the top of the list.
-const DAY_ROW: f32 = tokens::size::LIST_ROW;
+const DAY_ROW: f32 = tokens::size::LIST_HEADING;
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
     let parts: Vec<&str> = inbox.split('/').collect();
@@ -1378,7 +1378,13 @@ impl InboxView {
                 this.mark(unread.clone(), cx);
             }))
         });
-        heading_row().debug_selector(move || if held { "inbox-day-held" } else { "inbox-day" }.into()).child(heading_words(day.label())).child(div().flex_1()).children(button)
+        heading_row()
+            .debug_selector(move || if held { "inbox-day-held" } else { "inbox-day" }.into())
+            // Cards scroll under the held heading, so it needs an edge. In its row the card above already draws the rule.
+            .when(held, |d| d.border_b_1().border_color(c("border")))
+            .child(heading_words(day.label()))
+            .child(div().flex_1())
+            .children(button)
     }
 
     fn draw_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1634,13 +1640,15 @@ impl InboxView {
     }
 }
 
-/// The row that parts the list into days, and off the archived cards: filled, so it stands apart from the cards around it.
+/// The row that parts the list into days, and off the archived cards: a quiet label, not a band (Hayden, t-tdbf66sl). It is opaque
+/// in the list's own colour, because cards scroll under the held one.
 fn heading_row() -> Div {
-    div().w_full().flex().items_center().gap(z(6.0)).h(z(DAY_ROW)).pl(z(CARD_INSET)).pr(z(ui::shell::BAR_PAD)).bg(c("raised")).border_b_1().border_color(c("border"))
+    div().w_full().flex().items_center().gap(z(6.0)).h(z(DAY_ROW)).pl(z(CARD_INSET)).pr(z(ui::shell::BAR_PAD)).bg(c("surface"))
 }
 
+/// The quiet group label of the sidebar and the palette.
 fn heading_words(words: &'static str) -> Div {
-    div().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(words)
+    div().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child(words)
 }
 
 /// Keeps a side's width as it is laid out, and draws again when it changed.
@@ -2120,11 +2128,15 @@ mod tests {
         view.update(visual, |v, cx| v.apply(read(vec![row("a", 1), row("b", 2)]), cx));
         draw(visual);
         assert!(visual.debug_bounds("inbox-day").is_none(), "one section has no heading");
-        view.update(visual, |v, cx| v.apply(read(vec![row("new", now), row("a", 1)]), cx));
+        let unread = Item::from_row(&json!({"id": "new", "title": "new", "kind": "note", "unread": true, "last_event_at": now, "data": {}})).unwrap();
+        view.update(visual, |v, cx| v.apply(read(vec![unread, row("a", 1)]), cx));
         draw(visual);
         let (day, archived, name) =
             (visual.debug_bounds("inbox-day").expect("two sections get headings"), visual.debug_bounds("inbox-archived-group").unwrap(), visual.debug_bounds("inbox-name").unwrap());
         assert_eq!(day.size.height, archived.size.height);
+        assert_eq!(day.size.height, crate::settings::z(super::DAY_ROW), "a quiet label's height, not a list row's");
+        let read = visual.debug_bounds("inbox-day-read-Today").expect("the day's unread card brings Mark as read");
+        assert!(read.size.height < day.size.height, "Mark as read fits in the heading: {read:?} in {day:?}");
         assert_eq!(day.left(), archived.left());
         assert!(day.left() < name.left(), "the heading's row spans the pane; its inset is the feed name's");
     }

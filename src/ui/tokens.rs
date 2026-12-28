@@ -124,6 +124,9 @@ pub mod size {
     pub const LIST_ROW_TALL: f32 = 54.0;
     /// A popover menu's row.
     pub const MENU_ROW: f32 = 28.0;
+    /// A quiet label that parts a flat list into groups (the Inbox's days and its Archived row). A row button
+    /// (`ROW_BUTTON`) fits in it, so a heading with Mark as read is as tall as one without.
+    pub const LIST_HEADING: f32 = 28.0;
     /// A guest's tile: their initials in a disc, in a share's chip and in the rows under it.
     pub const GUEST_TILE: f32 = 20.0;
     /// A popover that hangs from a chip in a bar and lists people with their state.
