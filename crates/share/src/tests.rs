@@ -201,7 +201,8 @@ async fn a_frame_over_the_limit_ends_the_read_side() {
     });
     let mut link = guest.dial(&guest_paired.peer).await.unwrap();
     link.send(&GuestMsg::Leave).await.unwrap();
-    link.send_raw_frame(crate::MAX_FRAME + 1, b"{}").await.unwrap();
+    // The host stops the stream once it has the length, so the body may no longer go out.
+    let _ = link.send_raw_frame(crate::MAX_FRAME + 1, b"{}").await;
     let (host, first, second, third) = server.await.unwrap();
     assert_eq!(first, GuestMsg::Leave);
     assert_eq!(second, Err(LinkError::FrameTooLarge(crate::MAX_FRAME + 1)));
@@ -225,7 +226,8 @@ async fn a_lower_read_limit_ends_the_read_side_at_its_own_size_and_holds_after_t
     });
     let mut link = guest.dial(&guest_paired.peer).await.unwrap();
     link.send(&GuestMsg::Leave).await.unwrap();
-    link.send_raw_frame(17, br#"{"type":"leave"} "#).await.unwrap();
+    // The host stops the stream once it has the length, so the body may no longer go out.
+    let _ = link.send_raw_frame(17, br#"{"type":"leave"} "#).await;
     let (host, first, second) = server.await.unwrap();
     assert_eq!(first, GuestMsg::Leave);
     assert_eq!(second, Err(LinkError::FrameTooLarge(17)));
