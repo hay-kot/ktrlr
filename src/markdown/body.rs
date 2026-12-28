@@ -261,7 +261,7 @@ pub fn hard_breaks(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Body, hard_breaks};
-    use gpui::{Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, point, px};
+    use gpui::{Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, point, px};
 
     struct Words(&'static str, Option<&'static str>, bool);
 
@@ -271,6 +271,56 @@ mod tests {
             let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
             div().size_full().child(if self.2 { body.long_form(reader) } else { body })
         }
+    }
+
+    /// A reply in a conversation: its text grows while the agent writes.
+    struct Growing {
+        text: String,
+        focus: gpui::FocusHandle,
+        shown: std::rc::Rc<std::cell::RefCell<Vec<crate::markdown::mermaid::card::ShowDiagram>>>,
+    }
+
+    impl Render for Growing {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let shown = self.shown.clone();
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_action(move |a: &crate::markdown::mermaid::card::ShowDiagram, _, _| shown.borrow_mut().push(a.clone()))
+                .child(Body::new("reply", self.text.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_bodys_diagram_opens_full_screen_with_its_text_and_a_growing_reply_opens_nothing_more(cx: &mut TestAppContext) {
+        use crate::markdown::mermaid::testing;
+        cx.update(ktrlr_shell::init);
+        cx.update(|cx| testing::install(cx, |_| testing::tiny()));
+        let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let diagram = "flowchart LR\n  A-->B";
+        let text = format!("Here is the flow:\n\n```mermaid\n{diagram}\n```\n");
+        let (view, cx) = cx.add_window_view(|_, cx| Growing { text, focus: cx.focus_handle(), shown: shown.clone() });
+        cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        };
+        draw(cx);
+        let button = cx.debug_bounds("mermaid-full-screen").expect("a card in a body has its full-screen button");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        let asked: Vec<_> = shown.borrow().iter().map(|a| (a.index, a.source.clone())).collect();
+        assert_eq!(asked, [(0, diagram.to_owned())], "the window gets the diagram's own text");
+
+        view.update(cx, |reply, cx| {
+            reply.text.push_str("\nAnd the agent keeps writing under it.");
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(shown.borrow().len(), 1, "a new token asks for nothing, so the open diagram stays as it was");
+        assert!(cx.debug_bounds("mermaid-full-screen").is_some());
     }
 
     fn opened_by_a_click(cx: &mut TestAppContext, source: &'static str) -> Option<String> {

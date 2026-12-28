@@ -331,7 +331,10 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
                             let (open, source, index) = (open.clone(), source.clone(), *index);
                             FullScreen::Enter(std::rc::Rc::new(move |_, cx| open(index, source.clone(), cx)))
                         }
-                        None => FullScreen::Unavailable,
+                        None => {
+                            let (source, index) = (source.clone(), *index);
+                            FullScreen::Enter(std::rc::Rc::new(move |window, cx| window.dispatch_action(Box::new(card::ShowDiagram { index, source: source.clone() }), cx)))
+                        }
                     };
                     card::render(source, key, Sizing::Column(column.get()), full_screen, window, cx)
                 }

@@ -1072,6 +1072,8 @@ pub struct AppWindow {
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
     /// The diagram view of each `diagram` block (the full-screen overlay's), by block id, with the subscription that carries its Close.
     diagram_views: HashMap<String, (Entity<crate::markdown::mermaid::view::DiagramView>, Subscription)>,
+    /// What had the keyboard when a body's card opened its diagram, by overlay id: it gets it back when the diagram closes.
+    diagram_return: HashMap<String, FocusHandle>,
     /// Drive panes in tabs, by pane id.
     drive_views: HashMap<String, (Entity<crate::drive_view::DriveView>, Subscription)>,
     /// The Drive page's view: made the first time a page shows it, and kept, so switching pages keeps its place.
@@ -1417,6 +1419,7 @@ impl AppWindow {
             conversation_images: HashMap::new(),
             diff_views: HashMap::new(),
             diagram_views: HashMap::new(),
+            diagram_return: HashMap::new(),
             workspace_views: HashMap::new(),
             drive_views: HashMap::new(),
             drive_page: None,
@@ -3329,6 +3332,17 @@ impl AppWindow {
     fn open_diagram(&mut self, pane: &str, view: &Entity<crate::drive_view::DriveView>, index: usize, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<String, String> {
         let props = view.read(cx).diagram_props(index, source)?;
         Ok(self.open_diagram_overlay(pane, props, window, cx))
+    }
+
+    /// A card's full screen in a body outside Drive. The overlay holds the text the card had, and the keyboard goes back
+    /// where it was when it closes, so Esc in it ends the diagram only.
+    fn show_body_diagram(&mut self, diagram: &crate::markdown::mermaid::card::ShowDiagram, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.model.focused_pane().unwrap_or_else(|| "window".to_owned());
+        let had = window.focused(cx);
+        let id = self.open_diagram_overlay(&pane, json!({ "path": "", "index": diagram.index, "source": diagram.source }), window, cx);
+        if let Some(had) = had {
+            self.diagram_return.insert(id, had);
+        }
     }
 
     /// Opens a modal overlay holding one `diagram` view block with `props`, replacing the one open for the same pane and diagram. Answers the overlay's id.
@@ -12449,6 +12463,9 @@ impl AppWindow {
             if o.kind.modal_keys() {
                 self.restore_focus(window, cx);
             }
+            if let Some(had) = self.diagram_return.remove(&o.id) {
+                had.focus(window, cx);
+            }
             if let Some(opener) = opener {
                 self.focus_launcher_opener(opener.as_deref(), window, cx);
             }
@@ -15616,6 +15633,7 @@ impl Render for AppWindow {
                 }
                 this.run_action(a.id(), w, cx);
             }))
+            .on_action(cx.listener(|this, a: &crate::markdown::mermaid::card::ShowDiagram, w, cx| this.show_body_diagram(a, w, cx)))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| match a.command() {
                 Ok((name, args)) => {
                     #[cfg(target_os = "macos")]
@@ -20060,6 +20078,29 @@ mod tests {
             assert!(this.overlays.is_empty(), "Escape closes it");
             assert!(this.diagram_views.is_empty(), "closing drops the view");
         });
+
+        // A card in a conversation, an Inbox card or a task asks the window by action; the keyboard goes back where it was.
+        // Something drawn has the keyboard: a handle drawn nowhere loses it on the next frame.
+        view.update_in(cx, |this, window, cx| this.open_diagram_overlay("p2", json!({ "index": 7, "source": "x" }), window, cx));
+        draw(cx);
+        let had = cx.update(|window, cx| window.focused(cx)).expect("the open dialog has the keyboard");
+        let source = "flowchart LR\n  C-->D".to_owned();
+        cx.update(|window, cx| window.dispatch_action(Box::new(crate::markdown::mermaid::card::ShowDiagram { index: 0, source: source.clone() }), cx));
+        draw(cx);
+        let open = view.update(cx, |this, _| {
+            assert_eq!(this.overlays.len(), 2, "the action opens the diagram view");
+            let blocks = this.view_blocks("diagram");
+            assert!(blocks.iter().any(|(_, props)| props["source"] == json!(source)), "with the text the card had, which a growing reply never changes");
+            this.overlays[1].id.clone()
+        });
+        assert!(open.starts_with("diagram:"));
+        view.update(cx, |this, _| assert_eq!(this.diagram_return.get(&open), Some(&had), "the window keeps what had the keyboard"));
+        assert!(!cx.update(|window, _| had.is_focused(window)), "the diagram has the keyboard, so Esc never reaches the composer");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(this.overlays.len() == 1 && this.diagram_return.is_empty(), "Esc closes that diagram only"));
+        assert!(cx.update(|window, _| had.is_focused(window)), "and the keyboard goes back where it was");
+        view.update_in(cx, |this, window, cx| this.run_as("overlay.close", json!({}), false, window, cx));
 
         let errors: Vec<String> = view.update(cx, |this, cx| {
             [json!({ "index": 9 }), json!({ "index": 0, "pane": "nope" }), json!({})]

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- A Mermaid diagram in a conversation now opens in the full view with its card's full-screen button, as in Drive: zoom, pan, fit and Esc work the same. Esc closes the diagram only, the keyboard and the scroll position stay where they were, and an agent that keeps writing does not close or reset it. Inbox cards, tasks, reviews and memories get the same button.
+
 ### Notifications
 
 #### Fixes

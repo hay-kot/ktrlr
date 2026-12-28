@@ -168,6 +168,16 @@ type Shown = (Arc<RenderImage>, Size<f32>, f32);
 /// Mermaid text. A reader's block renderer must be `Send + Sync`, so this is too.
 pub type OpenFullScreen = Arc<dyn Fn(usize, String, &mut App) + Send + Sync>;
 
+/// The full-screen button of a card whose body names no handler of its own (a conversation, an Inbox card, a task, a
+/// review): the window opens the `diagram` view over everything, as Drive does, with this text, so a body that keeps
+/// growing never changes the diagram that is open.
+#[derive(Clone, PartialEq, gpui::Action, serde::Deserialize)]
+#[action(no_json)]
+pub struct ShowDiagram {
+    pub index: usize,
+    pub source: String,
+}
+
 /// What the card's size comes from.
 #[derive(Clone, Copy)]
 pub enum Sizing {
