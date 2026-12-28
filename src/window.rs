@@ -9600,14 +9600,17 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// `share.role` from the role list on a guest's row. A failure raises a toast and puts the daemon's role back in the list.
+    /// `share.role` from the role list on a guest's row. A failure puts the daemon's role back in the list and says why on the guest's
+    /// row, or in a toast when the popover has closed since the pick.
     fn guest_role_call(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
         let (calls, params, share) = (self.session_calls.clone(), json!({ "share": share, "guest": guest, "role": role.word() }), share.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.role", params) }).await;
             if let Err(e) = result {
-                let _ = view.update(cx, |view, cx| view.forget_role_pick(&share, guest, cx));
-                let _ = this.update_in(cx, |this, window, cx| this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx));
+                let on_the_row = view.update(cx, |view, cx| view.role_failed(&share, guest, &e.message, cx));
+                if !on_the_row {
+                    let _ = this.update_in(cx, |this, window, cx| this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx));
+                }
             }
         })
         .detach();

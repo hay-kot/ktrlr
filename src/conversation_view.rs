@@ -381,6 +381,8 @@ pub struct ConversationView {
     /// Roles picked on a guest's row that the daemon has not confirmed yet: the list shows the pick, not the daemon's older word, until
     /// the news agrees or the call fails.
     role_picks: std::collections::HashMap<(String, u8), crate::sharing::state::Role>,
+    /// Why the last role change of a guest failed, shown on the guest's row until the next pick or until the popover closes.
+    role_errors: std::collections::HashMap<(String, u8), String>,
     /// What the popover counts its times against, moved once a second while it is open.
     share_now: std::time::Instant,
     /// The popover's clock, alive while it is open.
@@ -1214,6 +1216,7 @@ impl ConversationView {
             invite_link_copy_count: 0,
             role_selects: std::collections::HashMap::new(),
             role_picks: std::collections::HashMap::new(),
+            role_errors: std::collections::HashMap::new(),
             share_now: std::time::Instant::now(),
             share_clock: None,
             share_focus: cx.focus_handle().tab_stop(true),

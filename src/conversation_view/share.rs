@@ -148,6 +148,9 @@ impl ConversationView {
 
     pub(super) fn set_share_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.share_open = open;
+        if !open {
+            self.role_errors.clear();
+        }
         self.share_now = Instant::now();
         self.share_clock = (open && !cfg!(test)).then(|| {
             cx.spawn(async move |this, cx| {
@@ -238,8 +241,14 @@ impl ConversationView {
             .bg(c("popover"))
             .shadow_lg()
             .text_size(z(tokens::text::BODY))
+            // A pick in a guest's role list is a mouse-down outside this box too: the list hangs below the row, past the popover's
+            // end, and a close here would take the list away before its click lands.
             .on_mouse_down_out(move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| this.set_share_open(false, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if !this.role_selects.values().any(|(select, _)| select.read(cx).is_open()) {
+                        this.set_share_open(false, cx);
+                    }
+                });
             })
             .child(self.share_head(&share, cx))
             .children(invite_row)
@@ -279,6 +288,7 @@ impl ConversationView {
             let (share, id) = key.clone();
             let picked = cx.subscribe(&select, move |this, _, SelectEvent::Change(item), cx| {
                 if let Some(role) = Role::from_hosted_word(&item.value) {
+                    this.role_errors.remove(&(share.clone(), id));
                     this.role_picks.insert((share.clone(), id), role);
                     cx.emit(ConversationViewEvent::SetGuestRole { share: share.clone(), guest: id, role });
                 }
@@ -299,7 +309,19 @@ impl ConversationView {
         }
     }
 
-    /// Drops a pick whose `share.role` failed, so the list shows the daemon's role again.
+    /// A `share.role` call failed: the list shows the daemon's role again, and the guest's row says why while the popover that took the
+    /// pick is open. False when it is not, so the window says it in a toast instead.
+    pub fn role_failed(&mut self, share: &str, guest: u8, why: &str, cx: &mut Context<Self>) -> bool {
+        self.forget_role_pick(share, guest, cx);
+        let shown = self.share_open && self.live_share().is_some_and(|live| live.qualified_id() == share);
+        if shown {
+            self.role_errors.insert((share.to_owned(), guest), why.to_owned());
+            cx.notify();
+        }
+        shown
+    }
+
+    /// Drops a pick whose `share.role` failed or was cancelled, so the list shows the daemon's role again.
     pub fn forget_role_pick(&mut self, share: &str, guest: u8, cx: &mut Context<Self>) {
         if self.role_picks.remove(&(share.to_owned(), guest)).is_some() {
             cx.notify();
@@ -379,7 +401,12 @@ impl ConversationView {
     }
 
     fn row_facts(&self, share: &Share, guest: &Guest) -> RowFacts {
-        RowFacts { answering: self.answering.contains(&guest.id), waiting: share.waiting_of(guest.id), lost_left: share.lost_left(guest.id, self.share_now) }
+        RowFacts {
+            answering: self.answering.contains(&guest.id),
+            waiting: share.waiting_of(guest.id),
+            lost_left: share.lost_left(guest.id, self.share_now),
+            role_error: self.role_errors.get(&(share.qualified_id(), guest.id)).cloned(),
+        }
     }
 
     /// The second line of each row the popover draws, by guest.
@@ -493,6 +520,8 @@ struct RowFacts {
     waiting: usize,
     /// For a lost guest: the time left before the host counts them as gone.
     lost_left: Option<Duration>,
+    /// Why the host's last role change for this guest failed.
+    role_error: Option<String>,
 }
 
 fn guest_row(share: &str, guest: &Guest, facts: RowFacts, roles: Option<Entity<Select>>, cx: &mut Context<ConversationView>) -> AnyElement {
@@ -550,6 +579,9 @@ fn guest_fade(state: GuestState) -> Option<f32> {
 
 /// The words under a guest who is in or lost: the path and what waits, or how long a lost guest has to come back.
 fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
+    if let Some(why) = &facts.role_error {
+        return format!("Couldn't change the role: {why}");
+    }
     match (guest.state, facts.lost_left) {
         (GuestState::Lost, left) => match left {
             Some(left) => format!("lost connection, {} left", countdown(left).unwrap_or_else(|| "0:00".to_owned())),
@@ -567,6 +599,7 @@ fn detail_words(guest: &Guest, facts: &RowFacts) -> String {
 fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
     let words = detail_words(guest, facts);
     let id = guest.id;
+    let failed = facts.role_error.is_some();
     div()
         .id(SharedString::from(format!("conversation-share-line-{id}")))
         .debug_selector(move || format!("conversation-share-line-{id}"))
@@ -574,7 +607,11 @@ fn detail_line(guest: &Guest, facts: &RowFacts) -> impl IntoElement {
         .truncate()
         .text_size(z(tokens::text::DETAIL))
         .line_height(z(DETAIL_LINE))
-        .text_color(c("dim"))
+        .text_color(if failed { crate::ui::danger() } else { c("dim") })
+        .when(failed, |d| {
+            let whole = SharedString::from(words.clone());
+            d.tooltip(move |_, cx| cx.new(|_| crate::ui::Tip(whole.clone())).into())
+        })
         .child(words)
 }
 
@@ -902,6 +939,69 @@ mod tests {
         click(cx, "conversation-share-role-1");
         cx.simulate_keystrokes("up enter");
         assert_eq!(asked(&host, cx), ["role local/sh-editor 1 participant"], "a pick of a lower role goes to the window like any other");
+    }
+
+    /// Picks a role in the open list of guest 1 with the mouse, at `from_bottom` px over the list's lower edge, and says whether that
+    /// point is outside the share popover.
+    fn click_in_role_list(cx: &mut VisualTestContext, from_bottom: f32) -> bool {
+        draw(cx);
+        let list = cx.debug_bounds("conversation-share-role-1-popover").expect("the role list is open");
+        let menu = cx.debug_bounds("conversation-share-menu").expect("the share popover is open");
+        let at = gpui::point(list.center().x, list.bottom() - gpui::px(from_bottom));
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+        !menu.contains(&at)
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_role_in_the_list_picks_it_also_where_the_list_hangs_below_the_popover(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"] }]);
+        let (host, cx) = open_shared(cx, "mouse-role-s", share_of("mouse-role-s", "sh-mouse-role", guests));
+        click(cx, "conversation-share");
+        click(cx, "conversation-share-role-1");
+        let outside = click_in_role_list(cx, 12.0);
+        assert!(outside, "Editor, the last row, hangs below the share popover, which is the case that failed");
+        assert_eq!(asked(&host, cx), ["role local/sh-mouse-role 1 editor"], "a click on Editor picks it");
+        assert!(cx.debug_bounds("conversation-share-menu").is_some(), "and the share popover stays open");
+
+        click(cx, "conversation-share-role-1");
+        let list = cx.debug_bounds("conversation-share-role-1-popover").unwrap();
+        click_in_role_list(cx, f32::from(list.size.height) / 2.0);
+        assert_eq!(asked(&host, cx)[1], "role local/sh-mouse-role 1 participant", "a click on Participant, the middle row, picks it");
+
+        click(cx, "conversation-share-role-1");
+        draw(cx);
+        let menu = cx.debug_bounds("conversation-share-menu").unwrap();
+        cx.simulate_click(gpui::point(menu.right() + gpui::px(40.0), menu.top() + gpui::px(4.0)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-share-role-1-popover").is_none(), "a click away from both closes the list");
+        assert_eq!(asked(&host, cx).len(), 2, "and picks nothing");
+    }
+
+    #[gpui::test]
+    fn a_failed_role_change_says_why_on_the_guests_row_until_the_next_pick_and_moves_nothing(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }]);
+        let (host, cx) = open_shared(cx, "fail-role-s", share_of("fail-role-s", "sh-fail-role", guests));
+        click(cx, "conversation-share");
+        let lines = |cx: &mut VisualTestContext| cx.read(|cx| host.read(cx).view.read(cx).share_row_lines());
+        let row = cx.debug_bounds("conversation-share-row-1").unwrap();
+        let view = view_of(&host, cx);
+        let shown = view.update(cx, |view, cx| view.role_failed("local/sh-fail-role", 1, "share sh-fail-role has ended", cx));
+        draw(cx);
+        assert!(shown, "the popover is open, so the row says it");
+        assert_eq!(lines(cx)[0].1, "Couldn't change the role: share sh-fail-role has ended");
+        assert_eq!(cx.debug_bounds("conversation-share-row-1"), Some(row), "the reason takes the detail line's place, nothing moves");
+
+        click(cx, "conversation-share-role-1");
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(lines(cx)[0].1, "", "the next pick clears it");
+
+        view.update(cx, |view, cx| view.set_share_open(false, cx));
+        draw(cx);
+        let shown = view.update(cx, |view, cx| view.role_failed("local/sh-fail-role", 1, "gone", cx));
+        assert!(!shown, "with the popover closed the window says it in a toast");
     }
 
     #[gpui::test]
