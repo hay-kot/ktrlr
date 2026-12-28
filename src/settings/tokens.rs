@@ -60,7 +60,8 @@ pub const TOKENS: &[Token] = &[
     token("guide", "The lines that indent a tree", Derived("`dim` at half strength on `surface`")),
     token("scrim", "What dims the page under a dialog", Derived("a thin black")),
     token("shadow", "The shadow of a menu or popup", Derived("a thin black")),
-    token("accent", "Switches, ticks, dots, links and what is picked", Derived("`ansi4`, the palette's blue")),
+    token("accent", "Switches, ticks, dots and what is picked", Derived("`ansi4`, the palette's blue")),
+    token("accent_text", "Words in the accent: links, keys, accent chips", Derived("`accent`, stronger where that has less than 4.5:1")),
     token("accent_foreground", "Text on `accent`", Derived("the theme's `background`")),
     // One color for every edge, divider, grip and tab (Hayden: the Agents panel's blue).
     token("drag", "What you drag, its grips, and where it drops", Follows("accent")),

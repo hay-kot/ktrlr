@@ -97,7 +97,7 @@ export default class Pane extends View {
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(RADIUS.md)
-        .bg(tint(t.accent, "fill")).text_size(TEXT.caption).font_medium().text_color(t.accent).cursor_pointer()
+        .bg(tint(t.accent, "fill")).text_size(TEXT.caption).font_medium().text_color(t.accent_text).cursor_pointer()
         .hover(s => s.bg(tint(t.accent, "edge"))).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("icons/ui/unzoom.svg").size(12))

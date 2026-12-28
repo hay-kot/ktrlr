@@ -18,6 +18,7 @@
 
 #### Fixes
 
+- Hive Light: the keys in Help, links in Welcome and Settings, the branch step and a merged pull request in the status line, the letters you typed in the command palette and accent chips such as **Zoomed** were too faint to read. They now take a new theme color, `accent_text`, which follows your `accent` and is stronger where that has less than 4.5:1. The same words also get stronger in other themes, and in your own, where the accent is that faint. Set `accent_text` to choose it yourself.
 - The field you type in shows its focus border in **Open pull request** and in the branch popup.
 
 ## [0.1.354] - 2026-12-28

@@ -342,11 +342,11 @@ impl ConversationView {
                     .gap(z(4.0))
                     .cursor_pointer()
                     .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("accent"))
+                    .text_color(c("accent_text"))
                     .hover(|s| s.underline())
                     .tooltip(ui::tip(format!("Open {url}")))
                     .on_click(move |_, _, cx| crate::links::open_url_from(&open, machine.as_deref(), cx))
-                    .child(ui::icon(Icon::ExternalLink, 12.0, c("accent")))
+                    .child(ui::icon(Icon::ExternalLink, 12.0, c("accent_text")))
                     .child(url.clone())
             }))
         });

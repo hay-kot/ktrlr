@@ -82,7 +82,7 @@ function branchChip(t, space) {
     .on_click(() => openOverlay({ mod: "branch-picker", kind: "popup", props: { session: space.id } }))
     .child(svg(icon("git-branch")).size(12).flex_none().text_color(t.dim))
     .child(div().id("status-branch-name").min_w(0).max_w(BRANCH_MAX).truncate().font_family(mono()).child(branch))
-    .when(Boolean(step), (el) => el.child(h_flex().id("status-branch-step").flex_none().gap(2).items_center().text_color(t.accent).font_family(mono())
+    .when(Boolean(step), (el) => el.child(h_flex().id("status-branch-step").flex_none().gap(2).items_center().text_color(t.accent_text).font_family(mono())
       .tooltip(step.tip)
       .child(svg(step.icon).size(12).flex_none())
       .when(step.count != null, (el) => el.child(String(step.count)))));
@@ -168,7 +168,7 @@ export default class SessionStatus extends View {
   prChip(t, pr) {
     const checks = CHECKS[pr.checks];
     const tip = [prState(pr), checks?.label].filter(Boolean).join(" · ");
-    const tone = pr.state === "merged" ? t.accent : pr.state === "closed" ? t.dim : t.muted;
+    const tone = pr.state === "merged" ? t.accent_text : pr.state === "closed" ? t.dim : t.muted;
     return h_flex().id("status-pr").flex_none().h(24).px(6).gap(4).items_center().rounded(RADIUS.lg).cursor_pointer()
       .text_color(tone).hover((s) => s.bg(t.chip))
       .tooltip(tip)

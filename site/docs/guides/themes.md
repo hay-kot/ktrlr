@@ -121,6 +121,7 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | `surface`, `chrome`, `canvas` | Pages, the sidebars and bars, behind cards. |
 | `raised`, `popover`, `border`, `input` | Raised fills, menus and dialogs, dividers, small marks at rest. |
 | `accent`, `accent_foreground` | Buttons, focus, selected rows, switches, ticks, and the text on them. |
+| `accent_text` | Words in the accent, such as links and the keys in Help. It follows `accent`, a step stronger where the accent is too faint to read as a word. |
 | `primary`, `primary_foreground` | The filled button of a dialog or form, and its label. They follow `accent` and `accent_foreground`. A label that would be hard to read turns near-black or white, unless you set it. |
 | `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
 | `pane_bar` | The bars around a terminal: a session's tabs, a pane's header and the status line. It follows `background`. Set it when your terminal is dark and your panels are light. |
@@ -134,10 +135,10 @@ Every shipped theme holds these contrast floors, and they are a good aim for you
 
 | Tokens | Least contrast | On |
 | --- | --- | --- |
-| `foreground`, `muted`, `danger` | 4.5:1 | `surface` |
+| `foreground`, `muted`, `danger`, `accent_text` | 4.5:1 | `surface` |
 | `dim`, `accent`, `blocked`, `working`, `done`, `warning`, `info` | 3:1 | `surface`, `popover` and the sidebar |
 
-`dim` is the quietest text on purpose, for hints and times that nobody needs in order to act. The one exception is the amber `accent` of Hive Light. ktrlr never changes a colour in a theme you wrote.
+`dim` is the quietest text on purpose, for hints and times that nobody needs in order to act. The one exception is the amber `accent` of Hive Light, which is never a word there: words take `accent_text`. ktrlr never changes a colour in a theme you wrote.
 
 ### Every colour
 
@@ -178,7 +179,8 @@ Every shipped theme holds these contrast floors, and they are a good aim for you
 | `guide` | The lines that indent a tree | `dim` at half strength on `surface` |
 | `scrim` | What dims the page under a dialog | a thin black |
 | `shadow` | The shadow of a menu or popup | a thin black |
-| `accent` | Switches, ticks, dots, links and what is picked | `ansi4`, the palette's blue |
+| `accent` | Switches, ticks, dots and what is picked | `ansi4`, the palette's blue |
+| `accent_text` | Words in the accent: links, keys, accent chips | `accent`, stronger where that has less than 4.5:1 |
 | `accent_foreground` | Text on `accent` | the theme's `background` |
 | `drag` | What you drag, its grips, and where it drops | `accent` |
 | `primary` | The one filled button of a row, a form or a dialog | `accent` |

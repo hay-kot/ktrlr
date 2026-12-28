@@ -87,7 +87,7 @@ export default class Help extends View {
                       .px(8)
                       .rounded(RADIUS.control)
                       .items_center()
-                      .child(div().w(190).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
+                      .child(div().w(190).text_color(t.accent_text).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
                       .child(div().text_color(t.foreground).child(label(k.action))),
                   ),
                 ),

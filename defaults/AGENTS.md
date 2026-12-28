@@ -3342,7 +3342,8 @@ Rules:
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
   for the ring of a focused control, the bar on the row the keys act on
   and what is selected, `field_border` for the edge of a field or an
-  outlined button without the keyboard, `info` for a
+  outlined button without the keyboard, `accent_text` for a link or another
+  word in the accent (`accent` itself is for fills and marks), `info` for a
   plain notice, `label` for a section heading, `pane_bar` for the bars around a terminal, `tab_selected`/`tab_hover`
   for a tab, `panel_border` for the rim of a panel that floats over the page,
   `popover_hover` for a floating control under the pointer (`hover` is
@@ -3499,7 +3500,7 @@ All of it is in `ktrlr.d.ts`. In short:
   terminal), `focused()`, `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
-  input (a stronger border), foreground, muted, dim, accent,
+  input (a stronger border), foreground, muted, dim, accent, accent_text (the accent as a word),
   accent_foreground, solid and solid_foreground (ink on paper; a filled button takes `primary`), drag
   (every drag affordance: resizable edges, grips, a dragged tab, drop
   lines; the accent unless a theme sets it), selection, working, blocked, done (the accent unless a theme sets it), idle, unknown, ansi0..15; light and

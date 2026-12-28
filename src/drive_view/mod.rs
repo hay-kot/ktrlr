@@ -2583,7 +2583,7 @@ fn bytes_text(n: u64) -> String {
 /// offers the system browser instead.
 fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorState>>, cx: &mut App) -> AnyElement {
     let copy = doc.clone();
-    let open = div().id("drive-open-in-browser").flex_none().text_color(c("accent")).cursor_pointer().hover(|s| s.underline()).child("Open in browser").on_click(move |_, _, _| {
+    let open = div().id("drive-open-in-browser").flex_none().text_color(c("accent_text")).cursor_pointer().hover(|s| s.underline()).child("Open in browser").on_click(move |_, _, _| {
         if let Err(e) = browser::open(&copy, &std::env::temp_dir().join("ktrlr-drive")) {
             tracing::warn!("cannot open {} in the browser: {e}", copy.path);
         }

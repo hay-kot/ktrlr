@@ -784,7 +784,7 @@ export function placement(): {
 
 /** Every theme color by name: background (the terminals'), surface, canvas (behind cards),
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
- *  muted, dim, accent, accent_foreground, solid and solid_foreground (ink on
+ *  muted, dim, accent, accent_text (a link or another word in the accent), accent_foreground, solid and solid_foreground (ink on
  *  paper, paper on ink; a filled button takes primary), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
  *  the accent unless a theme sets it), selection, working, blocked, done (the accent unless a
  *  theme sets it), idle, unknown, ansi0..ansi15.

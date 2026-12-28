@@ -922,7 +922,7 @@ export default class Welcome extends View {
             .flex_none()
             .text_size(TEXT.body)
             .font_medium()
-            .text_color(t.accent)
+            .text_color(t.accent_text)
             .opacity(loading ? 0.4 : 1)
             .when(!loading, (b) => b.cursor_pointer().hover((s) => s.underline()))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -979,9 +979,9 @@ export default class Welcome extends View {
           .items_center()
           .text_size(TEXT.field)
           .child(div().text_color(t.muted).child(others.length ? `Other machines: ${others.join(", ")}.` : "Your other machines can run sessions too."))
-          .child(div().id("w-add-machine").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "machine-add" })).child("Add a machine"))
+          .child(div().id("w-add-machine").text_color(t.accent_text).cursor_pointer().hover((s) => s.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "machine-add" })).child("Add a machine"))
           .child(div().flex_1())
-          .child(div().id("w-discord").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DISCORD)).child("Join the Discord")),
+          .child(div().id("w-discord").text_color(t.accent_text).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DISCORD)).child("Join the Discord")),
       )
       .child(this.para(t, `${pal ? `${pal} opens every command. ` : ""}Your agent can change this window or add launchers; give it this line:`))
       .child(this.copyLine(t, ASK))
@@ -992,7 +992,7 @@ export default class Welcome extends View {
           .gap(6)
           .text_size(TEXT.body)
           .child(div().text_color(t.dim).child("Ktrlr sends one anonymous count a day: its version, OS, architecture and channel."))
-          .child(div().id("w-daily-count-settings").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click(() => run("app.settings", { section: "updates" })).child("Turn it off in Settings > Updates")),
+          .child(div().id("w-daily-count-settings").text_color(t.accent_text).cursor_pointer().hover((s) => s.underline()).on_click(() => run("app.settings", { section: "updates" })).child("Turn it off in Settings > Updates")),
       ));
   }
 

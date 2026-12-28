@@ -13,6 +13,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#f5b23f",
             "accent_foreground": "#14100a",
+            "accent_text": "#f5b23f",
             "alert_caution": "#ef6b6b",
             "alert_important": "#b48ef0",
             "alert_note": "#5b8def",
@@ -154,6 +155,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#f5a524",
             "accent_foreground": "#14100a",
+            "accent_text": "#936316",
             "alert_caution": "#b02436",
             "alert_important": "#7b2aa8",
             "alert_note": "#1657b8",
@@ -295,6 +297,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#96b2d7",
             "accent_foreground": "#17191d",
+            "accent_text": "#96b2d7",
             "alert_caution": "#dc8c95",
             "alert_important": "#b5a2ce",
             "alert_note": "#96b2d7",
@@ -436,6 +439,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#91b6ee",
             "accent_foreground": "#111720",
+            "accent_text": "#91b6ee",
             "alert_caution": "#e58c9a",
             "alert_important": "#b9a0e2",
             "alert_note": "#91b6ee",
@@ -577,6 +581,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#99b9cd",
             "accent_foreground": "#151c19",
+            "accent_text": "#99b9cd",
             "alert_caution": "#df978d",
             "alert_important": "#bba4c8",
             "alert_note": "#99b9cd",
@@ -718,6 +723,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#1f62d0",
             "accent_foreground": "#ffffff",
+            "accent_text": "#1f62d0",
             "alert_caution": "#c62a2a",
             "alert_important": "#7a45c8",
             "alert_note": "#1f62d0",
@@ -859,6 +865,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#61afef",
             "accent_foreground": "#21252b",
+            "accent_text": "#61afef",
             "alert_caution": "#e06c75",
             "alert_important": "#c678dd",
             "alert_note": "#61afef",
@@ -1000,6 +1007,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#8839ef",
             "accent_foreground": "#eff1f5",
+            "accent_text": "#8839ef",
             "alert_caution": "#d20f39",
             "alert_important": "#ea76cb",
             "alert_note": "#1e66f5",
@@ -1141,6 +1149,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#cba6f7",
             "accent_foreground": "#1e1e2e",
+            "accent_text": "#cba6f7",
             "alert_caution": "#f38ba8",
             "alert_important": "#f5c2e7",
             "alert_note": "#89b4fa",
@@ -1282,6 +1291,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#bd93f9",
             "accent_foreground": "#282a36",
+            "accent_text": "#bd93f9",
             "alert_caution": "#ff5555",
             "alert_important": "#ff79c6",
             "alert_note": "#8be9fd",
@@ -1423,6 +1433,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#fabd2f",
             "accent_foreground": "#282828",
+            "accent_text": "#fabd2f",
             "alert_caution": "#fe503b",
             "alert_important": "#b16286",
             "alert_note": "#83a598",
@@ -1564,6 +1575,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#af3a03",
             "accent_foreground": "#fbf1c7",
+            "accent_text": "#af3a03",
             "alert_caution": "#9d0006",
             "alert_important": "#b16286",
             "alert_note": "#076678",
@@ -1705,6 +1717,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#7e9cd8",
             "accent_foreground": "#1f1f28",
+            "accent_text": "#7e9cd8",
             "alert_caution": "#fb3c36",
             "alert_important": "#957fb8",
             "alert_note": "#7fb4ca",
@@ -1846,6 +1859,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#88c0d0",
             "accent_foreground": "#2e3440",
+            "accent_text": "#88c0d0",
             "alert_caution": "#e17f87",
             "alert_important": "#b48ead",
             "alert_note": "#81a1c1",
@@ -1987,6 +2001,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#ebbcba",
             "accent_foreground": "#191724",
+            "accent_text": "#ebbcba",
             "alert_caution": "#eb6f92",
             "alert_important": "#c4a7e7",
             "alert_note": "#9ccfd8",
@@ -2128,6 +2143,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#c26f6c",
             "accent_foreground": "#faf4ed",
+            "accent_text": "#a15c5a",
             "alert_caution": "#a7576e",
             "alert_important": "#907aa9",
             "alert_note": "#52909b",
@@ -2269,6 +2285,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#268bd2",
             "accent_foreground": "#fdf6e3",
+            "accent_text": "#4b9fda",
             "alert_caution": "#fa5149",
             "alert_important": "#d33682",
             "alert_note": "#268bd2",
@@ -2410,6 +2427,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#268bd2",
             "accent_foreground": "#fdf6e3",
+            "accent_text": "#2076b3",
             "alert_caution": "#d72d2b",
             "alert_important": "#d33682",
             "alert_note": "#268bd2",
@@ -2551,6 +2569,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#507ff3",
             "accent_foreground": "#0a0a0a",
+            "accent_text": "#507ff3",
             "alert_caution": "#fb414a",
             "alert_important": "#c635e4",
             "alert_note": "#51a2ff",
@@ -2692,6 +2711,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#7aa2f7",
             "accent_foreground": "#1a1b26",
+            "accent_text": "#7aa2f7",
             "alert_caution": "#f7768e",
             "alert_important": "#bb9af7",
             "alert_note": "#7aa2f7",
@@ -2833,6 +2853,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#2374df",
             "accent_foreground": "#e1e2e7",
+            "accent_text": "#1e63be",
             "alert_caution": "#c80a4d",
             "alert_important": "#9854f1",
             "alert_note": "#2374df",
@@ -2974,6 +2995,7 @@ enum ThemeTokens {
         tokens: [
             "accent": "#000080",
             "accent_foreground": "#ffffff",
+            "accent_text": "#000080",
             "alert_caution": "#a20302",
             "alert_important": "#aa00aa",
             "alert_note": "#0000bb",

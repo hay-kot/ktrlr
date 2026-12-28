@@ -3826,7 +3826,7 @@ export default class Settings extends View {
           : null;
     const about = v_flex().gap(2)
       .child(div().child(state ? `${what} ${state}` : what))
-      .child(div().id("st-daily-count-doc").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DAILY_COUNT_DOC)).child("What is sent"));
+      .child(div().id("st-daily-count-doc").text_color(t.accent_text).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DAILY_COUNT_DOC)).child("What is sent"));
     const toggle = this.toggle(t, "st-daily-count", on, (_e, cx) =>
       this.change((p) => {
         const updates = { ...(p.updates ?? {}) };

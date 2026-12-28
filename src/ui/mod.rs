@@ -98,7 +98,7 @@ impl Tone {
         match self {
             Tone::Neutral => (c("chip_foreground"), Some(c("chip")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
-            Tone::Accent => (c("accent"), Some(tint(c("accent"), Tint::Fill)), None),
+            Tone::Accent => (c("accent_text"), Some(tint(c("accent"), Tint::Fill)), None),
             Tone::Warm => (c("blocked"), Some(tint(c("blocked"), Tint::Fill)), None),
             Tone::Success => (c("working"), Some(tint(c("working"), Tint::Fill)), None),
             Tone::Danger => (danger(), Some(tint(danger(), Tint::Fill)), None),
@@ -495,7 +495,7 @@ mod chip_tests {
 
     #[test]
     fn accent_draws_the_themes_accent_and_warm_draws_the_blocked_status_colour() {
-        assert_eq!(Tone::Accent.colors().0, c("accent"));
+        assert_eq!(Tone::Accent.colors().0, c("accent_text"));
         assert_eq!(Tone::Warm.colors().0, c("blocked"));
         assert_ne!(Tone::Accent.colors().0, Tone::Warm.colors().0);
     }

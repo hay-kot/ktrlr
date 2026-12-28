@@ -520,7 +520,7 @@ fn marked_text(text: &str) -> StyledText {
         let start = whole.len();
         whole.push_str(&piece.text);
         if piece.shown {
-            marks.push((start..whole.len(), HighlightStyle { color: Some(c("accent")), ..HighlightStyle::default() }));
+            marks.push((start..whole.len(), HighlightStyle { color: Some(c("accent_text")), ..HighlightStyle::default() }));
         }
     }
     StyledText::new(whole).with_highlights(marks)

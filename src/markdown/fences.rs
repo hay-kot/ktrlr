@@ -604,7 +604,7 @@ fn state_label(state: ForgeState) -> (&'static str, Hsla) {
     match state {
         ForgeState::Open => ("Open", c(crate::status::PrState::Open.token())),
         ForgeState::Draft => ("Draft", c("dim")),
-        ForgeState::Merged => ("Merged", c("accent")),
+        ForgeState::Merged => ("Merged", c("accent_text")),
         ForgeState::Closed => ("Closed", ui::danger()),
     }
 }

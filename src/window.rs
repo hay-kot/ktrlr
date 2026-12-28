@@ -14763,7 +14763,7 @@ impl AppWindow {
                         .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
                 )
             })
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent")).child(if app_ready || success { "What changed" } else { "Open Updates" }).on_click(
+            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent_text")).child(if app_ready || success { "What changed" } else { "Open Updates" }).on_click(
                 cx.listener(move |this, _, w, cx| {
                     if success {
                         this.update_success = false;

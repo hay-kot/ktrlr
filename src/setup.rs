@@ -311,7 +311,7 @@ impl Render for Setup {
                 .child(div().text_size(px(tokens::text::BODY)).line_height(px(19.0)).text_color(c("dim")).child(foot))
                 .child(match &self.state {
                     State::Ready => div(),
-                    State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent")).child(*what),
+                    State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent_text")).child(*what),
                     State::Failed(e) => div().text_size(px(tokens::text::FIELD)).text_color(c("danger")).child(e.clone()),
                 }),
         )

@@ -707,8 +707,12 @@ fn least_contrast(t: &Theme, color: gpui::Hsla) -> Option<f32> {
 /// The first color on the way from `from` to the theme's `foreground` with `least` contrast on its page and its popover.
 fn toward_ink(t: &Theme, from: &str, least: f32) -> Option<String> {
     let rgb = |key: &str| t.get(key).and_then(|v| rgba(v)).map(|(rgb, _)| rgb);
-    let (from, ink) = (rgb(from)?, rgb("foreground")?);
-    (0..=100).map(|step| hex(mix(from, ink, step as f32 / 100.0))).find(|v| parse_hex(v).and_then(|c| least_contrast(t, c)).is_some_and(|c| c >= least))
+    toward(t, rgb(from)?, rgb("foreground")?, least)
+}
+
+/// The first color on the way from `from` to `end` with `least` contrast on the theme's page and its popover.
+fn toward(t: &Theme, from: u32, end: u32, least: f32) -> Option<String> {
+    (0..=100).map(|step| hex(mix(from, end, step as f32 / 100.0))).find(|v| parse_hex(v).and_then(|c| least_contrast(t, c)).is_some_and(|c| c >= least))
 }
 
 /// The shared components' colors, each from a final base color unless the
@@ -739,6 +743,15 @@ fn add_component_tokens(t: &mut Theme) {
         let reads = parse_hex(&accent).and_then(|a| least_contrast(t, a)).is_some_and(|c| c >= FOCUS_CONTRAST);
         let ring = if reads { None } else { toward_ink(t, "accent", FOCUS_CONTRAST) };
         t.insert("focus".into(), ring.unwrap_or(accent));
+    }
+    // Hive Light's amber is a fill and a dot; as a word it has 2:1.
+    if !t.contains_key("accent_text")
+        && let Some((accent, _)) = t.get("accent").and_then(|v| rgba(v))
+        && let Some((page, _)) = t.get("surface").and_then(|v| rgba(v))
+        // Toward white or black, not the theme's ink: Solarized's ink is gray, and its blue went gray with it.
+        && let Some(words) = toward(t, accent, if is_light(page) { 0 } else { 0xffffff }, TEXT_CONTRAST).or_else(|| t.get("foreground").cloned())
+    {
+        t.insert("accent_text".into(), words);
     }
     tokens::follow(t, "primary_foreground", "accent_foreground");
     tokens::fill_followers(t);
@@ -1738,20 +1751,28 @@ fn every_theme_holds_the_contrast_floors() {
                 short.push(format!("{name}: {token} {} on {page} has {ratio:.2}:1, under {least}:1", t[token]));
             }
         };
-        for token in ["foreground", "muted", "danger"] {
+        for token in ["foreground", "muted", "danger", "accent_text"] {
             hold(token, "surface", TEXT_CONTRAST);
         }
-        for token in ["foreground", "muted", "blocked", "done"] {
+        hold("accent_text", "popover", TEXT_CONTRAST);
+        for token in ["foreground", "muted", "blocked", "done", "accent_text"] {
             hold(token, "pane_bar", EDGE_CONTRAST);
         }
         for token in ["foreground", "muted", "danger", "dim", "accent", "done", "blocked", "working", "warning", "info"] {
-            // Hive Light's amber is part of its look: a fill or a dot, with `done` and `focus` for words and rings.
+            // Hive Light's amber is part of its look: a fill or a dot, with `accent_text` for words and `focus` for rings.
             if name == "hive-light" && token == "accent" {
                 continue;
             }
             for page in ["surface", "popover", "section_body"] {
                 hold(token, page, EDGE_CONTRAST);
             }
+        }
+        // An accent chip: the word on a tint of the accent.
+        let page = parse_hex(&t["surface"]).unwrap();
+        let chip = page.blend(parse_hex(&t["accent"]).unwrap().opacity(crate::ui::tokens::Tint::Fill.alpha()));
+        let ratio = contrast(parse_hex(&t["accent_text"]).unwrap(), chip);
+        if ratio < EDGE_CONTRAST {
+            short.push(format!("{name}: accent_text on an accent chip has {ratio:.2}:1"));
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
