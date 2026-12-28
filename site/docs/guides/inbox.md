@@ -133,7 +133,7 @@ To read, open or archive the card answers nothing: the agent still waits. The ca
 
 ## Choose what notifies you
 
-Click the gear (**Feed settings**) in the inbox's bar and pick one:
+Click **...** in the inbox's bar and pick one under **Notify me about**:
 
 - **Every card**: each new card notifies.
 - **Urgent only**: only urgent cards do. This is the default.
@@ -151,7 +151,7 @@ The cards show in one column, newest first, under **Today**, **Yesterday**, **Th
 
 You read a card where it is: the list shows its whole text, its chart or its picture. A very long note stops after its first lines and ends in **Show all**, which opens the rest in place. A pull request or an issue shows its state, repository, checks and size instead of its description.
 
-Select a card with a click, then press <kbd>Enter</kbd>, or click **Open the card** on it. It opens in the side panel, with its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it. In a narrow pane the card takes the whole pane. Click the back arrow or press <kbd>Esc</kbd> to return to the list.
+Click a card, or select it with <kbd>J</kbd> and <kbd>K</kbd> and press <kbd>Enter</kbd>. It opens in the side panel, with its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it. In a narrow pane the card takes the whole pane. Click the back arrow or press <kbd>Esc</kbd> to return to the list.
 
 The panel's top line, and a card under the pointer, carry **Open in browser**, **Copy link** and Archive.
 
@@ -177,12 +177,12 @@ From an agent or a script, use `ktrlr do pane.split '{"direction":"right","view"
 
 ### Show cards in full or short
 
-Click the gear (**Feed settings**) in the inbox's bar and pick one under **Cards in the list**:
+Click **...** in the inbox's bar and pick one under **Cards in the list**:
 
 - **Full**: the whole card in the list. This is the default.
 - **Short**: the title and two lines. The side panel shows the selected card, and <kbd>J</kbd> and <kbd>K</kbd> move it along.
 
-The choice belongs to the inbox, so your other devices show it the same way. From a terminal, use `ktrl inbox update <inbox> --cards short` (or `full`).
+A session's own inbox has this choice too, and no other. A change keeps the side panel as it was, open or closed. The choice belongs to the inbox, so your other devices show it the same way. From a terminal, use `ktrl inbox update <inbox> --cards short` (or `full`).
 
 ### What counts as read
 
@@ -211,7 +211,7 @@ These keys work in an inbox tab when the search box does not have the keyboard:
 
 ### Search and sort
 
-The search box filters the loaded cards, open and archived. **All** and **Unread** beside it are a short way to `is:unread`. In a narrow list they move into **Feed settings**, with the sort and refresh.
+Click the search button in the inbox's bar, or press <kbd>/</kbd>, to open the search box. It filters the loaded cards, open and archived, and stays in the bar while it holds a search. <kbd>Esc</kbd> clears and closes it. **All** and **Unread** beside the inbox's name are a short way to `is:unread`, and **Unread** says how many cards are unread. In a narrow list they move into the **...** menu.
 
 | Query | Matches |
 | --- | --- |
@@ -225,7 +225,7 @@ The search box filters the loaded cards, open and archived. **All** and **Unread
 
 Other words match the title or `repo#num`. **Filter** beside the box lists the authors, repositories, kinds, states and tags of the loaded items with counts. Tick one to write its query.
 
-The sort button cycles **Newest**, **Oldest** and **Unread first**. The tab keeps its search, sort and side panel across restarts.
+Pick **Newest**, **Oldest** or **Unread first** under **Sort** in the **...** menu, which also has **Refresh**. The tab keeps its search, sort and side panel across restarts.
 
 ## Start a session from an item
 

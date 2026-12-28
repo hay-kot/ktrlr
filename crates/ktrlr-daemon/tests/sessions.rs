@@ -8253,10 +8253,15 @@ fn a_post_from_a_session_goes_to_its_own_muted_inbox_and_to_the_named_one() {
     let by_flag = conn.call("inbox_item.post", json!({"title": "By a person", "session": id, "key": "p"})).unwrap();
     assert_eq!(by_flag["inboxes"], json!([format!("local/{own}")]));
 
-    for (op, params) in [("inbox.update", json!({"inbox": own, "title": "Mine"})), ("inbox.delete", json!({"inbox": own}))] {
+    for (op, params) in
+        [("inbox.update", json!({"inbox": own, "title": "Mine"})), ("inbox.update", json!({"inbox": own, "cards": "short", "notify": "every"})), ("inbox.delete", json!({"inbox": own}))]
+    {
         let refused = conn.call(op, params).unwrap_err();
         assert_eq!(kind(&refused), "conflict", "{op}: {refused}");
     }
+    let short = conn.call("inbox.update", json!({"inbox": own, "cards": "short"})).unwrap();
+    assert_eq!(short["cards"], "short", "a session's inbox takes Short and Full: {short}");
+    assert_eq!(session_inbox_rows(&mut conn, &id).len(), 1, "and stays the session's");
     assert_eq!(kind(&conn.call("inbox_item.post", json!({"inbox": own, "title": "x"})).unwrap_err()), "not_found");
     let question = conn.call("inbox_item.post", json!({"inbox": named, "title": "x", "kind": "question", "data": {"ask": "ask-1"}})).unwrap_err();
     assert!(matches!(kind(&question), "invalid" | "invalid_params"), "{question}");

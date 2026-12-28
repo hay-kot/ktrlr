@@ -52,17 +52,16 @@ const SESSION_TITLE: &str = "Session inbox";
 const ITEM_LIMIT: usize = 200;
 /// The hover group of a card: its actions show under the pointer, and its age gives them the place.
 const CARD: &str = "inbox-card";
-/// The card's text and the day headings start here, in line with the feed's name in its bar.
-const CARD_INSET: f32 = 20.0;
+/// The card's text, the day headings and the feed's name start here: a bar's own padding, as in the conversation's header (Hayden,
+/// t-52v99iuv).
+const CARD_INSET: f32 = ui::shell::BAR_PAD;
 /// Five card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
 const CARD_ACTIONS: f32 = 5.0 * sidebar_icons::ROW_BUTTON + 4.0 * 2.0;
 /// A list narrower than this puts a card's icon, label and time on a line of their own over its title.
 const NARROW_LIST: f32 = 520.0;
 /// A pane narrower than this has no room for a panel beside the list, so an opened card takes it whole.
 const NARROW_PANE: f32 = PANEL.min + 360.0;
-/// Narrower than these, a list's bar has no room for the sort and Refresh, then for All and Unread: they move into the settings menu,
-/// which keeps its button.
-const FOLD_ACTIONS: f32 = 450.0;
+/// Narrower than this, a list's bar has no room for All and Unread: they move into its ... menu.
 const FOLD_SHOW: f32 = 330.0;
 /// The room a day heading takes, also while it stays at the top of the list.
 const DAY_ROW: f32 = tokens::size::LIST_HEADING;
@@ -424,9 +423,10 @@ pub struct InboxView {
     /// The widths the last frame drew: no room for a panel, and a narrow list.
     narrow_pane: bool,
     narrow_list: bool,
-    /// What the last frame's list was too narrow for in its bar: the sort and Refresh, and All and Unread.
-    fold_actions: bool,
+    /// The last frame's list was too narrow for All and Unread in its bar.
     fold_show: bool,
+    /// The filter field shows in the bar: Search or `/` opened it, and Esc closes it. A filter that is set keeps it there.
+    search_open: bool,
     /// The pictures of image cards, by item id and digest, so a picture that changed is read again.
     pictures: HashMap<(String, String), Picture>,
     questions: question::Questions,
@@ -474,6 +474,7 @@ impl InboxView {
             QueryEvent::Change(text) => this.set_query(text, cx),
             QueryEvent::MenuClosed => this.focus.focus(window, cx),
             QueryEvent::Escape => {
+                this.search_open = false;
                 this.set_query_text("", window, cx);
                 this.focus.focus(window, cx);
             }
@@ -530,8 +531,8 @@ impl InboxView {
             list_width: Rc::default(),
             narrow_pane: false,
             narrow_list: false,
-            fold_actions: false,
             fold_show: false,
+            search_open: false,
             keyboard: false,
             focus: cx.focus_handle(),
             fresh: HashSet::new(),
@@ -738,23 +739,21 @@ impl InboxView {
             choices.iter().map(move |choice| ui::MenuEntry::item(choice.word, choice.label, None, now.as_deref() == Some(choice.word)).detail(choice.about))
         };
         let mut entries = Vec::new();
-        // The daemon refuses every change to a session's inbox, and it never notifies: its questions do that themselves.
-        if self.session.is_none() {
-            entries.push(ui::MenuEntry::Label("Cards in the list".into()));
-            entries.extend(choices(&CARDS, Some(&self.cards)));
-            entries.push(ui::MenuEntry::Label("Notify me about".into()));
-            entries.extend(choices(&NOTIFY, self.notify.as_deref()));
-        }
         if self.fold_show {
             let unread = self.unread_only();
             entries.push(ui::MenuEntry::Label("Show".into()));
             entries.extend([("show:all", "All", !unread), ("show:unread", "Unread", unread)].map(|(id, label, on)| ui::MenuEntry::item(id, label, None, on)));
         }
-        if self.fold_actions {
-            entries.push(ui::MenuEntry::Label("Sort".into()));
-            entries.extend([Sort::Newest, Sort::Oldest, Sort::Unread].map(|sort| ui::MenuEntry::item(format!("sort:{}", sort.name()), sort.label(), None, self.sort == sort)));
-            entries.push(ui::MenuEntry::Separator);
-            entries.push(ui::MenuEntry::item("refresh", "Refresh", Some(Icon::Retry), false));
+        entries.push(ui::MenuEntry::Label("Sort".into()));
+        entries.extend([Sort::Newest, Sort::Oldest, Sort::Unread].map(|sort| ui::MenuEntry::item(format!("sort:{}", sort.name()), sort.label(), None, self.sort == sort)));
+        entries.push(ui::MenuEntry::Separator);
+        entries.push(ui::MenuEntry::item("refresh", "Refresh", Some(Icon::Retry), false));
+        // A session's inbox takes only Short and Full from a person, and it never notifies: its questions do that themselves.
+        entries.push(ui::MenuEntry::Label("Cards in the list".into()));
+        entries.extend(choices(&CARDS, Some(&self.cards)));
+        if self.session.is_none() {
+            entries.push(ui::MenuEntry::Label("Notify me about".into()));
+            entries.extend(choices(&NOTIFY, self.notify.as_deref()));
         }
         entries
     }
@@ -1087,7 +1086,7 @@ impl InboxView {
             "inbox.search" => {
                 match args["query"].as_str() {
                     Some(query) => self.set_query_text(query, window, cx),
-                    None => self.search.update(cx, |s, cx| s.focus(window, cx)),
+                    None => self.open_search(window, cx),
                 }
                 Ok(json!({ "query": self.kept_query }))
             }
@@ -1102,7 +1101,8 @@ impl InboxView {
             "inbox.escape" => {
                 if self.opens_on_ask() && self.opened().is_some() {
                     self.show_details(false, cx);
-                } else if !self.query.is_empty() {
+                } else if !self.query.is_empty() || self.search_open {
+                    self.search_open = false;
                     self.set_query_text("", window, cx);
                 } else if self.selected.take().is_some() {
                     self.opened = false;
@@ -1403,7 +1403,7 @@ impl InboxView {
                 let machine = self.machine_name();
                 note(ui::empty_state(format!("No cards from {machine} yet"), Some("They show here when it can be reached.".into())), "inbox-unreached").into_any_element()
             }
-            Some(Row::NoMatch) => div().pl(z(CARD_INSET - 14.0)).child(ui::empty_hint("No card matches the search.")).debug_selector(|| "inbox-list-empty".into()).into_any_element(),
+            Some(Row::NoMatch) => div().pl(z((CARD_INSET - 14.0).max(0.0))).child(ui::empty_hint("No card matches the search.")).debug_selector(|| "inbox-list-empty".into()).into_any_element(),
             Some(Row::Archived) => self.archived_group(cx).into_any_element(),
             None => div().into_any_element(),
         };
@@ -1418,7 +1418,7 @@ impl InboxView {
             self.narrow_list = list;
             self.list.remeasure();
         }
-        (self.fold_actions, self.fold_show) = (under(&self.list_width, FOLD_ACTIONS), under(&self.list_width, FOLD_SHOW));
+        self.fold_show = under(&self.list_width, FOLD_SHOW);
         if self.narrow_pane != pane {
             self.narrow_pane = pane;
             if !pane && std::mem::take(&mut self.moved_unseen) {
@@ -1481,7 +1481,9 @@ impl InboxView {
         // The age gives its place to the actions while those show, so nothing moves.
         let age = card::flags(item).child(div().debug_selector(|| "inbox-card-age".into()).child(time::ago_ms(item.last_event_at)));
         let age = if actions_shown { age.opacity(0.0) } else { ui::hidden_on_hover(age, CARD) };
-        let actions = div().debug_selector(|| "inbox-card-actions".into()).absolute().top_0().bottom_0().right_0().flex().items_center().child(self.item_actions(item, header::Place::Card, cx));
+        // The actions come up on a small surface of their own, so they read over the card's words without a fill on the card.
+        let surface = div().flex().items_center().px(z(2.0)).rounded(z(tokens::radius::SM)).bg(c("popover")).child(self.item_actions(item, header::Place::Card, cx));
+        let actions = div().debug_selector(|| "inbox-card-actions".into()).absolute().top_0().bottom_0().right_0().flex().items_center().child(surface);
         let actions = if actions_shown { actions } else { ui::hover_only(actions, CARD) };
         let place = div().relative().flex().flex_none().items_center().justify_end().min_w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
         let trailing =
@@ -1496,7 +1498,20 @@ impl InboxView {
         let content = self.content(item, if short { card::Size::Short } else { card::Size::Full }, window, cx);
         let id = item.id.clone();
         let row = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).group(CARD).relative().w_full().cursor_pointer();
-        let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) };
+        // Hayden (t-52v99iuv): a tall full card takes no fill under the pointer, and a short row only a faint one. A selected card keeps
+        // its own text colours: a question's answer would turn amber.
+        let faint = {
+            let mut step = c("row_step");
+            step.a /= 2.0;
+            step
+        };
+        let row = if selected {
+            ui::quiet_selection_edge(row)
+        } else if short {
+            row.hover(move |s| s.bg(faint))
+        } else {
+            row
+        };
         row.pl(z(CARD_INSET))
             .pr(z(ui::shell::BAR_PAD))
             .py(z(if short { 7.0 } else { 9.0 }))
@@ -1510,69 +1525,75 @@ impl InboxView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.keyboard = false;
                 this.select(id.clone(), cx);
-                // A full card is read where it is, so a click there only selects it.
-                if this.is_short() {
-                    this.show_details(true, cx);
-                }
+                // Full opens the card beside the list as Short does (Hayden, t-52v99iuv).
+                this.show_details(true, cx);
             }))
             .into_any_element()
     }
 
-    /// The feed's bar: its name and machine, the search, what shows, and its actions.
+    /// The feed's bar (Hayden, t-52v99iuv, header 2): its name, All and Unread as words, Search, and one ... menu with the sort, Refresh
+    /// and the feed's settings. Another machine's feed names it after the name.
     fn bar(&self, cx: &mut Context<Self>) -> Div {
-        let sort = self.sort;
         let unread_only = self.unread_only();
-        let button = |id: &'static str, icon: Icon, words: String| {
-            sidebar_icons::header_button(id, icon).debug_selector(move || id.into()).tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone().into())).into())
+        let unread = self.items.iter().filter(|i| self.unread_now(i)).count();
+        let button = |id: &'static str, icon: Icon, words: &'static str| sidebar_icons::header_button(id, icon).debug_selector(move || id.into()).tooltip(ui::tip(words));
+        let word = |id: &'static str, words: String, on: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex_none()
+                .cursor_pointer()
+                .text_size(z(tokens::text::BODY))
+                .text_color(c(if on { "foreground" } else { "muted" }))
+                .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                .hover(|s| s.text_color(c("foreground")))
+                .child(words)
         };
-        let has_settings = !self.settings_entries().is_empty();
-        let settings_words = if has_settings { "Feed settings" } else { "This inbox has no settings" };
+        let place = (machine_of(&self.inbox) != daemon::LOCAL_MACHINE).then(|| self.place());
         ui::shell::bar()
-            .pl(z(CARD_INSET))
             .child(
                 div()
                     .debug_selector(|| "inbox-name".into())
                     .flex_none()
-                    .max_w(relative(if self.narrow_list { 0.25 } else { 0.3 }))
+                    .max_w(relative(if self.narrow_list { 0.35 } else { 0.4 }))
                     .truncate()
                     .text_size(z(tokens::text::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .children(self.name()),
             )
-            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.place()))
-            .child(div().min_w(z(if self.narrow_list { 64.0 } else { 110.0 })).w(z(220.0)).child(self.search.clone()))
+            .children(place.map(|place| div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(place)))
             .children((!self.fold_show).then(|| {
-                ui::segmented().child(ui::segment("inbox-all", "All", None, !unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(false, window, cx)))).child(
-                    ui::segment("inbox-unread-only", "Unread", None, unread_only)
-                        .debug_selector(|| "inbox-unread-only".into())
-                        .on_click(cx.listener(|this, _, window, cx| this.show_unread_only(true, window, cx))),
-                )
-            }))
-            .child(
+                let unread_words = if unread > 0 { format!("Unread {unread}") } else { "Unread".to_owned() };
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(z(2.0))
-                    .children(
-                        (!self.fold_actions).then(|| button("inbox-sort", Icon::List, format!("Sort: {}", sort.label())).on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx)))),
-                    )
-                    .children((!self.fold_actions).then(|| button("inbox-refresh", Icon::Retry, "Refresh (r)".into()).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
-                    .child(
-                        button("inbox-settings", Icon::Settings, settings_words.into())
-                            .when(!has_settings, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-                            .relative()
-                            .child(self.anchors.track("inbox-settings"))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if !has_settings {
-                                    return;
-                                }
-                                this.focus.focus(window, cx);
-                                this.settings = Some((this.anchors.below("inbox-settings", event.position()), ui::MenuList::default()));
-                                cx.notify();
-                            })),
-                    ),
-            )
+                    .gap(z(12.0))
+                    .ml(z(4.0))
+                    .child(word("inbox-all", "All".to_owned(), !unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(false, window, cx))))
+                    .child(word("inbox-unread-only", unread_words, unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(true, window, cx))))
+            }))
+            .child(div().flex_1())
+            .when(self.shows_search(), |d| d.child(div().min_w(z(if self.narrow_list { 64.0 } else { 110.0 })).w(z(220.0)).child(self.search.clone())))
+            .when(!self.shows_search(), |d| d.child(button("inbox-search-open", Icon::Search, "Search (/)").on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))))
+            .child(button("inbox-settings", Icon::More, "Sort, refresh and settings").relative().child(self.anchors.track("inbox-settings")).on_click(cx.listener(
+                move |this, event: &ClickEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.settings = Some((this.anchors.below("inbox-settings", event.position()), ui::MenuList::default()));
+                    cx.notify();
+                },
+            )))
+    }
+
+    /// Whether the filter field shows: opened, or holding a filter besides Unread, which shows as its word.
+    fn shows_search(&self) -> bool {
+        self.search_open || self.kept_query.split_whitespace().any(|term| term != UNREAD)
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
     }
 
     fn settings_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1939,7 +1960,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_sessions_inbox_offers_no_setting_the_daemon_refuses(cx: &mut gpui::TestAppContext) {
+    fn a_sessions_inbox_offers_short_and_full_and_no_other_setting(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"session": "box/s-1"}), window, cx));
         view.update(visual, |v, cx| v.apply(Loaded { feed: Some(Feed { inbox: Some("box/in-9".into()), ..feed_of("full") }), ..read(vec![note("a", 1, false)]) }, cx));
@@ -1953,9 +1974,13 @@ mod tests {
             })
         };
         resize(visual, 600.0);
-        assert_eq!(open_menu(visual), (false, vec![]), "a wide bar shows the rest itself");
+        assert_eq!(open_menu(visual), (true, vec!["Sort".to_owned(), "Cards in the list".to_owned()]), "the daemon takes only the cards of a session's inbox");
+        view.update(visual, |v, cx| {
+            v.settings = None;
+            cx.notify();
+        });
         resize(visual, 260.0);
-        assert_eq!(open_menu(visual), (true, vec!["Show".to_owned(), "Sort".to_owned()]));
+        assert_eq!(open_menu(visual), (true, vec!["Show".to_owned(), "Sort".to_owned(), "Cards in the list".to_owned()]));
     }
 
     #[test]
@@ -2091,7 +2116,8 @@ mod tests {
         };
         draw(visual);
         open(visual);
-        visual.simulate_keystrokes("down down enter");
+        // Newest, Oldest, Unread first and Refresh come first.
+        visual.simulate_keystrokes("down down down down down down enter");
         assert_eq!(*asked.borrow(), [("cards", "short")], "a heading is no choice");
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         open(visual);
@@ -2099,7 +2125,7 @@ mod tests {
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         assert_eq!(asked.borrow().len(), 1, "Esc picks nothing");
         open(visual);
-        visual.simulate_keystrokes("down down down down enter");
+        visual.simulate_keystrokes("down down down down down down down down enter");
         assert_eq!(asked.borrow().last(), Some(&("notify", "urgent")));
     }
 
@@ -2205,7 +2231,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_short_card_has_two_lines_and_opens_in_the_panel_and_a_full_one_opens_only_when_asked(cx: &mut gpui::TestAppContext) {
+    fn a_short_card_has_two_lines_and_a_click_opens_a_short_or_full_card_in_the_panel(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let chart = json!({"id": "a", "title": "a", "kind": "chart", "last_event_at": 1, "body": "word ".repeat(400), "data": {"title": "p95", "start": 0, "step": 60, "series": [{"name": "p95", "values": [1, 2]}]}});
         let cards = || vec![Item::from_row(&chart).unwrap()];
@@ -2228,7 +2254,9 @@ mod tests {
         act(&view, visual, "inbox.escape", json!({})).unwrap();
         draw(visual);
         click(visual);
-        assert!(!drawn(visual, "inbox-opened") && drawn(visual, "inbox-chart"), "a full card is only selected");
+        assert!(drawn(visual, "inbox-opened") && drawn(visual, "inbox-chart"), "a click opens a full card beside the list too (t-52v99iuv)");
+        act(&view, visual, "inbox.escape", json!({})).unwrap();
+        draw(visual);
         act(&view, visual, "inbox.details", json!({"show": true})).unwrap();
         draw(visual);
         assert!(drawn(visual, "inbox-opened"), "Enter opens it");
@@ -2604,16 +2632,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_narrow_bar_keeps_its_settings_button_which_takes_what_has_no_room(cx: &mut gpui::TestAppContext) {
+    fn a_narrow_bar_keeps_its_menu_button_which_takes_all_and_unread(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         view.update(visual, |v, cx| {
             v.read_for_test("Dependency updates of every repository", &[], cx);
             v.apply(read_full(vec![note("a", 1, false)]), cx);
         });
-        for (width, show, actions) in [(520.0, true, true), (451.0, true, true), (449.0, true, false), (331.0, true, false), (329.0, false, false), (260.0, false, false)] {
+        for (width, show) in [(520.0, true), (331.0, true), (329.0, false), (260.0, false)] {
             resize(visual, width);
-            assert_eq!((drawn(visual, "inbox-unread-only"), drawn(visual, "inbox-sort"), drawn(visual, "inbox-refresh")), (show, actions, actions), "{width} px");
+            assert_eq!(drawn(visual, "inbox-unread-only"), show, "{width} px");
             let gear = visual.debug_bounds("inbox-settings").unwrap();
             assert!(gear.right() <= gpui::px(width), "{width} px: the button ends at {:?}", gear.right());
         }
@@ -2635,7 +2663,8 @@ mod tests {
         pick(visual, "show:all");
         view.read_with(visual, |v, _| assert!(!v.unread_only()));
         resize(visual, 600.0);
-        view.read_with(visual, |v, _| assert_eq!(v.settings_entries().len(), 2 + super::CARDS.len() + super::NOTIFY.len(), "a wide bar has them itself"));
+        // Sort and its three orders, a separator, Refresh, and the two settings with their labels.
+        view.read_with(visual, |v, _| assert_eq!(v.settings_entries().len(), 8 + super::CARDS.len() + super::NOTIFY.len(), "a wide bar has All and Unread itself"));
     }
 
     #[gpui::test]
@@ -2953,7 +2982,7 @@ mod tests {
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         view.update(visual, |v, cx| v.apply(read(vec![pr("a", 3, true, "octo"), pr("b", 2, false, "mona"), pr("c", 1, true, "octo")]), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort control is always there");
+        assert!(visual.debug_bounds("inbox-settings").is_some(), "the menu with the sort is always there");
 
         let moves: Vec<_> = ["inbox.next", "inbox.next", "inbox.next", "inbox.next", "inbox.prev", "inbox.prev", "inbox.prev"]
             .iter()
@@ -2972,7 +3001,7 @@ mod tests {
         act(&view, visual, "inbox.search", json!({"query": "is:unread nobody"})).unwrap();
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-list-empty").is_some(), "a search that matches nothing says so");
-        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort stays");
+        assert!(visual.debug_bounds("inbox-settings").is_some(), "the menu stays");
 
         assert_eq!(act(&view, visual, "inbox.escape", json!({})).unwrap()["query"], "", "Esc clears the search first");
         assert_eq!(selected(&view, visual), Some("c".to_owned()), "and leaves the selection");
@@ -2997,13 +3026,23 @@ mod tests {
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         view.update(visual, |v, cx| v.apply(read(vec![pr("a", 1, false, "octo"), pr("b", 1, false, "mona")]), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(visual.debug_bounds("inbox-refresh").is_some(), "Refresh sits with the bar's icons");
-        let field = visual.debug_bounds("inbox-search-field").expect("the filter is drawn");
+        assert!(!drawn(visual, "inbox-search-field"), "the filter waits behind Search");
+        let search = visual.debug_bounds("inbox-search-open").expect("Search is in the bar");
+        visual.simulate_click(search.center(), gpui::Modifiers::none());
+        draw(visual);
+        assert!(drawn(visual, "inbox-search-field"), "Search opens the filter");
+        let field = visual.debug_bounds("inbox-search-field").unwrap();
         visual.simulate_click(field.center(), gpui::Modifiers::none());
         view.update_in(visual, |v, window, cx| assert!(v.typing(window, cx), "the click leaves the keyboard in the filter"));
         visual.simulate_keystrokes("a u t h o r : o c t o");
         view.read_with(visual, |v, cx| assert_eq!(v.search.read(cx).text(cx), "author:octo"));
         assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a"], "the typed query filters the list");
+        view.update(visual, |v, cx| {
+            v.search_open = false;
+            cx.notify();
+        });
+        draw(visual);
+        assert!(drawn(visual, "inbox-search-field"), "a filter that is set keeps the field in the bar");
     }
 
     #[gpui::test]

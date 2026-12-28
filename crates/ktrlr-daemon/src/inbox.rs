@@ -446,7 +446,8 @@ fn inbox_row(state: &State, inbox: InboxRecord, tags: Vec<String>, folder_tags: 
 
 fn refuse_session_inbox(state: &State, id: &str) -> Result<(), RpcError> {
     if state.inbox.store.inbox(id).is_ok_and(|inbox| inbox.session.is_some()) {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is a session's own: it cannot be changed or deleted")).hint("it goes when its session is recycled or deleted"));
+        return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is a session's own: it cannot be changed or deleted"))
+            .hint("only its cards (full or short) can change; it goes when its session is recycled or deleted"));
     }
     Ok(())
 }
@@ -508,7 +509,11 @@ pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -
 }
 
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
-    refuse_session_inbox(state, own_id(&input.inbox))?;
+    // A session's own inbox follows its session, but how much of a card its list shows is the person's choice (Hayden, t-52v99iuv).
+    let only_cards = input.cards.is_some() && input.title.is_none() && input.folder.is_none() && input.position.is_none() && input.before.is_none() && input.notify.is_none();
+    if !only_cards {
+        refuse_session_inbox(state, own_id(&input.inbox))?;
+    }
     let folder = input.folder.as_deref().map(own_id).map(|id| if id.is_empty() { None } else { Some(id) });
     let patch = InboxPatch {
         title: input.title.as_deref(),

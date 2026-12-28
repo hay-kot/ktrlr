@@ -406,7 +406,7 @@ impl Op for InboxUpdate {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Rename an inbox, move it, or set which of its cards notify and how much of them it shows",
-        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox. A session's own inbox follows its session and is refused.",
+        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox. A session's own inbox follows its session: only its cards can change.",
     };
     type In = InboxUpdateIn;
     type Out = InboxCreateOut;

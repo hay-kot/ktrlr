@@ -432,6 +432,12 @@ pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
     left_bar(row, c("focus"), c("row_step")).text_color(c("focus"))
 }
 
+/// The quiet selection for a row whose content has colours of its own, such as an inbox card with a question: the bar and the
+/// tint, and the text keeps its colours (Hayden, t-52v99iuv).
+pub fn quiet_selection_edge(row: Stateful<Div>) -> Stateful<Div> {
+    left_bar(row, c("focus"), c("row_step"))
+}
+
 /// The keyboard's place in a tree or list, shown only when the keyboard put
 /// it there (focus-visible): selection's shape, fainter, never a box that
 /// cuts through the guide lines.
