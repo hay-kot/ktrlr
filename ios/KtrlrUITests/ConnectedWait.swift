@@ -77,7 +77,9 @@ extension XCUIApplication {
     /// Goes back from a session or terminal to the tree, and waits until the header is gone.
     func goBack(file: StaticString = #filePath, line: UInt = #line) {
         let back = buttons["branch-back"]
-        XCTAssertTrue(back.appears(within: 30), "the header has its back button", file: file, line: line)
+        XCTAssertTrue(poll(30) { back.exists && back.isHittable }, "the header has its back button", file: file, line: line)
+        // A screen still pushing in drops the tap: the one-second waits used to hide that.
+        waitUntilStill(back, file: file, line: line)
         back.tap()
         waitUntilGone(back, "the screen closes", file: file, line: line)
     }
