@@ -6,42 +6,44 @@
 
 #### Fixes
 
-- The bell could not answer an agent that asked several questions at once. Its row now opens the session, where you can answer them all.
+- The bell could not answer an agent that asked several questions at once. Its row now says **Answer N questions** and opens the session, where you answer them all.
 
 ### Inbox
 
 #### Features
 
-- An inbox can sit beside a session or a chat. Pick **Open beside this session** in an inbox's menu, **Split right with** > **Inbox** in a pane's menu, or drag the inbox from the sidebar onto an edge of a pane. In a narrow pane a card opens in place of the list: `J` and `K` go to the next card, and `Esc` or the back arrow return to the list where you left it. An opened card stays open while you resize the pane, and **Open in a tab of its own** gives it more room. The pane comes back with its inbox and card after a restart. Agents use `pane.split` or `tab.new` with `view: "inbox"`.
-- [CLI only] A session now has an inbox of its own. `ktrl inbox item post <title>` posts a card there, `--session` picks another session, and a named inbox gets the card too. `ktrl inbox list --session <id>` shows it. It never notifies, and it goes when the session is recycled or deleted.
-- [CLI only] Every question a session asks is now also a card in its inbox. `ktrl inbox item list` and `show` give the question, its status and the answer.
+- An inbox can sit beside a session or a chat. Pick **Open beside this session** (or **this chat**) in an inbox's menu, **Split right with** > **Inbox** in a pane's menu, or drag the inbox from the sidebar onto the edge of a pane. In a narrow pane a card opens in place of the list: `J` and `K` go to the next card, and `Esc` or the back arrow returns to the list where you left it. An open card stays open when you resize the pane, and the button **Open in a tab of its own** gives it more room. After a restart the pane comes back with its inbox and card. Agents use `pane.split` or `tab.new` with `view: "inbox"`.
+- [CLI only] A session has an inbox of its own. `ktrl inbox item post <title>` posts a card there, `--session` picks another session, and a named inbox gets the same card too. `ktrl inbox list --session <id>` shows it. It never notifies, and it goes when the session is recycled or deleted.
+- [CLI only] Every question a session asks is also a card in its inbox. `ktrl inbox item list` and `show` give the question, its status and the answer.
 
 #### Improvements
 
-- Breaking change: the reply of `inbox_item.post` has `inboxes` in place of `inbox`. Update Ktrlr on all your machines together.
+- Update every machine and the iPhone app together. On its first start, v0.1.350 changes two stores: the inbox (`inbox.db`, migration 13) and the sessions store (`sessions.db`, migration 34, which now keeps questions). After that, an older ktrl does not start on that machine: it stops with "database is newer than this ktrl". Before it changes them, Ktrlr copies both files under `backups` in its data folder. That copy replaces the one v0.1.349 kept of the inbox, so the way back to v0.1.348 goes with it.
+- A question from a linked machine that still runs an older ktrl does not show in the bell or over its terminal. An iPhone app built before this release shows a v0.1.350 question with no text and no answers. The iPhone app's next build reads them; the dev channel does not deliver it.
+- For scripts and agents: an ask has `questions` and `answers` in place of `question`, `header`, `options`, `multi`, `other` and `answer`. The reply of `inbox_item.post` has `inboxes` in place of `inbox`.
 
 #### Fixes
 
-- In a narrow list the bar no longer cuts off its last buttons. **Feed settings** stays in view, and the sort, refresh and **All** / **Unread** move into its menu when there is no room for them.
-- When you open a card in a narrow pane from a notification and go back, the day heading no longer covers the first lines of the card.
+- In a narrow list the bar no longer cuts off its last buttons. **Feed settings** stays in view, and the sort, refresh and **All** / **Unread** move into its menu when there is no room.
+- When you open a card in a narrow pane from a notification and go back, the day heading no longer covers the top of the card.
+- After several new cards in a row, the sidebar could show an inbox's unread count from before the newest one, and the inbox's list could miss that card, until the next change. Both now show the newest cards.
 
 ### CLI
 
 #### Features
 
+- [CLI only] `ktrl ask reply <id> <text>` sends words back to the agent without an answer. `--note` adds words to `ktrl ask answer`, `cancel` and `withdraw`.
 - [CLI only] `ktrl ask withdraw <id>` takes a question back, and `ktrl ask create --expires <seconds>` ends one that nobody answers.
-- [CLI only] `ktrl ask reply <id> <text>` sends words back to the agent without an answer, and `--note` adds words beside an answer, a skip or a withdraw.
-- [CLI only] `ktrl ask create` can mark an option with `--recommend`, add `--body` and `--link`, and keep a request open after its session ends with `--outlives-session`.
+- [CLI only] `ktrl ask create` takes `--recommend <label>`, `--body` and `--link`, and `--outlives-session` keeps a request open after its session stops. No screen shows the body and links yet.
 
 #### Improvements
 
-- A question from `ktrl ask` now stays over a daemon restart, and a settled ask says who answered, skipped or withdrew it. It is kept for 90 days in place of an hour, so an agent that did not wait can read the answer later.
-- Breaking change: an ask no longer has `question`, `header`, `options`, `multi`, `other` and `answer`. Read `questions` and `answers`. Update Ktrlr on all your machines together.
+- A question from `ktrl ask` now stays over a daemon restart, and a settled one says who answered, skipped or withdrew it. It is kept 90 days instead of an hour, so an agent that did not wait can read the answer later.
 
 #### Fixes
 
 - `ktrl ask create --input` no longer drops `--agent`.
-- `ktrl ask create` now says the question's id as soon as it starts to wait. An agent whose shell stops the command after two minutes can go on with `ktrl ask wait <id>`.
+- `ktrl ask create` prints the question's id as soon as it starts to wait. An agent whose shell stops the command after two minutes can go on with `ktrl ask wait <id>`.
 
 ## [0.1.349] - 2026-12-28
 
