@@ -397,7 +397,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "inbox.open",
         &[opt("inbox"), opt("item")],
-        "Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel and the column scrolls to it, as a click on its notification does. A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.",
+        "Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel, or over the list in a narrow pane, and the column scrolls to it, as a click on its notification does. A tab that shows the inbox already is shown instead. Opening the tab reads nothing: a card is read once it went off the top of the list, or when it is selected, opened or archived. Needs the inbox feature.",
     ),
     cmd(
         "workflow.open",
@@ -467,7 +467,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "inbox.delete",
         &[req("inbox"), opt("confirmed"), opt("force")],
-        "Delete an inbox (`inbox.delete` of the daemon) with its memberships, seen mark and tags, and close its tabs. inbox is `<machine>/<id>` or a bare `<id>` for this machine. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person then sees a second confirm that deletes anyway, an agent's call fails with the daemon's words unless force is true. A person confirms first unless confirmed is true. A row's menu in the Inbox section does the same. Needs the inbox feature.",
+        "Delete an inbox (`inbox.delete` of the daemon) with its memberships and tags, and close its tabs. inbox is `<machine>/<id>` or a bare `<id>` for this machine. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person then sees a second confirm that deletes anyway, an agent's call fails with the daemon's words unless force is true. A person confirms first unless confirmed is true. A row's menu in the Inbox section does the same. Needs the inbox feature.",
     ),
     cmd(
         "inbox_folder.new",
@@ -520,11 +520,11 @@ pub const COMMANDS: &[Command] = &[
         "In an inbox tab, select the next card of the open ones as the column shows them (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it.",
     ),
     cmd("inbox.prev", &[opt("pane")], "In an inbox tab, select the previous open card. It stops at the first. The `k` and up keys do it."),
-    cmd("inbox.open_url", &[opt("pane")], "In an inbox tab, open the selected card's link in the browser. The `o` and Enter keys do it."),
+    cmd("inbox.open_url", &[opt("pane")], "In an inbox tab, open the selected card's link in the browser. The `o` key does it."),
     cmd(
         "inbox.seen",
         &[opt("inbox"), opt("pane")],
-        "Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.",
+        "Mark every card of an inbox read (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.",
     ),
     cmd(
         "inbox.search",
@@ -539,9 +539,14 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "inbox.details",
         &[opt("show"), opt("pane")],
-        "In an inbox tab, open or close the selected card in the side panel: show true or false, without it the panel flips. Closed, the cards take the whole tab. A click on a card opens it. The tab keeps it. The `p` key does it.",
+        "In an inbox tab, open or close the selected card in the side panel: show true or false, without it the panel flips. In a narrow pane the card takes the whole pane. An inbox whose cards show in full (`inbox.update` cards full, the default) has no panel until a card is opened; one with short cards shows the selected card there, a click opens it, and the tab keeps that. The Enter key opens the card and the `p` key flips the panel.",
     ),
-    cmd("inbox.escape", &[opt("pane")], "In an inbox tab, clear the search; with no search, clear the selection. The Esc key does it."),
+    cmd(
+        "inbox.mark",
+        &[opt("item"), opt("read"), opt("pane")],
+        "In an inbox tab, mark one card read or unread (`inbox_item.mark` of the daemon): item is an open card of that inbox (default: the selected one), read true or false (default: the opposite of what the card is now). A card is also marked read when it is selected or opened, and when it goes off the top of the list. The `u` key does it.",
+    ),
+    cmd("inbox.escape", &[opt("pane")], "In an inbox tab, close an opened card; then clear the search; then the selection. The Esc key does it."),
     cmd(
         "inbox.edit",
         &[req("id"), opt("kind")],

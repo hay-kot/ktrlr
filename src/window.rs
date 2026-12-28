@@ -2745,11 +2745,11 @@ impl AppWindow {
                     this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
                 }
                 InboxViewEvent::Archive { item, archived } => this.run("inbox.archive", json!({ "item": item, "archived": archived }), window, cx),
-                InboxViewEvent::Actions { item, actions, anchor } => this.open_item_actions_menu(item, actions, *anchor, window, cx),
+                InboxViewEvent::Actions { item, actions, mark_read, anchor } => this.open_item_actions_menu(item, actions, *mark_read, *anchor, window, cx),
                 InboxViewEvent::Command(name, args) => this.run(name, args.clone(), window, cx),
-                InboxViewEvent::Notify(notify) => {
+                InboxViewEvent::Set(setting, word) => {
                     let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
-                    this.daemon_write("inbox.update", json!({ "inbox": inbox, "notify": notify }), window, cx);
+                    this.daemon_write("inbox.update", json!({ "inbox": inbox, *setting: word }), window, cx);
                 }
             });
             self.inbox_views.insert(pane, (view, subscription));
@@ -8882,13 +8882,18 @@ impl AppWindow {
     }
 
     /// The ⋮ menu of an inbox item: the actions of this machine's `actions.yml` that apply to its kind, in the file's order.
-    fn open_item_actions_menu(&mut self, item: &str, actions: &[crate::actions::Action], anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_item_actions_menu(&mut self, item: &str, actions: &[crate::actions::Action], mark_read: Option<bool>, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let mark = mark_read.map(|read| {
+            let (label, icon) = if read { ("Mark as read", "check") } else { ("Mark as unread", "bell") };
+            (label.to_owned(), icon, "inbox.mark", json!({ "item": item, "read": read }), false)
+        });
         let handoff = [
             ("Start session...".to_owned(), "play", "inbox.start_session", json!({ "item": item }), false),
             ("Send to session...".to_owned(), "message-square", "inbox.send", json!({ "item": item }), false),
         ];
-        let rows: Vec<(String, &str, &str, Value, bool)> = handoff
+        let rows: Vec<(String, &str, &str, Value, bool)> = mark
             .into_iter()
+            .chain(handoff)
             .chain(actions.iter().enumerate().map(|(i, a)| {
                 let label = if a.asks() { format!("{}...", a.label) } else { a.label.clone() };
                 (label, a.menu_icon(), "inbox.action", json!({ "item": item, "action": a.id }), i == 0)
@@ -10166,7 +10171,7 @@ impl AppWindow {
                 });
                 self.answer(r);
             }
-            n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape" | "inbox.details") => {
+            n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape" | "inbox.details" | "inbox.mark") => {
                 let r = self.inbox_view_for(a, window, cx).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
             }

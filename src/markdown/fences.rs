@@ -275,6 +275,8 @@ pub fn top_level_fences(markdown: &str) -> Vec<TopFence> {
 pub enum Density {
     Full,
     Compact,
+    /// A chart card in a feed's list, where the next card stays in sight.
+    List,
 }
 
 /// A compact tree starts folded once it would show more rows than this.

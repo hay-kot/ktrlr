@@ -15,7 +15,7 @@ use gpui_base::plot::shape::{Area, Line};
 use gpui_base::plot::{Curve, Grid, PlotLabel};
 
 use super::interact::{self, Move, Side};
-use super::plot::{AREA_OPACITY, COMPACT_PLOT_HEIGHT, LINE_WIDTH, PLOT_HEIGHT, X_TICK_SPACING, Y_TICK_SPACING, full_span, with_thresholds};
+use super::plot::{AREA_OPACITY, COMPACT_PLOT_HEIGHT, LINE_WIDTH, LIST_PLOT_HEIGHT, PLOT_HEIGHT, X_TICK_SPACING, Y_TICK_SPACING, full_span, with_thresholds};
 use super::{Chart, Kind, Series, bands, runs, scale};
 use crate::markdown::fences::{Density, frame};
 use crate::settings::{color as c, z};
@@ -98,7 +98,12 @@ pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>
     if chart.kind == Kind::Stat {
         return super::stat::render(chart, key, density, machine);
     }
-    let height = ktrlr_chart::bands::height(chart, if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT });
+    let plot = match density {
+        Density::Full => PLOT_HEIGHT,
+        Density::Compact => COMPACT_PLOT_HEIGHT,
+        Density::List => LIST_PLOT_HEIGHT,
+    };
+    let height = ktrlr_chart::bands::height(chart, plot);
     let state = window.use_keyed_state(SharedString::from(format!("fence-chart-{key}")), cx, |_, cx| ChartState {
         index: None,
         hidden: Vec::new(),

@@ -31,6 +31,8 @@ pub struct Feed {
     pub unread: u64,
     /// `every`, `urgent` or `muted`: which of its cards notify.
     pub notify: String,
+    /// How much of a card its list shows: `full` or `short`.
+    pub cards: String,
     /// Its machine did not answer, so this is what it said last.
     pub stale: bool,
 }
@@ -79,6 +81,7 @@ impl Tree<'_> {
                 folders: path.iter().map(|(_, name)| name.clone()).collect(),
                 unread: row["unread"].as_u64().unwrap_or_default(),
                 notify: word("notify"),
+                cards: word("cards"),
                 stale: false,
             });
         }
@@ -133,13 +136,18 @@ pub struct Card {
     pub level: String,
     pub urgent: bool,
     pub at_ms: i64,
-    /// Newer than the last time someone read the feed, here or on another device.
+    /// Nobody read it since it last changed, here or on another device.
     pub unread: bool,
+    /// It was unread at some time while its feed is open. Its title stays bold that long, so reading it moves no text.
+    pub was_unread: bool,
     /// The one label of the lead line (`ktrlr_card::lead_label`): `Done`, `Note`, `Release · 2.14.0`.
     pub lead: String,
-    /// What the feed shows of the body, and whether the opened card has more.
+    /// What a full list shows of the body.
     pub excerpt: String,
-    pub has_more: bool,
+    /// What opens the rest of a very long body in place, in words. None when the excerpt is all of it.
+    pub show_all: Option<String>,
+    /// What a short list says under the title, as plain text for two lines.
+    pub short: String,
     /// The whole body, as Markdown.
     pub body: String,
     pub highlights: Vec<String>,
@@ -148,6 +156,8 @@ pub struct Card {
     /// A chart's data as JSON, for `chart_card` and `chart_plot`.
     pub chart: Option<String>,
     pub picture: Option<Picture>,
+    /// The same picture in a list, where it is lower.
+    pub list_picture: Option<Picture>,
     /// What an image shows, in words.
     pub alt: String,
     /// Changes when an image does.
@@ -159,7 +169,7 @@ pub struct Card {
 pub(crate) fn decode_card(row: &Value) -> Option<Card> {
     let word = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
     let (kind, data, body) = (word("kind"), &row["data"], word("body"));
-    let (excerpt, has_more) = ktrlr_card::column_body(&kind, data, &body);
+    let (excerpt, left_out) = ktrlr_card::full_body(&kind, &body);
     let archived = (!row["archived_at"].is_null()).then(|| ktrlr_card::archived_badge(row["archived_reason"].as_str()).to_owned());
     let of = |key: &str| ktrlr_card::field(data, key).to_owned();
     let facts = matches!(kind.as_str(), "pr" | "issue").then(|| CardFacts {
@@ -172,10 +182,13 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
         branch: of("branch"),
         labels: ktrlr_card::texts(data, "labels").into_iter().map(str::to_owned).collect(),
     });
-    let picture = (kind == "image").then(|| {
-        let (widest, shape) = ktrlr_card::picture_box(data["width"].as_f64().unwrap_or_default(), data["height"].as_f64().unwrap_or_default());
-        Picture { widest, shape }
-    });
+    let picture = |tallest: f32| {
+        (kind == "image").then(|| {
+            let (widest, shape) = ktrlr_card::picture_box(data["width"].as_f64().unwrap_or_default(), data["height"].as_f64().unwrap_or_default(), tallest);
+            Picture { widest, shape }
+        })
+    };
+    let unread = row["unread"] == true && archived.is_none();
     Some(Card {
         id: row["id"].as_str()?.to_owned(),
         title: word("title"),
@@ -183,14 +196,17 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
         level: word("level"),
         urgent: row["urgent"] == true,
         at_ms: row["last_event_at"].as_i64().unwrap_or_default(),
-        unread: row["unread"] == true && archived.is_none(),
+        unread,
+        was_unread: unread,
         lead: ktrlr_card::lead_label(&kind, &word("level"), data),
         excerpt,
-        has_more,
+        show_all: (left_out > 0).then(|| ktrlr_card::show_all_label(left_out)),
+        short: ktrlr_card::short_text(&kind, data, &body),
         highlights: ktrlr_card::texts(data, "highlights").into_iter().map(str::to_owned).collect(),
         facts,
         chart: (kind == "chart").then(|| data.to_string()),
-        picture,
+        picture: picture(ktrlr_card::IMAGE_MAX),
+        list_picture: picture(ktrlr_card::PHONE_LIST_IMAGE_MAX),
         alt: of("alt"),
         digest: of("digest"),
         archived,
@@ -334,9 +350,10 @@ impl Pages {
 struct FeedState {
     open: Pages,
     archived: Pages,
-    /// The cards that were unread when they were shown. They keep their mark until the feed is left, also after the hub counts them
-    /// as read.
+    /// The cards that were unread while the feed is open.
     fresh: HashSet<String>,
+    /// The time of the change that a card's read mark from this phone covers, before a read of the feed says so too.
+    marked: HashMap<String, i64>,
     problem: Option<String>,
     is_current: bool,
 }
@@ -345,7 +362,8 @@ impl FeedState {
     fn view(&self) -> FeedView {
         let mut open = self.open.list.clone();
         for card in &mut open.cards {
-            card.unread |= self.fresh.contains(&card.id);
+            card.unread &= self.marked.get(&card.id).is_none_or(|up_to| *up_to < card.at_ms);
+            card.was_unread = card.unread || self.fresh.contains(&card.id);
         }
         FeedView { open, archived: self.archived.list.clone(), problem: self.problem.clone(), is_current: self.is_current }
     }
@@ -467,7 +485,9 @@ impl FeedShared {
             let result = match read {
                 Ok(read) => {
                     apply(&mut state, read);
-                    let unread: Vec<String> = state.open.list.cards.iter().filter(|card| card.unread).map(|card| card.id.clone()).collect();
+                    let unread: HashSet<String> = state.open.list.cards.iter().filter(|card| card.unread).map(|card| card.id.clone()).collect();
+                    // Once a read shows the mark, a later unread is someone's own: the desktop's, or another phone's.
+                    state.marked.retain(|id, _| unread.contains(id));
                     state.fresh.extend(unread);
                     state.problem = None;
                     Ok(())
@@ -529,7 +549,7 @@ impl CardShared {
         self.change(|view| {
             // The feed it opened from marks it, and the op of one card does not say.
             let unread = view.card.as_ref().is_some_and(|shown| shown.unread);
-            view.card = card.map(|card| Card { unread, ..card });
+            view.card = card.map(|card| Card { unread, was_unread: unread, ..card });
             view.updates = decode_updates(&reply);
             view.is_loaded = true;
             view.problem = None;
@@ -584,7 +604,7 @@ fn live<T>(open: &Mutex<Vec<Weak<T>>>) -> Vec<Arc<T>> {
 impl Registry {
     /// A card that was opened before takes the feed's newer words too: it may have changed while it was closed.
     fn keep_feed(&self, inbox: &str, state: &FeedState) {
-        let state = FeedState { fresh: HashSet::new(), problem: None, is_current: false, ..state.clone() };
+        let state = FeedState { fresh: HashSet::new(), marked: HashMap::new(), problem: None, is_current: false, ..state.clone() };
         let mut kept = self.kept.lock().unwrap();
         for card in state.open.list.cards.iter().chain(&state.archived.list.cards) {
             if let Some(view) = kept.cards.get_mut(&card.id) {
@@ -680,6 +700,11 @@ impl Hub {
         self.inner().call("inbox.update", json!({"inbox": inbox, "notify": notify})).await.map(drop)
     }
 
+    /// How much of a card a feed's list shows, on every device: `full` or `short`.
+    pub async fn set_feed_cards(&self, inbox: String, cards: String) -> Result<(), HubError> {
+        self.inner().call("inbox.update", json!({"inbox": inbox, "cards": cards})).await.map(drop)
+    }
+
     /// The bytes of an image card.
     pub async fn card_image(&self, item: String) -> Result<Vec<u8>, HubError> {
         let reply = self.inner().call("inbox_item.image", json!({"item": item})).await?;
@@ -703,9 +728,38 @@ impl OpenFeed {
         self.shared.read_more(archived).await
     }
 
-    /// Marks the feed read on every device. The cards on this screen keep their mark until it closes.
-    pub async fn mark_seen(&self) -> Result<(), HubError> {
-        self.shared.hub.call("inbox.seen", json!({"inbox": self.shared.inbox})).await.map(drop)
+    /// Marks cards of the feed read on every device, up to the change this screen shows. They are read here at once, and unread again
+    /// when the hub did not take it.
+    pub async fn mark_read(&self, items: Vec<String>) -> Result<(), HubError> {
+        let marks: Vec<(String, i64)> = {
+            let mut state = self.shared.state.lock().unwrap();
+            let unread = state.view().open.cards.into_iter().filter(|card| card.unread && items.contains(&card.id));
+            let marks: Vec<(String, i64)> = unread.map(|card| (card.id, card.at_ms)).collect();
+            state.marked.extend(marks.iter().cloned());
+            marks
+        };
+        if marks.is_empty() {
+            return Ok(());
+        }
+        self.shared.push();
+        let mut result = Ok(());
+        for (item, up_to) in marks {
+            if let Err(error) = self.shared.hub.call("inbox_item.mark", json!({"item": item, "up_to": up_to})).await {
+                self.shared.state.lock().unwrap().marked.remove(&item);
+                result = Err(error);
+            }
+        }
+        if result.is_err() {
+            self.shared.push();
+        }
+        result
+    }
+
+    /// Marks a card unread again on every device. The hub's event brings the mark.
+    pub async fn mark_unread(&self, item: String) -> Result<(), HubError> {
+        self.shared.hub.call("inbox_item.mark", json!({"item": item, "read": false})).await?;
+        self.shared.state.lock().unwrap().marked.remove(&item);
+        self.shared.read().await
     }
 }
 
@@ -713,6 +767,12 @@ impl OpenFeed {
 impl OpenCard {
     pub fn view(&self) -> CardView {
         self.shared.state.lock().unwrap().clone()
+    }
+
+    /// Marks the card read on every device, up to the change this screen shows.
+    pub async fn mark_read(&self) -> Result<(), HubError> {
+        let Some(card) = self.view().card.filter(|card| card.archived.is_none()) else { return Ok(()) };
+        self.shared.hub.call("inbox_item.mark", json!({"item": self.shared.item, "up_to": card.at_ms})).await.map(drop)
     }
 
     pub async fn reload(&self) -> Result<(), HubError> {
@@ -733,29 +793,33 @@ pub fn card_days(times_ms: Vec<i64>, now_ms: i64, offset_secs: i64) -> Vec<CardD
     ktrlr_card::group_by_day(&times_ms, now_ms, offset_secs).into_iter().map(|(day, cards)| CardDay { label: day.label().to_owned(), count: cards.len() as u32 }).collect()
 }
 
+/// One choice of a feed's setting.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct NotifyOption {
-    /// The daemon's word, as `Feed.notify` has it.
+pub struct FeedOption {
+    /// The daemon's word, as `Feed.notify` and `Feed.cards` have it.
     pub word: String,
     pub label: String,
     pub about: String,
 }
 
+fn feed_options(choices: &[ktrlr_card::Choice]) -> Vec<FeedOption> {
+    choices.iter().map(|choice| FeedOption { word: choice.word.into(), label: choice.label.into(), about: choice.about.into() }).collect()
+}
+
 #[uniffi::export]
-pub fn notify_options() -> Vec<NotifyOption> {
-    ktrlr_card::NOTIFY.iter().map(|choice| NotifyOption { word: choice.word.into(), label: choice.label.into(), about: choice.about.into() }).collect()
+pub fn notify_options() -> Vec<FeedOption> {
+    feed_options(&ktrlr_card::NOTIFY)
+}
+
+#[uniffi::export]
+pub fn card_options() -> Vec<FeedOption> {
+    feed_options(&ktrlr_card::CARDS)
 }
 
 /// A count of unread cards: empty at zero and `99+` past two digits.
 #[uniffi::export]
 pub fn unread_label(unread: u64) -> String {
     ktrlr_card::unread_label(unread)
-}
-
-/// How long a feed stays on the screen before it counts as read.
-#[uniffi::export]
-pub fn seen_after_ms() -> u64 {
-    ktrlr_card::SEEN_DWELL.as_millis() as u64
 }
 
 #[cfg(test)]
@@ -813,6 +877,10 @@ mod tests {
         assert_eq!((pull.excerpt.as_str(), pull.body.as_str()), ("", "Long"), "the feed keeps to the facts");
         let image = card(json!({"id": "i", "kind": "image", "data": {"width": 100, "height": 50, "alt": "A door"}}));
         assert_eq!((image.picture, image.alt.as_str(), image.url), (Some(Picture { widest: 100.0, shape: 2.0 }), "A door", None));
+        let tall = card(json!({"id": "i", "kind": "image", "data": {"width": 800, "height": 800}}));
+        assert_eq!((tall.picture.unwrap().widest, tall.list_picture.unwrap().widest), (340.0, 170.0), "lower in the list than opened");
+        let long = card(json!({"id": "i", "kind": "note", "body": "One line.\n\n".repeat(50), "data": {}}));
+        assert_eq!((long.show_all.as_deref(), long.short.starts_with("One line. One line.")), (Some("Show all, 30 more lines"), true));
         let chart = card(json!({"id": "i", "kind": "chart", "data": {"title": "T"}}));
         assert_eq!(chart.chart.as_deref(), Some("{\"title\":\"T\"}"));
         let archived = card(json!({"id": "i", "kind": "note", "unread": true, "archived_at": 5, "archived_reason": "merged", "data": {}}));

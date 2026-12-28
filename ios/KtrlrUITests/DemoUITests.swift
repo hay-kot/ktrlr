@@ -93,7 +93,7 @@ final class DemoUITests: XCTestCase {
         openFeed(app, "Website")
         checkStrip(app, above: app.buttons["page-back"])
 
-        let note = app.buttons["card-note"]
+        let note = backupNote(app)
         XCTAssertTrue(note.waitForExistence(timeout: 30), "the feed lists its cards")
         note.tap()
         XCTAssertTrue(element(app, "card-title").waitForExistence(timeout: 30), "the card opens")
@@ -102,18 +102,73 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 30), "the hub's answer shows on the card")
         app.buttons["page-back"].tap()
         app.waitUntilGone(note, "an archived card leaves the feed")
+        // It is under the last card, and the list draws only the rows near the screen.
+        for _ in 0..<12 where !app.buttons["feed-archived"].isHittable { app.swipeUp() }
         app.buttons["feed-archived"].tap()
+        for _ in 0..<3 where !note.exists { app.swipeUp() }
         XCTAssertTrue(note.waitForExistence(timeout: 30), "and is under Archived")
         note.swipeLeft()
         app.buttons["Bring back"].tap()
         XCTAssertTrue(text(app, containing: "Nothing is archived").waitForExistence(timeout: 30), "it is back in the feed")
 
-        app.buttons["feed-notify"].tap()
+        app.buttons["feed-settings"].tap()
         let muted = app.buttons.matching(NSPredicate(format: "identifier == 'notify-muted' OR label BEGINSWITH 'Muted'")).firstMatch
         XCTAssertTrue(muted.waitForExistence(timeout: 30), "the menu lists the choices")
         muted.tap()
-        let quiet = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Muted'"), object: app.buttons["feed-notify"])
+        let quiet = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH 'Muted'"), object: app.buttons["feed-settings"])
         XCTAssertEqual(XCTWaiter().wait(for: [quiet], timeout: 30), .completed, "the choice comes back from the hub")
+    }
+
+    func testACardsSwipesAndUndo() throws {
+        for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+            let app = launch(look)
+            startDemo(app)
+            openNeedsYou(app)
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-option-'")).firstMatch.waitForExistence(timeout: 30), "the ask lists its answers")
+            try save(app, "answers-\(name).png")
+            app.buttons["page-back"].tap()
+            openFeed(app, "Website")
+            let first = app.buttons["card-note"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 30), "the feed lists its cards")
+            let note = backupNote(app)
+            XCTAssertTrue(note.waitForExistence(timeout: 30))
+            try save(app, "feed-full-\(name).png")
+
+            drag(note, from: 0.2, to: 0.55)
+            let mark = app.buttons.matching(NSPredicate(format: "label == 'Read' OR label == 'Unread'")).firstMatch
+            XCTAssertTrue(mark.waitForExistence(timeout: 30), "the swipe right offers the mark")
+            try save(app, "swipe-read-\(name).png")
+            let offered = mark.label
+            mark.tap()
+            app.waitUntilGone(mark, "the row closes")
+            drag(note, from: 0.2, to: 0.55)
+            let back = app.buttons[offered == "Read" ? "Unread" : "Read"]
+            XCTAssertTrue(back.waitForExistence(timeout: 30), "the mark is the other way now")
+            back.tap()
+
+            drag(note, from: 0.8, to: 0.45)
+            let archive = app.buttons["Archive"]
+            XCTAssertTrue(archive.waitForExistence(timeout: 30), "the swipe left offers Archive")
+            try save(app, "swipe-archive-\(name).png")
+            archive.tap()
+            let undo = app.buttons["Undo"]
+            XCTAssertTrue(undo.waitForExistence(timeout: 30), "an archived card can come back")
+            app.waitUntilGone(note, "the card left the feed")
+            try save(app, "archive-undo-\(name).png")
+            undo.tap()
+            XCTAssertTrue(note.waitForExistence(timeout: 30), "and it is back")
+        }
+    }
+
+    /// By its title: the feed has more notes, and after an archive the first one is another card.
+    private func backupNote(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == 'card-note' AND label CONTAINS 'The nightly backup did not finish'")).firstMatch
+    }
+
+    /// Slow and held, so the row stays open and is not swiped through.
+    private func drag(_ row: XCUIElement, from: CGFloat, to: CGFloat) {
+        let place = { row.coordinate(withNormalizedOffset: CGVector(dx: $0, dy: 0.5)) }
+        place(from).press(forDuration: 0.05, thenDragTo: place(to), withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
     func testSettingsLeaveAndARelaunch() throws {

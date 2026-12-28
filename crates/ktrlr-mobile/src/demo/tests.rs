@@ -72,9 +72,9 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
                 _ => {}
             }
             demo.ok("inbox_item.archive", json!({"item": card["id"], "archived": false})).await;
+            demo.ok("inbox_item.mark", json!({"item": card["id"], "read": true})).await;
             kinds.insert(kind);
         }
-        demo.ok("inbox.seen", json!({"inbox": feed["id"]})).await;
         assert_eq!(demo.ok("inbox.update", json!({"inbox": feed["id"], "notify": "muted"})).await["unread"], 0);
     }
     assert_eq!(kinds, ["chart", "image", "issue", "note", "pr", "release"].map(str::to_owned).into(), "the store's demo shows one card of each kind");

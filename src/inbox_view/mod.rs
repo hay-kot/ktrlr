@@ -1,6 +1,6 @@
 //! The inbox: a sidebar panel that lists the inboxes of every machine's workflows (`panel`) and a
 //! view tab per inbox (`{ "view": "inbox", "props": { "inbox": "<machine>/<id>" } }`): its cards in one
-//! column (`card`) and the opened card in a side panel. The daemon owns everything: both only read through `inbox.*` ops
+//! column (`card`), read in place or two lines each, and the opened card in a side panel. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
 mod card;
@@ -12,7 +12,9 @@ pub mod query;
 
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +31,7 @@ use crate::status::PrState;
 use crate::ui::side_width::{self, Side, SideWidth, Spec};
 use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
 use base64::Engine as _;
-use ktrlr_card::{Bucket, NOTIFY, SEEN_DWELL, group_by_day};
+use ktrlr_card::{Bucket, CARDS, NOTIFY, group_by_day};
 use pull::PullDetail;
 use query::Query;
 
@@ -50,8 +52,14 @@ const ITEM_LIMIT: usize = 200;
 const CARD: &str = "inbox-card";
 /// The card's text and the day headings start here, in line with the feed's name in its bar.
 const CARD_INSET: f32 = 20.0;
-/// Four card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
-const CARD_ACTIONS: f32 = 4.0 * sidebar_icons::ROW_BUTTON + 3.0 * 2.0;
+/// Five card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
+const CARD_ACTIONS: f32 = 5.0 * sidebar_icons::ROW_BUTTON + 4.0 * 2.0;
+/// A list narrower than this puts a card's icon, label and time on a line of their own over its title.
+const NARROW_LIST: f32 = 520.0;
+/// A pane narrower than this has no room for a panel beside the list, so an opened card takes it whole.
+const NARROW_PANE: f32 = PANEL.min + 360.0;
+/// The room a day heading takes, also while it stays at the top of the list.
+const DAY_ROW: f32 = tokens::size::LIST_ROW;
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
     let parts: Vec<&str> = inbox.split('/').collect();
@@ -262,10 +270,12 @@ pub enum InboxViewEvent {
     Actions {
         item: String,
         actions: Vec<crate::actions::Action>,
+        /// What the menu's mark entry sets, read or unread. None for an archived card.
+        mark_read: Option<bool>,
         anchor: Option<Bounds<Pixels>>,
     },
-    /// What this inbox may notify about: `every`, `urgent` or `muted`.
-    Notify(&'static str),
+    /// A setting of this inbox and its word: `notify` (`every`, `urgent`, `muted`) or `cards` (`full`, `short`).
+    Set(&'static str, &'static str),
     /// Run a window command on an item from the opened card's buttons: `inbox.start_session` or `inbox.send`.
     Command(&'static str, Value),
 }
@@ -277,6 +287,8 @@ impl EventEmitter<InboxViewEvent> for InboxView {}
 struct Feed {
     title: Option<String>,
     notify: Option<String>,
+    /// How much of a card the list shows. None, as every field here, for an inbox that no machine named.
+    cards: Option<String>,
     /// Why its machine cannot be reached.
     problem: Option<String>,
 }
@@ -289,6 +301,7 @@ impl Feed {
         Feed {
             title: at.map(|at| listing.inboxes[at].title.clone()),
             notify: at.and_then(|at| reply["inboxes"][at]["notify"].as_str()).map(str::to_owned),
+            cards: at.and_then(|at| reply["inboxes"][at]["cards"].as_str()).map(str::to_owned),
             problem: listing.machines.iter().find(|m| m.name == machine).and_then(panel::MachineEntry::problem),
         }
     }
@@ -345,6 +358,8 @@ pub struct InboxView {
     /// Why the inbox's machine cannot be reached.
     problem: Option<String>,
     notify: Option<String>,
+    /// How much of a card the list shows, `full` until the inbox says so.
+    cards: String,
     /// The feed's settings, open under their button.
     settings: Option<(ui::MenuAt, ui::MenuList)>,
     selected: Option<String>,
@@ -356,15 +371,32 @@ pub struct InboxView {
     updates: Option<(String, Vec<Value>)>,
     /// The reviewers and checks of the opened pull request, by item id.
     pull: Option<(String, ui::Load<PullDetail>)>,
-    /// Whether the selected card is open in the panel (`p`).
+    /// Whether a short feed shows the selected card in the panel (`p`). The tab keeps it.
     details: bool,
+    /// The same for a full feed, and for a pane with no room for a panel: a card opens there only when it is asked to.
+    opened: bool,
+    /// The long cards that show their whole text in the list.
+    whole: HashSet<String>,
+    /// The time of the change that a card's read mark sent from here covers, before a read of the feed says so too.
+    marked: HashMap<String, i64>,
+    /// A card opened before it was read: it is marked once it is there.
+    mark_when_read: Option<String>,
+    /// How many rows are off the top of the list. None when the list went somewhere on its own, which reads nothing.
+    passed: Option<usize>,
+    /// The card to move out from under the day heading that stays at the top.
+    uncover: Option<String>,
+    pane_width: Rc<Cell<Pixels>>,
+    list_width: Rc<Cell<Pixels>>,
+    /// The widths the last frame drew: no room for a panel, and a narrow list.
+    narrow_pane: bool,
+    narrow_list: bool,
     /// The pictures of image cards, by item id and digest, so a picture that changed is read again.
     pictures: HashMap<(String, String), Picture>,
     /// The selection came from the keyboard, so its card shows the hover actions.
     keyboard: bool,
     focus: FocusHandle,
-    /// Items that were unread when a read brought them. They keep their mark while the tab is open, although the dwell
-    /// marks the inbox seen and the next read says they are read.
+    /// Items that were unread when a read brought them. They stay bold while the tab is open, and in their place in the unread
+    /// filter and sort, so reading moves nothing.
     fresh: HashSet<String>,
     events_seen: u64,
     rows: Vec<Row>,
@@ -385,7 +417,6 @@ pub struct InboxView {
     anchors: ui::Anchors,
     _watch: Task<()>,
     _events: Vec<Subscription>,
-    _dwell: Option<Task<()>>,
     _pull: Option<Task<()>>,
 }
 
@@ -423,6 +454,7 @@ impl InboxView {
             error: None,
             problem: None,
             notify: None,
+            cards: "full".to_owned(),
             settings: None,
             selected: None,
             archived: Vec::new(),
@@ -432,6 +464,16 @@ impl InboxView {
             pull: None,
             pictures: HashMap::new(),
             details: props["details"].as_bool().unwrap_or(true),
+            opened: false,
+            whole: HashSet::new(),
+            marked: HashMap::new(),
+            mark_when_read: None,
+            passed: Some(0),
+            uncover: None,
+            pane_width: Rc::default(),
+            list_width: Rc::default(),
+            narrow_pane: false,
+            narrow_list: false,
             keyboard: false,
             focus: cx.focus_handle(),
             fresh: HashSet::new(),
@@ -449,12 +491,10 @@ impl InboxView {
             anchors: ui::Anchors::default(),
             _watch: watch,
             _events: vec![search_events, settings_keys],
-            _dwell: None,
             _pull: None,
         };
         cx.on_release(|this: &mut Self, cx| this.pictures.drain().for_each(|(_, picture)| free(picture, cx))).detach();
         view.load(cx);
-        view.start_dwell(cx);
         view
     }
 
@@ -494,6 +534,12 @@ impl InboxView {
             self.problem = feed.problem;
             self.title = feed.title.or(self.title.take());
             self.notify = feed.notify.or(self.notify.take());
+            // A machine that is away names no feed, so what it said last stays.
+            if let Some(cards) = feed.cards.filter(|cards| *cards != self.cards) {
+                self.cards = cards;
+                self.list.remeasure();
+                self.load_opened(cx);
+            }
         }
         if let Some(title) = self.title.clone().filter(|t| self.titled.as_ref() != Some(t)) {
             self.titled = Some(title.clone());
@@ -507,12 +553,27 @@ impl InboxView {
                 self.error = None;
                 self.fresh.extend(items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = items;
+                // Once a read shows the mark, a later unread is someone's own: another tab's, or another device's.
+                self.marked.retain(|id, _| self.items.iter().any(|i| i.unread && &i.id == id));
+                self.take_the_rows_ids();
+                if let Some(id) = self.mark_when_read.take_if(|id| self.items.iter().any(|i| &i.id == id)) {
+                    self.mark(vec![id], cx);
+                }
                 self.cards_changed(cx);
                 self.list.remeasure();
             }
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    /// A card asked for before it was read may have been named without its machine, or with it. From here on it has the id of its row.
+    fn take_the_rows_ids(&mut self) {
+        for asked in [&mut self.selected, &mut self.scroll_to, &mut self.mark_when_read].into_iter().flatten() {
+            if let Some(row) = self.items.iter().chain(&self.archived).find(|i| header::bare(&i.id) == header::bare(asked)) {
+                asked.clone_from(&row.id);
+            }
+        }
     }
 
     /// Follows the cards a read brought: the search values, the pictures still shown, and the opened pull request's reviewers and checks
@@ -569,14 +630,22 @@ impl InboxView {
     }
 
     fn settings_entries(&self) -> Vec<ui::MenuEntry> {
-        let now = self.notify.as_deref();
-        let choices = NOTIFY.iter().map(|choice| ui::MenuEntry::item(choice.word, choice.label, None, now == Some(choice.word)).detail(choice.about));
-        std::iter::once(ui::MenuEntry::Label("Notify me about".into())).chain(choices).collect()
+        let choices = |choices: &'static [ktrlr_card::Choice], now: Option<&str>| {
+            let now = now.map(str::to_owned);
+            choices.iter().map(move |choice| ui::MenuEntry::item(choice.word, choice.label, None, now.as_deref() == Some(choice.word)).detail(choice.about))
+        };
+        let mut entries = vec![ui::MenuEntry::Label("Cards in the list".into())];
+        entries.extend(choices(&CARDS, Some(&self.cards)));
+        entries.push(ui::MenuEntry::Label("Notify me about".into()));
+        entries.extend(choices(&NOTIFY, self.notify.as_deref()));
+        entries
     }
 
     fn pick_setting(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(choice) = NOTIFY.iter().find(|choice| choice.word == id) {
-            cx.emit(InboxViewEvent::Notify(choice.word));
+        for (setting, choices) in [("notify", &NOTIFY[..]), ("cards", &CARDS[..])] {
+            if let Some(choice) = choices.iter().find(|choice| choice.word == id) {
+                cx.emit(InboxViewEvent::Set(setting, choice.word));
+            }
         }
     }
 
@@ -596,15 +665,176 @@ impl InboxView {
         true
     }
 
+    /// Whether a card has the unread mark.
     fn unread_now(&self, item: &Item) -> bool {
+        item.unread && self.marked.get(&item.id).is_none_or(|up_to| *up_to < item.last_event_at)
+    }
+
+    /// Whether a card was unread at some time in this visit.
+    fn was_unread(&self, item: &Item) -> bool {
         !item.archived() && (item.unread || self.fresh.contains(&item.id))
+    }
+
+    fn is_short(&self) -> bool {
+        self.cards == "short"
+    }
+
+    fn toggle_whole(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.whole.remove(id) {
+            self.whole.insert(id.to_owned());
+        }
+        if let Some(at) = self.row_of(id) {
+            self.list.remeasure_items(at..at + 1);
+            // Folded from somewhere in its text, the card would leave the list at whatever comes after it.
+            let top = self.list.logical_scroll_top();
+            if top.item_ix == at && top.offset_in_item > px(0.0) {
+                self.scroll_to_top(id.to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    fn row_of(&self, id: &str) -> Option<usize> {
+        self.rows.iter().position(|row| matches!(row, Row::Card(card) if card == id))
+    }
+
+    /// Marks cards read, up to the change that shows. A mark that does not reach the daemon comes off again.
+    fn mark(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let marks: Vec<(String, i64)> = self.items.iter().filter(|i| ids.contains(&i.id) && self.unread_now(i)).map(|i| (i.id.clone(), i.last_event_at)).collect();
+        if marks.is_empty() {
+            return;
+        }
+        self.marked.extend(marks.iter().cloned());
+        cx.notify();
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let send = move || -> Vec<String> {
+                let failed =
+                    |(id, up_to): &(String, i64)| daemon::call("inbox_item.mark", json!({ "item": id, "up_to": up_to })).map_err(|e| tracing::info!("inbox_item.mark: {}", e.message)).is_err();
+                marks.into_iter().filter(failed).map(|(id, _)| id).collect()
+            };
+            let failed = cx.background_executor().spawn(async move { send() }).await;
+            if !failed.is_empty() {
+                let _ = this.update(cx, |this, cx| {
+                    failed.iter().for_each(|id| _ = this.marked.remove(id));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Marks a card unread again. The daemon's event brings the mark; it shows here at once.
+    fn mark_unread(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.marked.remove(id);
+        self.fresh.insert(id.to_owned());
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.unread = true;
+        }
+        cx.notify();
+        if cfg!(test) {
+            return;
+        }
+        let id = id.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = daemon::call("inbox_item.mark", json!({ "item": id, "read": false })) {
+                    tracing::info!("inbox_item.mark: {}", e.message);
+                }
+            })
+            .detach();
+    }
+
+    /// What marking a card would do now: read it, or make it unread. None for an archived card, which is neither.
+    pub(super) fn mark_would_read(&self, item: &Item) -> Option<bool> {
+        (!item.archived()).then(|| self.unread_now(item))
+    }
+
+    /// Marks the cards that went off the top of the list since the last frame. A list that moved on its own, to a card that was asked
+    /// for, starts over from where it is.
+    fn mark_passed(&mut self, cx: &mut Context<Self>) {
+        // A drag of the scrollbar is a jump too: the cards it flies past were not read.
+        if self.list.is_scrollbar_dragging() {
+            self.passed = None;
+            return;
+        }
+        let now = self.rows_off_the_top();
+        if let Some(before) = self.passed.filter(|before| *before < now) {
+            let went = self.rows[before..now].iter().filter_map(|row| if let Row::Card(id) = row { Some(id.clone()) } else { None }).collect();
+            self.mark(went, cx);
+        }
+        self.passed = Some(now);
+    }
+
+    /// Whether the list has to draw once more on its own. The next frame can otherwise be the person's own scroll, which `settle` must not
+    /// undo, and which `mark_passed` must count from the rows as they are now.
+    fn needs_a_frame(&self) -> bool {
+        self.uncover.is_some() || (self.passed.is_none() && !self.list.is_scrollbar_dragging())
+    }
+
+    fn rows_off_the_top(&self) -> usize {
+        let top = self.list.logical_scroll_top();
+        let edge = self.list.viewport_bounds().top() + self.held_heading().map_or(px(0.0), |_| z(DAY_ROW));
+        let covered = |ix: &usize| self.list.bounds_for_item(*ix).is_some_and(|row| row.bottom() <= edge);
+        let from = top.item_ix.min(self.rows.len());
+        (from..self.rows.len()).take_while(covered).last().map_or(from, |last| last + 1)
+    }
+
+    /// The day whose heading has scrolled away while its cards still show, and how far the next heading has pushed it out.
+    fn held_heading(&self) -> Option<(Bucket, Pixels)> {
+        let top = self.list.logical_scroll_top();
+        let heading = |row: &Row| matches!(row, Row::Day(_) | Row::Archived);
+        let at = self.rows.iter().take(top.item_ix + 1).rposition(heading)?;
+        let Row::Day(day) = self.rows[at] else { return None };
+        if at == top.item_ix && top.offset_in_item <= px(0.0) {
+            return None;
+        }
+        let next = self.rows.iter().skip(at + 1).position(heading).and_then(|next| self.list.bounds_for_item(at + 1 + next));
+        let room = next.map_or(z(DAY_ROW), |next| next.top() - self.list.viewport_bounds().top());
+        Some((day, (room - z(DAY_ROW)).min(px(0.0))))
+    }
+
+    /// Puts a card's title at the top of the list.
+    fn scroll_to_top(&mut self, id: String) {
+        let Some(at) = self.row_of(&id) else { return };
+        self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.0) });
+        self.passed = None;
+        self.uncover = Some(id);
+    }
+
+    /// Moves a card that the list scrolled to out from under the day's heading. The heading's place is known only once the rows above
+    /// the card are laid out, so a far jump settles one frame later.
+    fn settle(&mut self, window: &mut Window) {
+        let Some(id) = &self.uncover else { return };
+        // The card left the list: archived elsewhere, or a filter hides it.
+        let Some(at) = self.row_of(id) else {
+            self.uncover = None;
+            return;
+        };
+        // The person scrolled past it, or an opened card has the pane and the list is not drawn: no frame would bring the row's place.
+        if at < self.list.logical_scroll_top().item_ix || (self.narrow_pane && self.opened().is_some()) {
+            self.uncover = None;
+            return;
+        }
+        let Some(card) = self.list.bounds_for_item(at) else {
+            window.request_animation_frame();
+            return;
+        };
+        self.uncover = None;
+        let edge = self.list.viewport_bounds().top() + self.held_heading().map_or(px(0.0), |_| z(DAY_ROW));
+        if card.top() < edge {
+            self.list.scroll_by(card.top() - edge);
+            self.passed = None;
+        }
     }
 
     /// The open list as the view draws it: filtered by the query, under its dividers, in the chosen order.
     fn open_layout(&self) -> Vec<(Bucket, Vec<&Item>)> {
-        let shown: Vec<&Item> = self.items.iter().filter(|i| self.query.matches(i, self.unread_now(i))).collect();
+        let shown: Vec<&Item> = self.items.iter().filter(|i| self.query.matches(i, self.was_unread(i))).collect();
         let times: Vec<i64> = shown.iter().map(|i| i.last_event_at).collect();
-        let unread: Vec<bool> = shown.iter().map(|i| self.unread_now(i)).collect();
+        let unread: Vec<bool> = shown.iter().map(|i| self.was_unread(i)).collect();
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         arrange(&times, &unread, self.sort, now_ms, time::local_offset_now()).into_iter().map(|(b, at)| (b, at.into_iter().map(|i| shown[i]).collect())).collect()
     }
@@ -645,21 +875,37 @@ impl InboxView {
         let read = known.is_none();
         let id = known.unwrap_or_else(|| header::bare(item).to_owned());
         self.keyboard = false;
-        self.show_details(true, cx);
         self.select(id.clone(), cx);
+        self.opened = true;
+        self.show_details(true, cx);
         self.scroll_to = Some(id);
         if read {
             self.load(cx);
         }
     }
 
+    /// Opens or closes the panel. In a full feed, and in a narrow pane, it opens for the selected card only and the tab does not keep it.
     fn show_details(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.details != show {
-            self.details = show;
-            cx.emit(InboxViewEvent::Keep("details", json!(show)));
-            self.load_opened(cx);
-            cx.notify();
+        if self.opens_on_ask() {
+            self.opened = show && self.selected.is_some();
+        } else {
+            self.opened &= show;
+            if self.details != show {
+                self.details = show;
+                cx.emit(InboxViewEvent::Keep("details", json!(show)));
+            }
         }
+        self.load_opened(cx);
+        cx.notify();
+    }
+
+    fn opens_on_ask(&self) -> bool {
+        !self.is_short() || self.narrow_pane
+    }
+
+    fn shows_details(&self) -> bool {
+        // A card can be opened before the feed's row says that its cards are short.
+        self.opened || (!self.opens_on_ask() && self.details)
     }
 
     /// The reading keys and the search box, as `inbox.*` commands that act on this view.
@@ -690,9 +936,12 @@ impl InboxView {
                 Ok(json!({ "order": sort.name() }))
             }
             "inbox.escape" => {
-                if !self.query.is_empty() {
+                if self.opens_on_ask() && self.opened().is_some() {
+                    self.show_details(false, cx);
+                } else if !self.query.is_empty() {
                     self.set_query_text("", window, cx);
                 } else if self.selected.take().is_some() {
+                    self.opened = false;
                     self.updates = None;
                     self.pull = None;
                     cx.notify();
@@ -700,9 +949,21 @@ impl InboxView {
                 Ok(json!({ "query": self.kept_query, "selected": self.selected }))
             }
             "inbox.details" => {
-                let show = args["show"].as_bool().unwrap_or(!self.details);
+                // A key binding gives its argument as text.
+                let show = args["show"].as_bool().or_else(|| args["show"].as_str()?.parse().ok()).unwrap_or(!self.shows_details());
                 self.show_details(show, cx);
-                Ok(json!({ "details": show }))
+                Ok(json!({ "details": self.shows_details() }))
+            }
+            "inbox.mark" => {
+                let id = args["item"].as_str().or(self.selected.as_deref()).ok_or("no card is selected")?;
+                let item = self.items.iter().find(|i| header::bare(&i.id) == header::bare(id)).ok_or("only an open card of this inbox can be marked")?;
+                let (id, read) = (item.id.clone(), args["read"].as_bool().unwrap_or(self.unread_now(item)));
+                if read {
+                    self.mark(vec![id.clone()], cx)
+                } else {
+                    self.mark_unread(&id, cx)
+                }
+                Ok(json!({ "item": id, "read": read }))
             }
             other => Err(format!("{other} is not an inbox view command")),
         }
@@ -717,7 +978,9 @@ impl InboxView {
             // An item that was archived is not unread any more, even if it showed a mark in the open list.
             self.fresh.retain(|id| !items.iter().any(|i| &i.id == id));
             self.archived = items;
+            self.take_the_rows_ids();
             self.archived_loaded = true;
+            self.mark_when_read.take_if(|id| self.archived.iter().any(|i| &i.id == id));
             self.cards_changed(cx);
         }
         cx.notify();
@@ -725,12 +988,12 @@ impl InboxView {
 
     /// The opened card, when the panel shows one.
     fn opened(&self) -> Option<&Item> {
-        self.selected_item().filter(|_| self.details)
+        self.selected_item().filter(|_| self.shows_details())
     }
 
     /// Reads what the panel shows beyond the card: its updates, and a pull request's reviewers and checks.
     fn load_opened(&mut self, cx: &mut Context<Self>) {
-        if !self.details {
+        if !self.shows_details() {
             return;
         }
         let Some(id) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
@@ -853,21 +1116,12 @@ impl InboxView {
         cx.notify();
     }
 
-    fn start_dwell(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) {
-            return;
-        }
-        let inbox = self.inbox.clone();
-        self._dwell = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SEEN_DWELL).await;
-            let result = cx.background_executor().spawn(async move { daemon::call("inbox.seen", json!({ "inbox": inbox })) }).await;
-            if let Err(e) = result {
-                tracing::info!("inbox.seen: {}", e.message);
-            }
-        }));
-    }
-
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.items.iter().any(|i| i.id == id) {
+            self.mark(vec![id.clone()], cx);
+        }
+        let known = self.items.iter().chain(&self.archived).any(|i| i.id == id);
+        self.mark_when_read = (!known).then(|| id.clone());
         self.selected = Some(id);
         self.scroll_to = None;
         self.updates = None;
@@ -881,8 +1135,9 @@ impl InboxView {
     fn layout(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         let days = self.open_layout();
-        // One section needs no heading: each card has its time.
-        let headed = days.len() > 1;
+        // One section needs no heading, since each card has its time, but its last cards need the heading's Mark as read. A card that
+        // was unread counts for the whole visit, so the heading does not go while the feed is read.
+        let headed = days.len() > 1 || days.iter().flat_map(|(_, items)| items).any(|i| self.was_unread(i));
         for (day, items) in days {
             if headed {
                 rows.push(Row::Day(day));
@@ -912,35 +1167,44 @@ impl InboxView {
             let top = self.list.logical_scroll_top();
             self.list.splice(range, count);
             self.rows = rows;
+            self.passed = None;
             // The list holds on to the row at its top, so cards that land above it would open the feed at its end.
             if top.item_ix == 0 && top.offset_in_item == px(0.0) {
                 self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
             }
         }
-        if let Some(at) = self.scroll_to.as_ref().and_then(|id| self.rows.iter().position(|row| matches!(row, Row::Card(card) if card == id))) {
-            self.scroll_to = None;
-            // A row that was never laid out has no height to reveal it by, so the feed goes right to it.
-            if self.list.bounds_for_item(at).is_some() {
-                self.list.scroll_to_reveal_item(at);
-            } else {
-                self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.0) });
-            }
+        let Some(id) = self.scroll_to.take_if(|id| self.rows.iter().any(|row| matches!(row, Row::Card(card) if card == id))) else { return };
+        // A full feed is read title by title. A short one only brings the card in sight.
+        if !self.is_short() {
+            return self.scroll_to_top(id);
         }
+        // A row that was never laid out has no height to reveal it by, so the feed goes right to it.
+        match self.row_of(&id).filter(|at| self.list.bounds_for_item(*at).is_some()) {
+            Some(at) => {
+                self.list.scroll_to_reveal_item(at);
+                self.passed = None;
+                self.uncover = Some(id);
+            }
+            None => self.scroll_to_top(id),
+        }
+    }
+
+    /// A day's heading, in its row or held at the top of the list: Mark as read stands at its end while the day has an unread card.
+    fn day_heading(&self, day: Bucket, held: bool, cx: &mut Context<Self>) -> Div {
+        let unread: Vec<String> = self.open_layout().into_iter().filter(|(d, _)| *d == day).flat_map(|(_, items)| items).filter(|i| self.unread_now(i)).map(|i| i.id.clone()).collect();
+        let button = (!unread.is_empty()).then(|| {
+            let id = SharedString::from(format!("inbox-day-read{}-{}", if held { "-held" } else { "" }, day.label()));
+            ui::Button::new(id, "Mark as read", ui::ButtonKind::Secondary).in_row().on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.mark(unread.clone(), cx);
+            }))
+        });
+        heading_row().debug_selector(move || if held { "inbox-day-held" } else { "inbox-day" }.into()).child(heading_words(day.label())).child(div().flex_1()).children(button)
     }
 
     fn draw_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = match self.rows.get(ix).cloned() {
-            Some(Row::Day(day)) => div()
-                .debug_selector(|| "inbox-day".into())
-                .flex()
-                .items_center()
-                .h(z(tokens::size::LIST_ROW))
-                .pl(z(CARD_INSET))
-                .pr(z(ui::shell::BAR_PAD))
-                .border_b_1()
-                .border_color(c("border"))
-                .child(ui::section_label(day.label()))
-                .into_any_element(),
+            Some(Row::Day(day)) => self.day_heading(day, false, cx).into_any_element(),
             Some(Row::Card(id)) => match self.items.iter().chain(&self.archived).find(|i| i.id == id).cloned() {
                 Some(item) => self.card(&item, window, cx),
                 None => div().into_any_element(),
@@ -955,6 +1219,22 @@ impl InboxView {
             None => div().into_any_element(),
         };
         div().w_full().child(row).into_any_element()
+    }
+
+    /// Follows the widths the last frame had. A width of nothing is a pane that was not laid out yet.
+    fn sync_widths(&mut self, cx: &mut Context<Self>) {
+        let under = |width: &Rc<Cell<Pixels>>, limit: f32| width.get() > px(0.0) && width.get() < z(limit);
+        let (pane, list) = (under(&self.pane_width, NARROW_PANE), under(&self.list_width, NARROW_LIST));
+        if self.narrow_list != list {
+            self.narrow_list = list;
+            self.list.remeasure();
+        }
+        if self.narrow_pane != pane {
+            // The panel a wide pane shows on its own would cover the list of a narrow one.
+            self.opened = self.opened && self.opened().is_some();
+            self.narrow_pane = pane;
+            self.load_opened(cx);
+        }
     }
 
     fn machine_name(&self) -> String {
@@ -986,20 +1266,12 @@ impl InboxView {
 
     fn archived_group(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.archived_loaded.then(|| self.archived.len().to_string());
-        div()
+        heading_row()
             .id("inbox-archived-group")
             .debug_selector(|| "inbox-archived-group".into())
-            .flex()
-            .items_center()
-            .gap(z(6.0))
-            .h(z(tokens::size::LIST_ROW))
-            .pl(z(CARD_INSET))
-            .pr(z(ui::shell::BAR_PAD))
-            .border_b_1()
-            .border_color(c("border"))
             .cursor_pointer()
-            .hover(|s| s.bg(c("row_step")))
-            .child(ui::section_label("Archived"))
+            .hover(|s| s.bg(c("selected")))
+            .child(heading_words("Archived"))
             .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(count))
             .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_archived(cx)))
@@ -1009,29 +1281,44 @@ impl InboxView {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
         // The keyboard's card shows its actions as the pointer's does, so `j` then a click on Open works without a hover.
         let actions_shown = selected && self.keyboard;
-        let unread = self.unread_now(item);
+        let (unread, was_unread) = (self.unread_now(item), self.was_unread(item));
         let selector = format!("inbox-card-{}", item.id);
         // The age gives its place to the actions while those show, so nothing moves.
         let age = card::flags(item).child(div().debug_selector(|| "inbox-card-age".into()).child(time::ago_ms(item.last_event_at)));
         let age = if actions_shown { age.opacity(0.0) } else { ui::hidden_on_hover(age, CARD) };
         let actions = div().debug_selector(|| "inbox-card-actions".into()).absolute().top_0().bottom_0().right_0().flex().items_center().child(self.item_actions(item, header::Place::Card, cx));
         let actions = if actions_shown { actions } else { ui::hover_only(actions, CARD) };
-        let trailing = div().relative().flex().flex_none().items_center().justify_end().min_w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
-        let content = self.content(item, card::Size::Column, window, cx);
+        let place = div().relative().flex().flex_none().items_center().justify_end().min_w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
+        let trailing =
+            div().flex().flex_none().items_center().gap(z(7.0)).h(z(sidebar_icons::ROW_BUTTON)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(place).child(card::dot(unread));
+        let short = self.is_short();
+        let title_lines = match (short, self.narrow_list) {
+            (true, false) => 1,
+            (false, true) => 4,
+            _ => 2,
+        };
+        let top = if self.narrow_list { card::stacked(item, was_unread, title_lines, trailing) } else { card::line(item, was_unread, title_lines, trailing) };
+        let content = self.content(item, if short { card::Size::Short } else { card::Size::Full }, window, cx);
         let id = item.id.clone();
         let row = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).group(CARD).relative().w_full().cursor_pointer();
         let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) };
         row.pl(z(CARD_INSET))
             .pr(z(ui::shell::BAR_PAD))
-            .py(z(6.0))
+            .py(z(if short { 7.0 } else { 9.0 }))
+            .flex()
+            .flex_col()
+            .gap(z(2.0))
             .border_b_1()
             .border_color(c("border"))
-            .child(card::line(item, unread, trailing))
-            .child(content.pl(z(card::TEXT_INSET)))
+            .child(top)
+            .child(content)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.keyboard = false;
-                this.show_details(true, cx);
                 this.select(id.clone(), cx);
+                // A full card is read where it is, so a click there only selects it.
+                if this.is_short() {
+                    this.show_details(true, cx);
+                }
             }))
             .into_any_element()
     }
@@ -1047,7 +1334,7 @@ impl InboxView {
             .pl(z(CARD_INSET))
             .child(div().debug_selector(|| "inbox-name".into()).flex_none().max_w(relative(0.4)).truncate().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).children(self.name()))
             .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.place()))
-            .child(div().min_w(z(110.0)).w(z(220.0)).child(self.search.clone()))
+            .child(div().min_w(z(if self.narrow_list { 64.0 } else { 110.0 })).w(z(220.0)).child(self.search.clone()))
             .child(
                 ui::segmented().child(ui::segment("inbox-all", "All", None, !unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(false, window, cx)))).child(
                     ui::segment("inbox-unread-only", "Unread", None, unread_only)
@@ -1108,12 +1395,15 @@ impl InboxView {
             let machine = item.machine();
             pull::sections(load, move |url, cx: &mut App| crate::links::open_url_from(&url, machine.as_deref(), cx))
         });
-        let close = sidebar_icons::row_button("inbox-close", Icon::Close)
+        // Where the card has the whole pane, the way out is back to the list, at the left.
+        let (glyph, words) = if self.narrow_pane { (Icon::ChevronLeft, "Back to the list (Esc)") } else { (Icon::Close, "Close (p)") };
+        let close = sidebar_icons::row_button("inbox-close", glyph)
             .debug_selector(|| "inbox-close".into())
-            .tooltip(|_, cx| cx.new(|_| ui::Tip("Close (p)".into())).into())
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(words.into())).into())
             .on_click(cx.listener(|this, _, _, cx| this.show_details(false, cx)));
+        let (back, close) = if self.narrow_pane { (Some(close), None) } else { (None, Some(close)) };
         let age = div().flex_none().child(time::ago_ms(item.last_event_at));
-        div().flex().flex_col().child(ui::shell::bar().gap(z(2.0)).child(div().flex_1()).child(self.item_actions(item, header::Place::Panel, cx)).child(close)).child(
+        div().flex().flex_col().child(ui::shell::bar().gap(z(2.0)).children(back).child(div().flex_1()).child(self.item_actions(item, header::Place::Panel, cx)).children(close)).child(
             div()
                 .id(SharedString::from(format!("inbox-opened-{}", item.id)))
                 .debug_selector(|| "inbox-opened".into())
@@ -1132,6 +1422,27 @@ impl InboxView {
                 .child(self.updates(&item.id)),
         )
     }
+}
+
+/// The row that parts the list into days, and off the archived cards: filled, so it stands apart from the cards around it.
+fn heading_row() -> Div {
+    div().w_full().flex().items_center().gap(z(6.0)).h(z(DAY_ROW)).pl(z(CARD_INSET)).pr(z(ui::shell::BAR_PAD)).bg(c("raised")).border_b_1().border_color(c("border"))
+}
+
+fn heading_words(words: &'static str) -> Div {
+    div().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(words)
+}
+
+/// Keeps a side's width as it is laid out, and draws again when it changed.
+fn measured(kept: &Rc<Cell<Pixels>>) -> impl IntoElement {
+    let kept = Rc::clone(kept);
+    let measure = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        if kept.replace(bounds.size.width) != bounds.size.width {
+            // A refresh asked for while the frame draws is dropped.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    };
+    canvas(measure, |_, _, _, _| {}).absolute().size_full()
 }
 
 /// A note that stands where the cards would, with room around it.
@@ -1188,7 +1499,13 @@ impl Render for InboxView {
         let _view = crate::bench::view("inbox", cx);
         // Another inbox tab may have dragged the one shared width since this tab last drew.
         self.panel_width.reload();
+        self.sync_widths(cx);
+        self.settle(window);
+        self.mark_passed(cx);
         self.sync_rows();
+        if self.needs_a_frame() {
+            window.request_animation_frame();
+        }
         let strip = match &self.problem {
             Some(why) => ui::connection_strip::strip("inbox-connection", vec![ui::connection_strip::line(&self.machine_name(), why)]),
             None => ui::connection_strip::errors("inbox-errors", self.error.iter().map(|e| format!("Couldn't load this inbox: {e}")).collect()),
@@ -1201,10 +1518,15 @@ impl Render for InboxView {
         // So does the settings menu while it is open.
         let keys_apply = !self.typing(window, cx) && self.settings.is_none();
         let opened = self.opened().cloned();
+        let alone = self.narrow_pane && opened.is_some();
         let opened = opened.map(|item| {
             let card = self.opened_card(&item, window, cx).size_full();
-            self.panel_width.panel("inbox-card-edge", |v: &mut Self| &mut v.panel_width, cx).child(card)
+            if alone {
+                return div().flex_1().min_w_0().h_full().child(card).into_any_element();
+            }
+            self.panel_width.panel("inbox-card-edge", |v: &mut Self| &mut v.panel_width, cx).child(card).into_any_element()
         });
+        let held = self.held_heading().map(|(day, pushed)| div().absolute().top(pushed).left_0().right_0().block_mouse_except_scroll().child(self.day_heading(day, true, cx)));
         let cards = div()
             .id("inbox-cards")
             .relative()
@@ -1212,8 +1534,14 @@ impl Render for InboxView {
             .min_h_0()
             .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
             .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.draw_row(ix, window, cx))).size_full())
+            .overflow_hidden()
+            .children(held)
+            // A press on the scrollbar's track jumps without a drag. What the list passed before the press is marked already.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.passed = None))
             .child(div().absolute().inset_0().child(gpui_base::Scrollbar::vertical(&self.list).id("inbox-scrollbar").viewport_from_layout()));
-        let feed = div().debug_selector(|| "inbox-feed".into()).flex_1().min_w_0().h_full().flex().flex_col().child(self.bar(cx)).child(cards).children(strip);
+        let feed = (!alone).then(|| {
+            div().debug_selector(|| "inbox-feed".into()).relative().flex_1().min_w_0().h_full().flex().flex_col().child(measured(&self.list_width)).child(self.bar(cx)).child(cards).children(strip)
+        });
         div()
             .id("inbox-view")
             .track_focus(&self.focus)
@@ -1232,7 +1560,9 @@ impl Render for InboxView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(feed)
+            .relative()
+            .child(measured(&self.pane_width))
+            .children(feed)
             .children(opened)
             .children(self.settings_menu(cx))
             .when(self.panel_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.panel_width, cx)))
@@ -1257,8 +1587,17 @@ mod tests {
         Item::from_row(&json!({"id": id, "title": id, "kind": "pr", "level": "info", "state": "open", "last_event_at": at, "unread": unread, "data": {"author": author}})).unwrap()
     }
 
+    fn feed_of(cards: &str) -> Feed {
+        Feed { cards: Some(cards.into()), ..Feed::default() }
+    }
+
+    /// A read of a feed that shows two lines of a card, with the opened one in the panel.
     fn read(items: Vec<Item>) -> Loaded {
-        Loaded { feed: None, items: Ok(items), actions: None }
+        Loaded { feed: Some(feed_of("short")), items: Ok(items), actions: None }
+    }
+
+    fn read_full(items: Vec<Item>) -> Loaded {
+        Loaded { feed: Some(feed_of("full")), ..read(items) }
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
@@ -1310,11 +1649,11 @@ mod tests {
     #[test]
     fn a_feed_reads_its_name_its_setting_and_why_its_machine_is_away() {
         let reply = json!({
-            "inboxes": [{"id": "in-1", "machine": "local", "title": "Here", "notify": "urgent"}, {"id": "box/in-1", "machine": "box", "title": "Mine", "notify": "muted"}],
+            "inboxes": [{"id": "in-1", "machine": "local", "title": "Here", "notify": "urgent", "cards": "short"}, {"id": "box/in-1", "machine": "box", "title": "Mine", "notify": "muted"}],
             "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}, {"name": "attic", "state": "offline", "error": "timed out"}],
         });
-        let feed = |title: &str, notify: &str| Feed { title: Some(title.into()), notify: Some(notify.into()), problem: None };
-        assert_eq!(Feed::from_reply(&reply, "local/in-1"), feed("Here", "urgent"), "the app keeps this machine's ids bare");
+        let feed = |title: &str, notify: &str| Feed { title: Some(title.into()), notify: Some(notify.into()), cards: None, problem: None };
+        assert_eq!(Feed::from_reply(&reply, "local/in-1"), Feed { cards: Some("short".into()), ..feed("Here", "urgent") }, "the app keeps this machine's ids bare");
         assert_eq!(Feed::from_reply(&reply, "box/in-1"), feed("Mine", "muted"), "the same id on another machine is another feed");
         assert_eq!(Feed::from_reply(&reply, "attic/in-1"), Feed { problem: Some("timed out".into()), ..Feed::default() });
     }
@@ -1356,7 +1695,7 @@ mod tests {
     fn a_read_shows_cards_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let feed = Feed { title: Some("Mine".into()), notify: Some("urgent".into()), problem: None };
+        let feed = Feed { title: Some("Mine".into()), notify: Some("urgent".into()), ..feed_of("short") };
         view.update(visual, |v, cx| v.apply(Loaded { feed: Some(feed), ..read(vec![note("a", 2, true), note("b", 1, false)]) }, cx));
         draw(visual);
         assert!(drawn(visual, "inbox-card-a") && drawn(visual, "inbox-card-b"));
@@ -1430,8 +1769,8 @@ mod tests {
         let log = asked.clone();
         let _watch = visual.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &InboxViewEvent, _| {
-                if let InboxViewEvent::Notify(notify) = event {
-                    log.borrow_mut().push(*notify);
+                if let InboxViewEvent::Set(setting, word) = event {
+                    log.borrow_mut().push((*setting, *word));
                 }
             })
         });
@@ -1443,12 +1782,15 @@ mod tests {
         draw(visual);
         open(visual);
         visual.simulate_keystrokes("down down enter");
-        assert_eq!(*asked.borrow(), ["urgent"], "the heading is not a choice");
+        assert_eq!(*asked.borrow(), [("cards", "short")], "a heading is no choice");
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         open(visual);
         visual.simulate_keystrokes("escape");
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         assert_eq!(asked.borrow().len(), 1, "Esc picks nothing");
+        open(visual);
+        visual.simulate_keystrokes("down down down down enter");
+        assert_eq!(asked.borrow().last(), Some(&("notify", "urgent")));
     }
 
     #[gpui::test]
@@ -1465,7 +1807,7 @@ mod tests {
             (json!({"id": "f", "title": "f", "kind": "note", "level": "success", "data": {}}), "inbox-card-icon"),
         ] {
             let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-            view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row).unwrap()]), cx));
+            view.update(visual, |v, cx| v.apply(read_full(vec![Item::from_row(&row).unwrap()]), cx));
             draw(visual);
             assert!(drawn(visual, part), "{part} is drawn for {row}");
         }
@@ -1513,7 +1855,7 @@ mod tests {
         assert!(icon.right() < title.left() && title.right() <= urgent.left() && urgent.right() <= age.left() && age.right() <= dot.left(), "Urgent, the age, then the dot at the end");
         assert!(next.top() - card.top() < gpui::px(44.0), "a card without a body is one line high: {:?}", next.top() - card.top());
         let with_body = json!({"id": "c", "title": "c", "kind": "note", "last_event_at": 1, "body": "One line of body.", "data": {}});
-        view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&with_body).unwrap()]), cx));
+        view.update(visual, |v, cx| v.apply(read_full(vec![Item::from_row(&with_body).unwrap()]), cx));
         draw(visual);
         let (card, icon, body) = (at(visual, "inbox-card-c"), at(visual, "inbox-card-icon"), at(visual, "inbox-body"));
         let (above, below) = (icon.top() - card.top(), card.bottom() - body.bottom());
@@ -1521,19 +1863,271 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_body_is_cut_in_the_column_and_whole_in_the_panel_and_a_pull_request_has_none(cx: &mut gpui::TestAppContext) {
+    fn a_full_card_is_read_in_the_list_and_a_very_long_one_opens_in_place(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let body = "word ".repeat(80).trim_end().to_owned() + "\n\n" + "tail ".repeat(80).trim_end();
+        let paragraph = "word ".repeat(90).trim_end().to_owned();
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        view.update(visual, |v, cx| v.apply(read(vec![Item { body: body.clone(), ..note("a", 1, false) }]), cx));
+        visual.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(3000.0)));
+        let height = |visual: &mut gpui::VisualTestContext| visual.debug_bounds("inbox-card-a").unwrap().size.height;
+        view.update(visual, |v, cx| v.apply(read_full(vec![Item { body: vec![paragraph.as_str(); 3].join("\n\n"), ..note("a", 1, false) }]), cx));
         draw(visual);
-        assert!(drawn(visual, "inbox-body") && drawn(visual, "inbox-more"));
-        view.update(visual, |v, cx| v.apply(read(vec![Item { body: body.clone(), ..pr("a", 1, false, "octo") }]), cx));
+        assert!(drawn(visual, "inbox-body") && !drawn(visual, "inbox-more"), "it is whole, so there is nothing to press");
+        view.update(visual, |v, cx| v.apply(read_full(vec![Item { body: vec![paragraph.as_str(); 9].join("\n\n"), ..note("a", 1, false) }]), cx));
+        draw(visual);
+        let cut = height(visual);
+        for (whole, what) in [(true, "Show all"), (false, "Show less")] {
+            let more = visual.debug_bounds("inbox-more-a").unwrap_or_else(|| panic!("{what} is drawn"));
+            visual.simulate_click(more.center(), gpui::Modifiers::none());
+            draw(visual);
+            assert_eq!(height(visual) > cut, whole, "after {what}");
+            assert_eq!(selected(&view, visual), None, "{what} does not select the card");
+        }
+        view.update(visual, |v, cx| v.apply(read_full(vec![Item { body: paragraph.clone(), ..pr("a", 1, false, "octo") }]), cx));
         draw(visual);
         assert!(!drawn(visual, "inbox-body"), "a pull request card is its facts");
-        view.update(visual, |v, cx| v.select("a".into(), cx));
+        view.update(visual, |v, cx| v.open_card("a", cx));
         draw(visual);
         assert!(drawn(visual, "inbox-body"), "opened, it has its description");
+    }
+
+    #[gpui::test]
+    fn a_short_card_has_two_lines_and_opens_in_the_panel_and_a_full_one_opens_only_when_asked(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let chart = json!({"id": "a", "title": "a", "kind": "chart", "last_event_at": 1, "body": "word ".repeat(400), "data": {"title": "p95", "start": 0, "step": 60, "series": [{"name": "p95", "values": [1, 2]}]}});
+        let cards = || vec![Item::from_row(&chart).unwrap()];
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let click = |visual: &mut gpui::VisualTestContext| {
+            let title = visual.debug_bounds("inbox-card-title").unwrap();
+            visual.simulate_click(title.center(), gpui::Modifiers::none());
+            draw(visual);
+        };
+        view.update(visual, |v, cx| v.apply(read(cards()), cx));
+        draw(visual);
+        assert!(drawn(visual, "inbox-short") && !drawn(visual, "inbox-chart") && !drawn(visual, "inbox-body"));
+        assert!(visual.debug_bounds("inbox-card-a").unwrap().size.height < gpui::px(90.0), "a title and two lines");
+        click(visual);
+        assert!(drawn(visual, "inbox-opened"), "a short card opens beside the list");
+
+        view.update(visual, |v, cx| v.apply(read_full(cards()), cx));
+        draw(visual);
+        click(visual);
+        assert!(!drawn(visual, "inbox-opened") && drawn(visual, "inbox-chart"), "a full card is only selected");
+        act(&view, visual, "inbox.details", json!({"show": true})).unwrap();
+        draw(visual);
+        assert!(drawn(visual, "inbox-opened"), "Enter opens it");
+        act(&view, visual, "inbox.escape", json!({})).unwrap();
+        draw(visual);
+        assert!(!drawn(visual, "inbox-opened"));
+        assert_eq!(selected(&view, visual), Some("a".to_owned()), "Esc closes the panel first");
+    }
+
+    /// Unread cards `i-0`, `i-1` and on, a day apart in pairs.
+    fn unread_cards(count: i64) -> Vec<Item> {
+        (0..count).map(|n| Item { body: "A line of text.\n\n".repeat(6), ..note(&format!("i-{n}"), (1000 - n / 20) * DAY, true) }).collect()
+    }
+
+    fn unread_ids(view: &gpui::Entity<InboxView>, visual: &gpui::VisualTestContext) -> Vec<String> {
+        view.read_with(visual, |v, _| v.items.iter().filter(|i| v.unread_now(i)).map(|i| i.id.clone()).collect())
+    }
+
+    fn wheel(visual: &mut gpui::VisualTestContext, by: f32) {
+        let position = visual.debug_bounds("inbox-feed").unwrap().center();
+        visual.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(by))), ..Default::default() });
+        draw(visual);
+    }
+
+    #[gpui::test]
+    fn an_unread_from_elsewhere_shows_and_an_archived_card_leaves_no_mark_for_later(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let unread = |v: &InboxView, id: &str| v.items.iter().find(|i| i.id == id).is_some_and(|i| v.unread_now(i));
+        view.update(visual, |v, cx| {
+            v.apply(read_full(vec![note("a", 1000, true)]), cx);
+            v.mark(vec!["a".into()], cx);
+            v.apply(read_full(vec![note("a", 1000, true)]), cx);
+            assert!(!unread(v, "a"), "a read that started before the mark does not undo it");
+            v.apply(read_full(vec![note("a", 1000, false)]), cx);
+            v.apply(read_full(vec![note("a", 1000, true)]), cx);
+            assert!(unread(v, "a"), "marked unread on another device");
+
+            v.apply_archived(Ok(vec![note("old", 500, false)]), cx);
+            v.select("old".into(), cx);
+            v.select("a".into(), cx);
+            v.apply(read_full(vec![note("old", 9000, true), note("a", 1000, false)]), cx);
+            assert!(unread(v, "old"), "it came back with a change nobody saw");
+        });
+    }
+
+    #[gpui::test]
+    fn a_scroll_after_a_step_stays_and_a_step_under_an_opened_card_asks_for_no_frames(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let cards = || (0..60).map(|n| note(&format!("c{n:02}"), 60_000 - n, false)).collect::<Vec<_>>();
+        view.update(visual, |v, cx| v.apply(read(cards()), cx));
+        draw(visual);
+        draw(visual);
+        act(&view, visual, "inbox.next", json!({})).unwrap();
+        draw(visual);
+        wheel(visual, -900.0);
+        draw(visual);
+        let top = view.read_with(visual, |v, _| v.list.logical_scroll_top().item_ix);
+        assert!(top > 0, "the list stays where the person scrolled it");
+        assert!(view.read_with(visual, |v, _| v.uncover.is_none()));
+
+        visual.simulate_resize(gpui::size(gpui::px(372.0), gpui::px(600.0)));
+        view.update(visual, |v, cx| v.open_card("c01", cx));
+        draw(visual);
+        for _ in 0..20 {
+            act(&view, visual, "inbox.next", json!({})).unwrap();
+            draw(visual);
+        }
+        draw(visual);
+        assert!(view.read_with(visual, |v, _| v.uncover.is_none()), "nothing waits for a list that is not drawn");
+    }
+
+    #[gpui::test]
+    fn a_card_is_read_once_it_went_off_the_top_and_reading_moves_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "sort": "unread"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(30)), cx));
+        draw(visual);
+        draw(visual);
+        assert_eq!(unread_ids(&view, visual).len(), 30, "an open feed alone reads nothing");
+        let card = visual.debug_bounds("inbox-card-i-0").unwrap().size.height;
+        wheel(visual, -20.0);
+        assert_eq!(unread_ids(&view, visual).len(), 30, "a card that is partly there is not read");
+        wheel(visual, -f32::from(card) * 2.0);
+        draw(visual);
+        let left = unread_ids(&view, visual);
+        assert!(!left.contains(&"i-0".to_owned()) && !left.contains(&"i-1".to_owned()) && left.contains(&"i-3".to_owned()), "{left:?}");
+        assert!(drawn(visual, "inbox-day-held"), "its day stays at the top");
+        view.read_with(visual, |v, _| {
+            assert_eq!(v.visible_ids()[..2], ["i-0", "i-1"], "a card that was read keeps its place in the sort");
+            assert!(v.was_unread(&v.items[0]), "and stays bold");
+        });
+        let mut newer = unread_cards(30);
+        newer[0].last_event_at += 1;
+        view.update(visual, |v, cx| v.apply(read_full(newer), cx));
+        assert!(unread_ids(&view, visual).contains(&"i-0".to_owned()), "a change after the mark is unread");
+    }
+
+    #[gpui::test]
+    fn a_jump_to_a_card_reads_that_card_and_not_the_ones_it_passed(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.open_card("i-40", cx));
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(60)), cx));
+        for _ in 0..3 {
+            draw(visual);
+        }
+        let left = unread_ids(&view, visual);
+        assert_eq!(left.len(), 59);
+        assert!(!left.contains(&"i-40".to_owned()), "it was opened before it was read, and is marked once it is there");
+        let (card, held) = (visual.debug_bounds("inbox-card-i-40").unwrap(), visual.debug_bounds("inbox-day-held"));
+        assert!(held.is_none_or(|held| card.top() >= held.bottom()), "its title is not under the day's heading");
+        act(&view, visual, "inbox.mark", json!({})).unwrap();
+        assert_eq!(unread_ids(&view, visual).len(), 60, "u makes it unread again");
+    }
+
+    #[gpui::test]
+    fn new_rows_are_drawn_once_more_so_the_first_scroll_counts(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(30)), cx));
+        // The window drew the cards as they came. It has no frame clock, so each draw here stands for a frame the view asks for.
+        let mut frames = 0;
+        while view.read_with(visual, |v, _| v.needs_a_frame()) {
+            assert!(frames < 5, "it settles");
+            draw(visual);
+            frames += 1;
+        }
+        let card = visual.debug_bounds("inbox-card-i-0").unwrap().size.height;
+        wheel(visual, -f32::from(card) * 2.5);
+        draw(visual);
+        assert!(!unread_ids(&view, visual).contains(&"i-0".to_owned()), "the first scroll went past it");
+    }
+
+    #[gpui::test]
+    fn a_card_that_left_before_the_list_reached_it_asks_for_no_more_frames(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(60)), cx));
+        draw(visual);
+        draw(visual);
+        // The test window lays a row out at once, so the wait for a far card is set by hand.
+        view.update(visual, |v, cx| {
+            v.uncover = Some("i-50".into());
+            v.apply(read_full(unread_cards(40)), cx);
+        });
+        for _ in 0..3 {
+            draw(visual);
+        }
+        assert!(!view.read_with(visual, |v, _| v.needs_a_frame()));
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_scrollbar_track_reads_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read_full(unread_cards(60)), cx));
+        for _ in 0..3 {
+            draw(visual);
+        }
+        // The bar shows, and takes a press, once the list moved.
+        wheel(visual, -2.0);
+        draw(visual);
+        let list = view.read_with(visual, |v, _| v.list.viewport_bounds());
+        let track = gpui::point(list.right() - gpui::px(6.0), list.bottom() - gpui::px(6.0));
+        visual.simulate_mouse_move(track, None, gpui::Modifiers::none());
+        draw(visual);
+        visual.simulate_click(track, gpui::Modifiers::none());
+        draw(visual);
+        draw(visual);
+        let top = view.read_with(visual, |v, _| (v.list.logical_scroll_top().item_ix, v.list.max_offset_for_scrollbar(), v.list.viewport_bounds()));
+        assert!(top.0 > 2, "the press moved the list past some cards: {top:?}");
+        assert_eq!(unread_ids(&view, visual).len(), 60);
+    }
+
+    #[gpui::test]
+    fn a_day_marks_its_own_cards_read(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read_full(vec![note("new", now, true), note("old", 1, true)]), cx));
+        draw(visual);
+        let button = visual.debug_bounds("inbox-day-read-Today").expect("a day with an unread card has the button");
+        visual.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(visual);
+        assert_eq!(unread_ids(&view, visual), ["old"]);
+        assert!(!drawn(visual, "inbox-day-read-Today") && drawn(visual, "inbox-day"), "the row stays without it");
+    }
+
+    #[gpui::test]
+    fn a_narrow_pane_gives_the_title_the_whole_width_and_an_opened_card_the_whole_pane(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        visual.simulate_resize(gpui::size(gpui::px(372.0), gpui::px(640.0)));
+        let long = Item { title: "The nightly backup of the photo library did not finish and needs a look".into(), urgent: true, ..note("a", 2, true) };
+        view.update(visual, |v, cx| v.apply(read_full(vec![long, note("b", 1, false)]), cx));
+        for _ in 0..3 {
+            draw(visual);
+        }
+        let at = |visual: &mut gpui::VisualTestContext, part: &'static str| visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+        view.update(visual, |v, _| assert!(v.narrow_list && v.narrow_pane));
+        let (lead, name, settings, feed) = (at(visual, "inbox-card-lead"), at(visual, "inbox-name"), at(visual, "inbox-settings"), at(visual, "inbox-feed"));
+        let titles = at(visual, "inbox-card-title");
+        assert_eq!((lead.left(), titles.left()), (name.left(), name.left()), "the label and the title share the card's left edge");
+        assert!(settings.right() <= feed.right(), "the bar fits: {settings:?} in {feed:?}");
+        act(&view, visual, "inbox.next", json!({})).unwrap();
+        act(&view, visual, "inbox.details", json!({"show": "true"})).unwrap();
+        draw(visual);
+        draw(visual);
+        assert!(!drawn(visual, "inbox-feed"));
+        assert_eq!(at(visual, "inbox-opened").size.width, gpui::px(372.0));
+        let back = at(visual, "inbox-close");
+        visual.simulate_click(back.center(), gpui::Modifiers::none());
+        draw(visual);
+        assert!(drawn(visual, "inbox-feed") && !drawn(visual, "inbox-opened"));
     }
 
     #[gpui::test]
@@ -1544,6 +2138,14 @@ mod tests {
         view.update(visual, |v, cx| v.apply(read((0..40).map(|n| note(&format!("i-{n}"), 100 - n, false)).collect()), cx));
         draw(visual);
         assert_eq!(selected(&view, visual), Some("i-30".to_owned()), "either form of the id is this card");
+        let named = |unread: bool| note("i-41", 200, unread);
+        view.update(visual, |v, cx| v.open_card("local/i-41", cx));
+        view.update(visual, |v, cx| v.apply(read(vec![Item { id: "local/i-41".into(), ..named(true) }]), cx));
+        assert_eq!(selected(&view, visual), Some("local/i-41".to_owned()), "and it takes the id of its row");
+        assert!(unread_ids(&view, visual).is_empty(), "so opening it reads it");
+        view.update(visual, |v, cx| v.open_card("local/i-30", cx));
+        view.update(visual, |v, cx| v.apply(read((0..40).map(|n| note(&format!("i-{n}"), 100 - n, false)).collect()), cx));
+        draw(visual);
         assert!(drawn(visual, "inbox-opened") && drawn(visual, "inbox-card-i-30"), "it is open, and the column scrolled to it");
     }
 
@@ -1580,7 +2182,7 @@ mod tests {
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let series = json!([{"name": "p95", "values": [1, 2]}, {"name": "p50", "values": [1, 1]}]);
         let chart = json!({"id": "a", "title": "a", "kind": "chart", "level": "info", "last_event_at": 1, "data": {"title": "Latency", "start": 0, "step": 60, "series": series}});
-        view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&chart).unwrap()]), cx));
+        view.update(visual, |v, cx| v.apply(read_full(vec![Item::from_row(&chart).unwrap()]), cx));
         draw(visual);
         for part in ["chart-legend-0", "chart-table-toggle"] {
             let control = visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
@@ -1596,7 +2198,7 @@ mod tests {
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         for digest in ["old", "new"] {
             let row = json!({"id": "a", "title": "a", "kind": "image", "level": "info", "last_event_at": 1, "data": {"width": 64, "height": 32, "digest": digest}});
-            view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row).unwrap()]), cx));
+            view.update(visual, |v, cx| v.apply(read_full(vec![Item::from_row(&row).unwrap()]), cx));
             draw(visual);
             let kept = view.read_with(visual, |v, _| v.pictures.keys().cloned().collect::<Vec<_>>());
             assert_eq!(kept, [("a".to_owned(), digest.to_owned())]);

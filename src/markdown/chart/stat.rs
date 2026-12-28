@@ -20,7 +20,7 @@ const TILE_MIN_WIDTH: f32 = 140.0;
 const DOT_RADIUS: f32 = 2.5;
 
 pub fn render(chart: &Chart, key: usize, density: Density, machine: Option<&str>) -> AnyElement {
-    let spark = if density == Density::Compact { COMPACT_SPARK_HEIGHT } else { SPARK_HEIGHT };
+    let spark = if density == Density::Full { SPARK_HEIGHT } else { COMPACT_SPARK_HEIGHT };
     let header = div()
         .flex()
         .items_center()

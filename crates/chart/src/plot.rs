@@ -3,8 +3,10 @@
 use super::{Chart, Series};
 
 pub const PLOT_HEIGHT: f32 = 220.0;
-/// The plot's height where a chart sits among other things, as in a feed's column.
+/// The plot's height where a chart sits among other things, as in a conversation.
 pub const COMPACT_PLOT_HEIGHT: f32 = 130.0;
+/// The plot's height on a card in a feed's list: its axes and a threshold still read, and the next card stays in sight.
+pub const LIST_PLOT_HEIGHT: f32 = 112.0;
 /// About one y tick per this many pixels.
 pub const Y_TICK_SPACING: f32 = 44.0;
 /// About one x tick per this many pixels: room for "HH:MM" and a gap.

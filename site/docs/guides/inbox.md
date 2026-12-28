@@ -17,7 +17,7 @@ To show or hide the sections, click **Sidebar sections** (the layers button) in 
 
 - An **inbox** lives on one machine and has a title, an id such as `box/in-3k9x0abq` and an optional folder.
 - A **workflow** delivers cards into inboxes. See [Workflows](workflows.md).
-- A **card** is unread until you see it. It keeps a history of updates, merges, closes and reopens.
+- A **card** is unread until you read it, and it has one read mark for every inbox it is in. It keeps a history of updates, merges, closes and reopens.
 - A card of a merged or closed pull request or issue **archives** itself. A reopened one comes back. You can also archive by hand. The daemon deletes an archived item after 90 days.
 - Every machine keeps its own inboxes, items and workflows.
 
@@ -98,15 +98,32 @@ From a terminal, use `ktrl inbox update <inbox> --notify every` (or `urgent`, `m
 
 Click an inbox in the section to open it as a tab in its own space, beside your sessions. <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> on Linux) goes to the inbox from any page.
 
-The cards show in one column, newest first, under **Today**, **Yesterday**, **This week** and **Older**. A dot marks an unread one. The **Archived** group below them is closed until you open it. An inbox counts as read after its tab is open for about two seconds.
+The cards show in one column, newest first, under **Today**, **Yesterday**, **This week** and **Older**. A dot marks an unread one. The **Archived** group below them is closed until you open it.
 
-Click a card to open it in the side panel, with its full text and its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it.
+You read a card where it is: the list shows its whole text, its chart or its picture. A very long note stops after its first lines and ends in **Show all**, which opens the rest in place. A pull request or an issue shows its state, repository, checks and size instead of its description.
+
+Select a card with a click, then press <kbd>Enter</kbd>, or click **Open the card** on it. It opens in the side panel, with its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it. In a narrow pane the card takes the whole pane. Click the back arrow or press <kbd>Esc</kbd> to return to the list.
 
 The panel's top line, and a card under the pointer, carry **Open in browser**, **Copy link** and Archive.
 
 When a machine cannot be reached, a line at the bottom says so and the cards you had stay, faded.
 
 The iPhone app shows the same cards. See [Read your feeds on the iPhone](remote-access.md#read-your-feeds-on-the-iphone).
+
+### Show cards in full or short
+
+Click the gear (**Feed settings**) in the inbox's bar and pick one under **Cards in the list**:
+
+- **Full**: the whole card in the list. This is the default.
+- **Short**: the title and two lines. The side panel shows the selected card, and <kbd>J</kbd> and <kbd>K</kbd> move it along.
+
+The choice belongs to the inbox, so your other devices show it the same way. From a terminal, use `ktrl inbox update <inbox> --cards short` (or `full`).
+
+### What counts as read
+
+Each card has its own mark. A card is read when its last line has gone off the top of the list, or when you select, open or archive it. A card that changes later is unread again.
+
+Cards at the end of a feed cannot scroll away. Click **Mark as read** on their day, or press <kbd>Shift</kbd>+<kbd>A</kbd> for the whole inbox. To keep a card for later, press <kbd>U</kbd> or pick **Mark as unread** in its **⋮** menu.
 
 ### Keys
 
@@ -115,15 +132,17 @@ These keys work in an inbox tab when the search box does not have the keyboard:
 | Key | What it does |
 | --- | --- |
 | <kbd>J</kbd> / <kbd>K</kbd>, <kbd>Down</kbd> / <kbd>Up</kbd> | Move to the next or previous card. |
-| <kbd>O</kbd> or <kbd>Enter</kbd> | Open the card's link in the browser. |
+| <kbd>Enter</kbd> | Open the card. |
+| <kbd>O</kbd> | Open the card's link in the browser. |
+| <kbd>U</kbd> | Mark the card read, or unread again. |
 | <kbd>E</kbd> | Archive the card, or bring an archived one back. |
 | <kbd>S</kbd> | Start a session from the item. |
 | <kbd>Shift</kbd>+<kbd>S</kbd> | Send the item to a running session or chat. |
 | <kbd>R</kbd> | Poll the inbox's sources now. |
 | <kbd>P</kbd> | Open or close the card in the side panel. |
-| <kbd>Shift</kbd>+<kbd>A</kbd> | Mark the whole inbox seen. |
+| <kbd>Shift</kbd>+<kbd>A</kbd> | Mark every card of the inbox read. |
 | <kbd>/</kbd> | Put the keyboard in the search box. |
-| <kbd>Esc</kbd> | Clear the search, then the selection. |
+| <kbd>Esc</kbd> | Close the opened card, then clear the search, then the selection. |
 
 ### Search and sort
 
@@ -159,13 +178,14 @@ The item's **⋮** menu also lists the actions in `actions.yml` that apply to it
 | --- | --- |
 | `ktrl inbox list` | Folders and inboxes of every machine, with `unread` and `open` counts. |
 | `ktrl inbox create <title>` | Make an inbox. `--folder` and `--machine` place it. |
-| `ktrl inbox update <inbox>` | Rename it (`--title`), move it (`--folder`), reorder it (`--before`) or choose what notifies (`--notify`). |
+| `ktrl inbox update <inbox>` | Rename it (`--title`), move it (`--folder`), reorder it (`--before`) choose what notifies (`--notify`) or how much of a card its list shows (`--cards`). |
 | `ktrl inbox delete <inbox>` | Delete it. `--force` while a workflow still delivers to it. |
 | `ktrl inbox folder create` / `update` / `delete` | Manage folders. `--parent` nests one. |
-| `ktrl inbox seen <inbox>` | Mark the inbox seen now. |
+| `ktrl inbox seen <inbox>` | Mark every card of the inbox read. |
 | `ktrl inbox item list <inbox>` | Open items, newest first. `--archived` for the archived ones. |
 | `ktrl inbox item show <item>` | One item with its inboxes and its events. |
 | `ktrl inbox item archive <item>` | Archive an item. `--archived false` brings it back. |
+| `ktrl inbox item mark <item>` | Mark a card read. `--read false` marks it unread. |
 | `ktrl inbox item post <inbox> <title>` | Post a card, or update one by its `--key`. |
 | `ktrl inbox item image <item>` | The picture of an image card. |
 | `ktrl inbox item pr <item>` | A pull request item's reviewers and checks. |

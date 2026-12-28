@@ -1,7 +1,7 @@
-//! A card, in the feed's column and opened in the side panel. The column gives a card one line (its icon, title, urgent, when
-//! and unread) and what its kind shows under the title; the panel has the room for a lead line with words over the title. The
-//! column shows a card whole except for a long body, and keeps pull requests and issues to their facts: their descriptions are
-//! written for a reviewer.
+//! A card, in the feed's list and opened. In a full list a card is read where it stands: its body, picture and chart start at the
+//! card's left edge, under a title line that has its icon and time. A short list gives it two lines of plain text. A narrow list puts
+//! the icon with its label, and the time, on a small line over the title, so the title has the whole width. Pull requests and issues
+//! keep to their facts in a list: their descriptions are written for a reviewer.
 
 use std::hash::{Hash as _, Hasher as _};
 
@@ -17,7 +17,8 @@ use crate::ui::{self, Icon, Tone, sidebar_icons, tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Size {
-    Column,
+    Full,
+    Short,
     Panel,
 }
 
@@ -34,12 +35,8 @@ fn kind_icon(kind: &str) -> Icon {
 
 /// The size of the unread dot.
 pub const DOT: f32 = 7.0;
-/// The gap after a column card's icon: its title, and the lines under it, start this far past the icon.
 const ICON_GAP: f32 = 8.0;
-/// Where the text under a column card's title starts, on the title's own line.
-pub const TEXT_INSET: f32 = sidebar_icons::ROW_ICON + ICON_GAP;
-/// The widest the lines under a column card's title get, so the body keeps a line length that reads well and a chart
-/// does not fill a wide pane.
+/// The widest a card's text and pictures get in the list, so a line reads well and a chart does not fill a wide pane.
 const COLUMN_TEXT: f32 = 640.0;
 
 fn github_state(item: &Item) -> Option<PrState> {
@@ -57,7 +54,7 @@ fn mark(item: &Item) -> (Icon, &'static str) {
     }
 }
 
-/// What a column card's icon says, as its tooltip: the label of the opened card, with a pull request's or issue's state first.
+/// What the icon on a card's title line says, as its tooltip: the label of the opened card, with a pull request's or issue's state first.
 fn mark_words(item: &Item) -> String {
     let label = ktrlr_card::lead_label(&item.kind, &item.level, &item.data);
     match github_state(item) {
@@ -66,22 +63,19 @@ fn mark_words(item: &Item) -> String {
     }
 }
 
-/// A card in the feed's column, on one line: its icon, whose words are its tooltip, the title and a release's version when the
-/// title does not name it; then `trailing` (`flags` and the age, or the card's actions over them) and the unread dot. The dot's
-/// place stays on a read card, so the ages line up.
-pub fn line(item: &Item, unread: bool, trailing: impl IntoElement) -> Div {
-    let (icon, token) = mark(item);
-    let words = SharedString::from(mark_words(item));
+/// The mark of an unread card, at the end of its first line. A read card keeps its place, so the times line up.
+pub fn dot(unread: bool) -> Div {
+    div().flex_none().size(z(DOT)).rounded_full().when(unread, |d| d.debug_selector(|| "inbox-unread".into()).bg(c("accent")))
+}
+
+/// A card's title in the list, with a release's version when the title does not name it. `lines` is the most it takes. It stays bold for
+/// the whole visit of a card that was unread, so reading it moves no text.
+fn list_title(item: &Item, was_unread: bool, lines: usize) -> Div {
     let version = ktrlr_card::field(&item.data, "version");
     let version =
         (item.kind == "release" && !version.is_empty() && !item.title.contains(version)).then(|| div().flex_none().text_color(c("dim")).font_weight(FontWeight::NORMAL).child(version.to_owned()));
-    let icon = div()
-        .id(SharedString::from(format!("inbox-card-icon-{}", item.id)))
-        .debug_selector(|| "inbox-card-icon".into())
-        .flex_none()
-        .child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token)))
-        .tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone())).into());
-    let title = div()
+    let words = div().min_w_0().map(|d| if lines == 1 { d.truncate() } else { d.line_clamp(lines).text_ellipsis() }).child(item.title.clone());
+    div()
         .debug_selector(|| "inbox-card-title".into())
         .flex()
         .flex_1()
@@ -90,32 +84,45 @@ pub fn line(item: &Item, unread: bool, trailing: impl IntoElement) -> Div {
         .gap(z(6.0))
         .text_size(z(tokens::text::TITLE))
         .text_color(c("foreground"))
-        .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .child(div().min_w_0().truncate().child(item.title.clone()))
-        .children(version);
-    div().flex().items_center().gap(z(ICON_GAP)).min_h(z(sidebar_icons::ROW_BUTTON)).child(icon).child(title).child(
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(7.0))
-            .text_size(z(tokens::text::DETAIL))
-            .text_color(c("dim"))
-            .child(trailing)
-            .child(div().flex_none().size(z(DOT)).rounded_full().when(unread, |d| d.debug_selector(|| "inbox-unread".into()).bg(c("accent")))),
-    )
+        .font_weight(if was_unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .child(words)
+        .children(version)
 }
 
-/// What a column card says on the right before its age: Urgent, and why it was archived. They share the age's place, so the
-/// card's actions take it over whole while they show.
+/// The top of a card in a wide list, on one line: its icon, whose words are its tooltip, the title, then `trailing`.
+pub fn line(item: &Item, was_unread: bool, title_lines: usize, trailing: impl IntoElement) -> Div {
+    let (icon, token) = mark(item);
+    let words = SharedString::from(mark_words(item));
+    let icon = div()
+        .id(SharedString::from(format!("inbox-card-icon-{}", item.id)))
+        .debug_selector(|| "inbox-card-icon".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(z(sidebar_icons::ROW_BUTTON))
+        .child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token)))
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone())).into());
+    div().flex().items_start().gap(z(ICON_GAP)).min_h(z(sidebar_icons::ROW_BUTTON)).child(icon).child(list_title(item, was_unread, title_lines)).child(trailing)
+}
+
+/// The top of a card in a narrow list: a small line with its icon and label and `trailing`, and the title under it over the whole width.
+pub fn stacked(item: &Item, was_unread: bool, title_lines: usize, trailing: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(z(2.0)).child(label_line(item, trailing)).child(div().flex().child(list_title(item, was_unread, title_lines)))
+}
+
+/// What a card says on the right before its time: Urgent, and why it was archived. They share the time's place, so the card's
+/// actions take it over whole while they show.
 pub fn flags(item: &Item) -> Div {
     let archived = item.archived().then(|| ui::chip(ktrlr_card::archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
     div().flex().items_center().gap(z(7.0)).when(item.urgent, |d| d.child(ui::chip("Urgent", None, Tone::Danger).debug_selector(|| "inbox-card-urgent".into()))).children(archived)
 }
 
-/// The first line of the opened card, which has the room for words: one icon and one label on the left; Urgent, why it was
-/// archived and `trailing` (the age) on the right.
-pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
+/// The first line of the opened card: its icon and label on the left; Urgent, why it was archived and the time on the right.
+pub fn lead(item: &Item, age: impl IntoElement) -> Div {
+    label_line(item, flags(item).flex_none().child(age))
+}
+
+fn label_line(item: &Item, trailing: impl IntoElement) -> Div {
     let (icon, token) = mark(item);
     let says_level = ktrlr_card::lead_says_level(&item.kind, &item.level);
     let label = div().debug_selector(|| "inbox-card-label".into()).min_w_0().truncate().when(says_level, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(token))).child(ktrlr_card::lead_label(
@@ -132,26 +139,15 @@ pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
         .gap(z(5.0))
         .child(div().flex_none().child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token))))
         .child(label);
-    let archived = item.archived().then(|| ui::chip(ktrlr_card::archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
-    div()
-        .flex()
-        .items_center()
-        .gap(z(7.0))
-        .h(z(sidebar_icons::ROW_BUTTON))
-        .text_size(z(tokens::text::DETAIL))
-        .text_color(c("dim"))
-        .child(mark)
-        .when(item.urgent, |d| d.child(ui::chip("Urgent", None, Tone::Danger).debug_selector(|| "inbox-card-urgent".into())))
-        .children(archived)
-        .child(trailing)
+    div().flex().items_center().gap(z(7.0)).h(z(sidebar_icons::ROW_BUTTON)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(mark).child(trailing)
 }
 
 pub fn title(item: &Item) -> Div {
     div().text_size(z(tokens::text::HEADING)).line_height(rems(1.4)).text_color(c("foreground")).font_weight(FontWeight::SEMIBOLD).child(item.title.clone())
 }
 
-/// A pull request's or issue's quiet line, which wraps: its place, checks, review and size. The column adds the author, since
-/// its icon shows the state; the opened card leads with the state's chip.
+/// A pull request's or issue's quiet line, which wraps: its place, checks, review and size. A list adds the author, since
+/// a card's icon there shows the state; the opened card leads with the state's chip.
 fn facts(item: &Item, size: Size) -> Div {
     let fact = |id: &'static str, icon: Icon, token: &str, label: &'static str| {
         div().debug_selector(move || id.into()).flex().flex_none().items_center().gap(z(4.0)).text_color(c("muted")).child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token))).child(label)
@@ -182,7 +178,7 @@ fn facts(item: &Item, size: Size) -> Div {
         .text_color(c("dim"))
         .when(size == Size::Panel, |d| d.child(state_chip(&item.state)))
         .when(!place.is_empty(), |d| d.child(div().min_w_0().truncate().font_family(ui::mono()).child(place)))
-        .when(size == Size::Column && !item.field("author").is_empty(), |d| d.child(div().flex_none().child(item.field("author").to_owned())))
+        .when(size != Size::Panel && !item.field("author").is_empty(), |d| d.child(div().flex_none().child(item.field("author").to_owned())))
         .children(ci)
         .children(review)
         .children(lines)
@@ -223,8 +219,8 @@ fn chart_key(item: &str, size: Size) -> usize {
 }
 
 impl InboxView {
-    fn picture(&mut self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (widest, shape) = ktrlr_card::picture_box(item.data["width"].as_f64().unwrap_or(0.0), item.data["height"].as_f64().unwrap_or(0.0));
+    fn picture(&mut self, item: &Item, tallest: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (widest, shape) = ktrlr_card::picture_box(item.data["width"].as_f64().unwrap_or(0.0), item.data["height"].as_f64().unwrap_or(0.0), tallest);
         let loaded = self.picture_of(item, cx);
         let alt = item.field("alt").to_owned();
         div()
@@ -252,11 +248,18 @@ impl InboxView {
     /// What a card shows under its title.
     pub(super) fn content(&mut self, item: &Item, size: Size, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let from_github = matches!(item.kind.as_str(), "pr" | "issue");
-        let points = highlights(item);
-        let (body, more) = match size {
-            Size::Panel => (item.body.trim().to_owned(), false),
-            Size::Column => ktrlr_card::column_body(&item.kind, &item.data, &item.body),
+        let block = div().flex().flex_col().gap(z(8.0)).when(size != Size::Panel, |d| d.max_w(z(COLUMN_TEXT))).when(from_github, |d| d.child(facts(item, size)));
+        if size == Size::Short {
+            let said = ktrlr_card::short_text(&item.kind, &item.data, &item.body);
+            let text = reader::settings_for(reader::Surface::Inbox).text_size;
+            return block.when(!said.is_empty(), |d| d.child(div().debug_selector(|| "inbox-short".into()).text_size(z(text)).text_color(c("prose")).line_clamp(2).text_ellipsis().child(said)));
+        }
+        let (body, left_out) = match size {
+            Size::Panel => (item.body.trim().to_owned(), 0),
+            _ => ktrlr_card::full_body(&item.kind, &item.body),
         };
+        let whole = self.whole.contains(&item.id);
+        let body = if whole && left_out > 0 { item.body.trim().to_owned() } else { body };
         let body = (!body.is_empty()).then(|| {
             let id = SharedString::from(format!("inbox-body-{}-{}-{}", if size == Size::Panel { "panel" } else { "card" }, item.id, body.len()));
             div()
@@ -264,23 +267,28 @@ impl InboxView {
                 .text_color(c("prose"))
                 .child(crate::markdown::Body::new(id, body).from_machine(item.machine()).long_form(reader::settings_for(reader::Surface::Inbox)))
         });
-        let density = if size == Size::Panel { Density::Full } else { Density::Compact };
+        let more = (left_out > 0).then(|| {
+            let id = item.id.clone();
+            let label = if whole { "Show less".to_owned() } else { ktrlr_card::show_all_label(left_out) };
+            let button = ui::Button::new(SharedString::from(format!("inbox-more-{}", item.id)), label, ui::ButtonKind::Secondary).in_row().on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_whole(&id, cx);
+            }));
+            div().debug_selector(|| "inbox-more".into()).flex().child(button)
+        });
+        let density = if size == Size::Panel { Density::Full } else { Density::List };
         let drawn = item.chart.as_ref().map(|parsed| {
             let machine = item.machine();
             div().debug_selector(|| "inbox-chart".into()).pt(z(4.0)).child(chart::render(parsed, chart_key(&item.id, size), density, machine.as_deref(), window, cx))
         });
-        let picture = (item.kind == "image").then(|| div().pt(z(4.0)).child(self.picture(item, cx)));
+        let tallest = if size == Size::Panel { ktrlr_card::IMAGE_MAX } else { ktrlr_card::LIST_IMAGE_MAX };
+        let picture = (item.kind == "image").then(|| div().pt(z(4.0)).child(self.picture(item, tallest, cx)));
         let caption = (size == Size::Panel && item.kind == "image").then(|| item.field("alt").to_owned()).filter(|alt| !alt.is_empty());
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(8.0))
-            .when(size == Size::Column, |d| d.max_w(z(COLUMN_TEXT)))
-            .when(from_github, |d| d.child(facts(item, size)))
+        block
             .children((size == Size::Panel).then(|| branch_and_labels(item)).flatten())
-            .children(points)
+            .children(highlights(item))
             .children(body)
-            .children(more.then(|| div().debug_selector(|| "inbox-more".into()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("More")))
+            .children(more)
             .children(drawn)
             .children(picture)
             .children(caption.map(|alt| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(alt)))

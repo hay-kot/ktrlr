@@ -78,7 +78,7 @@ fn feed(feeds: &[Feed], name: &str) -> Feed {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_feed_that_is_read_loses_its_count_everywhere_and_keeps_its_marks_on_this_screen() {
+async fn a_feed_that_is_read_loses_its_count_everywhere_and_stays_bold_on_this_screen() {
     let (hub, mut heard) = demo().await;
     let feeds = hub.snapshot().feeds;
     assert_eq!(
@@ -92,15 +92,65 @@ async fn a_feed_that_is_read_loses_its_count_everywhere_and_keeps_its_marks_on_t
     assert!(!screen.view().open.is_loaded, "nothing was read yet");
     screen.reload().await.unwrap();
     let shown = views.until(|view| view.open.is_loaded).await;
-    assert_eq!(titles(&shown), ["The nightly backup did not finish", "The new pricing page"]);
-    assert_eq!(shown.open.cards.iter().map(|c| c.unread).collect::<Vec<_>>(), [true, false]);
+    assert_eq!(
+        titles(&shown),
+        [
+            "The nightly backup did not finish",
+            "The weekly export finished",
+            "How the search move went, and what is left to do before the old index can go",
+            "The new pricing page",
+            "Rotate the deploy key before Friday"
+        ]
+    );
+    assert_eq!(shown.open.cards.iter().map(|c| c.unread).collect::<Vec<_>>(), [true, true, true, false, false]);
 
-    screen.mark_seen().await.unwrap();
+    screen.mark_read(shown.open.cards.iter().map(|card| card.id.clone()).collect()).await.unwrap();
     heard.snapshot(|s| feed(&s.feeds, "Website").unread == 0).await;
-    assert!(views.until(|_| true).await.open.cards[0].unread, "a card keeps its mark while the feed is open");
+    let read = views.until(|view| !view.open.cards[0].unread).await;
+    assert!(read.open.cards[0].was_unread && !read.open.cards[3].was_unread, "reading a card does not change its title while the feed is open");
     let (again, _views) = open(&hub, &site.id);
     again.reload().await.unwrap();
-    assert!(!again.view().open.cards[0].unread, "the next visit starts without it");
+    assert!(!again.view().open.cards[0].was_unread, "the next visit starts without it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_is_marked_read_alone_and_unread_again() {
+    let (hub, mut heard) = demo().await;
+    let site = feed(&hub.snapshot().feeds, "Website");
+    let (screen, mut views) = open(&hub, &site.id);
+    screen.reload().await.unwrap();
+    let unread = |view: &FeedView| view.open.cards.iter().map(|card| card.unread).collect::<Vec<_>>();
+    let ids: Vec<String> = screen.view().open.cards.iter().map(|card| card.id.clone()).collect();
+
+    screen.mark_read(vec![ids[1].clone(), ids[3].clone()]).await.unwrap();
+    assert_eq!(unread(&screen.view()), [true, false, true, false, false], "at once, and a card that was read is left alone");
+    heard.snapshot(|s| feed(&s.feeds, "Website").unread == 2).await;
+
+    screen.mark_unread(ids[3].clone()).await.unwrap();
+    views.until(|view| view.open.cards[3].unread).await;
+    screen.mark_unread(ids[1].clone()).await.unwrap();
+    assert_eq!(unread(&views.until(|view| view.open.cards[1].unread).await), [true, true, true, true, false]);
+
+    screen.mark_read(vec![ids[1].clone()]).await.unwrap();
+    screen.reload().await.unwrap();
+    let (desktop, _seen) = open(&hub, &site.id);
+    desktop.mark_unread(ids[1].clone()).await.unwrap();
+    screen.reload().await.unwrap();
+    assert!(screen.view().open.cards[1].unread, "marked unread on another device");
+
+    let (card, _views) = open_card(&hub, &ids[0]);
+    card.reload().await.unwrap();
+    card.mark_read().await.unwrap();
+    assert!(!views.until(|view| !view.open.cards[0].unread).await.open.cards[0].unread, "an opened card is read in its feed too");
+}
+
+#[tokio::test(start_paused = true)]
+async fn how_much_a_feed_shows_of_a_card_reaches_the_hub_and_comes_back_in_the_list() {
+    let (hub, mut heard) = demo().await;
+    let site = feed(&hub.snapshot().feeds, "Website");
+    assert_eq!(site.cards, "full");
+    hub.set_feed_cards(site.id, "short".into()).await.unwrap();
+    heard.snapshot(|s| feed(&s.feeds, "Website").cards == "short").await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -182,7 +232,7 @@ async fn the_bytes_of_an_image_come_decoded() {
     let site = feed(&hub.snapshot().feeds, "Website");
     let (screen, _views) = open(&hub, &site.id);
     screen.reload().await.unwrap();
-    let image = screen.view().open.cards[1].clone();
+    let image = screen.view().open.cards.into_iter().find(|card| card.kind == "image").unwrap();
     assert!(hub.card_image(image.id).await.unwrap().starts_with(b"\x89PNG"));
     let note = screen.view().open.cards[0].clone();
     assert!(hub.card_image(note.id).await.is_err());

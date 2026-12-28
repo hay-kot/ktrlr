@@ -9,7 +9,6 @@ final class FeedModel {
     private var feed: (any OpenFeedProtocol)?
     /// The lists, by whether they are the archived one, whose older cards are being read.
     private var readingMore: Set<Bool> = []
-    private var dwell: Task<Void, Never>?
 
     /// Opens the feed on what the phone read of it last, then reads it. A second call does nothing.
     func open(_ inbox: String, hub: HubStore) async {
@@ -29,16 +28,16 @@ final class FeedModel {
         try? await feed.loadMore(archived: archived)
     }
 
-    /// The feed counts as read once per look at it, after the time the desktop takes. A card that comes later in that look stays unread,
-    /// also as on the desktop. `isWatched` false ends the look.
-    func watch(_ isWatched: Bool, for wait: Duration = .milliseconds(seenAfterMs())) {
-        dwell?.cancel()
-        dwell = nil
-        guard isWatched else { return }
-        dwell = Task { [weak self] in
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, let feed = self?.feed else { return }
-            try? await feed.markSeen()
+    /// Marks the cards the person scrolled past. One that does not reach the hub is unread again, and read when it is passed again.
+    func markRead(_ cards: [String]) async { try? await feed?.markRead(items: cards) }
+
+    /// Marks cards by hand, where a failure is said.
+    func mark(_ cards: [Card], read: Bool) async throws {
+        guard let feed else { return }
+        if read {
+            try await feed.markRead(items: cards.map(\.id))
+        } else {
+            for card in cards { try await feed.markUnread(item: card.id) }
         }
     }
 
@@ -55,7 +54,11 @@ final class CardModel {
         guard card == nil, let card = hub.openCard(id, listener: CardRelay(model: self)) else { return }
         self.card = card
         view = card.view()
+        let known = view.card?.atMs
+        // Before the read: a pull request's waits for GitHub.
+        try? await card.markRead()
         await reload()
+        if card.view().card?.atMs != known { try? await card.markRead() }
     }
 
     func reload() async { try? await card?.reload() }
@@ -143,12 +146,43 @@ struct FeedFailure: Identifiable {
 @MainActor @Observable
 final class FeedActions {
     var failure: FeedFailure?
+    /// The card that was archived in the last seconds, for Undo.
+    private(set) var archivedLast: Card?
+    private var undoEnds: Task<Void, Never>?
 
     func archive(_ card: Card, hub: HubStore) {
         let archived = card.archived == nil
-        run(archived ? "Couldn't archive the card" : "Couldn't bring the card back", name: card.title) {
+        offerUndo(of: nil)
+        run(archived ? "Couldn't archive the card" : "Couldn't bring the card back", name: card.title) { [weak self] in
             try await hub.archiveCard(card.id, archived: archived)
+            if archived { self?.offerUndo(of: card) }
         }
+    }
+
+    func undoArchive(hub: HubStore) {
+        guard let card = archivedLast else { return }
+        offerUndo(of: nil)
+        run("Couldn't bring the card back", name: card.title) { try await hub.archiveCard(card.id, archived: false) }
+    }
+
+    private func offerUndo(of card: Card?) {
+        undoEnds?.cancel()
+        archivedLast = card
+        // VoiceOver needs longer to get there than any set time, and the next archive replaces it.
+        guard card != nil, !UIAccessibility.isVoiceOverRunning else { return }
+        undoEnds = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.archivedLast = nil }
+        }
+    }
+
+    func mark(_ cards: [Card], read: Bool, in model: FeedModel) {
+        let title = read ? "Couldn't mark as read" : "Couldn't mark as unread"
+        run(title, name: cards.count == 1 ? cards[0].title : "\(cards.count) cards") { try await model.mark(cards, read: read) }
+    }
+
+    func setCards(_ word: String, of feed: Feed, hub: HubStore) {
+        run("Couldn't change how cards show", name: feed.name) { try await hub.setFeedCards(feed.id, word) }
     }
 
     func setNotify(_ word: String, of feed: Feed, hub: HubStore) {

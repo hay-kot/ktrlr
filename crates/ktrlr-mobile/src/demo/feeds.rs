@@ -15,19 +15,25 @@ const DAY: i64 = 24 * HOUR;
 /// A made-up pricing page, 720 by 440.
 const PRICING: &[u8] = include_bytes!("../../assets/demo-pricing.png");
 
+/// A note too long to show whole in a list.
+const SEARCH_MOVE: &str = "Search runs on the new index since this morning. Nothing was down.\n\n## What changed\n\n- Every recipe is in the new index, with its photos and notes.\n- The page asks the new index first and the old one when nothing comes back.\n- A new recipe shows in search after 2 seconds, where it took 40.\n\n## Numbers\n\n| Search | Before | Now |\n| --- | --- | --- |\n| One word | 640 ms | 90 ms |\n| Two words | 910 ms | 120 ms |\n| With a filter | 1.4 s | 210 ms |\n\n## What went wrong\n\nThe first copy stopped at 61 percent. A recipe with 4,000 comments was larger than one message may be. The copy now sends the comments apart, and it started over from there.\n\nTwo filters gave no results for an hour. Their names had changed in the new index. They work again.\n\n## What is left\n\n1. Watch the errors until Thursday.\n2. Stop the page from asking the old index.\n3. Keep one copy of the old index for a month.\n4. Remove the old index and its disk, which saves 96 GB.\n\n## How to go back\n\nSet the search source to the old index in the site's settings and restart the page. It takes about a minute, and no recipe is lost, because new ones still go to both.\n\n## Who to ask\n\nThe notes of the move are in the repository, next to the copy script.";
+
 struct Inbox {
     id: String,
     machine: &'static str,
     title: &'static str,
     folder: Option<String>,
     notify: String,
-    seen_up_to: i64,
+    cards: String,
+    /// The cards posted before this start read.
+    read_before: i64,
 }
 
 struct Item {
     inbox: String,
-    /// The `inbox_item.list` row without what the seen mark says.
+    /// The `inbox_item.list` row without what the read mark says.
     row: Value,
+    read_up_to: i64,
     updates: Vec<Value>,
     pull: Value,
 }
@@ -39,6 +45,10 @@ impl Item {
 
     fn at(&self) -> i64 {
         self.row["last_event_at"].as_i64().unwrap_or_default()
+    }
+
+    fn is_unread(&self) -> bool {
+        self.is_open() && self.at() > self.read_up_to
     }
 
     fn is_open(&self) -> bool {
@@ -64,7 +74,7 @@ impl Feeds {
 
     fn counts(&self, inbox: &Inbox) -> (usize, usize) {
         let open = || self.items.iter().filter(|item| item.inbox == inbox.id && item.is_open());
-        (open().filter(|item| item.at() > inbox.seen_up_to).count(), open().count())
+        (open().filter(|item| item.is_unread()).count(), open().count())
     }
 }
 
@@ -73,7 +83,7 @@ fn changed(world: &mut World, id: &str) -> Value {
     let Some(inbox) = world.feeds.inboxes.iter().find(|inbox| inbox.id == id) else { return Value::Null };
     let (unread, open) = world.feeds.counts(inbox);
     let machine = inbox.machine;
-    let data = json!({"machine": machine, "inbox": id, "id": id, "title": inbox.title, "folder": inbox.folder, "notify": inbox.notify, "unread": unread, "open": open, "seen_up_to": inbox.seen_up_to});
+    let data = json!({"machine": machine, "inbox": id, "id": id, "title": inbox.title, "folder": inbox.folder, "notify": inbox.notify, "cards": inbox.cards, "unread": unread, "open": open});
     world.publish(machine, "inbox.changed", data.clone());
     data
 }
@@ -81,7 +91,7 @@ fn changed(world: &mut World, id: &str) -> Value {
 pub(super) fn list(_: &Arc<Demo>, world: &mut World, _: &Value) -> Reply {
     let row = |(position, inbox): (usize, &Inbox)| {
         let (unread, open) = world.feeds.counts(inbox);
-        json!({"id": inbox.id, "machine": inbox.machine, "title": inbox.title, "folder": inbox.folder, "position": position, "unread": unread, "open": open, "notify": inbox.notify, "tags": [], "folder_tags": []})
+        json!({"id": inbox.id, "machine": inbox.machine, "title": inbox.title, "folder": inbox.folder, "position": position, "unread": unread, "open": open, "notify": inbox.notify, "cards": inbox.cards, "tags": [], "folder_tags": []})
     };
     let inboxes: Vec<Value> = world.feeds.inboxes.iter().enumerate().map(row).collect();
     Ok(json!({"inboxes": inboxes, "folders": world.feeds.folders, "machines": [{"name": LOCAL, "state": "connected"}, {"name": BOX, "state": "connected"}]}))
@@ -93,23 +103,31 @@ pub(super) fn update(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply 
     if let Some(notify) = params["notify"].as_str() {
         inbox.notify = notify.to_owned();
     }
+    if let Some(cards) = params["cards"].as_str() {
+        inbox.cards = cards.to_owned();
+    }
     Ok(changed(world, id))
 }
 
-pub(super) fn seen(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
-    let id = text(params, "inbox");
-    world.feeds.inbox(id)?.seen_up_to = now_ms();
-    Ok(changed(world, id))
+pub(super) fn mark(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
+    let item = world.feeds.item(text(params, "item"))?;
+    let read = params["read"] != false;
+    item.read_up_to = if read { params["up_to"].as_i64().map_or(item.at(), |up_to| up_to.min(item.at())) } else { item.at() - 1 };
+    let (id, inbox, machine) = (item.id().to_owned(), item.inbox.clone(), item.row["machine"].clone());
+    changed(world, &inbox);
+    Ok(json!({"id": id, "machine": machine, "inboxes": [inbox]}))
 }
 
 pub(super) fn items(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply {
     let id = text(params, "inbox");
-    let seen_up_to = world.feeds.inbox(id)?.seen_up_to;
+    world.feeds.inbox(id)?;
     let archived = params["archived"] == true;
-    let mut rows: Vec<Value> = world.feeds.items.iter().filter(|item| item.inbox == id && item.is_open() != archived).map(|item| item.row.clone()).collect();
-    for row in &mut rows {
-        row["unread"] = json!(!archived && row["last_event_at"].as_i64() > Some(seen_up_to));
-    }
+    let row = |item: &Item| {
+        let mut row = item.row.clone();
+        row["unread"] = json!(item.is_unread());
+        row
+    };
+    let mut rows: Vec<Value> = world.feeds.items.iter().filter(|item| item.inbox == id && item.is_open() != archived).map(row).collect();
     let order = if archived { "archived_at" } else { "last_event_at" };
     rows.sort_by_key(|row| std::cmp::Reverse(row[order].as_i64()));
     Ok(json!({"inbox": id, "items": rows, "next": null}))
@@ -155,7 +173,7 @@ fn folder(world: &mut World, name: &str) -> String {
 
 fn inbox(world: &mut World, machine: &'static str, title: &'static str, folder: Option<&str>, seen_ago: i64) -> String {
     let id = format!("{machine}/in-{}", world.next_id());
-    world.feeds.inboxes.push(Inbox { id: id.clone(), machine, title, folder: folder.map(str::to_owned), notify: "urgent".into(), seen_up_to: now_ms() - seen_ago });
+    world.feeds.inboxes.push(Inbox { id: id.clone(), machine, title, folder: folder.map(str::to_owned), notify: "urgent".into(), cards: "full".into(), read_before: now_ms() - seen_ago });
     id
 }
 
@@ -177,7 +195,8 @@ impl Card<'_> {
             "id": id, "machine": machine, "title": self.title, "url": "", "body": self.body, "level": self.level, "urgent": false, "kind": self.kind,
             "state": "", "data": self.data, "last_event_at": at, "archived_at": null, "archived_reason": null, "tags": [],
         });
-        let mut item = Item { inbox: inbox.to_owned(), row, updates: Vec::new(), pull: json!({"reviewers": [], "checks": []}) };
+        let read_before = world.feeds.inboxes.iter().find(|feed| feed.id == inbox).map_or(0, |feed| feed.read_before);
+        let mut item = Item { inbox: inbox.to_owned(), row, read_up_to: if at <= read_before { at } else { 0 }, updates: Vec::new(), pull: json!({"reviewers": [], "checks": []}) };
         happened(&mut item, "Posted", at, "none");
         world.feeds.items.push(item);
         world.feeds.items.last_mut().expect("a card was just added")
@@ -259,4 +278,8 @@ fn website(world: &mut World, inbox: &str) {
     let data =
         json!({"media_type": "image/png", "width": 720, "height": 440, "size": PRICING.len(), "digest": "demo-pricing", "alt": "The pricing page with its three plans. Family stands out in red."});
     Card { kind: "image", level: "info", title: "The new pricing page", body: "Ready for a look before it goes live.", ago: 4 * HOUR, data }.post(world, inbox);
+    let note = |level, title, body, ago| Card { kind: "note", level, title, body, ago, data: json!({}) };
+    note("success", "The weekly export finished", "1,204 recipes and 88 shopping lists went to the archive in 41 seconds.", 50 * MINUTE).post(world, inbox);
+    note("info", "How the search move went, and what is left to do before the old index can go", SEARCH_MOVE, 80 * MINUTE).post(world, inbox);
+    note("info", "Rotate the deploy key before Friday", "The old one stops working on Saturday.", 26 * HOUR).post(world, inbox);
 }

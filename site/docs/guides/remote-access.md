@@ -112,10 +112,11 @@ A message that the agent never got stays in the chat as **Not sent**, with the r
 
 Tap the sidebar button, then **Inbox**. The list has the [inboxes](inbox.md) of every machine, each with its count of unread cards.
 
-- Tap a feed to read its cards, newest first. A dot marks an unread card. The feed counts as read after about two seconds, on the desktop too. A card that arrives while you look at the feed stays unread.
-- Tap a card for its full text, its chart or picture and its updates. A pull request also lists its reviewers and checks.
-- Swipe a card to the left to archive it. To bring it back, open **Archived** under the cards and swipe it again.
-- Tap the bell at the top of a feed to choose which of its cards notify you.
+- Tap a feed to read its cards, newest first, each with its whole text, chart or picture. **Show all** opens the rest of a very long note.
+- A dot marks an unread card. A card is read when its last line has gone off the top, or when you open or archive it. For the last cards, tap **Mark as read** on their day.
+- Tap a card for its updates. A pull request also lists its reviewers and checks.
+- Swipe a card to the right to mark it read or unread, and to the left to archive it. **Undo** brings it back for a few seconds. Later, open **Archived** under the cards and swipe it again.
+- Tap the gear at the top of a feed to show its cards in **Full** or **Short**, and to choose which of them notify you.
 
 Without a connection, the feeds stay in the list. You can still read the cards that the app loaded since you opened it. A change you make then does not wait for the connection: the app says that it did not happen.
 

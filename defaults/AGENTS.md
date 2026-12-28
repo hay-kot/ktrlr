@@ -5086,7 +5086,8 @@ the `ktrlr.workflow` and `ktrlr.workflow_item` props on the task. It has no
 - An `assignee` that renders empty assigns nothing. If the assignment fails,
   the task stays, and the run fails and shows the error on the node.
 
-An item is unread in an inbox when it changed after the inbox's seen mark.
+An item is unread when it changed after its read mark. It has one mark for
+every inbox it is in.
 Each source's poll replaces what it put in the inboxes it delivers to, and an
 inbox it no longer delivers to keeps what it holds. Deleting a workflow, or
 removing a node or a wire, never takes items out of an inbox: they stop getting
@@ -5128,7 +5129,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   renumbers that folder's inboxes; it refuses a non-sibling and `--position`
   with it. `ktrl inbox delete <inbox> [--force]` refuses
   while a deliver node names the inbox (the error lists the workflows), and with
-  `--force` deletes it with its memberships, seen mark and tags; those deliver
+  `--force` deletes it with its memberships and tags; those deliver
   nodes then show "no inbox ... on this machine". The items stay in the store.
 - `ktrl inbox folder create <name> [--parent <folder>]`, `update <folder> [--name ..]
   [--parent <folder> | --parent ""] [--position n] [--before <folder> | --before ""] [--collapsed true|false]` and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
@@ -5139,6 +5140,8 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   `next` in the answer is the cursor for the next page. `--archived` lists the
   archived items instead, newest archived first, each with `archived_at`,
   `archived_actor` and `archived_reason`.
+- `ktrl inbox item mark <item> [--read false] [--up-to <ms>]` marks an item read, in
+  every inbox it is in, or unread again. Archiving an item reads it too.
 - `ktrl inbox item show <item>` shows one item, the inboxes it is in, its
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
@@ -5206,8 +5209,8 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   messages. The answer lists `nodes` in run order, each with `received`,
   `emitted` (per port: `count` and up to 20 `sample` messages), `dropped`,
   `logs`, `error` and, for a deliver node, the `items` ids that would land.
-- `ktrl inbox seen <machine>/<inbox> [--up-to <ms>]` marks an inbox seen up to a
-  time (default now).
+- `ktrl inbox seen <machine>/<inbox> [--up-to <ms>]` marks every item of an
+  inbox read as it was at that time (default now). Nothing turns unread.
 - `ktrl workflow refresh [--workflow <machine>/<id> | --inbox <machine>/<id>]`
   polls the sources of that workflow, or of the workflows that deliver to that
   inbox, now, whatever their interval.
@@ -5224,7 +5227,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   into workflows and inboxes. The daemon does it once at start when
   `inbox/*.yaml` exists and `workflows/` does not: each sheet becomes a workflow
   with a generated id, each inbox node an inbox, each distinct folder name a
-  folder, and the items, events, seen marks, tags and script `kv` rows follow to
+  folder, and the items, events, read marks, tags and script `kv` rows follow to
   the new ids. Each sheet file is renamed to `.yaml.migrated`; nothing is
   deleted. `--dry-run` prints the plan and the row counts and changes nothing.
   Set `KTRLR_WORKFLOW_MIGRATE=manual` in the daemon's environment to skip the
@@ -5268,13 +5271,14 @@ column, newest first under Today, Yesterday, This week and Older, a dot on each
 unread one, and an Archived group below them (closed by default, read when it
 opens; its cards say Merged, Closed or Archived, and an archived card is never
 unread). A card shows whole: its level and Urgent, its kind and age, its title, and
-the body, highlights, chart or picture. A long body is cut with More, and a pull
+the body, highlights, chart or picture. A very long body is cut with Show all, which opens the rest in place, and a pull
 request or issue keeps to its facts (state, repository and number, CI, review,
-changed lines). A click opens the card in a side panel, which resizes from its
-edge, with everything it has and its updates. The gear in the bar sets which cards
-notify: every card, urgent only or none (`inbox.update --notify`). A click on a
-card's notification opens the card. An inbox counts as read after its tab has been open for about two
-seconds. When a machine does not answer, its label dims and the
+changed lines). Enter, `p` or the card's Open the card button opens the selected card in a side panel, which resizes from its
+edge, with everything it has and its updates. The gear in the bar sets how much of a card the
+list shows (`inbox.update --cards full|short`: the whole card, or its title and two lines with the
+selected card in the side panel) and which cards notify: every card, urgent only or none (`inbox.update --notify`). A click on a
+card's notification opens the card. A card is read once it went off the top of the
+list, or when it is selected, opened or archived. When a machine does not answer, its label dims and the
 connection strip at the bottom of the section names it with the reason; the
 other machines stay as they are. A workflow file the daemon refused shows its
 error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
@@ -5282,7 +5286,17 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `inbox.open {inbox?, item?}` opens an inbox (`<machine>/<id>`) as a tab
   in its own space (`inbox:<inbox>`), and the active session keeps its tabs
   (default: the selected one in the section, else the first). A tab that shows it already
-  is shown instead. `item` is a card's id: it opens in the side panel.
+  is shown instead. `item` is a card's id: it opens in the side panel, or in
+  the whole pane when the pane is narrow.
+- An inbox shows its cards in full, so they are read in the list, or short, with
+  two lines of text and the selected card in the side panel: Feed settings in its
+  bar, or `ktrl inbox update <inbox> --cards full|short`, on every device. A
+  very long note ends in Show all, which opens the rest in place.
+- `inbox.mark {item?, read?}` marks one card read or unread
+  (`inbox_item.mark` of the daemon); without `item` the selected one, and
+  without `read` its mark flips. In the tab, `u` does the same. A card is also read
+  once it went off the top of the list, or was selected, opened or archived,
+  and Mark as read on a day's row marks that day's cards.
 - `inbox.refresh {inbox?, workflow?}` polls sources now and answers at once:
   those of the workflows that deliver to `inbox`, or those of `workflow`
   (both `<machine>/<id>`). Without a target it polls the inbox of the focused
@@ -5310,12 +5324,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   search box does not have the keyboard: `j`/`k` or down/up
   (`inbox.next`, `inbox.prev`) move the selection through the open cards as the
   column shows them and scroll to it (the first press takes the first card, and the
-  ends hold); `o` or Enter (`inbox.open_url`) opens the item's link in the
-  browser; `e` archives; `r` refreshes the inbox; `p` (`inbox.details
-  {show?}`) opens or closes the selected card in the side panel; `shift-a` (`inbox.seen
-  {inbox?}`) marks the inbox seen now; `/` (`inbox.search {query?}`) puts the
+  ends hold); Enter (`inbox.details {show: true}`) opens the selected card and
+  `p` opens or closes it; `o` (`inbox.open_url`) opens the item's link in the
+  browser; `e` archives; `u` marks the card read or unread; `r` refreshes the
+  inbox; `shift-a` (`inbox.seen {inbox?}`) marks the whole inbox read; `/` (`inbox.search {query?}`) puts the
   keyboard in the search box, or sets the search with `query`; Esc
-  (`inbox.escape`) clears the search, then the selection. Each takes `pane` to
+  (`inbox.escape`) closes an opened card, clears the search, then the selection. Each takes `pane` to
   name the tab; without it the tab with the keyboard acts.
 - The search box at the top of the tab filters the loaded items, open and
   archived, in the same grammar as the Code filter: `author:octo,mona`

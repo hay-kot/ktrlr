@@ -9,14 +9,14 @@ import XCTest
 /// TEST_RUNNER_INBOX_SNAPSHOTS).
 @MainActor
 final class InboxTests: XCTestCase {
-    private func feed(_ id: String, _ name: String, folders: [String] = [], unread: UInt64 = 0, stale: Bool = false) -> Feed {
-        Feed(id: id, machine: id.machinePart, name: name, folders: folders, unread: unread, notify: "urgent", stale: stale)
+    private func feed(_ id: String, _ name: String, folders: [String] = [], unread: UInt64 = 0, stale: Bool = false, cards: String = "full") -> Feed {
+        Feed(id: id, machine: id.machinePart, name: name, folders: folders, unread: unread, notify: "urgent", cards: cards, stale: stale)
     }
 
     private func card(_ kind: String, _ title: String, hoursAgo: Double = 1, change: (inout Card) -> Void = { _ in }) -> Card {
         var card = Card(
-            id: "local/\(title)", kind: kind, title: title, url: nil, level: "info", urgent: false, atMs: Int64((Date().timeIntervalSince1970 - hoursAgo * 3600) * 1000), unread: false, lead: ["chart": "Chart", "image": "Image", "pr": "Pull request", "release": "Release"][kind, default: "Note"],
-            excerpt: "", hasMore: false, body: "", highlights: [], facts: nil, chart: nil, picture: nil, alt: "", digest: "", archived: nil)
+            id: "local/\(title)", kind: kind, title: title, url: nil, level: "info", urgent: false, atMs: Int64((Date().timeIntervalSince1970 - hoursAgo * 3600) * 1000), unread: false, wasUnread: false, lead: ["chart": "Chart", "image": "Image", "pr": "Pull request", "release": "Release"][kind, default: "Note"],
+            excerpt: "", showAll: nil, short: "", body: "", highlights: [], facts: nil, chart: nil, picture: nil, listPicture: nil, alt: "", digest: "", archived: nil)
         change(&card)
         return card
     }
@@ -47,8 +47,11 @@ final class InboxTests: XCTestCase {
                 $0.level = "error"
                 $0.urgent = true
                 $0.unread = true
+                $0.wasUnread = true
                 $0.excerpt = "The disk is full: **212 of 214 GB**."
-                $0.hasMore = true
+                $0.short = "The disk is full: 212 of 214 GB. Old photo copies take 96 GB of it, and the backup folder takes 61 GB."
+                $0.body = "The disk is full: **212 of 214 GB**.\n\nOld photo copies take 96 GB of it."
+                $0.showAll = "Show all, 30 more lines"
             },
             card("pr", "Import a recipe from a link", hoursAgo: 2) {
                 $0.lead = "Pull request"
@@ -64,6 +67,7 @@ final class InboxTests: XCTestCase {
             card("chart", "Today in numbers", hoursAgo: 6) { $0.chart = Self.figures },
             card("image", "The new pricing page", hoursAgo: 30) {
                 $0.picture = Picture(widest: 340, shape: 1.6)
+                $0.listPicture = Picture(widest: 272, shape: 1.6)
                 $0.alt = "Three plans"
             },
             card("note", "The weekly export finished", hoursAgo: 31) {
@@ -71,8 +75,12 @@ final class InboxTests: XCTestCase {
                 $0.level = "success"
                 $0.urgent = true
                 $0.unread = true
+                $0.wasUnread = true
             },
-            card("note", "Rotate the deploy key before Friday", hoursAgo: 32) { $0.excerpt = "The old one stops working on Saturday." },
+            card("note", "Rotate the deploy key before Friday", hoursAgo: 32) { 
+                $0.excerpt = "The old one stops working on Saturday."
+                $0.short = $0.excerpt
+            },
         ]
     }
 
@@ -111,20 +119,6 @@ final class InboxTests: XCTestCase {
 
     // MARK: Reading
 
-    func testAFeedCountsAsReadAfterItsTimeAndNotWhenThePersonLeft() async throws {
-        let hub = hub()
-        let model = FeedModel()
-        await model.open("local/1", hub: hub.makeStore())
-        let feed = try XCTUnwrap(hub.openedFeeds.first)
-        XCTAssertEqual(feed.reads, 1)
-
-        model.watch(true, for: .seconds(60))
-        model.watch(false)
-        model.watch(true, for: .zero)
-        while feed.seen == 0 { await Task.yield() }
-        XCTAssertEqual(feed.seen, 1, "only the time that ran out counts")
-    }
-
     func testTheArchiveIsReadWhileOlderCardsStillCome() async throws {
         let hub = hub()
         let model = FeedModel()
@@ -152,7 +146,61 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(model.view.open.cards.count, cards.count)
     }
 
+    func testACardIsReadOnceItWentOffTheTopAndNotWhenItWasNeverOnTheScreen() {
+        func cards(_ ids: [String], changed: [String: Int64] = [:]) -> [Card] {
+            ids.map { id in card("note", id) { $0.id = id; $0.atMs = changed[id] ?? 1 } }
+        }
+        func sight(_ spot: ReadingPlace.Spot, _ change: Int64 = 1) -> ReadingPlace.Sight { .init(spot: spot, change: change) }
+        let feed = cards(["new", "a", "b", "c", "d"])
+        var place = ReadingPlace()
+        for id in ["a", "b", "c"] { place.place(id, at: sight(.onScreen)) }
+        XCTAssertEqual(place.takePassed(in: feed), [], "the first card on the screen is not passed, and one that came in above it neither")
+        place.place("a", at: sight(.above))
+        XCTAssertEqual(place.takePassed(in: cards(["a", "new", "b", "c", "d"], changed: ["a": 2])), [], "it changed above the screen, where nobody saw it")
+        XCTAssertEqual(place.takePassed(in: feed), ["a"])
+        XCTAssertEqual(place.takePassed(in: feed), [], "a pass counts once, so an unread from another device stays")
+        // A fast scroll takes rows away before they say where they are.
+        place.place("d", at: sight(.onScreen))
+        place.leave("b")
+        place.leave("c")
+        XCTAssertEqual(place.takePassed(in: feed), ["b", "c"])
+
+        for id in ["c", "d"] { place.leave(id) }
+        XCTAssertEqual(place.takePassed(in: feed), [], "an opened card covers the feed")
+        place.comeBack("c")
+        place.comeBack("d")
+        XCTAssertEqual(place.takePassed(in: feed), [], "back from it, the cards that show are not passed")
+        place.leave("c")
+        XCTAssertEqual(place.takePassed(in: feed), ["c"], "a card that was on the screen again can be passed again")
+    }
+
+    func testADayAndASwipeMarkTheirCards() async throws {
+        let hub = hub()
+        let model = FeedModel()
+        await model.open("local/1", hub: hub.makeStore())
+        let feed = try XCTUnwrap(hub.openedFeeds.first)
+        try await model.mark([cards[0], cards[1]], read: true)
+        try await model.mark([cards[1]], read: false)
+        XCTAssertEqual(feed.marks, [cards[0].id: true, cards[1].id: false])
+    }
+
     // MARK: Actions
+
+    func testAnArchivedCardCanBeUndoneAndOneThatFailedHasNothingToUndo() async {
+        let hub = hub()
+        let store = hub.makeStore()
+        let actions = FeedActions()
+        actions.archive(cards[0], hub: store)
+        while actions.archivedLast == nil { await Task.yield() }
+        actions.undoArchive(hub: store)
+        XCTAssertNil(actions.archivedLast)
+        while hub.feedCalls.count < 2 { await Task.yield() }
+        XCTAssertEqual(hub.feedCalls, [.archive(cards[0].id, true), .archive(cards[0].id, false)])
+        hub.feedError = .Failed(kind: "unavailable", message: "attic cannot be reached")
+        actions.archive(cards[1], hub: store)
+        while actions.failure == nil { await Task.yield() }
+        XCTAssertNil(actions.archivedLast)
+    }
 
     func testAnActionWithoutAHubSaysSoAndSendsNothing() async throws {
         let hub = hub(link: .offline(reason: "away"))
@@ -187,10 +235,12 @@ final class InboxTests: XCTestCase {
     // MARK: Words
 
     func testACardIsSpokenWithWhatItShows() {
-        XCTAssertEqual(cards[0].spoken, "Unread, Problem, Urgent, The nightly backup did not finish, The disk is full: 212 of 214 GB.")
-        XCTAssertEqual(cards[1].spoken, "Import a recipe from a link, Pull request, Open, acme/recipes #214, CI failing, Approved")
-        XCTAssertTrue(cards[3].spoken.contains(", last "), "a chart says where its lines end: \(cards[3].spoken)")
-        XCTAssertTrue(cards[5].spoken.hasSuffix("Visits, 905. Sign ups, 18"), cards[5].spoken)
+        XCTAssertEqual(cards[0].spoken(isShort: false), "Unread, Problem, Urgent, The nightly backup did not finish, The disk is full: 212 of 214 GB.")
+        XCTAssertTrue(cards[0].spoken(isShort: false, isWhole: true).hasSuffix("Old photo copies take 96 GB of it."), "Show all is heard too")
+        XCTAssertTrue(cards[0].spoken(isShort: true).hasSuffix("the backup folder takes 61 GB."))
+        XCTAssertEqual(cards[1].spoken(isShort: false), "Import a recipe from a link, Pull request, Open, acme/recipes #214, CI failing, Approved")
+        XCTAssertTrue(cards[3].spoken(isShort: false).contains(", last "), "a chart says where its lines end: \(cards[3].spoken(isShort: false))")
+        XCTAssertTrue(cards[5].spoken(isShort: false).hasSuffix("Visits, 905. Sign ups, 18"), cards[5].spoken(isShort: false))
     }
 
     func testAChartSaysItsTimeOnTheClockOfItsOwnDay() throws {
@@ -291,6 +341,10 @@ final class InboxTests: XCTestCase {
         let hub = hub()
         hub.feedViews = ["local/1": view(cards), "local/2": view([]), "attic/5": view([], isLoaded: false, problem: "attic cannot be reached")]
         drawAll("feed", hub: hub, height: 2730) { FeedScreen(id: "local/1") }
+        let short = self.hub()
+        short.feedViews = hub.feedViews
+        short.current.feeds[0].cards = "short"
+        drawAll("feed-short", hub: short, height: 1400) { FeedScreen(id: "local/1") }
         drawAll("feed-empty", hub: hub) { FeedScreen(id: "local/2") }
         drawAll("feed-unreached", hub: hub) { FeedScreen(id: "attic/5") }
     }

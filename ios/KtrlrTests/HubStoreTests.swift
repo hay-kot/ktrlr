@@ -230,6 +230,7 @@ final class FakeHub: HubClient, @unchecked Sendable {
     enum FeedCall: Equatable {
         case archive(String, Bool)
         case notify(String, String)
+        case cards(String, String)
     }
 
     @Guarded var feedViews: [String: FeedView] = [:]
@@ -259,6 +260,11 @@ final class FakeHub: HubClient, @unchecked Sendable {
         if let feedError { throw feedError }
     }
 
+    func setFeedCards(inbox: String, cards: String) async throws {
+        feedCalls.append(.cards(inbox, cards))
+        if let feedError { throw feedError }
+    }
+
     func cardImage(item: String) async throws -> Data {
         guard let image else { throw HubError.Failed(kind: "not_found", message: "a fake has no image") }
         return image
@@ -268,7 +274,6 @@ final class FakeHub: HubClient, @unchecked Sendable {
 final class FakeFeed: OpenFeedProtocol, @unchecked Sendable {
     @Guarded var shown: FeedView
     let listener: FeedListener
-    @Guarded private(set) var seen = 0
     @Guarded private(set) var reads = 0
     @Guarded private(set) var more: [Bool] = []
     /// `loadMore` does not return while this is set.
@@ -285,7 +290,9 @@ final class FakeFeed: OpenFeedProtocol, @unchecked Sendable {
         more.append(archived)
         while holdsMore { await Task.yield() }
     }
-    func markSeen() async throws { seen += 1 }
+    @Guarded private(set) var marks: [String: Bool] = [:]
+    func markRead(items: [String]) async throws { for item in items { marks[item] = true } }
+    func markUnread(item: String) async throws { marks[item] = false }
 }
 
 final class FakeCard: OpenCardProtocol, @unchecked Sendable {
@@ -295,6 +302,7 @@ final class FakeCard: OpenCardProtocol, @unchecked Sendable {
 
     func view() -> CardView { shown }
     func reload() async throws {}
+    func markRead() async throws {}
 }
 
 extension FakeHub {

@@ -45,12 +45,15 @@ struct CardLead: View {
     private var trailing: some View {
         if card.urgent { Chip(text: "Urgent", tone: "danger").fixedSize() }
         if let archived = card.archived { Chip(text: archived, tone: "outline").fixedSize() }
-        Text(card.date, format: .relative(presentation: .numeric, unitsStyle: .narrow)).fixedSize()
-        if dot {
-            Circle()
-                .fill(card.unread ? theme.color("accent") : .clear)
-                .frame(width: dotSize, height: dotSize)
-                .accessibilityHidden(true)
+        // One mark, so a line that wraps never starts with a dot.
+        HStack(spacing: 7) {
+            Text(card.date, format: .relative(presentation: .numeric, unitsStyle: .narrow)).fixedSize()
+            if dot {
+                Circle()
+                    .fill(card.unread ? theme.color("accent") : .clear)
+                    .frame(width: dotSize, height: dotSize)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -84,17 +87,18 @@ extension Card {
         }
     }
 
-    private var plainExcerpt: String {
+    private static func plain(_ markdown: String) -> String {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: excerpt, options: options)).map { String($0.characters) } ?? excerpt
+        return (try? AttributedString(markdown: markdown, options: options)).map { String($0.characters) } ?? markdown
     }
 
     /// A card of the feed in words. The body is in it as the feed shows it, without its Markdown marks.
-    var spoken: String {
+    func spoken(isShort: Bool, isWhole: Bool = false) -> String {
         let facts = facts.map { [StatusTable.pr[$0.state]?.label, $0.place, StatusTable.ci[$0.ci]?.label, StatusTable.review[$0.review]?.label] } ?? []
         // The level is in the icon's shape and colour when the label is the kind's, so it is said here.
-        let words = [unread ? "Unread" : nil, outcome?.label, urgent ? "Urgent" : nil, archived, title, leadSaysLevel ? nil : lead] + facts + highlights
-        return (words + [plainExcerpt] + (chart.flatMap { ChartCard.of($0) }.map { [$0.title, $0.spoken] } ?? []) + [alt]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        let words = [unread ? "Unread" : nil, outcome?.label, urgent ? "Urgent" : nil, archived, title, leadSaysLevel ? nil : lead] + facts
+        if isShort { return (words + [short]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ") }
+        return (words + highlights + [Self.plain(isWhole ? body : excerpt)] + (chart.flatMap { ChartCard.of($0) }.map { [$0.title, $0.spoken] } ?? []) + [alt]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

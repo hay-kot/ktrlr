@@ -47,6 +47,7 @@ protocol HubClient: AnyObject, Sendable {
     func card(_ item: String, listener: CardListener) -> any OpenCardProtocol
     func archiveCard(item: String, archived: Bool) async throws
     func setFeedNotify(inbox: String, notify: String) async throws
+    func setFeedCards(inbox: String, cards: String) async throws
     func cardImage(item: String) async throws -> Data
 }
 

@@ -250,7 +250,7 @@ impl AppWindow {
         let force = a.get("force").and_then(Value::as_bool) == Some(true);
         if person && !confirmed {
             let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&inbox)).unwrap_or_else(|| inbox.clone());
-            let detail = format!("{name} is removed from {}, with its seen mark and tags. Its items stay in the store.", machine_label(crate::address::machine_name(&inbox)));
+            let detail = format!("{name} is removed from {}, with its tags. Its items stay in the store.", machine_label(crate::address::machine_name(&inbox)));
             self.ask("Delete inbox?", &detail, "Delete inbox", "inbox.delete", json!({ "inbox": inbox, "confirmed": true }), window, cx);
             return Ok(json!({ "asked": true }));
         }

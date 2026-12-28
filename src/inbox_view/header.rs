@@ -98,14 +98,24 @@ impl InboxView {
             };
             [command("start-session", Icon::Play, "Start session (s)", "inbox.start_session"), command("send", Icon::Send, "Send to session (shift-s)", "inbox.send")]
         });
-        div().flex().flex_none().items_center().gap(z(2.0)).children(handoff.into_iter().flatten()).child(open).child(copy).child(archive).child(self.actions_button(item, place, cx))
+        // A card's own click only selects it in a full feed, so the way to its updates and sessions is a button too.
+        let details = (place == Place::Card).then(|| {
+            let id = item.id.clone();
+            sidebar_icons::row_button(key("details"), Icon::Sidebar).debug_selector(selector("details")).tooltip(tip("Open the card (Enter)")).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.select(id.clone(), cx);
+                this.show_details(true, cx);
+            }))
+        });
+        div().flex().flex_none().items_center().gap(z(2.0)).children(handoff.into_iter().flatten()).children(details).child(open).child(copy).child(archive).child(self.actions_button(item, place, cx))
     }
 
-    /// The ⋮: Start session and Send to session, then the `actions.yml` actions that apply to this item's kind.
+    /// The ⋮: Mark as read or unread, Start session and Send to session, then the `actions.yml` actions that apply to this item's kind.
     fn actions_button(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let actions: Vec<crate::actions::Action> = self.actions.iter().filter(|a| a.applies(&item.kind)).cloned().collect();
         let key = format!("{}-actions-{}", place.prefix(), item.id);
         let (anchors, anchor, id) = (self.anchors.clone(), key.clone(), item.id.clone());
+        let mark_read = self.mark_would_read(item);
         sidebar_icons::row_button(SharedString::from(key.clone()), Icon::MoreVertical)
             .relative()
             .child(self.anchors.track(key))
@@ -113,7 +123,7 @@ impl InboxView {
             .tooltip(tip("Actions"))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
-                cx.emit(InboxViewEvent::Actions { item: id.clone(), actions: actions.clone(), anchor: anchors.bounds(&anchor) });
+                cx.emit(InboxViewEvent::Actions { item: id.clone(), actions: actions.clone(), mark_read, anchor: anchors.bounds(&anchor) });
             }))
     }
 

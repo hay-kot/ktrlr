@@ -316,6 +316,8 @@ final class HubStore {
 
     func setFeedNotify(_ inbox: String, _ notify: String) async throws { try await writer().setFeedNotify(inbox: inbox, notify: notify) }
 
+    func setFeedCards(_ inbox: String, _ cards: String) async throws { try await writer().setFeedCards(inbox: inbox, cards: cards) }
+
     func cardImage(_ item: String) async throws -> Data { try await writer().cardImage(item: item) }
 
     /// The unread cards of every feed, for the sidebar.

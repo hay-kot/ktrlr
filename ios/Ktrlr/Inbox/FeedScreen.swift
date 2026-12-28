@@ -24,47 +24,56 @@ struct FeedScreen: View {
         VStack(spacing: 0) {
             PageHeader(title: feed?.name ?? "Feed") {
                 PageMark()
-                if let feed { NotifyMenu(feed: feed) }
+                if let feed { FeedMenu(feed: feed) }
             }
-            FeedCards(machine: id.machinePart, view: model.view) { await model.readMore(archived: $0) } reload: {
-                if store.isLive { await model.reload() } else { store.wake() }
-            }
+            FeedCards(machine: id.machinePart, feed: feed, model: model, isWatched: isWatched)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(theme.color("section_body"))
+        .overlay(alignment: .bottom) { UndoBar().padding(.bottom, ConnectionStrip.height + 8) }
         .overlay(alignment: .bottom) { ConnectionStrip() }
         .navigationTitle(feed?.name ?? "Feed")
         .noNavigationBar()
         .task { await model.open(id, hub: store) }
         .onChange(of: feed, initial: true) { _, feed in known = feed }
-        .onChange(of: isWatched, initial: true) { _, isWatched in model.watch(isWatched) }
-        .onDisappear { model.watch(false) }
     }
 }
 
-/// Which cards of the feed notify. The choice shows once the hub has it.
-private struct NotifyMenu: View {
+/// How the feed shows its cards, and which of them notify. A choice shows once the hub has it.
+private struct FeedMenu: View {
     @Environment(HubStore.self) private var store
     @Environment(FeedActions.self) private var actions
     let feed: Feed
 
+    private var spoken: String {
+        let cards = cardOptions().first { $0.word == feed.cards }?.label
+        return [notifyOptions().first { $0.word == feed.notify }?.label, cards].compactMap { $0 }.joined(separator: ", ")
+    }
+
     var body: some View {
         Menu {
+            Section("Cards in the list") {
+                choices(cardOptions(), chosen: feed.cards, identifier: "cards") { actions.setCards($0, of: feed, hub: store) }
+            }
             Section("Notify me about") {
-                ForEach(notifyOptions(), id: \.word) { option in
-                    Toggle(isOn: Binding(get: { feed.notify == option.word }, set: { _ in actions.setNotify(option.word, of: feed, hub: store) })) {
-                        Text(option.label)
-                        Text(option.about)
-                    }
-                    .accessibilityIdentifier("notify-\(option.word)")
-                }
+                choices(notifyOptions(), chosen: feed.notify, identifier: "notify") { actions.setNotify($0, of: feed, hub: store) }
             }
         } label: {
-            HeaderIcon(symbol: feed.notify == "muted" ? "bell.slash" : "bell")
+            HeaderIcon(symbol: "gearshape")
         }
-        .accessibilityLabel("Notifications")
-        .accessibilityValue(notifyOptions().first { $0.word == feed.notify }?.label ?? "")
-        .accessibilityIdentifier("feed-notify")
+        .accessibilityLabel("Feed settings")
+        .accessibilityValue(spoken)
+        .accessibilityIdentifier("feed-settings")
+    }
+
+    private func choices(_ options: [FeedOption], chosen: String, identifier: String, choose: @escaping (String) -> Void) -> some View {
+        ForEach(options, id: \.word) { option in
+            Toggle(isOn: Binding(get: { chosen == option.word }, set: { _ in choose(option.word) })) {
+                Text(option.label)
+                Text(option.about)
+            }
+            .accessibilityIdentifier("\(identifier)-\(option.word)")
+        }
     }
 }
 
@@ -74,10 +83,24 @@ struct FeedCards: View {
     @Environment(FeedActions.self) private var actions
     @Environment(\.theme) private var theme
     let machine: String
-    let view: FeedView
-    let readMore: (Bool) async -> Void
-    let reload: () async -> Void
+    let feed: Feed?
+    let model: FeedModel
+    let isWatched: Bool
     @State private var showsArchived = false
+    /// The very long notes that show all of their text.
+    @State private var whole: Set<String> = []
+    @State private var reading = ReadingPlace()
+    /// Where the cards start on the screen, under the day that is held there.
+    @State private var top: CGFloat = 0
+
+    private var view: FeedView { model.view }
+    private var isShort: Bool { feed?.cards == "short" }
+
+    private func readMore(_ archived: Bool) async { await model.readMore(archived: archived) }
+
+    private func reload() async {
+        if store.isLive { await model.reload() } else { store.wake() }
+    }
 
     var body: some View {
         if view.open.isLoaded {
@@ -116,23 +139,36 @@ struct FeedCards: View {
                 .treeRow()
             }
             ForEach(CardDayGroup.of(view.open.cards, now: Date())) { day in
-                Text(day.label).groupHeading(theme)
-                    .accessibilityAddTraits(.isHeader)
-                    .treeRow()
-                ForEach(day.cards, id: \.id, content: row)
+                Section {
+                    ForEach(day.cards, id: \.id) { card in
+                        row(card)
+                    }
+                } header: {
+                    DayBand(label: day.label, markRead: day.cards.contains(where: \.unread) ? { mark(day.cards) } : nil)
+                }
+                .listSectionSeparator(.hidden)
             }
-            if view.open.hasMore { more(archived: false) }
-            archive
-            if let problem = view.problem {
-                Text("Couldn't read the cards. \(problem)")
-                    .font(.footnote)
-                    .foregroundStyle(theme.color("muted"))
-                    .padding(TreeInset.edge)
-                    .accessibilityIdentifier("feed-problem")
-                    .treeRow()
+            Section {
+                if view.open.hasMore { more(archived: false) }
+                archive
+                if let problem = view.problem {
+                    Text("Couldn't read the cards. \(problem)")
+                        .font(.footnote)
+                        .foregroundStyle(theme.color("muted"))
+                        .padding(TreeInset.edge)
+                        .accessibilityIdentifier("feed-problem")
+                        .treeRow()
+                }
             }
+            .listSectionSeparator(.hidden)
         }
         .treeList()
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top = $0 }
+        .onChange(of: reading) {
+            guard isWatched else { return }
+            let passed = reading.takePassed(in: view.open.cards)
+            if !passed.isEmpty { Task { await model.markRead(passed) } }
+        }
         .refreshable { await reload() }
         .accessibilityIdentifier("feed-cards")
     }
@@ -180,15 +216,38 @@ struct FeedCards: View {
             .treeRow()
     }
 
+    private func mark(_ cards: [Card]) {
+        actions.mark(cards, read: true, in: model)
+    }
+
     private func row(_ card: Card) -> some View {
-        CardRow(card: card)
-            .treeRow()
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button(card.archived == nil ? "Archive" : "Bring back", systemImage: card.archived == nil ? "archivebox" : "tray.and.arrow.up") {
-                    actions.archive(card, hub: store)
+        CardRow(card: card, isShort: isShort, isWhole: whole.contains(card.id)) {
+            if whole.remove(card.id) == nil { whole.insert(card.id) }
+        }
+        // Before the row's own modifiers: around them it makes the list forget its insets, separator and background.
+        // With the card's change in the value, a card that changes is placed again.
+        .onGeometryChange(for: ReadingPlace.Sight.self) { [top, changed = card.atMs] row in
+            .init(spot: row.frame(in: .global).maxY <= top + DayBand.height ? .above : .onScreen, change: changed)
+        } action: { sight in
+            if card.archived == nil { reading.place(card.id, at: sight) }
+        }
+        .onAppear { reading.comeBack(card.id) }
+        .onDisappear { reading.leave(card.id) }
+        .treeRow()
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(card.archived == nil ? "Archive" : "Bring back", systemImage: card.archived == nil ? "archivebox" : "tray.and.arrow.up") {
+                actions.archive(card, hub: store)
+            }
+            .tint(theme.color("accent"))
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if card.archived == nil {
+                Button(card.unread ? "Read" : "Unread", systemImage: card.unread ? "envelope.open" : "envelope.badge") {
+                    actions.mark([card], read: card.unread, in: model)
                 }
                 .tint(theme.color("accent"))
             }
+        }
     }
 
     /// Asks for the older cards when it scrolls in, and again after a link came back. After a read that failed the person asks.
@@ -217,6 +276,115 @@ struct FeedCards: View {
     private struct Reached: Equatable {
         let count: Int
         let isLive: Bool
+    }
+}
+
+/// Which cards are on the screen, to tell which went off its top. A card is read once the person scrolled past it: one that was never on the
+/// screen, such as one that came in above, is not, and neither is a change that came after they saw it.
+struct ReadingPlace: Equatable {
+    enum Spot { case above, onScreen }
+
+    /// Where a card is, and which of its changes shows.
+    struct Sight: Equatable {
+        let spot: Spot
+        let change: Int64
+    }
+
+    private var onScreen: Set<String> = []
+    private var last: [String: Sight] = [:]
+    private var shown: [String: Int64] = [:]
+
+    mutating func place(_ card: String, at sight: Sight) {
+        last[card] = sight
+        switch sight.spot {
+        case .onScreen:
+            onScreen.insert(card)
+            shown[card] = sight.change
+        case .above: onScreen.remove(card)
+        }
+    }
+
+    mutating func leave(_ card: String) { onScreen.remove(card) }
+
+    /// A row that leaves under an opened card and comes back in the same place reports no new one.
+    mutating func comeBack(_ card: String) {
+        guard let sight = last[card], sight.spot == .onScreen else { return }
+        onScreen.insert(card)
+        shown[card] = sight.change
+    }
+
+    /// The cards that were on the screen as they are now, and are above everything on it. Each pass counts once, so a card that someone
+    /// marks unread later stays unread until it was on the screen again.
+    mutating func takePassed(in cards: [Card]) -> [String] {
+        guard let first = cards.firstIndex(where: { onScreen.contains($0.id) }) else { return [] }
+        let passed = cards[..<first].filter { shown[$0.id] == $0.atMs }.map(\.id)
+        for id in passed { shown[id] = nil }
+        return passed
+    }
+}
+
+/// A day's heading, which stays at the top while its cards scroll, with Mark as read while one of them is unread.
+struct DayBand: View {
+    static let height: CGFloat = 48
+
+    @Environment(\.theme) private var theme
+    let label: String
+    let markRead: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.color("foreground"))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let markRead {
+                Button("Mark as read", action: markRead)
+                    .buttonStyle(QuietButtonStyle())
+                    .accessibilityLabel("Mark \(label) as read")
+                    .accessibilityIdentifier("day-read-\(label)")
+            }
+        }
+        .lineLimit(1)
+        .textCase(nil)
+        .padding(.horizontal, TreeInset.edge)
+        .frame(maxWidth: .infinity, minHeight: Self.height)
+        .background(theme.color("raised"))
+        .overlay(alignment: .top) { Hairline().offset(y: -0.5) }
+        .overlay(alignment: .bottom) { Hairline() }
+        .listRowInsets(EdgeInsets())
+    }
+}
+
+/// Brings back the card that was archived last, for a few seconds after it went.
+struct UndoBar: View {
+    @Environment(HubStore.self) private var store
+    @Environment(FeedActions.self) private var actions
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Group {
+            if let card = actions.archivedLast {
+                HStack(spacing: 12) {
+                    Text("Archived \"\(card.title)\"")
+                        .font(.subheadline)
+                        .foregroundStyle(theme.color("foreground"))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Undo") { actions.undoArchive(hub: store) }
+                        .buttonStyle(QuietButtonStyle())
+                        .accessibilityIdentifier("archive-undo")
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.color("border")) }
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                .padding(.horizontal, 12)
+                .transition(.opacity)
+            }
+        }
+        .animation(.default, value: actions.archivedLast?.id)
     }
 }
 
