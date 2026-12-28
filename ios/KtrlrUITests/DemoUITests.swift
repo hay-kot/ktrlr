@@ -5,6 +5,8 @@ import XCTest
 final class DemoUITests: XCTestCase {
     private static let dark = ["-appearance.mode", "dark"]
     private static let light = ["-appearance.mode", "light"]
+    /// Light too when pictures are asked for: what these tests check is layout and behavior, the same in both.
+    private static let looks = [(dark, "dark")] + (ProcessInfo.processInfo.environment["POKE_SHOT_DIR"] == nil ? [] : [(light, "light")])
     private static let largeText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
 
     override func setUp() {
@@ -94,7 +96,7 @@ final class DemoUITests: XCTestCase {
     }
 
     func testTheKeyboardCoversNoFieldOfAnAskNorItsButton() throws {
-        for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+        for (look, name) in Self.looks {
             let app = launch(look)
             startDemo(app)
             openNeedsYou(app)
@@ -268,7 +270,7 @@ final class DemoUITests: XCTestCase {
     }
 
     func testACardsSwipesAndUndo() throws {
-        for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+        for (look, name) in Self.looks {
             let app = launch(look)
             startDemo(app)
             openNeedsYou(app)
@@ -368,7 +370,7 @@ final class DemoUITests: XCTestCase {
     }
 
     func testTheStripAtALargeTextSize() throws {
-        for (mode, name) in [(Self.dark, "dark"), (Self.light, "light")] {
+        for (mode, name) in Self.looks {
             let app = launch(mode + Self.largeText)
             try save(app, "demo-first-run-large-\(name).png")
             app.buttons["empty-try-demo"].tap()
