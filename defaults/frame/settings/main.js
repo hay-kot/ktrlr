@@ -556,8 +556,8 @@ export default class Settings extends View {
   // The app's switch (ui::switch): Switch owns the click, Enter, Space and the focus ring.
   toggle(t, id, on, onClick, disabled = false) {
     return Switch.new(id).checked(on).disabled(disabled).on_change((_next, cx) => onClick(null, cx))
-      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
-      .focus((el) => el.border_color(t.blocked))
+      .flex_none().cursor_pointer().rounded_full().p(1).border_1().border_color("#00000000")
+      .focus((el) => el.border_color(t.focus))
       .when(disabled, (el) => el.opacity(FADE.disabled))
       .child(SwitchFace.new(`${id}-face`, { on }));
   }
@@ -1278,8 +1278,8 @@ export default class Settings extends View {
     const off = Boolean(why) || pending;
     const sw = Switch.new(id).checked(on).disabled(off)
       .on_change((_next, cx) => this.toggleJob(row, cx))
-      .flex_none().rounded_full().border_1().border_color("#00000000")
-      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+      .flex_none().rounded_full().p(1).border_1().border_color("#00000000")
+      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.focus)))
       .child(SwitchFace.new(`${id}-face`, { on }));
     return h_flex().id(`${id}-slot`).flex_none().gap(6).items_center()
       .when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled))
@@ -1363,8 +1363,8 @@ export default class Settings extends View {
     const off = Boolean(why) || pending;
     const sw = Switch.new(id).checked(on).disabled(off)
       .on_change((_next, cx) => this.togglePlugin(row, cx))
-      .flex_none().rounded_full().border_1().border_color("#00000000")
-      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+      .flex_none().rounded_full().p(1).border_1().border_color("#00000000")
+      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.focus)))
       .child(SwitchFace.new(`${id}-face`, { on }));
     return div().id(`${id}-slot`).flex_none().when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled)).when(Boolean(why), (el) => el.tooltip(why)).child(sw);
   }
@@ -1597,8 +1597,8 @@ export default class Settings extends View {
       const on = Boolean(busy ? this.inputBusy[id].value ?? i.default : i.value ?? i.default);
       const sw = Switch.new(`st-input-sw-${id}`).checked(on).disabled(off)
         .on_change((_next, cx) => this.writeInput(i, !on, cx))
-        .flex_none().rounded_full().border_1().border_color("#00000000")
-        .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+        .flex_none().rounded_full().p(1).border_1().border_color("#00000000")
+        .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.focus)))
         .child(SwitchFace.new(`st-input-sw-${id}-face`, { on }));
       return slot.children(reset).child(div().when(off, (el) => el.opacity(busy ? FADE.inactive : FADE.disabled)).child(sw));
     }
@@ -2055,7 +2055,7 @@ export default class Settings extends View {
     if (row) return this.pluginSwitch(t, row, down.has(machine));
     const id = `st-plugin-${machine}/${entry.id}`;
     return div().id(`${id}-slot`).flex_none().opacity(FADE.disabled).tooltip(`Not on ${this.machineInText(machine)}`)
-      .child(Switch.new(id).checked(false).disabled(true).flex_none().rounded_full().border_1().border_color("#00000000").child(SwitchFace.new(`${id}-face`, { on: false })));
+      .child(Switch.new(id).checked(false).disabled(true).flex_none().rounded_full().p(1).border_1().border_color("#00000000").child(SwitchFace.new(`${id}-face`, { on: false })));
   }
 
   installedRow(t, entry, machine, down) {
@@ -2178,7 +2178,7 @@ export default class Settings extends View {
     return h_flex().id(id).flex_none().w_full().h(STRIP_HEIGHT).px(16).gap(8).items_center().border_t(1).border_color(t.border)
       .text_size(TEXT.detail).text_color(t.dim)
       .tooltip(lines.map((l) => `Couldn't connect to ${l.name}: ${l.error}`).join("\n"))
-      .child(svg("icons/ui/alert.svg").flex_none().size(ICON.row).text_color(t.blocked))
+      .child(svg("icons/ui/alert.svg").flex_none().size(ICON.row).text_color(t.warning))
       .child(div().flex_1().min_w(0).truncate().child(lines.length === 1 ? `Couldn't connect to ${lines[0].name}` : `${lines.length} machines unreachable`));
   }
 
@@ -2652,7 +2652,7 @@ export default class Settings extends View {
         .when(switchable, (el) => el.child(this.pluginSwitch(t, row, down.has(row.machine), true))))
       .when(Boolean(editing?.error), (el) => el.child(note("st-ppage-title-error", t.danger, editing.error)))
       .when(Boolean(row.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)))
-      .when(row.new, (el) => el.child(note(`st-plugin-new-${row.machine}-${id}`, t.blocked, `New on ${this.machineInText(row.machine)}: off until you turn it on.`)))
+      .when(row.new, (el) => el.child(note(`st-plugin-new-${row.machine}-${id}`, t.info, `New on ${this.machineInText(row.machine)}: off until you turn it on.`)))
       .when(switchable && hasJobs && !row.enabled, (el) => el.child(note("st-ppage-jobs-stop", t.muted, "Its jobs stop too while it's off.")));
   }
 
@@ -3441,7 +3441,7 @@ export default class Settings extends View {
           .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(facts))
           .when(appOwned, (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Updates itself with its own Ktrlr."))))
         .when(this.linger[m.name] !== undefined, el => el.child(div().id(`st-m-logout-${m.name}`)
-          .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
+          .text_color(t.warning).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
     if (m.link !== "connected" && m.error) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(m.error));
@@ -3569,8 +3569,8 @@ export default class Settings extends View {
       .py(5)
       .rounded(RADIUS.control)
       .cursor_pointer()
-      .bg(t.accent)
-      .text_color(t.accent_foreground)
+      .bg(t.primary)
+      .text_color(t.primary_foreground)
       .text_size(TEXT.field)
       .font_semibold()
       .hover((s) => s.opacity(0.9))
@@ -3771,7 +3771,7 @@ export default class Settings extends View {
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(RADIUS.control).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(TEXT.field).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(RADIUS.control).cursor_pointer().bg(t.primary).text_color(t.primary_foreground).text_size(TEXT.field).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready

@@ -2,13 +2,12 @@ use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
-use super::warm;
 use crate::settings::{color as c, z};
 use crate::ui::icons::{Icon, icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// The one action a form is for, in the theme's warm accent.
+    /// The one action a form is for, in the theme's `primary` (its accent unless set).
     Primary,
     /// Everything else: an outline.
     Secondary,
@@ -19,8 +18,8 @@ pub enum ButtonKind {
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A form button. `grow` makes it take the free width of its row; `kbd` shows
-/// a key chip after the label. An enabled primary is the full warm accent with
-/// ink picked for contrast; a disabled button is neutral, ignores clicks and
+/// a key chip after the label. An enabled primary is the full `primary` with
+/// `primary_foreground` ink; a disabled button is neutral, ignores clicks and
 /// shows a not-allowed cursor.
 ///
 /// `Button::icon` is a toolbar button that shows only an icon: a 28 px square
@@ -150,9 +149,9 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let primary = self.kind != ButtonKind::Secondary;
-        let fill = if self.kind == ButtonKind::Danger { super::danger() } else { warm() };
-        let ink = ink_on(fill);
+        let kind = self.kind;
+        let primary = kind != ButtonKind::Secondary;
+        let (fill, ink) = fill_and_ink(kind);
         let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
             (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
             (_, true) => (c("dim"), c("dim"), c("hover")),
@@ -196,8 +195,8 @@ impl RenderOnce for Button {
             .when(primary && self.disabled, |d| d.bg(c("raised")).border_1().border_color(c("border")))
             .when(!primary, |d| d.border_1().border_color(c("ring")))
             .when(!primary && self.selected, |d| d.bg(c("selected")).border_color(c("selected")))
-            .when(primary && icon_only, |d| d.border_1().border_color(transparent_black()))
-            .when_some(focus, |d, focus| d.track_focus(&focus).focus_visible(|s| s.border_color(warm())))
+            .when(primary && focus.is_some(), |d| d.border_1().border_color(transparent_black()))
+            .when_some(focus, |d, focus| d.track_focus(&focus).focus_visible(move |s| s.border_color(ring_of(kind))))
             .when(self.disabled, |d| d.cursor(CursorStyle::OperationNotAllowed))
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
@@ -208,6 +207,22 @@ impl RenderOnce for Button {
             .when_some(self.icon, |d, glyph| d.child(icon(glyph, 14.0, fg)))
             .when(!icon_only, |d| d.child(self.label))
             .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg)))
+    }
+}
+
+/// The fill of a filled button and the text on it.
+fn fill_and_ink(kind: ButtonKind) -> (Hsla, Hsla) {
+    match kind {
+        ButtonKind::Danger => (super::danger(), ink_on(super::danger())),
+        ButtonKind::Primary | ButtonKind::Secondary => (c("primary"), c("primary_foreground")),
+    }
+}
+
+/// A button's focus ring. On a filled one it is the ink: `focus` starts from the accent, as `primary` does, and would vanish on it.
+fn ring_of(kind: ButtonKind) -> Hsla {
+    match kind {
+        ButtonKind::Secondary => c("focus"),
+        ButtonKind::Primary | ButtonKind::Danger => fill_and_ink(kind).1,
     }
 }
 
@@ -255,7 +270,8 @@ pub fn kbd(keys: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::ink_on;
+    use super::{ButtonKind, fill_and_ink, hex_of, ink_on, ring_of};
+    use crate::settings::{self, Settings};
     use gpui::{Hsla, Rgba};
 
     fn hex(v: u32) -> Hsla {
@@ -267,6 +283,26 @@ mod tests {
         assert!(ink_on(hex(0xe5a33a)).l < 0.2, "hive");
         assert!(ink_on(hex(0xf5a524)).l < 0.2, "hive-light");
         assert!(ink_on(hex(0x1d4ed8)).l > 0.9);
+    }
+
+    #[test]
+    fn a_primary_and_the_focus_ring_follow_the_settings_colours_and_never_blocked() {
+        let paint = |colors: &[(&str, &str)]| {
+            let colors = colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            settings::set(Settings { theme: "graphite".into(), colors, ..Settings::default() });
+            (hex_of(fill_and_ink(ButtonKind::Primary).0), hex_of(crate::ui::form::ring(true)))
+        };
+        let pair = |fill: &str, ring: &str| (fill.to_owned(), ring.to_owned());
+        let plain = paint(&[]);
+        assert_eq!(paint(&[("blocked", "#ff00ff")]), plain);
+        assert_eq!(paint(&[("accent", "#22aa55")]), pair("#22aa55", "#22aa55"));
+        assert_eq!(paint(&[("primary", "#22aa55")]), pair("#22aa55", &plain.1));
+        assert_eq!(paint(&[("focus", "#22aa55")]), pair(&plain.0, "#22aa55"));
+        assert_eq!(hex_of(fill_and_ink(ButtonKind::Danger).0), hex_of(settings::color("danger")));
+        for kind in [ButtonKind::Primary, ButtonKind::Danger] {
+            assert_ne!(hex_of(ring_of(kind)), hex_of(fill_and_ink(kind).0), "{kind:?}: its ring vanishes on its fill");
+        }
+        assert_eq!(hex_of(ring_of(ButtonKind::Secondary)), "#22aa55");
     }
 
     struct Toolbar {

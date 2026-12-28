@@ -235,7 +235,7 @@ impl DiffView {
                         .text_size(z(tokens::text::BODY))
                         .text_color(c("muted"))
                         .tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into())
-                        .child(div().flex_none().size(z(6.0)).rounded_full().bg(ui::warm()))
+                        .child(div().flex_none().size(z(6.0)).rounded_full().bg(c("warning")))
                         .child(short)
                 }))
                 .child(

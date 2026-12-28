@@ -6,12 +6,12 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputState, Textarea, TextareaState};
 
-use super::{danger, warm};
+use super::danger;
 use crate::settings::{color as c, z};
 
-/// The border a control has: the warm ring while it holds the keyboard.
+/// The border a control has: the `focus` ring while it holds the keyboard.
 pub fn ring(focused: bool) -> Hsla {
-    if focused { warm() } else { c("ring") }
+    if focused { c("focus") } else { c("ring") }
 }
 
 /// A label above a control. `optional` adds a dim "(optional)" after it.

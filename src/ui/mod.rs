@@ -85,7 +85,7 @@ pub enum Tone {
     Outline,
     /// The theme's `accent`: an epic's progress, or any fact the person should notice first.
     Accent,
-    /// Amber (`warm`): a status that needs you or is still pending.
+    /// The theme's `blocked`: a status that needs you or is still pending. Only `status.rs` picks it.
     Warm,
     /// Green: a live session.
     Success,
@@ -99,7 +99,7 @@ impl Tone {
             Tone::Neutral => (c("chip_foreground"), Some(c("chip")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
             Tone::Accent => (c("accent"), Some(tint(c("accent"), Tint::Fill)), None),
-            Tone::Warm => (warm(), Some(tint(warm(), Tint::Fill)), None),
+            Tone::Warm => (c("blocked"), Some(tint(c("blocked"), Tint::Fill)), None),
             Tone::Success => (c("working"), Some(tint(c("working"), Tint::Fill)), None),
             Tone::Danger => (danger(), Some(tint(danger(), Tint::Fill)), None),
         }
@@ -109,12 +109,6 @@ impl Tone {
 /// Red for errors and blockers: the theme's `danger`, its palette red unless it sets one.
 pub fn danger() -> Hsla {
     c("danger")
-}
-
-/// The theme's warm accent (amber in Hive's themes): focus rings, primary
-/// buttons, the epic tone. The theme's `accent` is its blue.
-pub fn warm() -> Hsla {
-    c("blocked")
 }
 
 /// A small rounded label with an optional leading icon.
@@ -490,7 +484,7 @@ mod section_header_tests {
 
 #[cfg(test)]
 mod chip_tests {
-    use super::{Tone, c, chip, warm};
+    use super::{Tone, c, chip};
     use gpui::{AbsoluteLength, Styled};
 
     #[test]
@@ -500,9 +494,9 @@ mod chip_tests {
     }
 
     #[test]
-    fn accent_draws_the_themes_accent_and_warm_draws_the_amber_status_colour() {
+    fn accent_draws_the_themes_accent_and_warm_draws_the_blocked_status_colour() {
         assert_eq!(Tone::Accent.colors().0, c("accent"));
-        assert_eq!(Tone::Warm.colors().0, warm());
+        assert_eq!(Tone::Warm.colors().0, c("blocked"));
         assert_ne!(Tone::Accent.colors().0, Tone::Warm.colors().0);
     }
 }

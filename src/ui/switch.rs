@@ -1,7 +1,7 @@
 //! The switch: one yes or no that takes effect as it flips (Hayden, t-fycp7ivl: no checkboxes for
 //! on/off). A pill track with a round knob, the theme's `accent` when on and the `ring` track when
 //! off, in every theme. It is gpui-kit's `Switch` underneath, so a click, Enter and Space flip it,
-//! Tab reaches it, the keyboard's place shows as the warm focus ring, and a disabled one fades and
+//! Tab reaches it, the keyboard's place shows as the `focus` ring, and a disabled one fades and
 //! ignores the pointer. Mods draw the same face (`SwitchFace`) inside gpui-base's `Switch`.
 //!
 //! A list of independent options where each row is a setting (MCP servers, a feature list) takes a
@@ -14,7 +14,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
 
-use super::{tokens, warm};
+use super::tokens;
 use crate::settings::{color as c, z};
 
 /// The track, unzoomed px.
@@ -119,7 +119,9 @@ impl RenderOnce for Switch {
             .rounded_full()
             .border_1()
             .border_color(transparent_black())
-            .focus_visible(|s| s.border_color(warm()))
+            // A gap, so the ring shows beside an on track: both start from the accent.
+            .p(z(1.0))
+            .focus_visible(|s| s.border_color(c("focus")))
             .when(self.disabled, |s| s.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
             .when(!self.disabled, |s| s.cursor_pointer())
             .child(face(on))
@@ -132,7 +134,10 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use super::Switch;
-    use gpui::{Context, Entity, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px};
+    use gpui::{
+        Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
+        point, px,
+    };
 
     struct Harness {
         on: bool,
@@ -143,13 +148,15 @@ pub(crate) mod tests {
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let (changes, view) = (self.changes.clone(), cx.entity());
-            div().size_full().child(Switch::new("sw", self.on).disabled(self.disabled).on_change(move |next, _, cx| {
-                changes.set(changes.get() + 1);
-                view.update(cx, |h, cx| {
-                    h.on = next;
-                    cx.notify();
-                });
-            }))
+            div().size_full().flex().items_start().child(div().debug_selector(|| "face".into()).absolute().top(px(200.0)).child(super::face(self.on))).child(
+                div().debug_selector(|| "switch".into()).flex_none().child(Switch::new("sw", self.on).disabled(self.disabled).on_change(move |next, _, cx| {
+                    changes.set(changes.get() + 1);
+                    view.update(cx, |h, cx| {
+                        h.on = next;
+                        cx.notify();
+                    });
+                })),
+            )
         }
     }
 
@@ -168,6 +175,15 @@ pub(crate) mod tests {
         cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
         cx.simulate_event(KeyUpEvent { keystroke });
         cx.run_until_parked();
+    }
+
+    /// The ring and an on track both start from the accent, so without the gap a focused switch looks like any other.
+    #[gpui::test]
+    fn the_ring_stands_a_gap_away_from_the_track(cx: &mut TestAppContext) {
+        let (_, _, cx) = harness(cx, false);
+        let (outer, face) = (cx.debug_bounds("switch").unwrap().size, cx.debug_bounds("face").unwrap().size);
+        let ring_and_gap = crate::settings::z(2.0) + px(2.0);
+        assert_eq!((outer.width - face.width, outer.height - face.height), (ring_and_gap, ring_and_gap));
     }
 
     #[gpui::test]

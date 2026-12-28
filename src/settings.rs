@@ -148,8 +148,7 @@ const HIVE_LIGHT: Palette = Palette {
         ("ring", "#b0b9c6"),
         // The palette's ansi10, about 4:1 on white.
         ("working", "#3f8a36"),
-        // The accent itself: dialog primaries (`ui::warm`) take `blocked`, and a lemon one beside the amber
-        // focus ring and checkboxes read as two ambers.
+        // The accent itself: a lemon beside the amber primaries and switches read as two ambers.
         ("blocked", "#f5a524"),
         ("done", "#4b5568"),
         ("idle", "#99a3b2"),
@@ -577,10 +576,35 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     t
 }
 
+/// The least contrast of text on what it sits on (WCAG AA).
+const TEXT_CONTRAST: f32 = 4.5;
+
+/// The WCAG contrast of two opaque colors, 1 to 21.
+fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
+    let rgb = |color: gpui::Hsla| {
+        let c = color.to_rgb();
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        crate::vt::Rgb(byte(c.r), byte(c.g), byte(c.b))
+    };
+    crate::vt::contrast(rgb(a), rgb(b))
+}
+
 /// The shared components' colors, each from a final base color unless the
 /// theme sets it, so every theme (and every user theme) gets them, and a view
 /// or a mod names the role instead of picking a base color of its own.
 fn add_component_tokens(t: &mut Theme) {
+    // The label on a primary is `accent_foreground` where that reads on the fill, else near-black or white: a theme or a
+    // person who sets only `accent` or `primary` still gets a label they can read.
+    if !t.contains_key("primary_foreground")
+        && let Some(fill) = t.get("primary").or_else(|| t.get("accent")).and_then(|v| parse_hex(v))
+        && let Some(ink) = t.get("accent_foreground").and_then(|v| parse_hex(v))
+        && let Some(page) = t.get("surface").and_then(|v| parse_hex(v))
+        // A theme may give `#rrggbbaa`, and then the label sits on the mix with the page.
+        && let fill = page.blend(fill)
+        && contrast(ink, fill) < TEXT_CONTRAST
+    {
+        t.insert("primary_foreground".into(), crate::ui::button::hex_of(crate::ui::button::ink_on(fill)));
+    }
     for (token, from) in COMPONENT_TOKENS {
         if !t.contains_key(*token)
             && let Some(value) = t.get(*from).cloned()
@@ -726,7 +750,7 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // A quiet label beside text: a lane, "Recommended".
     ("chip", "raised"),
     ("chip_foreground", "muted"),
-    // The one filled action of a row or form; the dialog's call to action stays `blocked`.
+    // The one filled action of a row, a form or a dialog.
     ("primary", "accent"),
     ("primary_foreground", "accent_foreground"),
     ("secondary", "raised"),
@@ -1576,6 +1600,37 @@ fn every_theme_draws_a_softer_pane_focus_than_its_accent() {
         assert_ne!(Some(focus), t.get("accent").and_then(|v| parse_hex(v)), "{name}: pane_focus is the full accent");
         assert_ne!(Some(focus), t.get("surface").and_then(|v| parse_hex(v)), "{name}: pane_focus vanishes into the page");
     }
+}
+
+/// t-y1358amf: an ordinary control never wears the color of a blocked agent, and its label reads.
+#[test]
+fn every_theme_draws_primaries_and_focus_apart_from_blocked_with_a_readable_label() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let mut other = o.clone();
+        other.insert("blocked".into(), "#ff00ff".into());
+        let other = resolve(&p, &other);
+        for token in ["primary", "primary_foreground", "focus"] {
+            assert_eq!(t[token], other[token], "{name}: {token} is taken from blocked");
+        }
+        let hex = |token: &str| parse_hex(&t[token]).unwrap();
+        let label = contrast(hex("primary_foreground"), hex("primary"));
+        assert!(label >= TEXT_CONTRAST, "{name}: the label {} on {} is {label:.2}:1", t["primary_foreground"], t["primary"]);
+    }
+}
+
+#[test]
+fn a_primary_label_reads_on_an_accent_set_alone_and_an_own_one_stays() {
+    let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    let t = resolve(&GRAPHITE, &colors(&[("accent", "#1d4ed8")]));
+    assert!(contrast(parse_hex(&t["primary_foreground"]).unwrap(), parse_hex("#1d4ed8").unwrap()) >= TEXT_CONTRAST);
+    let t = resolve(&GRAPHITE, &colors(&[("accent", "#1d4ed8"), ("primary_foreground", "#224466")]));
+    assert_eq!(t["primary_foreground"], "#224466");
+    // A thin white over a dark page draws dark, so its white label stays.
+    let t = resolve(&GRAPHITE, &colors(&[("accent", "#ffffff30"), ("accent_foreground", "#ffffff")]));
+    assert_eq!(t["primary_foreground"], "#ffffff");
 }
 
 /// Every status (crate::status) is drawn in a token every theme has.

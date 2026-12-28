@@ -222,8 +222,8 @@ export default class Notifications extends View {
       .on_mouse_down("left", stay).on_click(press(onClick))
       // One click answers a pick-one ask, so only a pick-several ask has something picked to show.
       .when(multi && at < options.length, el => el.child(div().flex_none().size(16).mt(2).flex().items_center().justify_center().rounded(RADIUS.sm)
-        .border_1().border_color(on ? t.blocked : t.dim)
-        .when(on, el => el.bg(t.blocked).child(svg("icons/ui/check.svg").size(11).text_color(inkOn(t.blocked))))))
+        .border_1().border_color(on ? t.accent : t.dim)
+        .when(on, el => el.bg(t.accent).child(svg("icons/ui/check.svg").size(11).text_color(inkOn(t.accent))))))
       .child(words)
       .when(keys && at < 9, el => el.child(div().flex_none().w(12).flex().justify_end().text_size(TEXT.detail).text_color(t.dim).child(String(at + 1))));
     const rows = options.map((o, i) => {
@@ -279,7 +279,8 @@ export default class Notifications extends View {
   // The app's switch (ui::switch), as in Settings.
   toggle(t, id, on, onClick) {
     return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
-      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
+      .flex_none().cursor_pointer().rounded_full().p(1).border_1().border_color("#00000000")
+      .focus((el) => el.border_color(t.focus))
       .child(SwitchFace.new(`${id}-face`, { on }));
   }
   icon(t, n, program) {

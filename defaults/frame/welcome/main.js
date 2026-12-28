@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Switch } from "gpui-base";
-import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features, SwitchFace, shell } from "ktrlr";
+import { spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features, SwitchFace, shell } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -465,7 +465,7 @@ export default class Welcome extends View {
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
-  // The dialog's call to action is the warm accent (`ui::Button`'s Primary: blocked, with inkOn text); a
+  // The dialog's call to action is `ui::Button`'s Primary (`primary`, with `primary_foreground` text); a
   // disabled button keeps its place and reads in `dim`, not faded, so it stays legible on light themes.
   button(t, id, label, primary, onClick, icon, enabled = true) {
     return h_flex()
@@ -478,7 +478,7 @@ export default class Welcome extends View {
       .cursor_pointer()
       .text_size(TEXT.field)
       .font_medium()
-      .when(primary && enabled, (el) => el.bg(t.blocked).text_color(inkOn(t.blocked)).hover((s) => s.opacity(0.88)))
+      .when(primary && enabled, (el) => el.bg(t.primary).text_color(t.primary_foreground).hover((s) => s.opacity(0.88)))
       .when(primary && !enabled, (el) => el.bg(t.raised).border_1().border_color(t.border).text_color(t.dim))
       .when(!primary && enabled, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
       .when(!primary && !enabled, (el) => el.text_color(t.dim))
@@ -826,8 +826,8 @@ export default class Welcome extends View {
   // The app's switch (ui::switch), as in Settings > Features.
   toggle(t, id, on, onClick) {
     return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
-      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
-      .focus((el) => el.border_color(t.blocked))
+      .flex_none().cursor_pointer().rounded_full().p(1).border_1().border_color("#00000000")
+      .focus((el) => el.border_color(t.focus))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(SwitchFace.new(`${id}-face`, { on }));
   }

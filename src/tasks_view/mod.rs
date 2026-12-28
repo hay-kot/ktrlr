@@ -1152,7 +1152,7 @@ impl TasksView {
         let status = daemon::status();
         let link = Link::parse(status.state);
         let (dot, word) = match link {
-            Link::Connected if status.newer => (ui::warm(), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
+            Link::Connected if status.newer => (c("warning"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
             Link::Connected => (c(link.token()), String::new()),
             Link::Connecting => (c(link.token()), "starting the daemon\u{2026}".to_owned()),
             Link::Offline => (c(link.token()), status.error.unwrap_or_else(|| "the daemon is not running".into())),

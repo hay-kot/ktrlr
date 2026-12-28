@@ -8,6 +8,13 @@
 
 - A group of steps in a pi conversation no longer keeps its spinner after its work is done. It happened when the model thought without showing any words. Such a thought no longer leaves an empty row in the open group, and a group with only such thoughts is a plain **Thought 4s** with nothing to open.
 
+### Settings
+
+#### Fixes
+
+- Buttons, focused fields and dialog icons follow the theme's accent. In Graphite, Ink, Moss, Paper, Atom One Dark and other themes they had the color of an agent that needs you, so **Create session** and the field you type in looked like errors. The mark of a picked answer in a question follows the accent too.
+- `primary`, `primary_foreground` and `focus` in a theme or in `colors` of `settings.json` now change the app's own buttons and focus rings. Before, most of the app ignored them. The label on a button stays readable when you set only `accent` or `primary`.
+
 ## [0.1.353] - 2026-12-28
 
 ### Sessions

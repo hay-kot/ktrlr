@@ -200,7 +200,7 @@ export default class PageBar extends View {
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // A dev build says so, and whose: the installed app and a session's build otherwise look the same.
     const devChip = d => div().id("page-dev").flex_none().ml(8).h(20).px(7).flex().items_center().rounded(RADIUS.md)
-      .border_1().border_color(t.blocked).text_color(t.blocked).text_size(TEXT.detail).max_w(260).truncate()
+      .border_1().border_color(t.warning).text_color(t.warning).text_size(TEXT.detail).max_w(260).truncate()
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);
     // The bar's one counted button (BarButton): a mod's counted button in the bar slot looks the same.

@@ -300,7 +300,7 @@ impl PairPhone {
                         .gap(z(6.0))
                         .text_size(z(tokens::text::BODY))
                         .text_color(c("muted"))
-                        .child(crate::ui::icon(Icon::Alert, 14.0, crate::ui::warm()))
+                        .child(crate::ui::icon(Icon::Alert, 14.0, c("warning")))
                         .child(format!("Nothing answers on port {} here. Turn on Remote Login (System Settings > General > Sharing on a Mac) so the phone can connect.", facts.port)),
                 )
             })

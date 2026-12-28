@@ -30,7 +30,7 @@ fn label(lines: &[String]) -> Option<String> {
 /// The strip for `lines` (see `line`), or None while there are none. `id` names it for tests.
 pub fn strip(id: &'static str, lines: Vec<String>) -> Option<AnyElement> {
     let label = label(&lines)?;
-    Some(band(id, label, lines.join("\n"), super::warm(), c("dim")))
+    Some(band(id, label, lines.join("\n"), c("warning"), c("dim")))
 }
 
 /// The same strip for a view's own errors (a read or a write the daemon refused), in `danger`: the

@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 
-use super::{Icon, MenuAt, icon, input_style, popover, program_mark, warm};
+use super::{Icon, MenuAt, icon, input_style, popover, program_mark};
 use crate::settings::{color as c, z};
 
 /// Above the dialog the select sits in.
@@ -467,7 +467,7 @@ impl Select {
                         })
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
-                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
+                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, c("focus"))))
                         .into_any_element();
                     header.into_iter().chain(Some(item_row))
                 }))

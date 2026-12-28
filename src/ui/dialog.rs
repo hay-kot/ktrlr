@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::button::Button;
-use super::{Icon, icon, icon_button, warm};
+use super::{Icon, icon, icon_button};
 use crate::settings::{color as c, z};
 
 /// Above the window's other overlays and menus; a select's popover goes higher.
@@ -89,7 +89,7 @@ impl Dialog {
     }
 
     /// Whether the dialog deletes or removes something: then its header tile and its primary take
-    /// `danger`, so Enter never lands on a warm button that destroys.
+    /// `danger`, so Enter never lands on an ordinary-looking button that destroys.
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
         self
@@ -124,7 +124,7 @@ pub fn key_answer(key: &str, modifiers: &Modifiers, enter_types: bool) -> Option
 impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let narrow = self.narrow;
-        let (tile, glyph) = if self.danger { (super::danger(), super::danger()) } else { (warm(), c("focus")) };
+        let mark = if self.danger { super::danger() } else { c("focus") };
         let danger = self.danger;
         let actions = self
             .actions
@@ -142,7 +142,7 @@ impl RenderOnce for Dialog {
             .px(z(20.0))
             .border_b_1()
             .border_color(c("border"))
-            // The glyph in `focus`, the accent's ink: the warm fill itself is too pale for a glyph on a light theme.
+            // `focus`, not `accent`: a light theme's accent can be too pale for a glyph (hive-light), and its `focus` is the darker ink.
             .child(
                 div()
                     .flex()
@@ -151,10 +151,10 @@ impl RenderOnce for Dialog {
                     .justify_center()
                     .size(z(28.0))
                     .rounded(z(tokens::radius::LG))
-                    .bg(Hsla { a: 0.2, ..tile })
+                    .bg(Hsla { a: 0.2, ..mark })
                     .border_1()
-                    .border_color(Hsla { a: 0.34, ..tile })
-                    .child(icon(self.icon, 15.0, glyph)),
+                    .border_color(Hsla { a: 0.34, ..mark })
+                    .child(icon(self.icon, 15.0, mark)),
             )
             .child(
                 div()

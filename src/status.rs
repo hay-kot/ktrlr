@@ -521,7 +521,7 @@ impl RunStatus {
         }
     }
 
-    /// A running step is live work, the agents' working colour, not the warm accent.
+    /// A running step is live work, the agents' working colour, not the accent.
     pub fn token(self) -> &'static str {
         match self {
             RunStatus::Running | RunStatus::Succeeded => "working",

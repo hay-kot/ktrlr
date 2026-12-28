@@ -1126,7 +1126,7 @@ impl Render for WorkspaceView {
                 .gap(z(10.0))
                 .text_size(z(tokens::text::BODY))
                 .when(dirty, |d| {
-                    d.child(div().debug_selector(|| "ws-unsaved".into()).text_size(z(tokens::text::DETAIL)).text_color(ui::warm()).child(strings::UNSAVED))
+                    d.child(div().debug_selector(|| "ws-unsaved".into()).text_size(z(tokens::text::DETAIL)).text_color(c("warning")).child(strings::UNSAVED))
                         .child(Button::new("ws-discard", strings::DISCARD, ButtonKind::Secondary).compact().disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))))
                 })
                 .child(Button::new("ws-save", label, ButtonKind::Primary).compact().kbd(keys).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))

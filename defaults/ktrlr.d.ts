@@ -791,7 +791,8 @@ export function placement(): {
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
  *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
- *  (the bar on the row the keys act on, and what is selected), info (a plain notice, from ansi4),
+ *  (the ring of the field or control with the keyboard, the bar on the row the keys act on, and what
+ *  is selected), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
  *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
  *  under the pointer). Use the role, not a base color, so mods and views match.
@@ -880,7 +881,7 @@ export function shell(): {
  *      off, `shell().switch` in size. Every on/off setting is a switch, never a checkbox. gpui-base's
  *      Switch around it owns the click, Enter, Space and the focus:
  *        Switch.new("dark").checked(on).on_change((next, cx) => ...).disabled(!can)
- *          .rounded_full().border_1().border_color("#00000000").focus(el => el.border_color(theme().blocked))
+ *          .rounded_full().p(1).border_1().border_color("#00000000").focus(el => el.border_color(theme().focus))
  *          .child(SwitchFace.new("dark-face", { on }))
  *      and fade it with `shell().fade.disabled` while it is disabled.
  *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:

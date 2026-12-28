@@ -2699,7 +2699,7 @@ pub fn apply_theme(cx: &mut App) {
         "secondary": g("secondary"), "secondary_foreground": g("secondary_foreground"),
         "muted": g("raised"), "muted_foreground": g("muted"),
         "accent": g("hover"), "accent_foreground": g("foreground"),
-        "destructive": g("blocked"), "destructive_foreground": g("background"),
+        "destructive": g("danger"), "destructive_foreground": g("background"),
         "border": g("border"), "input": g("input"), "ring": g("ring"),
         "selection": g("selection"),
     });

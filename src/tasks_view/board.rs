@@ -157,7 +157,7 @@ impl TasksView {
             .py(z(10.0))
             .rounded(z(tokens::radius::LG))
             .border_1()
-            .border_color(if selected { ui::warm() } else { c("border") })
+            .border_color(if selected { c("focus") } else { c("border") })
             .bg(c("surface"))
             .cursor_pointer()
             .hover(|s| s.bg(c("raised")))

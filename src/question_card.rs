@@ -680,7 +680,7 @@ fn quiet_action(selector: String, label: &'static str, tip: String, on: bool, ac
 
 /// What is picked: a circle for one answer, a square for several.
 fn pick_mark(multi: bool, picked: bool) -> Div {
-    let fill = ui::warm();
+    let fill = c("accent");
     div()
         .flex()
         .flex_none()

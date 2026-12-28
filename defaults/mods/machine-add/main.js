@@ -210,7 +210,7 @@ export default class MachineAdd extends View {
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(this.linger[m.name]?.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(RADIUS.xl)
-      .bg(tint(t.blocked, "wash")).border_1().border_color(tint(t.blocked, "edge"))
+      .bg(tint(t.warning, "wash")).border_1().border_color(tint(t.warning, "edge"))
       .child(div().text_size(TEXT.field).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
       .child(div().text_size(TEXT.body).line_height("18px").text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))

@@ -416,16 +416,16 @@ impl DiffView {
     }
 
     fn publish_note(text: String) -> Div {
-        let warm = ui::warm();
+        let warning = c("warning");
         div()
             .px(z(12.0))
             .py(z(8.0))
             .rounded(z(tokens::radius::LG))
             .border_1()
-            .border_color(tokens::tint(warm, Tint::Edge))
-            .bg(tokens::tint(warm, Tint::Wash))
+            .border_color(tokens::tint(warning, Tint::Edge))
+            .bg(tokens::tint(warning, Tint::Wash))
             .text_size(z(tokens::text::BODY))
-            .text_color(warm)
+            .text_color(warning)
             .child(text)
     }
 
@@ -489,7 +489,7 @@ impl DiffView {
                     .flex_col()
                     .gap(z(10.0))
                     .child(ui::section_label("Review"))
-                    .child(ui::segmented().id("diff-publish-events").track_focus(&dialog.event_focus).when(event_marked, |d| d.border_color(ui::warm())).children(event)),
+                    .child(ui::segmented().id("diff-publish-events").track_focus(&dialog.event_focus).when(event_marked, |d| d.border_color(c("focus"))).children(event)),
             )
             .child(ui::text_area(&dialog.summary, format!("{keys} to post, Esc to cancel")));
         if let Some(status) = status {

@@ -98,11 +98,11 @@ fn a_planted_literal_colour_fails_the_guard() {
 
 /// Status colours have one owner (`src/status.rs`): a view asks the status for its token
 /// (`AgentStatus::token`, `PrState::token`...) instead of naming `c("working")`, so two views
-/// that show the same status draw the same colour. Amber that is not a status is `ui::warm()`.
+/// that show the same status draw the same colour. A caution that is no status is `warning`, and focus and selection are `focus`.
 /// `(file, text on the line, why)`.
 const STATUS_TOKEN_LINES: &[(&str, &str, &str)] = &[
     ("src/ui/mod.rs", "Tone::Success", "the success tone is the working green; statuses reach it through their tone"),
-    ("src/ui/mod.rs", "c(\"blocked\")", "ui::warm, the one name for amber that is not a status"),
+    ("src/ui/mod.rs", "Tone::Warm =>", "Tone::Warm: statuses reach it through their tone"),
     ("src/ui/copy_button.rs", "Icon::Check", "a copy's tick is success, not an agent status"),
     ("src/tasks_view/mod.rs", "Icon::StatusDone", "a task's done icon; tasks have their own status words"),
 ];
@@ -150,7 +150,7 @@ fn status_colours_come_from_status_rs_and_mods_tint_through_the_scale() {
         .collect();
     assert!(
         found.is_empty(),
-        "name a status's colour through src/status.rs (AgentStatus::token, PrState::token...) or ui::warm for amber, \
+        "name a status's colour through src/status.rs (AgentStatus::token, PrState::token...), a caution `warning` and focus `focus`, \
          and tint a mod's colour with tint(color, level). Found:\n{}",
         found.join("\n")
     );
@@ -307,6 +307,33 @@ fn amber_errors(file: &str, source: &str) -> Vec<String> {
     }
     let error = Regex::new(r"(?i)error|\bfail").unwrap();
     source.lines().enumerate().filter(|(_, line)| line.contains("t.blocked") && error.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
+}
+
+/// An ordinary control is not a blocked agent (t-y1358amf): a filled button is `t.primary`, a focus ring `t.focus`.
+fn blocked_controls(file: &str, source: &str) -> Vec<String> {
+    if file.starts_with("defaults/mods/win98/") || !file.ends_with(".js") {
+        return Vec::new();
+    }
+    let control = Regex::new(r"\.focus\(.*t\.blocked|\.bg\(t\.blocked\)").unwrap();
+    source.lines().enumerate().filter(|(_, line)| control.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
+}
+
+#[test]
+fn mods_never_draw_a_control_in_the_blocked_colour() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("defaults/mods"), "js", &mut paths);
+    files(&root.join("defaults/frame"), "js", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            blocked_controls(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(found.is_empty(), "a filled button is t.primary and a focus ring t.focus; t.blocked is only for what needs you. Found:\n{}", found.join("\n"));
+    assert_eq!(blocked_controls("defaults/mods/x/main.js", "  .focus((el) => el.border_color(t.blocked))").len(), 1, "the guard catches a planted focus ring");
+    assert_eq!(blocked_controls("defaults/mods/x/main.js", "el.bg(t.blocked).text_color(inkOn(t.blocked))").len(), 1);
 }
 
 #[test]

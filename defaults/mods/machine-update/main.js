@@ -119,7 +119,7 @@ export default class MachineUpdate extends View {
     const from = m?.link === "not_installed" ? "not installed" : m?.version ? `ktrl ${m.version}` : "unknown version";
     const facts = [current ? `ktrl ${m.version ?? hub}` : `${from} → ${hub}`, m ? (LINK_LABELS[m.link] ?? m.link) : "removed"].join(" · ");
     const note = run ? run.step : result ? result.message : current ? "Up to date." : m?.link === "offline" ? "Offline: it updates when it reconnects and you answer again." : "";
-    const color = run ? t.working : result ? (result.ok ? t.ansi2 : t.blocked) : t.dim;
+    const color = run ? t.working : result ? (result.ok ? t.ansi2 : t.danger) : t.dim;
     return v_flex().id(`mu-row-${name}`).w_full().min_h(52).px(16).py(10).gap(4).border_b_1().border_color(t.border)
       .child(h_flex().items_center().gap(10)
         .child(v_flex().flex_1().min_w(0).gap(3)

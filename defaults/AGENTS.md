@@ -3332,7 +3332,8 @@ Rules:
 - Use `theme()` colors so the mod follows the user's theme. Name the role,
   not a base color: `primary`/`primary_foreground` for a row's one filled
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
-  for the bar on the row the keys act on and what is selected, `info` for a
+  for the ring of a focused control, the bar on the row the keys act on
+  and what is selected, `info` for a
   plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
   for a tab, `panel_border` for the rim of a panel that floats over the page,
   `popover_hover` for a floating control under the pointer (`hover` is
@@ -3361,8 +3362,8 @@ Rules:
   `SwitchFace.new(id, { on })` from `ktrlr` (the app's track and knob,
   `shell().switch` in size) inside gpui-base's `Switch`, which owns the click,
   Enter, Space and focus: `Switch.new(id).checked(on).on_change((next, cx) =>
-  ...).rounded_full().border_1().border_color("#00000000").focus(el =>
-  el.border_color(theme().blocked)).child(SwitchFace.new(id + "-face", { on }))`.
+  ...).rounded_full().p(1).border_1().border_color("#00000000").focus(el =>
+  el.border_color(theme().focus)).child(SwitchFace.new(id + "-face", { on }))`.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

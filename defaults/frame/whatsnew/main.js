@@ -2,7 +2,7 @@
 // release range; only entries shown in full here count as presented.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { inkOn, theme, props, closeOverlay, presentUpdateNotes, updates, shell } from "ktrlr";
+import { theme, props, closeOverlay, presentUpdateNotes, updates, shell } from "ktrlr";
 import { versionHeader, releaseItems, devReleases } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -70,7 +70,7 @@ export default class WhatsNew extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(div().flex_1())
         .child(h_flex().id("wn-done").h(30).px(12).items_center().rounded(RADIUS.lg).cursor_pointer()
-          .text_size(TEXT.body).font_medium().bg(t.blocked).text_color(inkOn(t.blocked)).hover(s => s.opacity(0.88))
+          .text_size(TEXT.body).font_medium().bg(t.primary).text_color(t.primary_foreground).hover(s => s.opacity(0.88))
           .on_click(() => this.done()).child("Got it")));
   }
 }

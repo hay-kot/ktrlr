@@ -466,11 +466,11 @@ enum BoxLook {
 
 /// A box's edge and fill. The fill is never more than a wash, so the image under the box stays visible
 /// (Hayden, t-m6o5c547: a selected box filled with `comment_mark` hid what it pointed at). Selected takes the
-/// warm edge its highlighted card wears.
+/// accent its highlighted card's edge wears.
 fn box_colors(look: BoxLook) -> (Hsla, Option<Hsla>) {
     let edge = match look {
         BoxLook::Rest => c("info"),
-        BoxLook::Selected => ui::warm(),
+        BoxLook::Selected => c("accent"),
         BoxLook::Drawing => c(DRAG),
     };
     (edge, (look != BoxLook::Rest).then(|| tokens::tint(edge, tokens::Tint::Wash)))

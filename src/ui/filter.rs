@@ -21,7 +21,7 @@ use gpui_base::input::{InputEvent, InputState};
 
 use super::mono;
 use super::select::{popover_chrome, row, search_row};
-use super::{Icon, MenuAt, icon, input_style, popover, warm};
+use super::{Icon, MenuAt, icon, input_style, popover};
 use crate::settings::{color as c, z};
 
 const WIDTH: f32 = 280.0;
@@ -324,8 +324,8 @@ pub fn checkbox(checked: bool) -> Div {
         .size(z(15.0))
         .rounded(z(tokens::radius::SM))
         .border_1()
-        .border_color(if checked { warm() } else { c("ring") })
-        .when(checked, |d| d.child(icon(Icon::Check, 11.0, warm())))
+        .border_color(if checked { c("focus") } else { c("ring") })
+        .when(checked, |d| d.child(icon(Icon::Check, 11.0, c("focus"))))
 }
 
 fn row_element(menu: &Entity<FilterMenu>, id: &SharedString, index: usize, view: &RowView, at: bool) -> Stateful<Div> {
