@@ -80,6 +80,7 @@ struct CardDetail: View {
                 CardFactsLine(facts: facts)
                 CardBranchAndLabels(facts: facts)
             }
+            if card.kind == "question" { CardQuestion(card: card) }
             if !card.highlights.isEmpty { CardHighlights(points: card.highlights) }
             if !card.body.isEmpty {
                 MarkdownText(text: card.body)
@@ -222,6 +223,7 @@ extension Card {
         case "release": "Release"
         case "chart": "Chart"
         case "image": "Image"
+        case "question": "Question"
         default: "Note"
         }
     }

@@ -666,6 +666,35 @@ final class HubStoreTests: XCTestCase {
             options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], header: nil, multi: false, other: false, atMs: 1)
     }
 
+    private func ask(_ id: String) -> Ask {
+        let question = AskQuestion(id: "q1", header: nil, question: "Which first?", options: [AskOption(label: "One", description: nil, recommended: false)], multi: false, other: true)
+        return Ask(id: id, machine: "local", session: nil, sessionName: "review", agent: "claude", terminal: nil, body: nil, links: [], questions: [question], atMs: 1, end: nil)
+    }
+
+    func testAnAskAnsweredOnItsFeedCardLeavesNeedsYouAndKeepsItsDraftWhenItFails() async {
+        let hub = FakeHub()
+        var waiting = item("ask:local/ask-1", source: .ask)
+        waiting.ask = ask("local/ask-1")
+        let store = await connected(hub, items: [waiting])
+        let onCard = ask("ask-1")
+        store.draft(of: onCard).wrappedValue.reply = "Tomorrow"
+        XCTAssertEqual(store.draft(of: waiting.ask!).wrappedValue.reply, "Tomorrow", "both screens have one draft")
+
+        hub.answerError = .Failed(kind: "unanswered", message: "The hub did not answer.")
+        await store.send(.askReply(id: "ask-1", text: "Tomorrow"), for: onCard)
+        XCTAssertNotNil(store.answerFailure(onCard))
+        XCTAssertEqual(store.draft(of: onCard).wrappedValue.reply, "Tomorrow")
+
+        hub.answerError = nil
+        await store.send(.askReply(id: "ask-1", text: "Tomorrow"), for: onCard)
+        XCTAssertEqual(hub.answered, [.askReply(id: "ask-1", text: "Tomorrow")])
+        XCTAssertTrue(store.isSending(onCard) && store.needsYou.isEmpty, "it cannot go twice while the hub still lists it")
+        await store.send(.askReply(id: "ask-1", text: "Tomorrow"), for: onCard)
+        XCTAssertEqual(hub.answered.count, 1)
+        await push(hub, [])
+        XCTAssertEqual(store.draft(of: onCard).wrappedValue, AskDraft())
+    }
+
     private func push(_ hub: FakeHub, _ items: [NeedsYouItem]) async {
         hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], workspaces: [], needsYou: items))
         await flush()

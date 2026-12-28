@@ -43,12 +43,7 @@ private struct SessionNeedsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             QuestionHeader(title: item.askedBy, tag: item.header)
-            Text(item.question)
-                .font(.subheadline)
-                .foregroundStyle(theme.color("foreground"))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-            store.questionOptions(for: item, idStem: "session-needs-option-\(item.id)")
+            store.question(item, font: .subheadline, idStem: "session-needs-option-\(item.id)")
             QuestionFailure(message: store.answerFailure(item), typed: store.unsentWords(item))
         }
         .padding(12)

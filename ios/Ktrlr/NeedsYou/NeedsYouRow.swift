@@ -11,11 +11,7 @@ struct NeedsYouRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            Text(item.question)
-                .font(.body)
-                .foregroundStyle(theme.color("foreground"))
-                .fixedSize(horizontal: false, vertical: true)
-            store.questionOptions(for: item, idStem: "needs-option-\(item.id)")
+            store.question(item, font: .body, idStem: "needs-option-\(item.id)")
             if !item.unanswerable.isEmpty {
                 Text(item.unanswerable.map(\.label).joined(separator: " \u{00b7} "))
                     .font(.caption)

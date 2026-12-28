@@ -83,6 +83,7 @@ extension Card {
         case "release": "tag"
         case "chart": "chart.xyaxis.line"
         case "image": "photo"
+        case "question": "questionmark.bubble"
         default: "doc.text"
         }
     }

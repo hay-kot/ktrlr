@@ -86,6 +86,54 @@ final class QuestionCardTests: XCTestCase {
         XCTAssertEqual(menu.choices.map(\.enabled), [false, true, true])
     }
 
+    private let stores = Ask(
+        id: "local/ask-2", machine: "local", session: "local/s-9", sessionName: "old-photos", agent: "claude", terminal: nil, body: "The table has **2 million** rows.",
+        links: [AskLink(url: "https://example.com/plan", words: "The plan"), AskLink(url: nil, words: "/srv/plan.md")],
+        questions: [
+            AskQuestion(id: "q1", header: nil, question: "Which store?", options: [AskOption(label: "Table", description: nil, recommended: true), AskOption(label: "JSON (Recommended)", description: nil, recommended: false)], multi: false, other: true),
+            AskQuestion(id: "q2", header: nil, question: "Which checks?", options: [AskOption(label: "Unit", description: nil, recommended: false), AskOption(label: "Box", description: nil, recommended: false)], multi: true, other: false),
+        ], atMs: 1, end: nil)
+
+    private func askCard(_ ask: Ask, _ draft: AskDraft = AskDraft()) -> some View {
+        AskQuestions(ask: ask, draft: .constant(draft), enabled: true, idStem: "q") { _ in }
+            .padding(16)
+            .frame(width: width, alignment: .leading)
+            .background(Theme.hive.color("raised"))
+            .environment(\.theme, .hive)
+            .environment(\.colorScheme, .dark)
+    }
+
+    func testOnlyTheFlagOfAnAskRecommendsAndItsLabelStaysWhole() {
+        let flagged = QuestionChoice(label: "Table", detail: nil, flag: true)
+        XCTAssertTrue(flagged.isRecommended)
+        let marked = QuestionChoice(label: "JSON (Recommended)", detail: nil, flag: false)
+        XCTAssertFalse(marked.isRecommended)
+        XCTAssertEqual(marked.words, "JSON (Recommended)")
+    }
+
+    func testAnAskGoesAsOneAnswerWithTheNoteOnlyWhileItsFieldIsOpen() {
+        var draft = AskDraft()
+        draft.note = "Keep a copy"
+        XCTAssertNil(draft.answer(to: stores), "a note is no answer")
+        draft.given = ["q1": AnswerDraft(picks: [0], text: nil), "q2": AnswerDraft(picks: [0, 1], text: nil)]
+        let answers = [AskAnswerTo(id: "q1", answer: ["Table"]), AskAnswerTo(id: "q2", answer: ["Unit", "Box"])]
+        XCTAssertEqual(draft.answer(to: stores), .askEach(id: "local/ask-2", answers: answers, note: nil))
+        draft.beside = .note
+        XCTAssertEqual(draft.answer(to: stores), .askEach(id: "local/ask-2", answers: answers, note: "Keep a copy"))
+        draft.given["q1"] = nil
+        XCTAssertEqual(draft.answer(to: stores), .askEach(id: "local/ask-2", answers: [answers[1]], note: "Keep a copy"), "a skipped question has no answer")
+    }
+
+    func testAnAskDrawsItsStepsItsWordsAndItsEnd() {
+        let first = draw(askCard(stores), name: "ask-first")
+        XCTAssertGreaterThan(draw(askCard(stores, AskDraft(beside: .note, note: "Keep a copy")), name: "ask-note"), first, "the note has a field")
+        XCTAssertGreaterThan(draw(askCard(stores, AskDraft(beside: .reply, reply: "Ask me tomorrow")), name: "ask-reply"), first, "the reply has a field and a button")
+        let second = AskDraft(step: 1, given: ["q1": AnswerDraft(picks: [0], text: nil)])
+        XCTAssertNotEqual(picture(askCard(stores, second), name: "ask-second"), picture(askCard(stores), name: "ask-first-again"))
+        let end = AskEnd(questions: [AskAnswered(question: "Which store?", answer: "Table")], words: "Note: Keep a copy", line: "Answered by sam on phone", atMs: 1_797_100_651_780)
+        XCTAssertLessThan(draw(AskEnded(end: end).environment(\.theme, .hive).frame(width: width), name: "ask-ended"), first)
+    }
+
     func testLimitedKeepsTheNamedOptionsInOrder() {
         XCTAssertEqual(ask().limited(to: [2, 0]).options.map(\.label), ["Does not show", "Yes, it shows (Recommended)"])
     }

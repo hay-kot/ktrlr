@@ -12,6 +12,7 @@ struct CardRow: View {
     var isWhole = false
     var toggleWhole: () -> Void = {}
 
+    private var hasQuestion: Bool { card.kind == "question" && !isShort }
     private var showAll: String? { isShort ? nil : card.showAll.map { isWhole ? "Show less" : $0 } }
 
     var body: some View {
@@ -33,7 +34,7 @@ struct CardRow: View {
                 // The list offers a row a set height, and the stack then takes lines from the text while CardLead could still shrink.
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
-                .padding(.bottom, showAll == nil ? 14 : 6)
+                .padding(.bottom, showAll == nil && !hasQuestion ? 14 : 6)
                 .padding(.horizontal, TreeInset.edge)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -44,6 +45,8 @@ struct CardRow: View {
             .accessibilityLabel(card.spoken(isShort: isShort, isWhole: isWhole))
             .accessibilityValue(Text(card.date, format: .relative(presentation: .named)))
             .accessibilityIdentifier("card-\(card.kind)")
+            // Outside the row's button, which opens the card.
+            if hasQuestion { CardQuestion(card: card).padding(.horizontal, TreeInset.edge).padding(.bottom, 14) }
             if let showAll {
                 Button(showAll, action: toggleWhole)
                     .buttonStyle(QuietButtonStyle())

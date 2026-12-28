@@ -12,6 +12,7 @@ final class HubStore {
     private(set) var link: LinkState
     /// The answers the person gave, by item id, each until its question is gone from the hub's snapshot.
     private var givenAnswers: [String: GivenAnswer] = [:]
+    private var askDrafts: [String: AskDraft] = [:]
     /// The last answer given to each item, also after its question is gone: an earlier one that fails later says nothing.
     private var lastAnswers: [String: UUID] = [:]
     /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
@@ -100,6 +101,7 @@ final class HubStore {
         connecting = false
         pushedSnapshots = 0
         givenAnswers = [:]
+        askDrafts = [:]
         lastAnswers = [:]
         viaSsh = ssh
         let client = Self.makeClient(factory, relay)
@@ -250,6 +252,28 @@ final class HubStore {
 
     /// Why the last answer to the item did not go through.
     func answerFailure(_ item: NeedsYouItem) -> String? { givenAnswers[item.id]?.failure }
+
+    /// The item of an ask, also while its answer is on its way. A feed's card and `ask.list` can name an ask of the hub with and without
+    /// its machine.
+    private func item(of ask: Ask) -> NeedsYouItem? {
+        snapshot.needsYou.first { $0.ask?.bareId == ask.bareId }
+    }
+
+    func draft(of ask: Ask) -> Binding<AskDraft> {
+        Binding { self.askDrafts[ask.bareId] ?? AskDraft() } set: { self.askDrafts[ask.bareId] = $0 }
+    }
+
+    func isSending(_ ask: Ask) -> Bool {
+        item(of: ask).flatMap { givenAnswers[$0.id] }.map { $0.failure == nil } ?? false
+    }
+
+    func answerFailure(_ ask: Ask) -> String? { item(of: ask).flatMap(answerFailure) }
+
+    /// Sends the answers or the reply to an ask. One that no longer waits was settled elsewhere, and a new read says so.
+    func send(_ answer: Answer, for ask: Ask) async {
+        guard let item = item(of: ask) else { return await refresh() }
+        await send(answer, for: item)
+    }
 
     /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent.
     func answer(_ item: NeedsYouItem, option index: Int) async {
@@ -472,6 +496,8 @@ final class HubStore {
         self.snapshot = snapshot
         pushedSnapshots += 1
         let asked = Dictionary(snapshot.needsYou.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let waiting = Set(snapshot.needsYou.compactMap { $0.ask?.bareId })
+        askDrafts = askDrafts.filter { waiting.contains($0.key) }
         givenAnswers = givenAnswers.filter { id, given in asked[id].map(given.item.asksTheSame) ?? false }
     }
 }
@@ -487,7 +513,7 @@ private extension Answer {
         case .terminal(let terminal, _, _, _):
             let machine = terminal.split(separator: "/").dropLast().first.map(String.init) ?? "local"
             return PushTarget(machine: machine, session: nil, agent: nil, terminal: terminal)
-        case .ask:
+        case .ask, .askEach, .askReply:
             return nil
         }
     }
@@ -506,6 +532,10 @@ private struct GivenAnswer {
     let item: NeedsYouItem
     var draft: AnswerDraft?
     var failure: String?
+}
+
+extension Ask {
+    var bareId: String { id.hasPrefix("local/") ? String(id.dropFirst("local/".count)) : id }
 }
 
 extension NeedsYouItem {

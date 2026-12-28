@@ -9,12 +9,15 @@ struct QuestionChoice: Equatable {
     var enabled = true
     /// Its checkbox is on already, in the terminal.
     var picked = false
+    /// The flag of a `ktrl ask`. Nil for the other sources: an agent's own question tool has only a mark at the label's end.
+    var flag: Bool?
 
-    private static let recommended = " (Recommended)"
+    private static let mark = " (Recommended)"
 
-    /// Agents mark the answer they would pick at the end of its label. The answer goes back with the label as it came.
-    var isRecommended: Bool { label.hasSuffix(Self.recommended) }
-    var words: String { isRecommended ? String(label.dropLast(Self.recommended.count)) : label }
+    private var isMarked: Bool { flag == nil && label.hasSuffix(Self.mark) }
+    var isRecommended: Bool { flag ?? isMarked }
+    /// The answer goes back with the label as it came, also when the mark is not shown.
+    var words: String { isMarked ? String(label.dropLast(Self.mark.count)) : label }
 }
 
 /// Who asks: the status mark, the session's name, the ask's own tag as a small chip, then where and when. Used by the Needs you
@@ -62,8 +65,8 @@ struct QuestionHeader: View {
 
 /// The options of a question as a list, one row each over the whole width, with a border and a fill of its own so it reads as a button:
 /// the label, Recommended in words, the description, and a chevron (or a checkbox when several may be picked). One tap on a row
-/// answers. The last row, Reply, opens a text field when the ask takes an answer of the person's own, and a several-pick question gets
-/// a Submit button.
+/// answers. The last row, Answer in your own words, opens a text field when the question takes one, and a several-pick question gets a
+/// Submit button.
 struct QuestionOptions: View {
     @Environment(\.theme) private var theme
     let choices: [QuestionChoice]
@@ -73,8 +76,14 @@ struct QuestionOptions: View {
     let compact: Bool
     /// The accessibility identifier of option N is `<idStem>-N`.
     let idStem: String
+    /// Another question comes after this one.
+    let goesOn: Bool
     let pick: (Int) -> Void
     let submit: ([Int], String?) -> Void
+    /// Hears what is picked and typed before it is sent.
+    let keep: ((AnswerDraft) -> Void)?
+    /// The option of a one-pick question that was tapped before the person came back to it.
+    private let chosen: Int?
 
     @State private var checked: Set<Int>
     @State private var writing: Bool
@@ -83,8 +92,8 @@ struct QuestionOptions: View {
 
     /// `draft` is what the card starts with: an answer that failed is there to send again.
     init(
-        choices: [QuestionChoice], multi: Bool = false, other: Bool = false, enabled: Bool = true, compact: Bool = false, draft: AnswerDraft? = nil, idStem: String,
-        pick: @escaping (Int) -> Void, submit: @escaping ([Int], String?) -> Void
+        choices: [QuestionChoice], multi: Bool = false, other: Bool = false, enabled: Bool = true, compact: Bool = false, draft: AnswerDraft? = nil, idStem: String, goesOn: Bool = false,
+        pick: @escaping (Int) -> Void, submit: @escaping ([Int], String?) -> Void, keep: ((AnswerDraft) -> Void)? = nil
     ) {
         self.choices = choices
         self.multi = multi
@@ -94,6 +103,9 @@ struct QuestionOptions: View {
         self.idStem = idStem
         self.pick = pick
         self.submit = submit
+        self.goesOn = goesOn
+        self.keep = keep
+        chosen = multi ? nil : draft?.picks.first.map(Int.init)
         _checked = State(initialValue: multi ? draft.map { Set($0.picks.map(Int.init)) } ?? Self.picked(choices) : [])
         _writing = State(initialValue: draft?.text != nil)
         _text = State(initialValue: draft?.text ?? "")
@@ -123,6 +135,13 @@ struct QuestionOptions: View {
             }
         }
         .onChange(of: Self.picked(choices)) { _, now in checked = now }
+        .onChange(of: current) { _, now in keep?(now) }
+    }
+
+    /// Typed words take the place of the tap on a one-pick question.
+    private var current: AnswerDraft {
+        let picks = multi ? checked.sorted() : typed == nil || !writing ? [chosen].compactMap { $0 } : []
+        return AnswerDraft(picks: picks.map(UInt32.init), text: writing ? text : nil)
     }
 
     private func row(_ index: Int, _ choice: QuestionChoice) -> some View {
@@ -156,11 +175,12 @@ struct QuestionOptions: View {
                 }
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
-                if !multi { chevron("chevron.right") }
+                if !multi { chevron(chosen == index ? "checkmark" : "chevron.right") }
             }
         }
         .buttonStyle(AnswerRowStyle())
         .disabled(!enabled || !choice.enabled)
+        .accessibilityAddTraits(chosen == index ? .isSelected : [])
         .accessibilityIdentifier("\(idStem)-\(index + 1)")
     }
 
@@ -178,7 +198,7 @@ struct QuestionOptions: View {
                 focused = writing
             } label: {
                 HStack(spacing: 12) {
-                    Text("Reply")
+                    Text("Answer in your own words")
                         .font(.body)
                         .foregroundStyle(theme.color("foreground"))
                     Spacer(minLength: 8)
@@ -187,7 +207,6 @@ struct QuestionOptions: View {
             }
             .buttonStyle(AnswerRowStyle())
             .disabled(!enabled)
-            .accessibilityHint("Answer in your own words")
             .accessibilityIdentifier("\(idStem)-other")
             if writing {
                 HStack(spacing: 8) {
@@ -199,7 +218,7 @@ struct QuestionOptions: View {
                         .foregroundStyle(theme.color("foreground"))
                         .accessibilityIdentifier("\(idStem)-text")
                     if !multi {
-                        Button("Send") { submit([], typed) }
+                        Button(goesOn ? "Next" : "Send") { submit([], typed) }
                             .buttonStyle(.borderedProminent)
                             .tint(theme.color("accent"))
                             .disabled(!enabled || typed == nil)
@@ -214,7 +233,7 @@ struct QuestionOptions: View {
         Button {
             submit(checked.sorted(), writing ? typed : nil)
         } label: {
-            Text("Submit")
+            Text(goesOn ? "Next" : "Submit")
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
@@ -222,6 +241,21 @@ struct QuestionOptions: View {
         .tint(theme.color("accent"))
         .disabled(!canSubmit)
         .accessibilityIdentifier("\(idStem)-submit")
+    }
+}
+
+struct QuestionWords: View {
+    @Environment(\.theme) private var theme
+    let text: String
+    let font: Font
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(theme.color("foreground"))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
     }
 }
 
@@ -267,13 +301,13 @@ struct QuestionFailure: View {
 }
 
 extension NeedsYouItem {
-    /// A question of several picks answers through `itemAnswer`, so its options are enabled though they carry no one-tap answer. An ask
-    /// of several questions has neither: it is answered on the desktop.
+    /// A question of several picks answers through `itemAnswer`, so its options are enabled though they carry no one-tap answer. An ask of
+    /// several questions has neither: `AskQuestions` answers it.
     var choices: [QuestionChoice] {
-        options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: $0.answer != nil || multi, picked: $0.picked) }
+        options.map { QuestionChoice(label: $0.label, detail: $0.detail, enabled: $0.answer != nil || multi, picked: $0.picked, flag: source == .ask ? $0.recommended : nil) }
     }
 
-    var takesAnswer: Bool { other || choices.contains(where: \.enabled) }
+    var takesAnswer: Bool { ask != nil || other || choices.contains(where: \.enabled) }
 
     /// The options that are listed as words, since the phone cannot send them.
     var unanswerable: [NeedsYouOption] { source == .ask ? [] : zip(options, choices).filter { !$0.1.enabled }.map(\.0) }
@@ -289,6 +323,23 @@ extension NeedsYouItem {
 }
 
 extension HubStore {
+    /// The words and the answers of an item: the whole of a `ktrl ask`, or the one question of another source.
+    @ViewBuilder
+    func question(_ item: NeedsYouItem, font: Font, idStem: String) -> some View {
+        if let ask = item.ask {
+            askQuestions(ask, font: font, idStem: idStem)
+        } else {
+            QuestionWords(text: item.question, font: font)
+            questionOptions(for: item, idStem: idStem)
+        }
+    }
+
+    func askQuestions(_ ask: Ask, font: Font = .body, idStem: String) -> some View {
+        AskQuestions(ask: ask, draft: draft(of: ask), enabled: canWrite && !isSending(ask), font: font, idStem: idStem) { answer in
+            Task { await self.send(answer, for: ask) }
+        }
+    }
+
     /// The question card's callbacks for an item: a one-tap option, or picks and typed text.
     func questionOptions(for item: NeedsYouItem, idStem: String, compact: Bool = false) -> some View {
         QuestionOptions(
