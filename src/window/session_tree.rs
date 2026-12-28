@@ -269,6 +269,10 @@ impl Section {
     }
 }
 
+pub(super) fn is_chat(session: &str) -> bool {
+    crate::daemon::with_sessions(|d| d.items.get(session).is_some_and(|s| s["kind"] == "chat"))
+}
+
 impl AppWindow {
     /// The agent each conversation-view pane shows, by pane id, once its conversation has loaded.
     pub(super) fn conversation_agents(&self) -> HashMap<String, crate::sessions::PaneAgent> {
@@ -1342,8 +1346,7 @@ impl AppWindow {
             return None;
         }
         let pane = self.model.focused_pane()?;
-        let chat = crate::daemon::with_sessions(|d| d.items.get(&space).is_some_and(|s| s["kind"] == "chat"));
-        let label = if chat { "Open beside this chat" } else { "Open beside this session" };
+        let label = if is_chat(&space) { "Open beside this chat" } else { "Open beside this session" };
         Some((label.to_owned(), "panel-right", "pane.split", json!({ "direction": "right", "pane": pane, "view": VIEW, "props": { "inbox": inbox } }), false))
     }
 

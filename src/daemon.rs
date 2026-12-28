@@ -1359,6 +1359,10 @@ impl Shared {
                 request_shares();
             }
             request_task_groups();
+            // A machine that comes back sends a snapshot, which lists the asks. One that goes away sends only this.
+            if kind == "machine.removed" || self.link_changes(&data) {
+                request_asks();
+            }
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
             request_surfaces();
@@ -1384,6 +1388,11 @@ impl Shared {
         }
         let Some(name) = data["name"].as_str() else { return false };
         kind == "machine.updated" && data["link"] == "connected" && self.machines.items.get(name).is_none_or(|row| row["link"] != "connected")
+    }
+
+    fn link_changes(&self, data: &Value) -> bool {
+        let Some(name) = data["name"].as_str().filter(|_| data["link"].is_string()) else { return false };
+        self.machines.items.get(name).is_none_or(|row| row["link"] != data["link"])
     }
 
     /// Only a change to a new error is news: a reconnect that sends the same error again shows no second toast.
@@ -3763,6 +3772,25 @@ mod tests {
         list_asked("again after a list that failed");
         answer.send(()).unwrap();
         shows("s-5", &["ask-5"]);
+
+        let away = |when: &str, expected: &[(String, String)]| {
+            let deadline = std::time::Instant::now() + PATIENCE;
+            while ask_list().1 != expected {
+                assert!(std::time::Instant::now() < deadline, "{when}: {:?}", ask_list().1);
+                std::thread::yield_now();
+            }
+        };
+        *machines.lock().unwrap() = json!([{ "name": "local", "state": "connected" }, { "name": "box", "state": "offline", "error": "box is offline" }]);
+        send("event", json!({ "seq": 50, "machine": "local", "type": "machine.updated", "data": { "name": "box", "link": "offline" } }));
+        list_asked("after a machine went away");
+        answer.send(()).unwrap();
+        away("a machine that went away", &[("box".to_owned(), "box is offline".to_owned())]);
+
+        *machines.lock().unwrap() = json!([{ "name": "local", "state": "connected" }]);
+        send("event", json!({ "seq": 51, "machine": "local", "type": "machine.removed", "data": { "name": "box" } }));
+        list_asked("after a machine was removed");
+        answer.send(()).unwrap();
+        away("a machine that was removed", &[]);
     }
 
     #[test]

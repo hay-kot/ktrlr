@@ -17,7 +17,7 @@ Click the bell at the right end of the page bar.
 - **All**, **Finished** and **Other** filter the list. **Other** holds what workflows, mods and `ktrl notify` raised.
 - Click a row to go to its agent or session. The **×** marks it read and keeps it.
 
-The popup lists the newest 200 rows. When an agent asks a question with options, its answers are a list on its row. Click one, or press its number for the first question. **Decline** answers none. **More in Needs you** opens the question in [Needs you](conversation-view.md#answer-every-open-question-in-one-place), with its text and links and room for a note or a reply. An ask of several questions opens there too.
+The popup lists the newest 200 rows. When an agent asks a question with options, its answers are a list on its row. Click one, or press its number for the first question. **Decline** answers none. **More in Needs you** opens the question in [Needs you](conversation-view.md#answer-every-open-question-in-one-place), with its text and links and room for a note or a reply. An ask of several questions opens there too. With the Needs you feature off, that row goes to the session or chat that asked.
 
 ## Toasts
 
@@ -26,6 +26,7 @@ A toast is the one-line pop-up in the window's bottom-right corner. Its mark say
 - Toasts list one above another with the newest on top, none covering another. Pointing at a toast moves nothing: its tooltip shows the whole text, and Tab opens it in place. The bell lists every notification, including ones no longer shown as toasts.
 - A toast fades out when it goes, and the toasts above it slide down into its place. Close one with its **x** while the pointer is on the list and its place stays empty until the pointer leaves, so the next **x** does not slide under the pointer.
 - A toast that needs you has a terminal button that goes to the agent.
+- A question shows no toast while [Needs you](conversation-view.md#answer-every-open-question-in-one-place) is on screen, because the list there has it.
 - At most 3 show at once. A newer one pushes the oldest off; it stays unread in the bell's list.
 - A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the list, every toast's clock stops.
 - A notification older than 60 seconds when it reaches the app goes to the history with no toast, sound or desktop notification.

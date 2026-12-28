@@ -5,7 +5,7 @@
 // and again whenever notifications().changed moves.
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Switch, ScrollHandle } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell, tint } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell, tint, featureEnabled } from "ktrlr";
 import { relativeTime } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -139,9 +139,15 @@ export default class Notifications extends View {
     if (ids.length > 0) daemonCall("notification.read", { ids });
     closeOverlay(props().overlay);
   }
-  // The question on its full card. The row stays unread: nobody answered yet.
+  // Where a question shows on its full card: Needs you, or the session that asked while that feature is off.
+  placeOf(ask) {
+    if (featureEnabled("needs-you")) return { words: "More in Needs you", command: "needs_you.open", args: { ask: ask.id } };
+    return { words: "More where it was asked", command: "nav.go", args: { session: ask.session.replace(/^local\//, "") } };
+  }
+  // The row stays unread: nobody answered yet.
   openAsk(ask) {
-    run("needs_you.open", { ask: ask.id });
+    const place = this.placeOf(ask);
+    run(place.command, place.args);
     closeOverlay(props().overlay);
   }
   // Marks an entry read without going anywhere: it stays in the list, read.
@@ -181,7 +187,7 @@ export default class Notifications extends View {
     else return;
     cx.stop_propagation();
   }
-  // The ask's answers under its row, one full-width row each. What needs more room is in Needs you: the details and links, typed
+  // The ask's answers under its row, one full-width row each. What needs more room is on the full card: the details and links, typed
   // words, a note, a reply, and an ask of several questions.
   askChoices(t, ask) {
     const [question] = ask.questions;
@@ -214,7 +220,7 @@ export default class Notifications extends View {
       const links = ask.links?.length ?? 0;
       const more = [ask.body && "details", links > 0 && (links === 1 ? "1 link" : `${links} links`), "note", "reply"].filter(Boolean).join(", ");
       rows.push(row(`ask-${ask.id}-more`, options.length, false, () => this.openAsk(ask), v_flex().flex_1().min_w(0)
-        .child("More in Needs you").child(div().text_size(TEXT.detail).text_color(t.muted).child(more[0].toUpperCase() + more.slice(1)))));
+        .child(this.placeOf(ask).words).child(div().text_size(TEXT.detail).text_color(t.muted).child(more[0].toUpperCase() + more.slice(1)))));
     }
     const quiet = (id, label, usable, onClick) => div().id(id).h(24).px(8).flex().items_center().flex_none().rounded(RADIUS.md).text_size(TEXT.detail)
       .text_color(t.muted).opacity(usable ? 1 : shell().fade.disabled).on_mouse_down("left", stay)

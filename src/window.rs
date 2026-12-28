@@ -2506,6 +2506,13 @@ impl AppWindow {
             .collect()
     }
 
+    /// Whether the window draws a pane of the view `kind` now.
+    fn shows_pane_view(&self, kind: &str) -> bool {
+        let in_tab = self.model.active_tab().filter(|_| self.shows_tab()).into_iter().flat_map(|t| t.shown().visible_blocks());
+        let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::visible_blocks);
+        in_tab.chain(in_overlays).any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == kind))
+    }
+
     /// Gives each tasks pane in a tab its own tasks view, scoped as its props
     /// say, and drops the views of panes that are gone.
     fn sync_pane_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2873,6 +2880,12 @@ impl AppWindow {
     /// The inbox of the inbox view that has the keyboard, if one has.
     fn focused_inbox_view(&self, window: &Window, cx: &App) -> Option<String> {
         self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).map(|(v, _)| v.read(cx).inbox().to_owned())
+    }
+
+    /// No workflow fills a session's inbox, so `workflow.refresh` cannot refresh it. False when no such view has the keyboard.
+    fn refresh_focused_session_inbox(&self, window: &Window, cx: &mut App) -> bool {
+        let focused = self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).map(|(v, _)| v.clone());
+        focused.is_some_and(|view| view.update(cx, |v, cx| v.refresh_session(cx)))
     }
 
     /// The selected item of the inbox view that has focus (else the one in the focused pane), and whether it is archived now.
@@ -6946,7 +6959,9 @@ impl AppWindow {
             self.unread_terminals.insert(addr);
         }
         notification["read"] = json!({ "ids": [row["id"]] });
-        if delivery.toast {
+        // The question is in the list, and its toast would cover the cards.
+        let listed = row["source"] == "ask" && self.shows_pane_view(crate::needs_you::VIEW);
+        if delivery.toast && !listed {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
     }
@@ -10377,6 +10392,7 @@ impl AppWindow {
                 .detach();
                 self.answer(Ok(json!({ "starting": true })));
             }
+            "inbox.refresh" if a["inbox"].is_null() && a["workflow"].is_null() && self.refresh_focused_session_inbox(window, cx) => self.answer(Ok(json!({ "refreshing": true }))),
             "inbox.refresh" => {
                 // The daemon refreshes only this machine without a target, so a refresh of everything names every machine that answers.
                 let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "workflow").filter(|v| !v.is_empty())) {
@@ -19496,6 +19512,13 @@ mod tests {
             let own = this.run_as("pane.split", split.clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
             let content = this.model.tab("a").unwrap().root.find(&own).unwrap().content().cloned();
             assert!(matches!(&content, Some(Content::View { props, .. }) if props["session"] == "s-1" && props["inbox"].is_null()), "{content:?}");
+            // The `r` key names no inbox, and this one has no id yet.
+            this.sync_pane_views(window, cx);
+            let shown = this.inbox_views[&own].0.clone();
+            window.focus(&gpui::Focusable::focus_handle(shown.read(cx), cx), cx);
+            let reads = shown.read(cx).reads_sent();
+            assert_eq!(this.run_as("inbox.refresh", json!({}), true, window, cx), json!({ "refreshing": true }));
+            assert_eq!(shown.read(cx).reads_sent(), reads + 1, "the pane reads its list again");
             this.run_as("pane.close", json!({ "pane": own }), false, window, cx);
             this.model.focus_pane("pa");
             this.inbox_panel.as_ref().unwrap().0.clone().update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&listing)), cx));
@@ -19524,6 +19547,13 @@ mod tests {
             assert_eq!([&items[0]["label"], &items[1]["label"], &items[2]["label"]], ["This session's inbox", "Work / Alpha", "Beta"]);
             assert_eq!(items[0]["args"]["props"], json!({ "session": "s-1" }));
             this.run_as("overlay.close", json!({}), true, window, cx);
+            let of_kind = |kind: &str| crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "kind": kind, "state": "active", "path": "/r/app", "terminals": []})]);
+            of_kind("chat");
+            this.run_as("pane.split", split.clone(), true, window, cx);
+            let of_chat = this.copies[&this.overlays.last().unwrap().slot].inst.props["items"][0]["label"].clone();
+            assert_eq!((of_chat, this.beside_row("local/in-b").unwrap().0.as_str()), (json!("This chat's inbox"), "Open beside this chat"));
+            this.run_as("overlay.close", json!({}), true, window, cx);
+            of_kind("code");
             // The pick splits the pane the menu was for, whatever has the keyboard by then.
             this.model.focus_pane(&beside);
             let picked = this.run_as(items[2]["command"].as_str().unwrap(), items[2]["args"].clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
@@ -20588,6 +20618,42 @@ mod tests {
             assert_eq!((again["pane"].as_str(), again["tab"].clone()), (Some(pane.as_str()), opened["tab"].clone()), "one view");
             assert_eq!(needs_you.read(cx).armed(), Some("a2"));
             assert!(this.run_as("needs_you.open", json!({ "ask": "gone" }), false, window, cx)["error"].is_string());
+        });
+    }
+
+    #[test]
+    fn a_question_makes_no_toast_while_needs_you_is_on_screen() {
+        in_own_process_with("needs_you_toast", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    #[gpui::test]
+    fn needs_you_toast(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("needs_you_toast") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "work", "pa", "t1"));
+            this.window_active = true;
+            let mut raise = |this: &mut super::AppWindow, id: i64, source: &str| {
+                let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+                let before = toasts(this);
+                crate::daemon::push_notification_for_test(json!({ "id": id, "machine": "local", "at": crate::ui::time::stamp(super::unix_now_ms()), "event": "raised", "level": "needs",
+                    "title": "api asks", "body": "Ship it?", "source": source, "read_at": null }));
+                this.deliver_notifications(window, cx);
+                toasts(this) - before
+            };
+            this.model.select_tab("a");
+            assert_eq!(raise(this, 1, "ask"), 1, "Needs you is not open");
+            let tab = crate::model::Tab::with_pane("n", "Needs you", crate::layout::Node::block("pn", crate::layout::Content::View { view: crate::needs_you::VIEW.into(), props: json!({}) }));
+            this.model.add_space(crate::model::NEEDS_YOU_SPACE, "", "", tab);
+            this.model.select_tab("n");
+            assert_eq!(raise(this, 2, "ask"), 0, "the list has it");
+            assert_eq!(raise(this, 3, "backup"), 1, "the list has only questions");
+            this.model.select_tab("a");
+            assert_eq!(raise(this, 4, "ask"), 1, "its tab is behind another");
         });
     }
 

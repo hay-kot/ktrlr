@@ -283,7 +283,10 @@ impl AppWindow {
             _ if !person => Err("name the inbox in props.inbox: `ktrl inbox list` shows them".to_owned()),
             (many, _) => {
                 let divided = own.is_some();
-                let own = own.map(|args| ("This session's inbox".to_owned(), "inbox", command, args, false));
+                let own = own.map(|args| {
+                    let chat = args["props"]["session"].as_str().is_some_and(super::session_tree::is_chat);
+                    (if chat { "This chat's inbox" } else { "This session's inbox" }.to_owned(), "inbox", command, args, false)
+                });
                 let others = many.iter().enumerate().map(|(n, (name, id))| (name.clone(), "inbox", command, with(id), divided && n == 0));
                 let rows: Vec<crate::inbox_view::panel::MenuRow> = own.into_iter().chain(others).collect();
                 let anchor = self.inbox_choice_anchor(command, &args);

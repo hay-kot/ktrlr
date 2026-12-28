@@ -8,7 +8,7 @@ use gpui::*;
 use serde_json::Value;
 
 use super::{InboxView, Item};
-use crate::ask_card;
+use crate::ask_card::{self, Call};
 use crate::question_card::{Place, QuestionCard};
 use crate::settings::{color as c, z};
 use crate::ui::tokens;
@@ -81,15 +81,33 @@ impl InboxView {
         }
         let id = key.ask.clone();
         let card = ask_card::card_of(ask, Place::List, cx, move |this: &mut Self, card, call, cx| match call {
-            Some(call) => {
-                ask_card::send(card, call, cx, |_, _| {});
-            }
+            Some(call) => this.send_answer(card, call, cx),
             None => this.question_resized(&id, cx),
         });
         card.update(cx, |card, cx| card.set_armed(false, cx));
         let question = Question { card, focus: cx.focus_handle().tab_stop(true) };
         self.questions.insert(key.clone(), question.clone());
         question
+    }
+
+    fn send_answer(&mut self, card: Entity<QuestionCard>, call: Call, cx: &mut Context<Self>) {
+        let (ask, view) = (call.ask.clone(), cx.weak_entity());
+        let refused = ask.clone();
+        let replied = move |ok: bool, cx: &mut App| {
+            if !ok {
+                let _ = view.update(cx, |this, _| this.answered.remove(&refused));
+            }
+        };
+        if ask_card::send(card, call, cx, replied) {
+            self.answered.insert(ask);
+        }
+    }
+
+    /// Gives the list its keys back after typing was cut off, by a click, Esc or an arrow.
+    pub(super) fn heed_keys(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.cut_off) {
+            cx.notify();
+        }
     }
 
     fn question_resized(&mut self, ask: &str, cx: &mut Context<Self>) {
@@ -128,6 +146,10 @@ impl InboxView {
         let drawn = |key: &Key| open.contains(key.ask.as_str()) && if key.panel { in_panel == Some(key.ask.as_str()) } else { !list_hidden };
         let holder = self.questions.iter().find(|(_, question)| question.has_keys(window, cx)).map(|(key, _)| key.clone());
         let lost = holder.as_ref().is_some_and(|key| !drawn(key));
+        if let Some(key) = holder.as_ref().filter(|key| lost && !self.answered.contains(&key.ask)) {
+            self.cut_off = self.questions[key].card.read(cx).field_focused(window, cx);
+        }
+        self.answered.retain(|ask| open.contains(ask.as_str()));
         self.questions.retain(|key, _| open.contains(key.ask.as_str()));
         if lost {
             window.focus(&self.focus, cx);
@@ -273,6 +295,40 @@ mod tests {
         assert!(list_has_keys(&view, cx));
         press(cx, "1 enter");
         assert!(sent(cx).is_empty());
+    }
+
+    gpui::actions!(inbox_question_test, [ListKey]);
+
+    #[gpui::test]
+    fn text_typed_into_a_field_that_went_is_no_list_key(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, "full", pending());
+        let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = heard.clone();
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("e", ListKey, Some("view == inbox"))]);
+            cx.on_action(move |_: &ListKey, _| count.set(count.get() + 1));
+        });
+        press(cx, "e");
+        assert_eq!(heard.take(), 1, "the list has its keys");
+
+        click(cx, "question-text-box/ask-1");
+        press(cx, "n");
+        cx.simulate_input("ok ");
+        apply(&view, cx, "full", vec![row(settled())]);
+        press(cx, "e e");
+        assert_eq!(heard.take(), 0, "the rest of the note");
+        press(cx, "down e");
+        assert_eq!(heard.take(), 1, "an arrow gives them back");
+
+        apply(&view, cx, "full", vec![row(pending())]);
+        click(cx, "question-text-box/ask-1");
+        press(cx, "3");
+        cx.simulate_input("a view");
+        press(cx, "enter");
+        assert_eq!(sent(cx), [answer("a view")]);
+        apply(&view, cx, "full", vec![row(settled())]);
+        press(cx, "e");
+        assert_eq!(heard.take(), 1, "their own answer ended the typing");
     }
 
     #[gpui::test]

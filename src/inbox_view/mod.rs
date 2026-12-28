@@ -430,6 +430,10 @@ pub struct InboxView {
     /// The pictures of image cards, by item id and digest, so a picture that changed is read again.
     pictures: HashMap<(String, String), Picture>,
     questions: question::Questions,
+    /// Asks the person answered here, whose cards are still open.
+    answered: HashSet<String>,
+    /// The person's typing lost its field with its question. The letters still to come are text, not the list's keys.
+    cut_off: bool,
     /// The selection came from the keyboard, so its card shows the hover actions.
     keyboard: bool,
     focus: FocusHandle,
@@ -508,6 +512,8 @@ impl InboxView {
             pull: None,
             pictures: HashMap::new(),
             questions: HashMap::new(),
+            answered: HashSet::new(),
+            cut_off: false,
             details: props["details"].as_bool().unwrap_or(true),
             opened: kept_open.is_some(),
             scroll_to: kept_open.clone(),
@@ -727,10 +733,11 @@ impl InboxView {
             let now = now.map(str::to_owned);
             choices.iter().map(move |choice| ui::MenuEntry::item(choice.word, choice.label, None, now.as_deref() == Some(choice.word)).detail(choice.about))
         };
-        let mut entries = vec![ui::MenuEntry::Label("Cards in the list".into())];
-        entries.extend(choices(&CARDS, Some(&self.cards)));
-        // A session's inbox never notifies: its questions do that themselves.
+        let mut entries = Vec::new();
+        // The daemon refuses every change to a session's inbox, and it never notifies: its questions do that themselves.
         if self.session.is_none() {
+            entries.push(ui::MenuEntry::Label("Cards in the list".into()));
+            entries.extend(choices(&CARDS, Some(&self.cards)));
             entries.push(ui::MenuEntry::Label("Notify me about".into()));
             entries.extend(choices(&NOTIFY, self.notify.as_deref()));
         }
@@ -764,11 +771,22 @@ impl InboxView {
 
     /// No workflow fills a session's inbox, so there is only its list to read again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_some() { self.load(cx) } else { cx.emit(InboxViewEvent::Refresh) }
+        if !self.refresh_session(cx) {
+            cx.emit(InboxViewEvent::Refresh);
+        }
     }
 
-    fn has_inbox(&self) -> bool {
-        !self.inbox.ends_with('/')
+    /// Reads a session's inbox again. False for any other inbox.
+    pub fn refresh_session(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.is_some() {
+            self.load(cx);
+        }
+        self.session.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn reads_sent(&self) -> u64 {
+        self.reads_sent
     }
 
     fn settings_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1235,12 +1253,12 @@ impl InboxView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.reads_sent += 1;
         // A window test seeds the state it wants, and there is no daemon to ask.
         if cfg!(test) {
             return;
         }
         let (inbox, session) = (self.inbox.clone(), self.session.clone());
-        self.reads_sent += 1;
         let read = self.reads_sent;
         cx.spawn(async move |this, cx| {
             let loaded = cx.background_executor().spawn(async move { fetch(&inbox, session.as_deref()) }).await;
@@ -1497,6 +1515,8 @@ impl InboxView {
         let button = |id: &'static str, icon: Icon, words: String| {
             sidebar_icons::header_button(id, icon).debug_selector(move || id.into()).tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone().into())).into())
         };
+        let has_settings = !self.settings_entries().is_empty();
+        let settings_words = if has_settings { "Feed settings" } else { "This inbox has no settings" };
         ui::shell::bar()
             .pl(z(CARD_INSET))
             .child(
@@ -1529,12 +1549,12 @@ impl InboxView {
                     )
                     .children((!self.fold_actions).then(|| button("inbox-refresh", Icon::Retry, "Refresh (r)".into()).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
                     .child(
-                        button("inbox-settings", Icon::Settings, "Feed settings".into())
-                            .when(!self.has_inbox(), |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                        button("inbox-settings", Icon::Settings, settings_words.into())
+                            .when(!has_settings, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
                             .relative()
                             .child(self.anchors.track("inbox-settings"))
-                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                                if !this.has_inbox() {
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if !has_settings {
                                     return;
                                 }
                                 this.focus.focus(window, cx);
@@ -1689,16 +1709,23 @@ fn fetch(inbox: &str, session: Option<&str>) -> Loaded {
 
 fn fetch_session(session: &str) -> Loaded {
     let actions = crate::actions::fetch_item_actions().map_err(|e| tracing::info!("action.list: {e}")).ok();
-    let feed = match daemon::call("inbox.list", json!({ "session": session })) {
-        Ok(reply) => session_feed(&reply, session),
-        Err(e) => return Loaded { feed: None, items: Err(e.message), actions },
-    };
-    let items = match (&feed.inbox, &feed.problem) {
-        (Some(inbox), _) => fetch_items(inbox, false),
+    match daemon::call("inbox.list", json!({ "session": session })) {
+        Ok(reply) => {
+            let feed = session_feed(&reply, session);
+            let items = session_items(&feed, |inbox| fetch_items(inbox, false));
+            Loaded { feed: Some(feed), items, actions }
+        }
+        Err(e) => Loaded { feed: None, items: Err(e.message), actions },
+    }
+}
+
+/// The cards of a session's inbox. It has none before its first card, unless its machine is away: then nobody knows.
+fn session_items(feed: &Feed, read: impl FnOnce(&str) -> Result<Vec<Item>, String>) -> Result<Vec<Item>, String> {
+    match (&feed.inbox, &feed.problem) {
+        (Some(inbox), _) => read(inbox),
         (None, Some(problem)) => Err(problem.clone()),
         (None, None) => Ok(Vec::new()),
-    };
-    Loaded { feed: Some(feed), items, actions }
+    }
 }
 
 impl Render for InboxView {
@@ -1723,7 +1750,7 @@ impl Render for InboxView {
         keys.add("View");
         keys.set("view", VIEW);
         // So does the settings menu while it is open.
-        let keys_apply = !self.sync_questions(window, cx) && !self.typing(window, cx) && self.settings.is_none();
+        let keys_apply = !self.sync_questions(window, cx) && !self.cut_off && !self.typing(window, cx) && self.settings.is_none();
         let opened = self.opened().cloned();
         let alone = self.narrow_pane && opened.is_some();
         let opened = opened.map(|item| {
@@ -1754,6 +1781,12 @@ impl Render for InboxView {
             .id("inbox-view")
             .track_focus(&self.focus)
             .when(keys_apply, |d| d.key_context(keys))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.heed_keys(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "escape" | "up" | "down" | "left" | "right") {
+                    this.heed_keys(cx);
+                }
+            }))
             // Bubbles up from the search field after the field took the keyboard: taking it back would leave the field unclickable.
             .on_mouse_down(
                 MouseButton::Left,
@@ -1885,13 +1918,42 @@ mod tests {
         draw(visual);
         assert!(drawn(visual, "inbox-empty"));
         view.update(visual, |v, cx| {
-            assert!(!v.has_inbox() && v.machine_name() == "box", "{}", v.inbox());
+            assert_eq!((v.inbox(), v.machine_name().as_str()), ("box/", "box"));
             v.apply(Loaded { feed: Some(Feed { inbox: Some("box/in-9".into()), ..feed_of("full") }), ..read(vec![note("a", 1, false)]) }, cx);
             assert_eq!(v.inbox(), "box/in-9");
-            assert!(!v.settings_entries().iter().any(|e| matches!(e, crate::ui::MenuEntry::Label(l) if l.as_ref() == "Notify me about")));
         });
         draw(visual);
         assert!(drawn(visual, "inbox-card-a") && !drawn(visual, "inbox-empty"));
+    }
+
+    #[gpui::test]
+    fn a_sessions_inbox_offers_no_setting_the_daemon_refuses(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"session": "box/s-1"}), window, cx));
+        view.update(visual, |v, cx| v.apply(Loaded { feed: Some(Feed { inbox: Some("box/in-9".into()), ..feed_of("full") }), ..read(vec![note("a", 1, false)]) }, cx));
+        let open_menu = |visual: &mut gpui::VisualTestContext| {
+            let gear = visual.debug_bounds("inbox-settings").unwrap().center();
+            visual.simulate_click(gear, gpui::Modifiers::none());
+            visual.run_until_parked();
+            view.read_with(visual, |v, _| {
+                let labels = v.settings_entries().into_iter().filter_map(|e| if let crate::ui::MenuEntry::Label(l) = e { Some(l.to_string()) } else { None });
+                (v.settings.is_some(), labels.collect::<Vec<_>>())
+            })
+        };
+        resize(visual, 600.0);
+        assert_eq!(open_menu(visual), (false, vec![]), "a wide bar shows the rest itself");
+        resize(visual, 260.0);
+        assert_eq!(open_menu(visual), (true, vec!["Show".to_owned(), "Sort".to_owned()]));
+    }
+
+    #[test]
+    fn a_sessions_cards_come_from_its_inbox_and_an_away_machine_is_no_empty_list() {
+        let read = |inbox: &str| if inbox == "box/in-9" { Ok(vec![note("a", 1, false)]) } else { Err(format!("read {inbox}")) };
+        let ids = |feed: &Feed| super::session_items(feed, read).map(|items| items.into_iter().map(|i| i.id).collect::<Vec<_>>());
+        let away = Some("timed out".to_owned());
+        assert_eq!(ids(&Feed { inbox: Some("box/in-9".into()), problem: away.clone(), ..Feed::default() }), Ok(vec!["a".to_owned()]));
+        assert_eq!(ids(&Feed { problem: away, ..Feed::default() }), Err("timed out".to_owned()));
+        assert_eq!(ids(&Feed::default()), Ok(vec![]), "no card yet");
     }
 
     #[test]

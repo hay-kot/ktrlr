@@ -2048,8 +2048,9 @@ that is blocked on something a card cannot answer, such as its own question
 tool or a permission, with Open. In the view Up and Down (or J and K) pick the
 question, and a number, Enter, S, N, R and Shift+Tab answer that one only. When
 the picked question leaves and the person did not answer it there, no question
-is picked until they press Up or Down or click one. Esc in a card's text field
-leaves the field. Closing the view sends nothing: no answer is never a yes.
+is picked until they press Up or Down or click one. When their typing in a card was cut
+off that way, letters and Enter do nothing until then either. Esc in a card's text field
+leaves the field. A new question shows no toast while the view is on screen. Closing the view sends nothing: no answer is never a yes.
 `ask` (an id from `ktrl ask list`) picks that question.
 
 ### The conversation view
@@ -5206,7 +5207,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 - A session has an inbox of its own, made with its first card or ask.
   `ktrl inbox list --session <id>` answers it, with no row before that. A plain `inbox list`
   leaves it out. It never notifies, also for `--urgent` cards. The app shows it beside the session
-  (Split right with, Inbox, This session's inbox; `pane.split` with `props.session`), never in the
+  (Split right with, Inbox, This session's inbox, or This chat's inbox; `pane.split` with `props.session`), never in the
   sidebar. The iPhone app does not list it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
   it. A stop keeps it. It goes when the session is recycled or deleted, with every card that is
   in no other inbox.
@@ -5346,7 +5347,7 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   puts an inbox beside the focused pane of a session or chat, and `tab.new` with the
   same `view` and `props` makes it a tab there. `"props": {"session": "<id>"}` in place of `inbox`
   shows that session's own inbox, also before its first card. Without either a person picks from
-  a menu that starts with This session's inbox, and an agent's call takes the one `inbox.open` shows. A person has Open beside
+  a menu that starts with This session's inbox (This chat's inbox in a chat), and an agent's call takes the one `inbox.open` shows. A person has Open beside
   this session in an inbox row's menu, Split right with in a pane's menu, or drags the
   row onto an edge of a pane. Under 640 px an opened card takes the pane: `j` and `k` go
   to the next card, and Esc or the back arrow return to the list where it was. The

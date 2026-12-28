@@ -87,7 +87,7 @@ Post what you want to read hours later: something shipped, broke or needs a deci
 
 A session has an inbox of its own for its results and questions. The iPhone app does not show it yet.
 
-To see it beside a session or chat, open the menu of a pane there and pick **Split right with** > **Inbox** > **This session's inbox**. It is empty until the first card. The sidebar does not list it.
+To see it beside a session or chat, open the menu of a pane there and pick **Split right with** > **Inbox** > **This session's inbox** (**This chat's inbox** in a chat). It is empty until the first card. The sidebar does not list it.
 
 To post a card there, leave out the inbox. Inside a session, run:
 

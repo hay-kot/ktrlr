@@ -162,11 +162,9 @@ impl Link {
             return self.url.clone();
         }
         let path = if windows { self.url.replace('\\', "/") } else { self.url.clone() };
-        let Ok(mut link) = url::Url::parse("ktrlr://file") else { return self.url.clone() };
-        if let Ok(mut segments) = link.path_segments_mut() {
-            segments.push(if machine.is_empty() { crate::daemon::LOCAL_MACHINE } else { machine }).extend(path.trim_start_matches('/').split('/'));
-        }
-        link.into()
+        let machine = if machine.is_empty() { crate::daemon::LOCAL_MACHINE } else { machine };
+        // Not through `Url`, which drops `..`: on a path through a symlink that names another file.
+        format!("ktrlr://file/{}/{}", crate::editor::encode_path(machine), crate::editor::encode_path(path.trim_start_matches('/')))
     }
 }
 
@@ -1044,7 +1042,7 @@ mod tests {
         assert_eq!(link("https://www.example.com/a/", None).words(), "example.com/a");
         assert_eq!(link("https://example.com", Some("The plan")).words(), "The plan");
         assert_eq!(link("https://example.com/a#b", None).target("box"), "https://example.com/a#b");
-        for (url, path) in [("/srv/a b/#1?%.md", "/srv/a b/#1?%.md"), ("C:\\Users\\me\\a.md", "C:/Users/me/a.md")] {
+        for (url, path) in [("/srv/a b/#1?%.md", "/srv/a b/#1?%.md"), ("C:\\Users\\me\\a.md", "C:/Users/me/a.md"), ("/srv/current/../notes.md", "/srv/current/../notes.md")] {
             let target = link(url, None).target("box");
             assert_eq!(crate::file_link::FileLink::parse(&target), Ok(crate::file_link::FileLink { machine: "box".into(), path: path.into() }), "{target}");
         }

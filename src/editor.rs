@@ -87,7 +87,7 @@ pub fn gui_url(editor: Editor, ssh: Option<&str>, file: &str, line: Option<u32>)
 }
 
 /// Percent-encodes everything but unreserved characters, `/`, `@` and `:`, which the editors read as path and host syntax.
-fn encode_path(s: &str) -> String {
+pub(crate) fn encode_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/@:".contains(&b) {

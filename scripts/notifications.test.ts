@@ -10,6 +10,7 @@ const source = (await readFile(new URL("../defaults/mods/notifications/main.js",
   .replace(/^import .*;\n/gm, "").replace("export default class Notifications", "class Notifications");
 const theme = new Proxy({}, { get: (_, key) => `#${String(key)}` });
 const stored: Record<string, unknown> = {};
+let features = ["needs-you"];
 const ran: unknown[][] = [];
 let daemonCall = async (_method: string, _params: unknown): Promise<any> => ({ ok: true, result: { notifications: [] } });
 let scrollState = { offset: 0, viewport: 300, content: 300 };
@@ -25,6 +26,7 @@ const globals = {
   relativeTime: (await loadUi()).relativeTime,
   tint: (color: string, level: string) => `${color}/${level}`, shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
+  featureEnabled: (id: string) => features.includes(id),
   notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: (method: string, params: unknown) => daemonCall(method, params),
   run: (...args: unknown[]) => { ran.push(args); }, theme: () => theme, closeOverlay() {}, props: () => ({}), shared: (k: string) => stored[k], setShared: (k: string, v: unknown) => { stored[k] = v; },
 };
@@ -131,6 +133,10 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   choices.nodes[1].calls.on_click[0](null, { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} });
   spawned({ spawn() {}, notify() {} });
   expect(calls[0]).toEqual(["ask.answer", { id: "box/ask-1", answer: ["JSON column"] }]);
+  calls.length = 0;
+  find(tree, "ask-box/ask-1-decline").calls.on_click[0](null, { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} });
+  spawned({ spawn() {}, notify() {} });
+  expect(calls).toEqual([["ask.cancel", { id: "box/ask-1" }]]);
   const cx = { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} };
   spawned = undefined;
   view.searching = true;
@@ -176,6 +182,28 @@ test("the flag marks the recommended answer, its label stays as it came, and the
   expect(words(more)).toEqual(["3", "More in Needs you", "Details, 1 link, note, reply"]);
   view.asks = [{ ...ask, body: undefined, links: [] }];
   expect(words(find(view.render({ notify() {} }), "ask-box/ask-6-more"))).toEqual(["3", "More in Needs you", "Note, reply"]);
+});
+
+test("with Needs you off, a question's last row goes to the session that asked", () => {
+  const view = new Notifications();
+  view.init({}, cx0);
+  view.rows = [{ id: "7", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks", body: "How?", source: "ask", machine: "local", session: "s-1", read_at: null }];
+  const ask = { id: "local/ask-7", machine: "local", session: "local/s-1", questions: [{ question: "How?", options: [{ label: "A" }] }] };
+  const drawn = (ask: any) => {
+    view.asks = [ask];
+    return find(view.render({ notify() {} }), "ask-local/ask-7");
+  };
+  features = [];
+  try {
+    ran.length = 0;
+    const more = drawn(ask).nodes[1];
+    expect(words(more)).toEqual(["2", "More where it was asked", "Note, reply"]);
+    more.calls.on_click[0](null, { stop_propagation() {}, notify() {} });
+    drawn({ ...ask, questions: [...ask.questions, ...ask.questions] }).nodes[0].calls.on_click[0](null, { stop_propagation() {}, notify() {} });
+    expect(ran).toEqual([["nav.go", { session: "s-1" }], ["nav.go", { session: "s-1" }]]);
+  } finally {
+    features = ["needs-you"];
+  }
 });
 
 test("an ask without questions, from a machine with an older ktrl, leaves the bell and the other asks working", () => {

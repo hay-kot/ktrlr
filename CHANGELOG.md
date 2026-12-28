@@ -15,12 +15,13 @@
 #### Improvements
 
 - The bell opens a question in **Needs you** when it has more than its answers: text, links, or room for a note or a reply. An ask of several questions opens there too. **Skip** is now **Decline**, as on the question card.
+- A new question shows no toast while **Needs you** is on screen, where it would cover the list that has it.
 
 ### Inbox
 
 #### Features
 
-- A session's own inbox shows beside the session: **Split right with** > **Inbox** > **This session's inbox** in a pane's menu. Each question the session asks is a card there that you answer in place, and it says afterwards what was answered and by whom. To read or archive a card answers nothing. Agents use `pane.split` with `props.session`.
+- A session's own inbox shows beside the session: **Split right with** > **Inbox** > **This session's inbox** (**This chat's inbox** in a chat) in a pane's menu. Each question the session asks is a card there that you answer in place, and it says afterwards what was answered and by whom. To read or archive a card answers nothing. Agents use `pane.split` with `props.session`.
 
 ## [0.1.350] - 2026-12-28
 

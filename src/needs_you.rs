@@ -43,6 +43,8 @@ pub struct Ask {
     pub agent: Option<String>,
     pub machine: String,
     pub session: Session,
+    /// `nav.go`'s arguments, for an open session: with the agent while the session lists it.
+    pub target: Value,
     /// Its machine did not answer, so the card shows what it said before.
     pub unreachable: bool,
 }
@@ -97,7 +99,11 @@ impl Snapshot {
                     None => listed.or_else(|| agent.clone()).unwrap_or_else(|| "Outside a session".to_owned()),
                 };
                 let agent = agent.filter(|a| session_id.is_some() || *a != name);
-                Some(Ask { unreachable: silent(&machine), id, name, agent, machine, session, ask })
+                let target = match &agent {
+                    Some(agent) if item.is_some_and(|item| agents::named(item, agent).is_some()) => json!({ "session": session_id, "agent": agent }),
+                    _ => json!({ "session": session_id }),
+                };
+                Some(Ask { unreachable: silent(&machine), id, name, agent, machine, session, target, ask })
             })
             .collect();
         let mut waiting = Vec::new();
@@ -169,6 +175,9 @@ pub struct NeedsYouView {
     awaiting: Option<(String, Option<String>)>,
     /// An ask `needs_you.open` named before it was listed.
     wanted: Option<String>,
+    /// The person's typing lost its field with its card. The letters still to come are text, so they are no keys until the
+    /// person arms a card or presses Esc.
+    cut_off: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _watch: Task<()>,
@@ -192,6 +201,7 @@ impl NeedsYouView {
             answered: HashSet::new(),
             awaiting: None,
             wanted: None,
+            cut_off: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _watch: watch,
@@ -220,8 +230,10 @@ impl NeedsYouView {
             }
         }
         // A field that goes with its card would leave the keyboard nowhere.
-        if self.cards.iter().any(|(id, card)| !listed.contains(id.as_str()) && card.read(cx).field_focused(window, cx)) {
+        if let Some((left, _)) = self.cards.iter().find(|(id, card)| !listed.contains(id.as_str()) && card.read(cx).field_focused(window, cx)) {
             window.focus(&self.focus, cx);
+            // An answer the person sent from the field ended their typing.
+            self.cut_off = !self.answered.contains(left) && !self.flying.contains(left);
         }
         self.cards.retain(|id, _| listed.contains(id.as_str()));
         self.answered.retain(|id| listed.contains(id.as_str()));
@@ -283,6 +295,7 @@ impl NeedsYouView {
     fn arm(&mut self, ask: Option<String>, cx: &mut Context<Self>) {
         self.armed = ask;
         self.awaiting = None;
+        self.cut_off = false;
         self.mark_armed(cx);
         cx.notify();
     }
@@ -328,6 +341,7 @@ impl NeedsYouView {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.key == "escape" {
+            self.cut_off = false;
             return self.leave_field(window, cx);
         }
         // A text field or a button in a card has the keyboard.
@@ -336,6 +350,7 @@ impl NeedsYouView {
         }
         if !keystroke.modifiers.modified() && (!keystroke.modifiers.shift || is_shift_tab(keystroke)) {
             let moved = match keystroke.key.as_str() {
+                "j" | "k" | "enter" | "space" if self.cut_off => None,
                 "j" => Some(NavKey::Down),
                 "k" => Some(NavKey::Up),
                 "enter" | "space" => None,
@@ -399,14 +414,7 @@ impl NeedsYouView {
             _ => ask.name.clone(),
         };
         let open = match ask.session {
-            Session::Open => {
-                let session = &ask.ask["session"];
-                let item = session.as_str().and_then(agents::item);
-                match &ask.agent {
-                    Some(agent) if item.is_some_and(|item| agents::named(&item, agent).is_some()) => Ok(json!({ "session": session, "agent": agent })),
-                    _ => Ok(json!({ "session": session })),
-                }
-            }
+            Session::Open => Ok(ask.target.clone()),
             Session::None => Err("This question is not from a session".to_owned()),
             Session::Stopped => Err("The session is stopped".to_owned()),
             Session::Gone => Err("The session no longer exists".to_owned()),
@@ -639,6 +647,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn text_typed_into_a_field_that_went_answers_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, three());
+        let two = || snapshot(vec![ask("a2", Some("s-1"), "pi"), ask("a3", Some("s-1"), "codex")]);
+        press(cx, "n");
+        cx.simulate_input("ok ");
+        apply(&view, cx, two());
+        assert_eq!(armed(&view, cx), None);
+        press(cx, "j u s t space 2 enter");
+        assert_eq!((sent(cx), armed(&view, cx)), (vec![], None));
+        press(cx, "down 2");
+        assert_eq!((armed(&view, cx).as_deref(), picks(&view, cx, "a2")), (Some("a2"), vec!["JSON column".to_owned()]), "an arrow starts the keys again");
+
+        press(cx, "n");
+        apply(&view, cx, snapshot(vec![ask("a3", Some("s-1"), "codex")]));
+        press(cx, "j");
+        assert_eq!(armed(&view, cx), None);
+        press(cx, "escape j");
+        assert_eq!(armed(&view, cx).as_deref(), Some("a3"), "and so does Esc");
+        assert!(sent(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn an_ask_that_comes_to_an_empty_list_is_not_armed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, snapshot(Vec::new()));
+        apply(&view, cx, three());
+        assert_eq!(armed(&view, cx), None);
+        press(cx, "1 enter");
+        assert!(sent(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn an_answer_to_the_last_ask_arms_the_one_before_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, three());
+        press(cx, "end 1 enter");
+        assert_eq!(sent(cx), [answered("a3", "Join table")]);
+        apply(&view, cx, snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("a2", Some("s-1"), "pi")]));
+        assert_eq!(armed(&view, cx).as_deref(), Some("a2"));
+    }
+
+    #[gpui::test]
     fn a_click_arms_a_card(cx: &mut gpui::TestAppContext) {
         let (view, cx) = show(cx, three());
         apply(&view, cx, snapshot(vec![ask("a2", Some("s-1"), "pi"), ask("a3", Some("s-1"), "codex")]));
@@ -745,6 +793,12 @@ mod tests {
                 ("box/s-1".to_owned(), Some("pi".to_owned()), Session::Unlisted),
             ]
         );
+    }
+
+    #[test]
+    fn open_names_the_agent_while_its_session_lists_it() {
+        let built = snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("a2", Some("s-1"), "pi")]);
+        assert_eq!(built.asks.iter().map(|a| a.target.clone()).collect::<Vec<_>>(), [json!({"session": "s-1", "agent": "claude"}), json!({"session": "s-1"})]);
     }
 
     #[gpui::test]
