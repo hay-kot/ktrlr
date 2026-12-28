@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.355] - 2026-12-28
+
 ### Settings
 
 #### Features
