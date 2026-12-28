@@ -226,6 +226,34 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    func testACardShowsItsWholeTextAtEveryTextSize() {
+        func release(_ words: String) -> Card {
+            card("release", "v2.14.0 is live") {
+                $0.level = "success"
+                $0.about = "Release \u{00b7} v2.14.0"
+                $0.highlights = [words]
+                $0.excerpt = words
+                $0.body = words
+            }
+        }
+        let long = release("Import a recipe from a link, also when the page behind it has no recipe data of its own")
+        let short = release("Import")
+        for type in DynamicTypeSize.allCases {
+            func height(_ view: some View, offered: CGFloat = .greatestFiniteMagnitude) -> CGFloat {
+                let sized = view.environment(AppNavigation()).environment(CardPictures()).environment(hub().makeStore()).environment(\.theme, .hive).dynamicTypeSize(type)
+                return UIHostingController(rootView: sized).sizeThatFits(in: CGSize(width: 375, height: offered)).height
+            }
+            func opened(_ card: Card) -> CardDetail {
+                CardDetail(card: card, view: CardView(card: card, updates: [], isLoaded: true, pull: nil, pullProblem: nil, problem: nil))
+            }
+            let bullet = height(CardHighlights(points: long.highlights)) - height(CardHighlights(points: short.highlights))
+            XCTAssertGreaterThan(bullet, 0, "the bullet wraps at \(type)")
+            XCTAssertGreaterThan(height(CardRow(card: long)) - height(CardRow(card: short)), bullet, "the bullet and the text wrap in the feed at \(type)")
+            XCTAssertGreaterThan(height(opened(long)) - height(opened(short)), bullet, "the bullet and the text wrap in the opened card at \(type)")
+            XCTAssertEqual(height(CardRow(card: long), offered: 1), height(CardRow(card: long)), accuracy: 0.5, "the feed's list cannot squeeze the card at \(type)")
+        }
+    }
+
     func testTheFeedListDraws() {
         drawAll("feeds", hub: hub()) { InboxScreen() }
         drawAll("feeds-offline", hub: hub(link: .offline(reason: "no route to the hub"))) { InboxScreen() }
@@ -250,9 +278,11 @@ final class InboxTests: XCTestCase {
         let detail = CardPull(reviewers: [CardReviewer(login: "robin", review: "approved")], checks: [CardCheck(name: "e2e", state: "failing", url: "https://example.com"), CardCheck(name: "lint", state: "passing", url: nil)])
         hub.cardViews = [
             pull.id: CardView(card: pull, updates: updates, isLoaded: true, pull: detail, pullProblem: nil, problem: nil),
+            cards[2].id: CardView(card: cards[2], updates: [], isLoaded: true, pull: nil, pullProblem: nil, problem: nil),
             cards[3].id: CardView(card: cards[3], updates: [], isLoaded: true, pull: nil, pullProblem: nil, problem: nil),
         ]
         drawAll("card-pr", hub: hub, height: 1100) { CardScreen(id: pull.id) }
+        drawAll("card-release", hub: hub) { CardScreen(id: cards[2].id) }
         drawAll("card-chart", hub: hub) { CardScreen(id: cards[3].id) }
     }
 }

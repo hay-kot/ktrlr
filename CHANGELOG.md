@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Fixes
+
+- In the iPhone app's Inbox, a feed at a large text size could cut a card's bullets and text to one line. They now wrap.
+
 ## [0.1.347] - 2026-12-28
 
 ### Inbox

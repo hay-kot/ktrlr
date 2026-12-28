@@ -29,6 +29,8 @@ struct CardRow: View {
                 if let box = card.picture { CardPicture(card: card, box: box).padding(.top, 4) }
             }
             .multilineTextAlignment(.leading)
+            // The list offers a row a set height, and the stack then takes lines from the text while CardLead could still shrink.
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 14)
             .padding(.leading, Self.gutter)
             .padding(.trailing, TreeInset.edge)
