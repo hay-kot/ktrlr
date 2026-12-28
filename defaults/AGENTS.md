@@ -4204,14 +4204,15 @@ unavailable (exit 5) with the reason and both paths.
   `--note <words>`. `create` takes `--recommend <label>`, `--body <markdown>`,
   up to 8 `--link <url>[::<title>]` (http, https or an absolute path on the
   ask's machine) and `--outlives-session`, for a request somebody else acts on
-  after the session; it needs a session. The app and the iPhone app do not show
-  replies, notes, links, bodies or recommended options yet. An agent that can go
+  after the session; it needs a session. The app and the iPhone app show the
+  body and the links with the question, mark the recommended option, and let the
+  person add a note or send a reply. An agent that can go
   on asks with `--wait 0` and reads later with `ktrl ask wait <id> --wait 0`.
   `ktrl ask
   list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last 90 days, which is how
   long a settled ask is kept). The person sees
-  each pending ask as a card in the conversation view, a strip over the
+  each pending ask in Needs you, as a card in the conversation view, a strip over the
   session's agent terminal and a `needs` row in the bell (source `ask`), and
   can answer from any of them; an answer marks the row read. A pending ask stays
   over a daemon restart, a `/clear` and a `/new`, and a waiting `ktrl` waits for
