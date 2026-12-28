@@ -8,6 +8,7 @@ use std::hash::{Hash as _, Hasher as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::question::headline;
 use super::{InboxView, Item, state_chip};
 use crate::conversation_image::Loaded;
 use crate::markdown::{chart, fences::Density, reader};
@@ -29,6 +30,7 @@ fn kind_icon(kind: &str) -> Icon {
         "release" => Icon::Tag,
         "chart" => Icon::Chart,
         "image" => Icon::Image,
+        "question" => Icon::Chat,
         _ => Icon::Document,
     }
 }
@@ -74,7 +76,7 @@ fn list_title(item: &Item, was_unread: bool, lines: usize) -> Div {
     let version = ktrlr_card::field(&item.data, "version");
     let version =
         (item.kind == "release" && !version.is_empty() && !item.title.contains(version)).then(|| div().flex_none().text_color(c("dim")).font_weight(FontWeight::NORMAL).child(version.to_owned()));
-    let words = div().min_w_0().map(|d| if lines == 1 { d.truncate() } else { d.line_clamp(lines).text_ellipsis() }).child(item.title.clone());
+    let words = div().min_w_0().map(|d| if lines == 1 { d.truncate() } else { d.line_clamp(lines).text_ellipsis() }).child(headline(item));
     div()
         .debug_selector(|| "inbox-card-title".into())
         .flex()
@@ -143,7 +145,7 @@ fn label_line(item: &Item, trailing: impl IntoElement) -> Div {
 }
 
 pub fn title(item: &Item) -> Div {
-    div().text_size(z(tokens::text::HEADING)).line_height(rems(1.4)).text_color(c("foreground")).font_weight(FontWeight::SEMIBOLD).child(item.title.clone())
+    div().text_size(z(tokens::text::HEADING)).line_height(rems(1.4)).text_color(c("foreground")).font_weight(FontWeight::SEMIBOLD).child(headline(item))
 }
 
 /// A pull request's or issue's quiet line, which wraps: its place, checks, review and size. A list adds the author, since
@@ -249,6 +251,9 @@ impl InboxView {
     pub(super) fn content(&mut self, item: &Item, size: Size, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let from_github = matches!(item.kind.as_str(), "pr" | "issue");
         let block = div().flex().flex_col().gap(z(8.0)).when(size != Size::Panel, |d| d.max_w(z(COLUMN_TEXT))).when(from_github, |d| d.child(facts(item, size)));
+        if item.kind == "question" {
+            return block.child(self.question(item, size == Size::Panel, cx));
+        }
         if size == Size::Short {
             let said = ktrlr_card::short_text(&item.kind, &item.data, &item.body);
             let text = reader::settings_for(reader::Surface::Inbox).text_size;

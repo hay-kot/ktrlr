@@ -9,6 +9,7 @@ pub mod header;
 pub mod panel;
 pub mod pull;
 pub mod query;
+mod question;
 
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
@@ -164,6 +165,8 @@ pub struct Item {
     pub kind: String,
     /// What the kind shows: a release's highlights, a pull request's facts, a chart, an image's shape.
     pub data: Value,
+    /// The ask of a question card as it is now. None once it is gone.
+    ask: Option<Value>,
     /// The chart of a chart card, read once.
     chart: Option<Arc<Chart>>,
     pub state: String,
@@ -218,6 +221,7 @@ impl Item {
             url: text(row, "url").to_owned(),
             chart: (kind == "chart").then(|| crate::markdown::chart::from_json(&row["data"]).ok().map(Arc::new)).flatten(),
             kind,
+            ask: question::ask_of(row),
             data: row["data"].clone(),
             state: text(row, "state").to_owned(),
             last_event_at: row["last_event_at"].as_i64().unwrap_or(0),
@@ -410,6 +414,7 @@ pub struct InboxView {
     fold_show: bool,
     /// The pictures of image cards, by item id and digest, so a picture that changed is read again.
     pictures: HashMap<(String, String), Picture>,
+    questions: question::Questions,
     /// The selection came from the keyboard, so its card shows the hover actions.
     keyboard: bool,
     focus: FocusHandle,
@@ -485,6 +490,7 @@ impl InboxView {
             read_shown: 0,
             pull: None,
             pictures: HashMap::new(),
+            questions: HashMap::new(),
             details: props["details"].as_bool().unwrap_or(true),
             opened: kept_open.is_some(),
             scroll_to: kept_open.clone(),
@@ -1655,12 +1661,12 @@ impl Render for InboxView {
             None => ui::connection_strip::errors("inbox-errors", self.error.iter().map(|e| format!("Couldn't load this inbox: {e}")).collect()),
         };
         let stale = (self.error.is_some() || self.problem.is_some()) && !self.items.is_empty();
-        // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box while it has the keyboard.
+        // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box or a question while it has the keyboard.
         let mut keys = KeyContext::default();
         keys.add("View");
         keys.set("view", VIEW);
         // So does the settings menu while it is open.
-        let keys_apply = !self.typing(window, cx) && self.settings.is_none();
+        let keys_apply = !self.sync_questions(window, cx) && !self.typing(window, cx) && self.settings.is_none();
         let opened = self.opened().cloned();
         let alone = self.narrow_pane && opened.is_some();
         let opened = opened.map(|item| {

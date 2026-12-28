@@ -24,6 +24,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "release" => "Release",
         "chart" => "Chart",
         "image" => "Image",
+        "question" => "Question",
         _ => "Note",
     }
 }
@@ -371,6 +372,7 @@ mod tests {
         assert_eq!(about("release", &json!({"version": "2.14.0"})), "Release \u{b7} 2.14.0");
         assert_eq!(about("pr", &json!({"author": "octo"})), "Pull request \u{b7} octo");
         assert_eq!(about("note", &json!({})), "Note");
+        assert_eq!(about("question", &json!({"ask": "ask-1"})), "Question");
         assert_eq!(about("alert", &json!({"kind": "alert"})), "Note", "a kind an app does not know reads as a note");
     }
 
