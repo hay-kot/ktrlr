@@ -77,6 +77,8 @@ On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <comman
 
 Clean up what you start. A session that launches the app, a `ktrl` daemon or capture fixtures stops them when the check or screenshot is done, and always before it posts `DONE:`. Run `mise run dev-stop` before a handoff or a stop: it ends every dev app, daemon and scratch core started from this checkout, and nothing else. A dev build's daemon stops with the app that started it, and tests tie theirs to the test process (`KTRLR_DAEMON_EXIT_WITH`).
 
+A check script that runs its own daemon sets `KTRLR_DAEMON_EXIT_WITH=<its pid>`, so the daemon and its agents end with the script, also when it is killed. Without it, an agent of the conversation view outlives its daemon by 15 minutes on purpose, so that a restart or an update keeps it (`ORPHAN_SECS` in `crates/ktrlr-daemon/src/conversation/host.rs`); a core that stops ends none. Then stop in this order: `ktrl session stop` for each session, `ktrl daemon stop`, `hc server stop`, and move `<data home>/conversation-hosts` away, which ends any agent left within seconds. Never kill the `/bin/sh -c D=$1; orphan=$2` shells by pid: they are what ends the agent, and without them it runs forever. Look for leftovers by working folder (`lsof -a -d cwd`), since an agent's command line does not name the scratch home.
+
 Never stop, signal or restart someone else's app or core, including a herdr-app install on the same machine. Use an isolated app home and core session for testing.
 
 ## Screenshots and videos
