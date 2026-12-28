@@ -30,7 +30,7 @@ struct Palette {
     colors: &'static [(&'static str, &'static str)],
 }
 
-const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xf0705f, 0x76a8ff]);
+const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xee8f4a, 0x76a8ff]);
 
 const GRAPHITE: Palette = Palette {
     background: 0x17191d,
@@ -55,7 +55,8 @@ const MOSS: Palette = Palette {
     foreground: 0xcdd7ce,
     selection: 0x354a40,
     cursor: None,
-    status: DARK_STATUS,
+    // A yellower orange than the other two: Moss's own red leans orange, and theirs is too close to it.
+    status: Some([0xe5c07b, 0xec9640, 0x76a8ff]),
     colors: &[],
     ansi: [0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee],
 };
@@ -67,7 +68,7 @@ const PAPER: Palette = Palette {
     foreground: 0x25272c,
     selection: 0xcfdcf5,
     cursor: Some(0x25272c),
-    status: Some([0x9a6700, 0xc93c2c, 0x2f6fe4]),
+    status: Some([0x9a6700, 0xbf5900, 0x2f6fe4]),
     colors: &[],
     ansi: [0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214],
 };
@@ -107,7 +108,8 @@ const HIVE: Palette = Palette {
         ("accent_foreground", "#14100a"),
         ("ring", "#3a3e45"),
         ("working", "#4ec27a"),
-        ("blocked", "#e5a33a"),
+        // Orange, so it reads apart from the amber accent and from the red of `danger`.
+        ("blocked", "#f2853a"),
         ("done", "#8b9098"),
         ("idle", "#4a4e55"),
         ("unknown", "#4a4e55"),
@@ -148,8 +150,8 @@ const HIVE_LIGHT: Palette = Palette {
         ("ring", "#b0b9c6"),
         // The palette's ansi10, about 4:1 on white.
         ("working", "#3f8a36"),
-        // The accent itself: a lemon beside the amber primaries and switches read as two ambers.
-        ("blocked", "#f5a524"),
+        // Hive's orange, dark enough to read as text on white.
+        ("blocked", "#c2570c"),
         ("done", "#4b5568"),
         ("idle", "#99a3b2"),
         ("unknown", "#99a3b2"),
@@ -216,6 +218,10 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     ("win98", include_str!("themes/shipped/win98-1.json")),
     ("win98", include_str!("themes/shipped/win98-2.json")),
     ("win98", include_str!("themes/shipped/win98-3.json")),
+    ("win98", include_str!("themes/shipped/win98-4.json")),
+    ("atom-one-dark", include_str!("themes/shipped/atom-one-dark-1.json")),
+    ("gruvbox-dark", include_str!("themes/shipped/gruvbox-dark-1.json")),
+    ("rose-pine-dawn", include_str!("themes/shipped/rose-pine-dawn-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-2.json")),
     (
@@ -815,7 +821,7 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // divider inside a surface, is too faint.
     ("panel_border", "border"),
     // Neutral marks that sit beside `blocked` (a diff's renamed files and hunk headers): the palette's blue,
-    // which every theme has. Not `accent`: in the hive themes that is amber, the colour of `blocked`.
+    // which every theme has. Not `accent`: in the hive themes that is amber, a warm colour close to `blocked`.
     ("info", "ansi4"),
     // Errors and destructive actions: the palette's red.
     ("danger", "ansi1"),
@@ -1670,6 +1676,38 @@ fn every_theme_draws_primaries_and_focus_apart_from_blocked_with_a_readable_labe
     }
 }
 
+/// How far apart two colors look: their distance in OKLab, times 100. Under about 8, two marks that are not side by side look the same.
+#[cfg(test)]
+fn apart(a: &str, b: &str) -> f32 {
+    let lab = |value: &str| {
+        let (rgb, _) = rgba(value).unwrap();
+        let [r, g, b] = [16, 8, 0].map(|s| {
+            let v = ((rgb >> s) & 255) as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s, 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s, 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s]
+    };
+    let (a, b) = (lab(a), lab(b));
+    100.0 * a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt()
+}
+
+/// An agent that needs you, an ordinary control and Delete are three things, so they are three colors (t-ybmusves).
+#[test]
+fn every_theme_draws_needs_you_apart_from_the_accent_and_from_danger() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        for other in ["accent", "danger"] {
+            let distance = apart(&t["blocked"], &t[other]);
+            assert!(distance >= 8.0, "{name}: blocked {} is {distance:.1} from {other} {}", t["blocked"], t[other]);
+        }
+    }
+}
+
 /// In a form the field with the keyboard has the strongest edge (t-ybmusves). Hive's own quiet edge at rest is part of its look.
 #[test]
 fn every_theme_draws_the_focus_ring_stronger_than_a_field_at_rest() {
@@ -2405,7 +2443,7 @@ mod tests {
             }
         }
         let hive = resolve(&HIVE, &BTreeMap::new());
-        assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's amber, as in Hive's pill");
+        assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's orange, as in Hive's pill");
         let own = BTreeMap::from([("code".into(), "#123456".into()), ("badge".into(), "#202020".into())]);
         let t = resolve(&HIVE, &own);
         assert_eq!((t["code"].as_str(), t["badge_foreground"].as_str()), ("#123456", "#ffffff"));

@@ -8,6 +8,7 @@
     "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
   ],
   "colors": {
+    "blocked": "#d19a66",
     "syntax_comment": "#7f848e"
   }
 }

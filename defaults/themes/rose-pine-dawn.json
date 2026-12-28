@@ -24,7 +24,7 @@
     "danger": "#b4637a",
     "warning": "#ea9d34",
     "working": "#56949f",
-    "blocked": "#ea9d34",
+    "blocked": "#a8620f",
     "done": "#907aa9",
     "syntax_keyword": "#286983",
     "syntax_storage": "#286983",

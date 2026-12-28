@@ -289,7 +289,7 @@ export default class MachineAdd extends View {
   message(t, target) {
     const text = String(this.state[target]).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const command = `hc machine add ${shellArg(target)}`;
-    // A step the person must take in a terminal is needs-you amber; anything else failed and is red.
+    // A step the person must take in a terminal is in the needs-you colour; anything else failed and is red.
     const ink = this.pending.has(target) ? t.blocked : t.danger;
     return v_flex().gap(5)
       .child(div().text_size(TEXT.body).text_color(ink).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))

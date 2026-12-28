@@ -13,6 +13,7 @@
 #### Improvements
 
 - The field you type in now has the strongest border of its form. In most themes the other fields had a near-white or near-black border that drew the eye more. A new theme color, `field_border`, sets the quiet one; a theme that sets `ring` keeps its look in the app's forms. Two things differ for a theme or `colors` of your own: fields in Settings and in plugins take `field_border` (or your `ring`) and `focus`, where they took `input` and `accent`, and an accent too faint for a focus ring gets a stronger `focus` unless you set one.
+- An agent that needs you is easier to tell from a finished one and from **Delete**. In Hive and Hive Light its color is now orange instead of the amber of the accent. Graphite, Ink, Moss, Paper and Atom One Dark get an orange instead of a red, Gruvbox Dark an orange instead of the accent's yellow (its cautions are now yellow), Rosé Pine Dawn a darker gold, and Windows 98 purple. A theme or `colors` of your own that sets `blocked` keeps its color.
 
 #### Fixes
 

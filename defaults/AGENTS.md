@@ -6006,7 +6006,7 @@ use as a release.
   Settings has a Plugins group: Plugins, then a page per installed plugin, by name. The
   built-in ktrlr plugin gets an entry only with a problem. An entry is faded while the
   plugin is off on the machine the Plugins page shows. Each plugin entry counts its
-  problems (red) and what waits for a yes (amber), and the Plugins heading sums them.
+  problems (red) and what waits for a yes (orange), and the Plugins heading sums them.
   The Filter row over the page list keeps the pages whose title or plugin id matches;
   typing while the list has the keyboard goes there, Esc clears it, and Up and Down walk
   only the pages it shows.

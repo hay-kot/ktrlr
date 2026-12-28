@@ -27,6 +27,7 @@ Each licence above was read from the upstream repository's LICENSE file. Their t
 - Nord: comments use `#747f96`, between nord3 and nord4 (nord3 `#4c566a` reads at under 2:1).
 - Rosé Pine: pine `#31748f` to `#357791`. Dawn: gold, rose, foam and muted darken for syntax.
 - Solarized dark: comments use base00, red and magenta lighten a step. Light: terminal text is base01, and yellow, green, cyan and base1 darken for syntax.
+- Needs you (`blocked`) stands apart from the accent and from `danger`: Atom One Dark takes its own orange `#d19a66`, Gruvbox dark its orange `#fe8019` with the darker yellow `#d79921` for `warning`, and Rosé Pine Dawn its gold `#ea9d34` darkened to `#a8620f`.
 - Gruvbox: functions are aqua, not green, so they read apart from strings.
 - Light themes and Gruvbox dark, Nord and Solarized dark set `group_tile` and `group_tile_foreground`, so the letter on a sidebar group tile reads at 3:1.
 - Rose Pine Dawn's sidebars use overlay, a step darker than its menus, so a sidebar section's header band reads lighter than its well.

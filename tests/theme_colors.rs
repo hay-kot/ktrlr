@@ -297,7 +297,7 @@ fn a_planted_size_literal_fails_the_guard() {
     assert!(scale_strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() { div().text_size(z(12.0)); }\n}").is_empty());
 }
 
-/// Needs-you is not an error (`src/status.rs`): an agent that waits is `blocked` amber, something
+/// Needs-you is not an error (`src/status.rs`): an agent that waits is `blocked` orange, something
 /// that failed is `danger` red. A mod line that colours an error or a failure `t.blocked` reads as
 /// "waiting on you" when nothing is waiting. The win98 look is left as it is.
 fn amber_errors(file: &str, source: &str) -> Vec<String> {

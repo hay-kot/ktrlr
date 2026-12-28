@@ -23,7 +23,7 @@
     "ring": "#000000",
     "field_border": "#606060",
     "working": "#808000",
-    "blocked": "#ff0000",
+    "blocked": "#800080",
     "done": "#0000ff",
     "idle": "#808080",
     "unknown": "#808080"
