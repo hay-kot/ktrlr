@@ -371,7 +371,9 @@ impl DaemonOptions {
             file_events: true,
             share_clock: None,
             push_clock: None,
-            share_loopback: false,
+            // scripts/share-fixture runs two scratch apps that share through a code server on this machine. Loopback only narrows where
+            // a share can reach, so the variable never widens anything.
+            share_loopback: std::env::var_os("KTRLR_SHARE_LOOPBACK").is_some_and(|value| value == "1"),
             #[cfg(feature = "test-utils")]
             share_insecure_relay_tls: false,
         }

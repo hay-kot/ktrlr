@@ -9,6 +9,9 @@
 #   scripts/capture down                               stop the scratch app, its daemon and its core
 #   scripts/capture check [pid]                        check that the app (or pid) runs on a demo home
 #
+# KTRLR_CAPTURE_SLOT=<name> runs a second scratch app of this checkout beside
+# the first, with its own home, demo home and core session.
+#
 # It asks the window on $KTRLR_APP_HOME. Without it, it uses this checkout's
 # scratch home under /var/tmp/ktrlr-<id> and starts this build there
 # when nothing answers, so a capture never shows your real window by accident.
@@ -28,8 +31,10 @@ checkout=$(cd "$here/.." && pwd -P)
 # and mise run dev-stop can find this one. Both names stay short: the core's
 # socket path under $root/state must fit sun_path (103 bytes on macOS).
 id=$(printf %s "$checkout" | shasum | cut -c1-8)
-root=/var/tmp/ktrlr-$id
-session=kc-$id
+# KTRLR_CAPTURE_SLOT runs a second scratch app beside the first (scripts/share-fixture's guest).
+slot=${KTRLR_CAPTURE_SLOT:+-${KTRLR_CAPTURE_SLOT:0:2}}
+root=/var/tmp/ktrlr-$id$slot
+session=kc-$id$slot
 bin=${KTRLR_APP_BIN:-$checkout/target/debug/ktrlr}
 if [[ -z ${KTRLR_APP_HOME:-} ]]; then
   export KTRLR_APP_HOME=$root/home
@@ -136,7 +141,7 @@ start_scratch() {
   # session token, its core socket and real paths. Only display, locale and
   # the variables the capture means to pass go through.
   local keep=() var
-  for var in LANG LC_ALL TERM TMPDIR DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS KTRLR_CONTROL_AS_PERSON KTRLR_PAIR_PROBE KTRLR_APP_LOG RUST_LOG; do
+  for var in LANG LC_ALL TERM TMPDIR DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS KTRLR_CONTROL_AS_PERSON KTRLR_PAIR_PROBE KTRLR_APP_LOG RUST_LOG KTRLR_SHARE_LOOPBACK; do
     [[ -n ${!var:-} ]] && keep+=("$var=${!var}")
   done
   (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
@@ -203,5 +208,5 @@ case ${1:-} in
     if [[ -n ${2:-} ]]; then check_demo "$2"; else check_app; fi
     echo "ok: runs on a demo home" >&2
     ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

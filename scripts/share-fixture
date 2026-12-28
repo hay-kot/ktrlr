@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# A shared conversation on this machine, for screenshots of sharing: a host
+# app and a guest app (scripts/capture, each on its own demo home), two more
+# guests as bare daemons, and a code server on 127.0.0.1. Every share endpoint
+# binds loopback with no relay (KTRLR_SHARE_LOOPBACK), so nothing reaches a
+# real server.
+#
+#   scripts/share-fixture up      start it all and seed a share; prints the homes
+#   scripts/share-fixture down    stop everything it started
+#
+# The seeded share has Mia Lund (the guest app) as Editor, Sam Ortiz as
+# Participant with a message waiting, and Alex Kim as Viewer, plus a few lines
+# of chat. Drive the host with KTRLR_APP_HOME=<host home> target/debug/ktrlr do ...
+# and the guest with its own home, then capture with scripts/capture
+# (KTRLR_CAPTURE_SLOT=host or guest picks the window). A second up reuses the
+# homes: it ends the share it made before and makes a new one.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+checkout=$(cd "$here/.." && pwd -P)
+id=$(printf %s "$checkout" | shasum | cut -c1-8)
+root=/var/tmp/ktrlr-$id-sf
+ktrl=$checkout/target/debug/ktrl
+host_home=/var/tmp/ktrlr-$id-ho/home
+guest_home=/var/tmp/ktrlr-$id-gu/home
+
+# A home whose daemon shares through the local code server, as the made-up person $3, with the welcome already seen.
+share_config() {
+  mkdir -p "$1"
+  jq -n --arg server "$2" --arg user "$3" '{user: $user, share: {enabled: true, code_server: $server}, agents: {open_in: {claude: "conversation"}}}' >"$1/daemon.json"
+  printf '{"frame.welcomed":"skipped"}\n' >"$1/shared.json"
+  printf '{"conversation":true}\n' >"$1/features.json"
+}
+
+# ktrl against the daemon of home $1, with nothing of this shell's session in its way.
+on() {
+  local home=$1
+  shift
+  env -u KTRLR_TOKEN -u KTRLR_SESSION -u KTRLR_AGENT KTRLR_APP_HOME="$home" "$ktrl" "$@"
+}
+
+up() {
+  [[ ! -e $root/code-server.pid ]] || { echo "share-fixture: already up ($root); run down first" >&2; exit 1; }
+  # A share's guests arrive by the code server's address, which changes with each up.
+  mkdir -p "$root"
+  (cd "$checkout" && scripts/cargo build --locked -q -p ktrl -p ktrlr && scripts/cargo build --locked -q -p ktrlr-share-mailbox --example local_code_server)
+  "$checkout/target/debug/examples/local_code_server" >"$root/code-server.log" 2>&1 </dev/null &
+  echo $! >"$root/code-server.pid"
+  local server=
+  for _ in $(seq 50); do
+    server=$(head -1 "$root/code-server.log" 2>/dev/null || true)
+    [[ $server == ws://* ]] && break
+    sleep 0.1
+  done
+  [[ $server == ws://* ]] || { echo "share-fixture: the code server did not start: $(cat "$root/code-server.log")" >&2; down; exit 1; }
+
+  share_config "$host_home" "$server" "Priya Shah"
+  share_config "$guest_home" "$server" "Mia Lund"
+  KTRLR_SHARE_LOOPBACK=1 KTRLR_CAPTURE_SLOT=host "$here/capture" up >/dev/null
+  KTRLR_SHARE_LOOPBACK=1 KTRLR_CAPTURE_SLOT=guest KTRLR_HOST_NAME=demo-laptop "$here/capture" up >/dev/null
+
+  # The other two guests need no window: a daemon each, on a demo home of its own.
+  local name home demo
+  for name in sam alex; do
+    home=$root/$name/home
+    demo=$("$here/demo-home" "$root/$name/demo")
+    case $name in sam) share_config "$home" "$server" "Sam Ortiz" ;; alex) share_config "$home" "$server" "Alex Kim" ;; esac
+    (cd "$demo" && exec env -i PATH="$demo/.local/bin:/usr/bin:/bin" HOME="$demo" USER=demo LOGNAME=demo XDG_CONFIG_HOME="$demo/.config" \
+      KTRLR_APP_HOME="$home" KTRLR_HOST_NAME="demo-$name" KTRLR_SHARE_LOOPBACK=1 \
+      KTRLR_HC_SESSION="sf-$id-$name" HC_SESSION="sf-$id-$name" XDG_STATE_HOME="$root/$name/state" "$ktrl" daemon run) >"$root/$name/daemon.log" 2>&1 </dev/null &
+    echo $! >"$root/$name/pid"
+  done
+  for name in sam alex; do
+    for _ in $(seq 100); do on "$root/$name/home" daemon status >/dev/null 2>&1 && break; sleep 0.1; done
+  done
+
+  seed
+  echo "host:  KTRLR_APP_HOME=$host_home"
+  echo "guest: KTRLR_APP_HOME=$guest_home (KTRLR_CAPTURE_SLOT=guest)"
+}
+
+# Joins the daemon of home $3 to share $1 with code $2 under name $4, lets it in and answers the guest's ids: guest joined.
+join() {
+  local share=$1 code=$2 home=$3 name=$4 joined guest
+  joined=$(on "$home" share join "$code" --name "$name" | jq -r .id)
+  for _ in $(seq 100); do
+    guest=$(on "$host_home" share show "$share" | jq -r --arg name "$name" '.guests[] | select(.name == $name and .state == "requesting") | .id')
+    [[ -n $guest ]] && break
+    sleep 0.1
+  done
+  [[ -n $guest ]] || { echo "share-fixture: $name never asked to join" >&2; return 1; }
+  on "$host_home" share allow "$share" "$guest" >/dev/null
+  echo "$guest $joined"
+}
+
+seed() {
+  local session share mia sam alex
+  # A home from an earlier up keeps its session: start from a new one, so the agent opens in the conversation view.
+  local old
+  for old in $(on "$host_home" session list | jq -r '.sessions[]? | select(.name == "Parser rewrite") | .id'); do
+    on "$host_home" session delete "$old" >/dev/null
+  done
+  session=$(on "$host_home" session create "Parser rewrite" --path "${host_home%/home}/demo/code/api" --no-agent | jq -r .id)
+  # The host app starts the agent, so the agent opens in a conversation tab of its window.
+  KTRLR_APP_HOME=$host_home "$checkout/target/debug/ktrlr" do session.open "$(jq -nc --arg id "$session" '{id: $id}')" >/dev/null
+  for _ in $(seq 100); do
+    on "$host_home" conversation send "$session" "Plan the new tokenizer" >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  for _ in $(seq 100); do
+    [[ $(on "$host_home" conversation show "$session" 2>/dev/null | jq -r .status) == idle ]] && break
+    sleep 0.2
+  done
+  local made code
+  made=$(on "$host_home" share create "$session" --ends manual)
+  share=$(jq -r .id <<<"$made")
+  code=$(jq -r .code <<<"$made")
+  # A code lets in one guest: the next one asks the share for a new code.
+  read -r mia _ < <(join "$share" "$code" "$guest_home" "Mia Lund")
+  read -r sam sam_joined < <(join "$share" "$(on "$host_home" share invite "$share" | jq -r .code)" "$root/sam/home" "Sam Ortiz")
+  read -r alex _ < <(join "$share" "$(on "$host_home" share invite "$share" | jq -r .code)" "$root/alex/home" "Alex Kim")
+  on "$host_home" share role "$share" "$mia" editor >/dev/null
+  on "$host_home" share role "$share" "$alex" viewer >/dev/null
+  on "$host_home" share chat "$share" "Thanks for joining. I'll keep the agent in plan mode for now." >/dev/null
+  on "$root/sam/home" share joined_chat "$sam_joined" "Could it handle tabs in string literals too?" >/dev/null
+  on "$root/sam/home" share propose "$sam_joined" "Also cover escaped quotes inside string literals, with a test." >/dev/null
+  echo "$share" >"$root/share"
+}
+
+stop_pid() {
+  local file=$1 pid
+  pid=$(cat "$file" 2>/dev/null) || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  rm -f "$file"
+}
+
+down() {
+  KTRLR_CAPTURE_SLOT=host "$here/capture" down || true
+  KTRLR_CAPTURE_SLOT=guest "$here/capture" down || true
+  local name
+  for name in sam alex; do
+    [[ -d $root/$name ]] || continue
+    on "$root/$name/home" daemon stop >/dev/null 2>&1 || true
+    stop_pid "$root/$name/pid"
+    # The daemon started a core of its own; it outlives the daemon.
+    HC_SESSION="sf-$id-$name" XDG_STATE_HOME="$root/$name/state" "$HOME/.local/share/ktrlr/bin/hc" server stop >/dev/null 2>&1 || true
+  done
+  stop_pid "$root/code-server.pid"
+}
+
+case ${1:-} in
+  up) up ;;
+  down) down ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
