@@ -6369,7 +6369,8 @@ fn link_with_third_connection(f: &Fixture, third: &str) {
     local.write_executable("transport", &format!("#!/bin/sh\necho $$ >> \"$0.pids\"\nfor n in 1 2; do\n  mkdir \"$0.$n\" 2>/dev/null && exec \"$@\"\ndone\n{third}\n"));
     wait_for("the fixture's own connection for ends", || ends_opened(local) == 1);
     let argv = [vec![local.path("transport").display().to_string()], remote.stdio_argv()].concat();
-    local.link_to(REMOTE, &argv, json!({"list_ms": 15_000, "backoff_ms": [50]}));
+    // The machine's daemon already runs, so a connection opens at once. The one that never answers takes all of connect_ms.
+    local.link_to(REMOTE, &argv, json!({"connect_ms": 10_000, "list_ms": 15_000, "backoff_ms": [50]}));
     wait_for("the third connection", || transport_pids(local).len() >= 3);
     local.wait_for_link(REMOTE, "connected");
 }
