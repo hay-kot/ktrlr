@@ -12,6 +12,8 @@
 
 #### Fixes
 
+- The Mac feed fills its pane, with no centred column, and a card takes one line: its icon, title, **Urgent**, time and unread dot, with the body under the title and kept to a readable width. The icon says what happened in its shape and colour, and its tooltip gives the word. A pull request or issue shows its state in the icon and its repository, number, author and checks on one quiet line. A day heading shows only when the feed has more than one, and has the Archived row's shape.
+- An opened card, and a card in the iPhone app, leads with one icon and one label: a note says **Done** or **Problem**, or **Note** without a level, and never "Note" beside a level. Another kind keeps its label, such as **Release · v2.14.0**. Urgent, the time and the unread dot sit on the right, and the iPhone card text lines up with the feed's headings.
 - In the iPhone app's Inbox, a feed at a large text size could cut a card's bullets and text to one line. They now wrap.
 
 ## [0.1.347] - 2026-12-28

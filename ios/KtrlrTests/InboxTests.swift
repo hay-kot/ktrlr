@@ -15,7 +15,7 @@ final class InboxTests: XCTestCase {
 
     private func card(_ kind: String, _ title: String, hoursAgo: Double = 1, change: (inout Card) -> Void = { _ in }) -> Card {
         var card = Card(
-            id: "local/\(title)", kind: kind, title: title, url: nil, level: "info", urgent: false, atMs: Int64((Date().timeIntervalSince1970 - hoursAgo * 3600) * 1000), unread: false, about: "",
+            id: "local/\(title)", kind: kind, title: title, url: nil, level: "info", urgent: false, atMs: Int64((Date().timeIntervalSince1970 - hoursAgo * 3600) * 1000), unread: false, lead: ["chart": "Chart", "image": "Image", "pr": "Pull request", "release": "Release"][kind, default: "Note"],
             excerpt: "", hasMore: false, body: "", highlights: [], facts: nil, chart: nil, picture: nil, alt: "", digest: "", archived: nil)
         change(&card)
         return card
@@ -43,6 +43,7 @@ final class InboxTests: XCTestCase {
     private var cards: [Card] {
         [
             card("note", "The nightly backup did not finish") {
+                $0.lead = "Problem"
                 $0.level = "error"
                 $0.urgent = true
                 $0.unread = true
@@ -50,12 +51,12 @@ final class InboxTests: XCTestCase {
                 $0.hasMore = true
             },
             card("pr", "Import a recipe from a link", hoursAgo: 2) {
-                $0.about = "Pull request"
+                $0.lead = "Pull request"
                 $0.facts = CardFacts(state: "open", place: "acme/recipes #214", ci: "failing", review: "approved", additions: 148, deletions: 23, branch: "feat/import", labels: ["import"])
             },
             card("release", "v2.14.0 is live", hoursAgo: 3) {
                 $0.level = "success"
-                $0.about = "Release \u{00b7} v2.14.0"
+                $0.lead = "Release \u{00b7} v2.14.0"
                 $0.highlights = ["Import a recipe from a link", "Photos load four times faster"]
             },
             card("chart", "Search is slow", hoursAgo: 4) { $0.chart = Self.chart },
@@ -65,6 +66,13 @@ final class InboxTests: XCTestCase {
                 $0.picture = Picture(widest: 340, shape: 1.6)
                 $0.alt = "Three plans"
             },
+            card("note", "The weekly export finished", hoursAgo: 31) {
+                $0.lead = "Done"
+                $0.level = "success"
+                $0.urgent = true
+                $0.unread = true
+            },
+            card("note", "Rotate the deploy key before Friday", hoursAgo: 32) { $0.excerpt = "The old one stops working on Saturday." },
         ]
     }
 
@@ -216,7 +224,7 @@ final class InboxTests: XCTestCase {
             $0.level = "error"
             $0.urgent = true
             $0.archived = "Archived"
-            $0.about = "Note"
+            $0.lead = "Problem"
         }
         for card in cards + [archived] {
             let row = CardRow(card: card).environment(AppNavigation()).environment(CardPictures()).environment(hub().makeStore())
@@ -230,7 +238,7 @@ final class InboxTests: XCTestCase {
         func release(_ words: String) -> Card {
             card("release", "v2.14.0 is live") {
                 $0.level = "success"
-                $0.about = "Release \u{00b7} v2.14.0"
+                $0.lead = "Release \u{00b7} v2.14.0"
                 $0.highlights = [words]
                 $0.excerpt = words
                 $0.body = words
@@ -282,7 +290,7 @@ final class InboxTests: XCTestCase {
     func testAFeedDrawsEachKindAndItsEmptyAndUnreachedStates() {
         let hub = hub()
         hub.feedViews = ["local/1": view(cards), "local/2": view([]), "attic/5": view([], isLoaded: false, problem: "attic cannot be reached")]
-        drawAll("feed", hub: hub, height: 2400) { FeedScreen(id: "local/1") }
+        drawAll("feed", hub: hub, height: 2730) { FeedScreen(id: "local/1") }
         drawAll("feed-empty", hub: hub) { FeedScreen(id: "local/2") }
         drawAll("feed-unreached", hub: hub) { FeedScreen(id: "attic/5") }
     }

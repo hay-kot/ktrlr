@@ -1,24 +1,27 @@
 import KtrlrCore
 import SwiftUI
 
-/// The first line of a card: how it went or what it is, what matters about it, and when.
+/// The first line of a card: one icon and one label on the left (`ktrlr_card::lead_label`); Urgent, why it was archived, when,
+/// and the unread dot on the right.
 struct CardLead: View {
     @Environment(\.theme) private var theme
     @ScaledMetric(relativeTo: .footnote) private var iconSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 8
     let card: Card
+    /// Whether the unread dot has a place: in the feed, not on the opened card. Its place stays when the card is read, so the times
+    /// of read and unread cards line up.
+    var dot = false
 
     var body: some View {
         // At the largest text sizes the marks alone can be wider than the screen.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 7) {
-                marks
-                Text(card.about).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                date
+                label.frame(maxWidth: .infinity, alignment: .leading)
+                trailing
             }
             WrapLayout(spacing: 7, lineSpacing: 4) {
-                marks
-                if !card.about.isEmpty { Text(card.about) }
-                date
+                label
+                trailing
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -27,24 +30,28 @@ struct CardLead: View {
         .frame(minHeight: 24)
     }
 
-    private var date: some View {
-        Text(card.date, format: .relative(presentation: .numeric, unitsStyle: .narrow)).fixedSize()
+    private var label: some View {
+        let mark = card.outcome
+        return HStack(spacing: 5) {
+            icon(mark.map { _ in card.level == "error" ? "exclamationmark.circle" : "checkmark" } ?? card.symbol, mark?.token ?? "dim")
+            Text(card.lead)
+                .fontWeight(card.leadSaysLevel ? .semibold : nil)
+                .foregroundStyle(theme.color(card.leadSaysLevel ? mark?.token ?? "muted" : "muted"))
+                .lineLimit(1)
+        }
     }
 
     @ViewBuilder
-    private var marks: some View {
-        if let level = card.outcome {
-            HStack(spacing: 5) {
-                icon(card.level == "error" ? "exclamationmark.circle" : "checkmark", level.token)
-                Text(level.label ?? "").fontWeight(.semibold)
-            }
-            .foregroundStyle(theme.color(level.token))
-            .fixedSize()
-        } else {
-            icon(card.symbol, "dim")
-        }
+    private var trailing: some View {
         if card.urgent { Chip(text: "Urgent", tone: "danger").fixedSize() }
         if let archived = card.archived { Chip(text: archived, tone: "outline").fixedSize() }
+        Text(card.date, format: .relative(presentation: .numeric, unitsStyle: .narrow)).fixedSize()
+        if dot {
+            Circle()
+                .fill(card.unread ? theme.color("accent") : .clear)
+                .frame(width: dotSize, height: dotSize)
+                .accessibilityHidden(true)
+        }
     }
 
     private func icon(_ name: String, _ token: String) -> some View {
@@ -62,6 +69,9 @@ extension Card {
 
     /// The level's word and colour, for a card that says how something went.
     var outcome: StatusEntry? { StatusTable.level[level].flatMap { $0.label == nil ? nil : $0 } }
+
+    /// The lead's label is the level's own word ("Done", "Problem"), so it takes the level's colour as the icon does.
+    var leadSaysLevel: Bool { outcome != nil && outcome?.label == lead }
 
     var symbol: String {
         switch kind {
@@ -82,7 +92,8 @@ extension Card {
     /// A card of the feed in words. The body is in it as the feed shows it, without its Markdown marks.
     var spoken: String {
         let facts = facts.map { [StatusTable.pr[$0.state]?.label, $0.place, StatusTable.ci[$0.ci]?.label, StatusTable.review[$0.review]?.label] } ?? []
-        let words = [unread ? "Unread" : nil, outcome?.label, urgent ? "Urgent" : nil, archived, title, about] + facts + highlights
+        // The level is in the icon's shape and colour when the label is the kind's, so it is said here.
+        let words = [unread ? "Unread" : nil, outcome?.label, urgent ? "Urgent" : nil, archived, title, leadSaysLevel ? nil : lead] + facts + highlights
         return (words + [plainExcerpt] + (chart.flatMap { ChartCard.of($0) }.map { [$0.title, $0.spoken] } ?? []) + [alt]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

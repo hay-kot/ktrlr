@@ -1,6 +1,7 @@
 import KtrlrCore
 import SwiftUI
 import UIKit
+import XCTest
 
 @testable import Ktrlr
 
@@ -26,14 +27,34 @@ func draw<V: View>(_ view: V, in space: CGSize, fitted: Bool = true, settle: Tim
     // A picture for a person waits for the animations to end.
     let wait = pictures == nil ? settle : max(settle, 1)
     if wait > 0 { RunLoop.current.run(until: Date().addingTimeInterval(wait)) }
+    // Taller than the largest texture, a window draws as one flat colour and the test would pass on a blank picture.
+    XCTAssertLessThanOrEqual(size.height * window.screen.scale, largestTexture, "\(name) is taller than a picture can draw")
     let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
         window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
     }
+    XCTAssertFalse(isFlat(image), "\(name) drew as one colour")
     if let pictures, let png = image.pngData() {
         try? FileManager.default.createDirectory(atPath: pictures, withIntermediateDirectories: true)
         try? png.write(to: URL(fileURLWithPath: pictures).appendingPathComponent("\(name).png"))
     }
     return (size, window)
+}
+
+/// The tallest picture, in pixels, `drawHierarchy` draws: the GPU's largest texture.
+let largestTexture: CGFloat = 8192
+
+/// Whether a picture is one colour throughout, read on a grid of points.
+func isFlat(_ image: UIImage) -> Bool {
+    guard let cg = image.cgImage, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return true }
+    let pixel = cg.bitsPerPixel / 8
+    let first = (bytes[0], bytes[1], bytes[2])
+    for y in stride(from: 0, to: cg.height, by: max(1, cg.height / 200)) {
+        for x in stride(from: 0, to: cg.width, by: max(1, cg.width / 50)) {
+            let at = y * cg.bytesPerRow + x * pixel
+            if (bytes[at], bytes[at + 1], bytes[at + 2]) != first { return false }
+        }
+    }
+    return true
 }
 
 /// A question from a session that is not on screen, for the banner.

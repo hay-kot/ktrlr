@@ -48,10 +48,8 @@ const UNREAD: &str = "is:unread";
 const ITEM_LIMIT: usize = 200;
 /// The hover group of a card: its actions show under the pointer, and its age gives them the place.
 const CARD: &str = "inbox-card";
-/// The widest a card gets, so its text keeps a line length that reads well.
-const COLUMN: f32 = 720.0;
-/// The card's text starts here; the unread mark sits in the room before it.
-const CARD_INSET: f32 = 40.0;
+/// The card's text and the day headings start here, in line with the feed's name in its bar.
+const CARD_INSET: f32 = 20.0;
 /// Four card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
 const CARD_ACTIONS: f32 = 4.0 * sidebar_icons::ROW_BUTTON + 3.0 * 2.0;
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
@@ -882,8 +880,13 @@ impl InboxView {
     /// The rows the column has now.
     fn layout(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        for (day, items) in self.open_layout() {
-            rows.push(Row::Day(day));
+        let days = self.open_layout();
+        // One section needs no heading: each card has its time.
+        let headed = days.len() > 1;
+        for (day, items) in days {
+            if headed {
+                rows.push(Row::Day(day));
+            }
             rows.extend(items.into_iter().map(|i| Row::Card(i.id.clone())));
         }
         let archived: Vec<Row> = if self.archived_open { self.archived_shown().into_iter().map(|i| Row::Card(i.id.clone())).collect() } else { Vec::new() };
@@ -927,7 +930,17 @@ impl InboxView {
 
     fn draw_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = match self.rows.get(ix).cloned() {
-            Some(Row::Day(day)) => div().pl(z(CARD_INSET)).pr(z(20.0)).pt(z(14.0)).pb(z(4.0)).child(ui::section_label(day.label())).into_any_element(),
+            Some(Row::Day(day)) => div()
+                .debug_selector(|| "inbox-day".into())
+                .flex()
+                .items_center()
+                .h(z(tokens::size::LIST_ROW))
+                .pl(z(CARD_INSET))
+                .pr(z(ui::shell::BAR_PAD))
+                .border_b_1()
+                .border_color(c("border"))
+                .child(ui::section_label(day.label()))
+                .into_any_element(),
             Some(Row::Card(id)) => match self.items.iter().chain(&self.archived).find(|i| i.id == id).cloned() {
                 Some(item) => self.card(&item, window, cx),
                 None => div().into_any_element(),
@@ -941,7 +954,7 @@ impl InboxView {
             Some(Row::Archived) => self.archived_group(cx).into_any_element(),
             None => div().into_any_element(),
         };
-        div().w_full().flex().justify_center().child(div().w_full().max_w(z(COLUMN)).child(row)).into_any_element()
+        div().w_full().child(row).into_any_element()
     }
 
     fn machine_name(&self) -> String {
@@ -980,13 +993,15 @@ impl InboxView {
             .items_center()
             .gap(z(6.0))
             .h(z(tokens::size::LIST_ROW))
-            .pl(z(CARD_INSET - 18.0))
-            .pr(z(20.0))
+            .pl(z(CARD_INSET))
+            .pr(z(ui::shell::BAR_PAD))
+            .border_b_1()
+            .border_color(c("border"))
             .cursor_pointer()
             .hover(|s| s.bg(c("row_step")))
-            .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
             .child(ui::section_label("Archived"))
             .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(count))
+            .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_archived(cx)))
     }
 
@@ -997,25 +1012,22 @@ impl InboxView {
         let unread = self.unread_now(item);
         let selector = format!("inbox-card-{}", item.id);
         // The age gives its place to the actions while those show, so nothing moves.
-        let age = div().child(time::ago_ms(item.last_event_at));
+        let age = card::flags(item).child(div().debug_selector(|| "inbox-card-age".into()).child(time::ago_ms(item.last_event_at)));
         let age = if actions_shown { age.opacity(0.0) } else { ui::hidden_on_hover(age, CARD) };
         let actions = div().debug_selector(|| "inbox-card-actions".into()).absolute().top_0().bottom_0().right_0().flex().items_center().child(self.item_actions(item, header::Place::Card, cx));
         let actions = if actions_shown { actions } else { ui::hover_only(actions, CARD) };
-        let trailing = div().relative().flex().flex_none().items_center().justify_end().w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
+        let trailing = div().relative().flex().flex_none().items_center().justify_end().min_w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
         let content = self.content(item, card::Size::Column, window, cx);
         let id = item.id.clone();
         let row = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).group(CARD).relative().w_full().cursor_pointer();
         let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) };
         row.pl(z(CARD_INSET))
-            .pr(z(20.0))
-            .pt(z(12.0))
-            .pb(z(16.0))
+            .pr(z(ui::shell::BAR_PAD))
+            .py(z(6.0))
             .border_b_1()
             .border_color(c("border"))
-            .when(unread, |d| d.child(div().debug_selector(|| "inbox-unread".into()).absolute().left(z(18.0)).top(z(18.5)).size(z(7.0)).rounded_full().bg(c("accent"))))
-            .child(card::lead(item, trailing))
-            .child(card::title(item, unread, card::Size::Column).mt(z(2.0)))
-            .child(content.mt(z(4.0)))
+            .child(card::line(item, unread, trailing))
+            .child(content.pl(z(card::TEXT_INSET)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.keyboard = false;
                 this.show_details(true, cx);
@@ -1032,8 +1044,8 @@ impl InboxView {
             sidebar_icons::header_button(id, icon).debug_selector(move || id.into()).tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone().into())).into())
         };
         ui::shell::bar()
-            .pl(z(20.0))
-            .child(div().flex_none().max_w(relative(0.4)).truncate().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).children(self.name()))
+            .pl(z(CARD_INSET))
+            .child(div().debug_selector(|| "inbox-name".into()).flex_none().max_w(relative(0.4)).truncate().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).children(self.name()))
             .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.place()))
             .child(div().min_w(z(110.0)).w(z(220.0)).child(self.search.clone()))
             .child(
@@ -1114,7 +1126,7 @@ impl InboxView {
                 .flex()
                 .flex_col()
                 .gap(z(20.0))
-                .child(div().flex().flex_col().gap(z(6.0)).child(card::lead(item, age)).child(card::title(item, false, card::Size::Panel)).child(content))
+                .child(div().flex().flex_col().gap(z(6.0)).child(card::lead(item, age)).child(card::title(item)).child(content))
                 .children(self.linked_sessions(item, cx))
                 .children(pull)
                 .child(self.updates(&item.id)),
@@ -1450,13 +1462,62 @@ mod tests {
             (card("c", "image", json!({"width": 640, "height": 320, "digest": "d"})), "inbox-image"),
             (card("d", "pr", json!({"repo": "acme/app", "num": 7, "ci": "passing"})), "inbox-ci"),
             (json!({"id": "e", "title": "e", "kind": "note", "level": "error", "urgent": true, "data": {}}), "inbox-card-urgent"),
-            (json!({"id": "f", "title": "f", "kind": "note", "level": "success", "data": {}}), "inbox-card-level"),
+            (json!({"id": "f", "title": "f", "kind": "note", "level": "success", "data": {}}), "inbox-card-icon"),
         ] {
             let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
             view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row).unwrap()]), cx));
             draw(visual);
             assert!(drawn(visual, part), "{part} is drawn for {row}");
         }
+    }
+
+    #[gpui::test]
+    fn a_day_heading_shows_only_between_sections_and_has_the_archived_rows_shape(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let row = |id: &str, at: u64| Item::from_row(&json!({"id": id, "title": id, "kind": "note", "last_event_at": at, "data": {}})).unwrap();
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": false}), window, cx));
+        view.update(visual, |v, cx| v.apply(read(vec![row("a", 1), row("b", 2)]), cx));
+        draw(visual);
+        assert!(visual.debug_bounds("inbox-day").is_none(), "one section has no heading");
+        view.update(visual, |v, cx| v.apply(read(vec![row("new", now), row("a", 1)]), cx));
+        draw(visual);
+        let (day, archived, name) =
+            (visual.debug_bounds("inbox-day").expect("two sections get headings"), visual.debug_bounds("inbox-archived-group").unwrap(), visual.debug_bounds("inbox-name").unwrap());
+        assert_eq!(day.size.height, archived.size.height);
+        assert_eq!(day.left(), archived.left());
+        assert!(day.left() < name.left(), "the heading's row spans the pane; its inset is the feed name's");
+    }
+
+    #[gpui::test]
+    fn a_column_card_is_one_line_that_spans_the_pane_from_the_feeds_name_to_its_last_button(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let row = |id: &str| json!({"id": id, "title": id, "kind": "note", "level": "error", "urgent": true, "unread": true, "last_event_at": 1, "data": {}});
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": false}), window, cx));
+        view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row("a")).unwrap(), Item::from_row(&row("b")).unwrap()]), cx));
+        draw(visual);
+        let at = |visual: &mut gpui::VisualTestContext, part: &'static str| visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+        let (name, last, icon, title, urgent, age, dot) = (
+            at(visual, "inbox-name"),
+            at(visual, "inbox-settings"),
+            at(visual, "inbox-card-icon"),
+            at(visual, "inbox-card-title"),
+            at(visual, "inbox-card-urgent"),
+            at(visual, "inbox-card-age"),
+            at(visual, "inbox-unread"),
+        );
+        let (card, next) = (at(visual, "inbox-card-a"), at(visual, "inbox-card-b"));
+        assert_eq!(icon.left(), name.left(), "no centred column and no gutter: the card starts on the feed name's line");
+        assert_eq!(dot.right(), last.right(), "and ends on the line of the header's last button");
+        assert!((icon.center().y - title.center().y).abs() < gpui::px(2.0), "the icon and the title share one line");
+        assert!(icon.right() < title.left() && title.right() <= urgent.left() && urgent.right() <= age.left() && age.right() <= dot.left(), "Urgent, the age, then the dot at the end");
+        assert!(next.top() - card.top() < gpui::px(44.0), "a card without a body is one line high: {:?}", next.top() - card.top());
+        let with_body = json!({"id": "c", "title": "c", "kind": "note", "last_event_at": 1, "body": "One line of body.", "data": {}});
+        view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&with_body).unwrap()]), cx));
+        draw(visual);
+        let (card, icon, body) = (at(visual, "inbox-card-c"), at(visual, "inbox-card-icon"), at(visual, "inbox-body"));
+        let (above, below) = (icon.top() - card.top(), card.bottom() - body.bottom());
+        assert!((above - below).abs() <= gpui::px(4.0), "as much room above the first line as under the last: {above:?} and {below:?}");
     }
 
     #[gpui::test]

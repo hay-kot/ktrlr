@@ -55,7 +55,11 @@ pub enum Icon {
     Rows,
     Columns,
     PullRequest,
+    PullRequestDraft,
+    PullRequestMerged,
+    PullRequestClosed,
     Issue,
+    IssueClosed,
     Inbox,
     ExternalLink,
     Chart,
@@ -132,7 +136,18 @@ fn body(icon: Icon) -> &'static str {
         Icon::PullRequest => {
             r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#
         }
+        // Each state of a pull request or issue has its own shape, so it reads without its colour.
+        Icon::PullRequestDraft => {
+            r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 3.6v.01M11.5 7v.01" stroke-width="1.6"/>"#
+        }
+        Icon::PullRequestMerged => {
+            r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="8.5" r="1.6"/><path d="M4.5 5.4v5.2M4.5 5.4a4.5 3.1 0 0 0 5.4 3.1"/>"#
+        }
+        Icon::PullRequestClosed => {
+            r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 7.4v3.2M9.9 2.4l3.2 3.2M13.1 2.4 9.9 5.6"/>"#
+        }
         Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
+        Icon::IssueClosed => r#"<circle cx="8" cy="8" r="5.8"/><path d="M5.5 8.2 7.2 9.9l3.3-3.6"/>"#,
         Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
         Icon::Chart => r#"<path d="M2.5 2.5v11h11"/><path d="M5 10l2.5-3 2 1.8L13 4.5"/>"#,
         Icon::Settings => r#"<path d="M2.5 5h5.8M11.7 5h1.8M2.5 11h1.8M7.7 11h5.8"/><circle cx="10" cy="5" r="1.7"/><circle cx="6" cy="11" r="1.7"/>"#,
@@ -169,7 +184,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 68] = [
+const ALL: [Icon; 72] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -215,7 +230,11 @@ const ALL: [Icon; 68] = [
     Icon::Rows,
     Icon::Columns,
     Icon::PullRequest,
+    Icon::PullRequestDraft,
+    Icon::PullRequestMerged,
+    Icon::PullRequestClosed,
     Icon::Issue,
+    Icon::IssueClosed,
     Icon::Inbox,
     Icon::ExternalLink,
     Icon::Chart,

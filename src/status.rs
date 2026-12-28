@@ -137,11 +137,7 @@ impl Level {
 
     /// How a card says it went well or wrong. The other levels say nothing about an outcome.
     pub fn outcome(self) -> Option<&'static str> {
-        match self {
-            Level::Error => Some("Problem"),
-            Level::Success => Some("Done"),
-            Level::NeedsYou | Level::Warning | Level::Info => None,
-        }
+        ktrlr_card::outcome(self.as_str())
     }
 
     pub fn tone(self) -> Tone {
@@ -201,6 +197,18 @@ impl PrState {
             PrState::Draft => "Draft",
             PrState::Merged => "Merged",
             PrState::Closed => "Closed",
+        }
+    }
+
+    /// The state's icon on a pull request, or on an issue, which is open or closed.
+    pub fn icon(self, issue: bool) -> Icon {
+        match (self, issue) {
+            (PrState::Closed | PrState::Merged, true) => Icon::IssueClosed,
+            (_, true) => Icon::Issue,
+            (PrState::Open, false) => Icon::PullRequest,
+            (PrState::Draft, false) => Icon::PullRequestDraft,
+            (PrState::Merged, false) => Icon::PullRequestMerged,
+            (PrState::Closed, false) => Icon::PullRequestClosed,
         }
     }
 
@@ -745,6 +753,13 @@ mod tests {
         for s in Channel::ALL {
             assert_eq!(Channel::parse(s.as_str()), Some(s));
         }
+    }
+
+    #[test]
+    fn each_pull_request_and_issue_state_has_its_own_shape() {
+        let pr: Vec<_> = PrState::ALL.iter().map(|s| s.icon(false)).collect();
+        assert!(pr.iter().enumerate().all(|(i, a)| pr[i + 1..].iter().all(|b| a != b)), "merged, closed, draft and open read apart without their colour");
+        assert_ne!(PrState::Open.icon(true), PrState::Closed.icon(true));
     }
 
     #[test]

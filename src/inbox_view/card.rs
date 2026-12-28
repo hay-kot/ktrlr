@@ -1,6 +1,7 @@
-//! A card, in the feed's column and opened in the side panel: a lead line (level, urgent, what it is and when), the title, then what
-//! its kind shows. The column shows a card whole except for a long body, and keeps pull requests and issues to their facts: their
-//! descriptions are written for a reviewer.
+//! A card, in the feed's column and opened in the side panel. The column gives a card one line (its icon, title, urgent, when
+//! and unread) and what its kind shows under the title; the panel has the room for a lead line with words over the title. The
+//! column shows a card whole except for a long body, and keeps pull requests and issues to their facts: their descriptions are
+//! written for a reviewer.
 
 use std::hash::{Hash as _, Hasher as _};
 
@@ -11,7 +12,7 @@ use super::{InboxView, Item, state_chip};
 use crate::conversation_image::Loaded;
 use crate::markdown::{chart, fences::Density, reader};
 use crate::settings::{color as c, z};
-use crate::status::{CiState, Level, Review};
+use crate::status::{CiState, Level, PrState, Review};
 use crate::ui::{self, Icon, Tone, sidebar_icons, tokens};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,25 +32,106 @@ fn kind_icon(kind: &str) -> Icon {
     }
 }
 
-/// The first line of a card. `trailing` is what sits at its end: the age, or the age under a card's actions.
+/// The size of the unread dot.
+pub const DOT: f32 = 7.0;
+/// The gap after a column card's icon: its title, and the lines under it, start this far past the icon.
+const ICON_GAP: f32 = 8.0;
+/// Where the text under a column card's title starts, on the title's own line.
+pub const TEXT_INSET: f32 = sidebar_icons::ROW_ICON + ICON_GAP;
+/// The widest the lines under a column card's title get, so the body keeps a line length that reads well and a chart
+/// does not fill a wide pane.
+const COLUMN_TEXT: f32 = 640.0;
+
+fn github_state(item: &Item) -> Option<PrState> {
+    matches!(item.kind.as_str(), "pr" | "issue").then(|| PrState::parse(&item.state, item.field("review"))).flatten()
+}
+
+/// A card's one icon: a pull request's or issue's state, or how it went, in its shape and colour, else what kind it is.
+fn mark(item: &Item) -> (Icon, &'static str) {
+    if let Some(state) = github_state(item) {
+        return (state.icon(item.kind == "issue"), state.token());
+    }
+    match Level::parse(&item.level).filter(|level| level.outcome().is_some()) {
+        Some(level) => (if level == Level::Error { Icon::Alert } else { Icon::Check }, level.token()),
+        None => (kind_icon(&item.kind), "dim"),
+    }
+}
+
+/// What a column card's icon says, as its tooltip: the label of the opened card, with a pull request's or issue's state first.
+fn mark_words(item: &Item) -> String {
+    let label = ktrlr_card::lead_label(&item.kind, &item.level, &item.data);
+    match github_state(item) {
+        Some(state) => format!("{} \u{b7} {label}", state.label()),
+        None => label,
+    }
+}
+
+/// A card in the feed's column, on one line: its icon, whose words are its tooltip, the title and a release's version when the
+/// title does not name it; then `trailing` (`flags` and the age, or the card's actions over them) and the unread dot. The dot's
+/// place stays on a read card, so the ages line up.
+pub fn line(item: &Item, unread: bool, trailing: impl IntoElement) -> Div {
+    let (icon, token) = mark(item);
+    let words = SharedString::from(mark_words(item));
+    let version = ktrlr_card::field(&item.data, "version");
+    let version =
+        (item.kind == "release" && !version.is_empty() && !item.title.contains(version)).then(|| div().flex_none().text_color(c("dim")).font_weight(FontWeight::NORMAL).child(version.to_owned()));
+    let icon = div()
+        .id(SharedString::from(format!("inbox-card-icon-{}", item.id)))
+        .debug_selector(|| "inbox-card-icon".into())
+        .flex_none()
+        .child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token)))
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip(words.clone())).into());
+    let title = div()
+        .debug_selector(|| "inbox-card-title".into())
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_baseline()
+        .gap(z(6.0))
+        .text_size(z(tokens::text::TITLE))
+        .text_color(c("foreground"))
+        .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .child(div().min_w_0().truncate().child(item.title.clone()))
+        .children(version);
+    div().flex().items_center().gap(z(ICON_GAP)).min_h(z(sidebar_icons::ROW_BUTTON)).child(icon).child(title).child(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(7.0))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(trailing)
+            .child(div().flex_none().size(z(DOT)).rounded_full().when(unread, |d| d.debug_selector(|| "inbox-unread".into()).bg(c("accent")))),
+    )
+}
+
+/// What a column card says on the right before its age: Urgent, and why it was archived. They share the age's place, so the
+/// card's actions take it over whole while they show.
+pub fn flags(item: &Item) -> Div {
+    let archived = item.archived().then(|| ui::chip(ktrlr_card::archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
+    div().flex().items_center().gap(z(7.0)).when(item.urgent, |d| d.child(ui::chip("Urgent", None, Tone::Danger).debug_selector(|| "inbox-card-urgent".into()))).children(archived)
+}
+
+/// The first line of the opened card, which has the room for words: one icon and one label on the left; Urgent, why it was
+/// archived and `trailing` (the age) on the right.
 pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
-    let level = Level::parse(&item.level).and_then(|level| Some((level, level.outcome()?)));
-    let mark = match level {
-        Some((level, word)) => {
-            let icon = if level == Level::Error { Icon::Alert } else { Icon::Check };
-            div()
-                .debug_selector(|| "inbox-card-level".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(z(5.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(level.token()))
-                .child(ui::icon(icon, sidebar_icons::ROW_ICON, c(level.token())))
-                .child(word)
-        }
-        None => div().flex_none().child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, c("dim"))),
-    };
+    let (icon, token) = mark(item);
+    let says_level = ktrlr_card::lead_says_level(&item.kind, &item.level);
+    let label = div().debug_selector(|| "inbox-card-label".into()).min_w_0().truncate().when(says_level, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(token))).child(ktrlr_card::lead_label(
+        &item.kind,
+        &item.level,
+        &item.data,
+    ));
+    let mark = div()
+        .debug_selector(|| "inbox-card-lead".into())
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(z(5.0))
+        .child(div().flex_none().child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token))))
+        .child(label);
     let archived = item.archived().then(|| ui::chip(ktrlr_card::archived_badge(item.archived_reason.as_deref()), None, Tone::Outline));
     div()
         .flex()
@@ -61,22 +143,16 @@ pub fn lead(item: &Item, trailing: impl IntoElement) -> Div {
         .child(mark)
         .when(item.urgent, |d| d.child(ui::chip("Urgent", None, Tone::Danger).debug_selector(|| "inbox-card-urgent".into())))
         .children(archived)
-        .child(div().flex_1().min_w_0().truncate().child(ktrlr_card::about(&item.kind, &item.data)))
         .child(trailing)
 }
 
-pub fn title(item: &Item, unread: bool, size: Size) -> Div {
-    let text_size = if size == Size::Panel { tokens::text::HEADING } else { tokens::text::TITLE };
-    div()
-        .text_size(z(text_size))
-        .line_height(rems(1.4))
-        .text_color(c("foreground"))
-        .font_weight(if unread || size == Size::Panel { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .child(item.title.clone())
+pub fn title(item: &Item) -> Div {
+    div().text_size(z(tokens::text::HEADING)).line_height(rems(1.4)).text_color(c("foreground")).font_weight(FontWeight::SEMIBOLD).child(item.title.clone())
 }
 
-/// The state, place, checks, review and size of a pull request or issue, on one line that wraps.
-fn facts(item: &Item) -> Div {
+/// A pull request's or issue's quiet line, which wraps: its place, checks, review and size. The column adds the author, since
+/// its icon shows the state; the opened card leads with the state's chip.
+fn facts(item: &Item, size: Size) -> Div {
     let fact = |id: &'static str, icon: Icon, token: &str, label: &'static str| {
         div().debug_selector(move || id.into()).flex().flex_none().items_center().gap(z(4.0)).text_color(c("muted")).child(ui::icon(icon, sidebar_icons::ROW_ICON, c(token))).child(label)
     };
@@ -104,8 +180,9 @@ fn facts(item: &Item) -> Div {
         .gap_y(z(6.0))
         .text_size(z(tokens::text::DETAIL))
         .text_color(c("dim"))
-        .child(state_chip(&item.state))
+        .when(size == Size::Panel, |d| d.child(state_chip(&item.state)))
         .when(!place.is_empty(), |d| d.child(div().min_w_0().truncate().font_family(ui::mono()).child(place)))
+        .when(size == Size::Column && !item.field("author").is_empty(), |d| d.child(div().flex_none().child(item.field("author").to_owned())))
         .children(ci)
         .children(review)
         .children(lines)
@@ -198,7 +275,8 @@ impl InboxView {
             .flex()
             .flex_col()
             .gap(z(8.0))
-            .when(from_github, |d| d.child(facts(item)))
+            .when(size == Size::Column, |d| d.max_w(z(COLUMN_TEXT)))
+            .when(from_github, |d| d.child(facts(item, size)))
             .children((size == Size::Panel).then(|| branch_and_labels(item)).flatten())
             .children(points)
             .children(body)

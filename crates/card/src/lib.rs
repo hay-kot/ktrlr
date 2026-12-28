@@ -43,10 +43,33 @@ pub fn texts<'a>(data: &'a Value, key: &str) -> Vec<&'a str> {
     data[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-/// What the lead line says after the level: the kind, with a release's version and who opened a pull request or issue.
+/// The kind, with a release's version and who opened a pull request or issue.
 pub fn about(kind: &str, data: &Value) -> String {
     let more = field(data, if kind == "release" { "version" } else { "author" });
     [kind_label(kind), more].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+/// How a level says the thing went: `Done` or `Problem`. The other levels say nothing about an outcome.
+pub fn outcome(level: &str) -> Option<&'static str> {
+    match level {
+        "success" => Some("Done"),
+        "error" => Some("Problem"),
+        _ => None,
+    }
+}
+
+/// The one label of a card's lead line, beside its one icon. A note says how it went, or `Note` when its level does not say, so
+/// "Note" never stands beside a level. Another kind keeps its own label, and its level shows only in the icon's shape and colour.
+pub fn lead_label(kind: &str, level: &str, data: &Value) -> String {
+    match outcome(level) {
+        Some(word) if kind_label(kind) == "Note" => word.to_owned(),
+        _ => about(kind, data),
+    }
+}
+
+/// Whether the lead's label is the level's own word, which then takes the level's colour as the icon does.
+pub fn lead_says_level(kind: &str, level: &str) -> bool {
+    kind_label(kind) == "Note" && outcome(level).is_some()
 }
 
 /// `repo #num`, as Hive writes an item's place.
@@ -239,6 +262,19 @@ mod tests {
         assert_eq!(about("pr", &json!({"author": "octo"})), "Pull request \u{b7} octo");
         assert_eq!(about("note", &json!({})), "Note");
         assert_eq!(about("alert", &json!({"kind": "alert"})), "Note", "a kind an app does not know reads as a note");
+    }
+
+    #[test]
+    fn the_lead_has_one_label_and_a_note_never_stands_beside_a_level() {
+        let none = json!({});
+        assert_eq!(lead_label("note", "success", &none), "Done");
+        assert_eq!(lead_label("note", "error", &none), "Problem");
+        assert_eq!(lead_label("note", "info", &none), "Note");
+        assert_eq!(lead_label("note", "warning", &none), "Note", "a level that says nothing about an outcome leaves the kind");
+        assert_eq!(lead_label("alert", "success", &none), "Done", "a kind an app does not know is a note");
+        assert_eq!(lead_label("release", "success", &json!({"version": "v2.14.0"})), "Release \u{b7} v2.14.0", "another kind keeps its label");
+        assert_eq!(lead_label("chart", "error", &none), "Chart");
+        assert!(lead_says_level("note", "error") && !lead_says_level("release", "success") && !lead_says_level("note", "info"));
     }
 
     #[test]

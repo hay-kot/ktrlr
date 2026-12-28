@@ -135,8 +135,8 @@ pub struct Card {
     pub at_ms: i64,
     /// Newer than the last time someone read the feed, here or on another device.
     pub unread: bool,
-    /// The kind and what matters about it: `Release · 2.14.0`.
-    pub about: String,
+    /// The one label of the lead line (`ktrlr_card::lead_label`): `Done`, `Note`, `Release · 2.14.0`.
+    pub lead: String,
     /// What the feed shows of the body, and whether the opened card has more.
     pub excerpt: String,
     pub has_more: bool,
@@ -184,7 +184,7 @@ pub(crate) fn decode_card(row: &Value) -> Option<Card> {
         urgent: row["urgent"] == true,
         at_ms: row["last_event_at"].as_i64().unwrap_or_default(),
         unread: row["unread"] == true && archived.is_none(),
-        about: ktrlr_card::about(&kind, data),
+        lead: ktrlr_card::lead_label(&kind, &word("level"), data),
         excerpt,
         has_more,
         highlights: ktrlr_card::texts(data, "highlights").into_iter().map(str::to_owned).collect(),
@@ -817,6 +817,9 @@ mod tests {
         assert_eq!(chart.chart.as_deref(), Some("{\"title\":\"T\"}"));
         let archived = card(json!({"id": "i", "kind": "note", "unread": true, "archived_at": 5, "archived_reason": "merged", "data": {}}));
         assert_eq!((archived.archived.as_deref(), archived.unread), (Some("Merged"), false));
+        let done = card(json!({"id": "i", "kind": "note", "level": "success", "urgent": true, "data": {}}));
+        let release = card(json!({"id": "i", "kind": "release", "level": "success", "data": {"version": "v2"}}));
+        assert_eq!((done.lead.as_str(), release.lead.as_str()), ("Done", "Release \u{b7} v2"), "one label, the shared rule's");
         assert_eq!(decode_card(&json!({"title": "no id"})), None);
     }
 
