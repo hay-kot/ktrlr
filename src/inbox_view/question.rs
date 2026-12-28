@@ -47,17 +47,9 @@ fn open_ask(item: &Item) -> Option<&str> {
     item.ask.as_ref().filter(|ask| ask["status"] == "pending").and_then(|ask| ask["id"].as_str())
 }
 
-/// Who asks. The card under it has the questions, so the title does not repeat the first one. A question that is gone has only its title.
+/// Who asks. A question that is gone has only its title.
 pub(super) fn headline(item: &Item) -> String {
-    let Some(ask) = &item.ask else { return item.title.clone() };
-    let count = ask["questions"].as_array().map_or(0, Vec::len);
-    let verb = if ask["status"] == "pending" { "asks" } else { "asked" };
-    match (ask["agent"].as_str(), count) {
-        (Some(agent), 0 | 1) => format!("{agent} {verb}"),
-        (Some(agent), _) => format!("{agent} {verb} {count} questions"),
-        (None, 0 | 1) => "Question".to_owned(),
-        (None, _) => format!("{count} questions"),
-    }
+    item.ask.as_ref().map_or_else(|| item.title.clone(), ktrlr_card::who_asks)
 }
 
 impl InboxView {

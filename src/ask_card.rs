@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use ktrlr_card::Settled;
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -245,59 +246,10 @@ fn with_note(mut params: Value, note: Option<&str>) -> Value {
     params
 }
 
-/// What a settled ask says.
-#[derive(Debug, PartialEq)]
-struct Settled {
-    /// Each question with what was picked or typed. None for an ask that nobody answered.
-    questions: Vec<(String, Option<String>)>,
-    /// The note, the reply or the reason, with its name.
-    words: Option<(&'static str, String)>,
-    /// What happened, who did it, where and when.
-    line: String,
-}
-
-fn settled_words(ask: &Value) -> Settled {
-    let status = ask["status"].as_str().unwrap_or_default();
-    let answered = status == "answered";
-    let answer = |id: &Value| {
-        let given = ask["answers"].as_array().into_iter().flatten().find(|a| &a["id"] == id);
-        let parts: Vec<&str> = given.into_iter().flat_map(|a| a["picked"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(a["other"].as_str())).collect();
-        if parts.is_empty() { "Not answered".to_owned() } else { parts.join(", ") }
-    };
-    let questions = ask["questions"].as_array().into_iter().flatten().map(|q| (q["question"].as_str().unwrap_or_default().to_owned(), answered.then(|| answer(&q["id"])))).collect();
-    let by = &ask["settled_by"];
-    let who = by.is_object().then(|| {
-        let name = by["name"].as_str().unwrap_or(match by["kind"].as_str() {
-            Some("person") => "you",
-            Some("agent") => "an agent",
-            _ => "a command line",
-        });
-        by["device"].as_str().map_or_else(|| format!(" by {name}"), |device| format!(" by {name} on {device}"))
-    });
-    let who = who.unwrap_or_default();
-    let mut line = match status {
-        "answered" => format!("Answered{who}"),
-        "replied" => format!("Replied{who}"),
-        "cancelled" => format!("Cancelled{who}, nobody answered"),
-        "withdrawn" => format!("Withdrawn{who}, nobody answered"),
-        "expired" => "Expired, nobody answered".to_owned(),
-        _ => "Waiting for an answer".to_owned(),
-    };
-    if let Some(at) = ask["settled_at"].as_str() {
-        line = format!("{line} \u{b7} {}", ui::time::local_date_time(at));
-    }
-    let name = match status {
-        "replied" => "Reply",
-        "cancelled" | "withdrawn" => "Reason",
-        _ => "Note",
-    };
-    let words = ask["note"].as_str().filter(|note| !note.is_empty()).map(|note| (name, note.to_owned()));
-    Settled { questions, words, line }
-}
-
 /// A settled ask on the question card's panel, with nothing to press.
 pub fn settled_card(ask: &Value) -> Div {
-    let Settled { questions, words, line } = settled_words(ask);
+    let Settled { questions, words, line, at } = ktrlr_card::settled(ask);
+    let line = at.map_or_else(|| line.clone(), |at| format!("{line} \u{b7} {}", ui::time::local_date_time(&at)));
     let id = ask["id"].as_str().unwrap_or_default().to_owned();
     let detail = || div().min_w_0().text_size(z(tokens::text::DETAIL));
     let questions = questions.into_iter().map(|(question, answer)| {
@@ -330,7 +282,7 @@ impl Render for AskCards {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{AskCards, Owner, Settled, Shape, answer_call, answer_of, asks_of, settled_card, settled_words};
+    use super::{AskCards, Owner, Shape, answer_call, answer_of, asks_of, settled_card};
     use crate::question_card::{Answers, Question, from_ask_record};
     use gpui::{Entity, IntoElement, ParentElement as _, Render, Styled as _, VisualTestContext, px};
     use serde_json::{Value, json};
@@ -473,43 +425,6 @@ mod tests {
         }
         click(cx, "question-answer-ask-leave");
         assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "ask-leave", "answer": ["Join table"], "note": "kept"}))]);
-    }
-
-    #[test]
-    fn a_settled_ask_says_what_happened_and_who_did_it() {
-        let at = "2026-12-28T14:30:00Z";
-        let when = crate::ui::time::local_date_time(at);
-        let ask = |status: &str, more: Value| {
-            let mut ask = json!({"status": status, "questions": [{"id": "q1", "question": "Which store?"}, {"id": "q2", "question": "Which checks?"}]});
-            ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            settled_words(&ask)
-        };
-        let by = |kind: &str| json!({"settled_at": at, "settled_by": {"kind": kind}, "note": "later"});
-        let unanswered = vec![("Which store?".to_owned(), None), ("Which checks?".to_owned(), None)];
-        let says = |words: Option<&'static str>, line: String| Settled { questions: unanswered.clone(), words: words.map(|name| (name, "later".to_owned())), line };
-
-        let answered = ask(
-            "answered",
-            json!({"settled_at": at, "settled_by": {"kind": "person", "name": "sam", "device": "phone"}, "note": "later",
-            "answers": [{"id": "q1", "picked": [], "other": "a view"}]}),
-        );
-        assert_eq!(
-            answered,
-            Settled {
-                questions: vec![("Which store?".into(), Some("a view".into())), ("Which checks?".into(), Some("Not answered".into()))],
-                words: Some(("Note", "later".into())),
-                line: format!("Answered by sam on phone \u{b7} {when}"),
-            }
-        );
-        let picked = ask("answered", json!({"answers": [{"id": "q1", "picked": ["Join table"]}, {"id": "q2", "picked": ["Unit", "Box"], "other": "iOS"}]}));
-        assert_eq!(picked.questions[0].1.as_deref(), Some("Join table"));
-        assert_eq!(picked.questions[1].1.as_deref(), Some("Unit, Box, iOS"));
-        assert_eq!(ask("replied", by("person")), says(Some("Reply"), format!("Replied by you \u{b7} {when}")));
-        assert_eq!(ask("cancelled", by("agent")), says(Some("Reason"), format!("Cancelled by an agent, nobody answered \u{b7} {when}")));
-        assert_eq!(ask("cancelled", json!({})), says(None, "Cancelled, nobody answered".into()));
-        assert_eq!(ask("withdrawn", by("unknown")), says(Some("Reason"), format!("Withdrawn by a command line, nobody answered \u{b7} {when}")));
-        assert_eq!(ask("expired", json!({"settled_at": at})), says(None, format!("Expired, nobody answered \u{b7} {when}")));
-        assert_eq!(ask("pending", json!({})), says(None, "Waiting for an answer".into()));
     }
 
     struct SettledAsk(Value);

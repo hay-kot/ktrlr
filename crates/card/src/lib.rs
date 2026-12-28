@@ -2,6 +2,9 @@
 //! feed's settings. The Mac app and the iPhone app both draw cards, and this is where they agree. What a card holds is checked by the
 //! daemon (`inbox::card`).
 
+mod ask;
+
+pub use ask::{Settled, settled, who_asks};
 use serde_json::Value;
 
 /// One choice of a feed's setting: the daemon's word, the label, and what it does.
