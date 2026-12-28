@@ -226,6 +226,12 @@ impl PanelRow {
             chain.insert(0, (folder.id.clone(), folder.name.clone()));
             *depth -= 1;
         }
+        // An inbox's tags already carry its folders' (`all_tags`); a folder's do not.
+        if let PanelRow::Folder { tags, .. } = self {
+            for tag in folder.tags.iter().rev().filter(|t| !tags.iter().any(|own| own.eq_ignore_ascii_case(t))).cloned().collect::<Vec<_>>() {
+                tags.insert(0, tag);
+            }
+        }
     }
 
     fn step_out(&mut self) {
@@ -234,35 +240,39 @@ impl PanelRow {
         }
     }
 
-    /// What a drag of the row picks up: a joined row is its top folder, which carries the rest of the chain along.
+    /// What a drag of the row picks up: what a click on it opens. An inbox row is its inbox; a joined folder row is its top
+    /// folder, which carries the rest of the chain along. The menu moves the other folders of a chain.
     fn held(&self) -> Option<(DragKind, String)> {
         match self {
             PanelRow::Machine { .. } => None,
-            PanelRow::Folder { chain, .. } | PanelRow::Inbox { chain, .. } if !chain.is_empty() => Some((DragKind::Folder, chain[0].0.clone())),
-            PanelRow::Folder { id, .. } => Some((DragKind::Folder, id.clone())),
+            PanelRow::Folder { chain, id, .. } => Some((DragKind::Folder, chain.first().map_or(id, |(top, _)| top).clone())),
             PanelRow::Inbox { id, .. } => Some((DragKind::Inbox, id.clone())),
         }
     }
 
-    /// Where drops on the row land. A joined row orders beside its top folder and takes a drop inside into its deepest folder,
-    /// the one that holds what the row shows.
+    /// Where drops on the row land. A folder dropped beside a joined row goes beside its top folder; anything dropped inside, and
+    /// an inbox dropped anywhere on a folder row, goes into its deepest folder, the one that holds what the row shows.
     pub fn drop_target(&self) -> Option<DropTarget> {
-        let (held_kind, held_id) = self.held()?;
-        let (row, into) = match self {
+        let (row, beside, into, inbox_row) = match self {
             PanelRow::Machine { .. } => return None,
-            PanelRow::Folder { id, .. } => (id.clone(), Some(id.clone())),
-            PanelRow::Inbox { id, chain, .. } => (id.clone(), chain.last().map(|(folder, _)| folder.clone())),
+            PanelRow::Folder { id, .. } => (id.clone(), self.held()?, Some(id.clone()), false),
+            PanelRow::Inbox { id, chain, .. } => {
+                let beside = chain.first().map_or((DragKind::Inbox, id.clone()), |(top, _)| (DragKind::Folder, top.clone()));
+                (id.clone(), beside, chain.last().map(|(folder, _)| folder.clone()), true)
+            }
         };
-        Some(DropTarget { row, beside: (held_kind, held_id), into })
+        Some(DropTarget { row, beside, into, inbox_row })
     }
 }
 
-/// The places a drop on one row can land: beside `beside`, or inside the folder `into`. `row` names the row, for its drop line.
+/// The places a drop on one row can land: beside `beside`, beside the row's own inbox, or inside the folder `into`. `row` names
+/// the row, for its drop line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropTarget {
     row: String,
     beside: (DragKind, String),
     into: Option<String>,
+    inbox_row: bool,
 }
 
 impl DropTarget {
@@ -272,16 +282,19 @@ impl DropTarget {
     }
 
     fn plan(&self, listing: &Listing, dragged: &InboxDrag, zone: Zone) -> Option<Move> {
-        match (&self.into, zone) {
-            (Some(folder), Zone::Into) => drop_plan(listing, dragged, DragKind::Folder, folder, Zone::Into),
+        match (&self.into, zone, dragged.kind) {
+            (Some(folder), Zone::Into, _) => drop_plan(listing, dragged, DragKind::Folder, folder, Zone::Into),
+            (_, _, DragKind::Inbox) if self.inbox_row => drop_plan(listing, dragged, DragKind::Inbox, &self.row, zone),
+            (Some(folder), _, DragKind::Inbox) => drop_plan(listing, dragged, DragKind::Folder, folder, Zone::Into),
             _ => drop_plan(listing, dragged, self.beside.0, &self.beside.1, zone),
         }
     }
 }
 
-/// The rows top to bottom: per machine its label, then the inboxes with no folder, then each folder with
-/// its inboxes and then its folders, the same way down to any depth, each in position order. A machine with
-/// rows that `machines` does not list still shows. A folder whose parent is not listed shows at the top.
+/// The rows top to bottom: per machine its label (only when more than one machine has rows), then the inboxes with no
+/// folder, then each folder with its inboxes and then its folders, the same way down to any depth, each in position order. A
+/// folder with one child shares that child's row (`Link`). A machine with rows that `machines` does not list still shows. A
+/// folder whose parent is not listed shows at the top.
 ///
 /// With a filter, only the inboxes it matches show, and a folder or machine with none of them left below
 /// it goes too. A collapsed folder hides what is under it, except with a filter, which shows every match. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
@@ -352,7 +365,7 @@ impl Tree<'_> {
             return 0;
         }
         let own: u64 = self.inboxes.iter().filter(|i| i.folder.as_deref() == Some(folder)).map(|i| i.unread).sum();
-        own + self.folders.iter().filter(|f| f.parent.as_deref() == Some(folder)).map(|f| self.unread_in(&f.id, depth + 1)).sum::<u64>()
+        own + self.folders.iter().filter(|f| f.parent.as_deref() == Some(folder) && f.id != folder).map(|f| self.unread_in(&f.id, depth + 1)).sum::<u64>()
     }
 
     fn push_level(&self, parent: Option<&str>, depth: usize, out: &mut Vec<PanelRow>) {
@@ -748,6 +761,38 @@ impl InboxPanel {
         self.listing.as_ref()?.folders.iter().find(|f| f.id == folder).cloned()
     }
 
+    /// The menu of a row (`kind` "inbox" or "folder", its own id). A joined row's menu also has each folder it joins, by name, so
+    /// no folder is out of reach while it shares a row.
+    pub fn row_menu(&self, kind: &str, id: &str) -> Option<Vec<MenuRow>> {
+        let chain = self.rows().into_iter().find_map(|row| match row {
+            PanelRow::Folder { id: own, chain, .. } if kind == "folder" && own == id => Some(chain),
+            PanelRow::Inbox { id: own, chain, .. } if kind == "inbox" && own == id => Some(chain),
+            _ => None,
+        });
+        let chain: Vec<FolderEntry> = chain.unwrap_or_default().iter().filter_map(|(folder, _)| self.folder(folder)).collect();
+        let (machine, mut rows) = match kind {
+            "folder" => {
+                let folder = self.folder(id)?;
+                let folders = self.folders_on(&folder.machine);
+                let mut own = if chain.is_empty() { folder_menu(&folder, &folders) } else { named_folder_menu(&folder, &folders) };
+                if let Some(first) = own.first_mut() {
+                    first.4 = false;
+                }
+                (folder.machine, own)
+            }
+            _ => {
+                let inbox = self.inbox(id)?;
+                let own = inbox_menu(&inbox, &self.folders_on(&inbox.machine));
+                (inbox.machine, own)
+            }
+        };
+        let folders = self.folders_on(&machine);
+        for folder in chain.iter().rev() {
+            rows.extend(named_folder_menu(folder, &folders));
+        }
+        Some(rows)
+    }
+
     /// The folders of one machine, in the panel's order.
     pub fn folders_on(&self, machine: &str) -> Vec<FolderEntry> {
         let mut folders: Vec<FolderEntry> = self.listing.iter().flat_map(|l| l.folders.iter()).filter(|f| f.machine == machine).cloned().collect();
@@ -1068,6 +1113,25 @@ pub fn folder_menu(folder: &FolderEntry, folders: &[FolderEntry]) -> Vec<MenuRow
     }
     rows.push(("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true));
     rows
+}
+
+/// A folder's menu with its name in every line, for a row that stands for more than one folder.
+fn named_folder_menu(folder: &FolderEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
+    let name = &folder.name;
+    folder_menu(folder, folders)
+        .into_iter()
+        .enumerate()
+        .map(|(at, (label, icon, command, args, rule))| {
+            let label = match command {
+                "inbox.edit" => format!("Edit {name}..."),
+                "inbox_folder.new" => format!("New folder in {name}..."),
+                "inbox_folder.move" => format!("Move {name} to folder..."),
+                "inbox_folder.delete" => format!("Delete {name}"),
+                _ => label,
+            };
+            (label, icon, command, args, rule || at == 0)
+        })
+        .collect()
 }
 
 /// Whether `id` is `ancestor` or sits somewhere inside it. A loop in the rows ends the walk.
@@ -1791,6 +1855,7 @@ mod tests {
             "the middle of a folder drops inside it"
         );
     }
+
     /// t-78xcqkd8: Personal > (scaffold > (Open PRs, Issues)), Solo > Only, and Empty.
     fn chains() -> Listing {
         Listing {
@@ -1857,7 +1922,7 @@ mod tests {
         let l = chains();
         let shown = rows(&l, &Filter::default());
         let solo = shown.iter().find(|r| matches!(r, PanelRow::Inbox { id, .. } if id == "local/in-only")).unwrap();
-        assert_eq!(solo.held(), Some((DragKind::Folder, "local/fo-solo".to_owned())));
+        assert_eq!(solo.held(), Some((DragKind::Inbox, "local/in-only".to_owned())), "an inbox row drags what a click opens");
         let target = solo.drop_target().unwrap();
         let issues = held(DragKind::Inbox, "local", "in-issues");
         let into = target.plan(&l, &issues, Zone::Into).map(|m| m.call());
@@ -1871,5 +1936,56 @@ mod tests {
         let scaffold = shown.iter().find(|r| matches!(r, PanelRow::Folder { .. })).unwrap();
         assert_eq!(scaffold.held(), Some((DragKind::Folder, "local/fo-personal".to_owned())));
         assert_eq!(scaffold.drop_target().unwrap().plan(&l, &held(DragKind::Folder, "local", "fo-personal"), Zone::Into), None, "a chain never drops into itself");
+    }
+
+    #[test]
+    fn an_inbox_dropped_on_a_joined_folder_row_goes_into_its_deepest_folder() {
+        let l = chains();
+        let shown = rows(&l, &Filter::default());
+        let scaffold = shown.iter().find(|r| matches!(r, PanelRow::Folder { .. })).unwrap().drop_target().unwrap();
+        let only = held(DragKind::Inbox, "local", "in-only");
+        for zone in [Zone::Before, Zone::Into, Zone::After] {
+            let plan = scaffold.plan(&l, &only, zone).map(|m| m.call());
+            assert_eq!(plan.as_ref().map(|(_, args)| args["folder"].clone()), Some(serde_json::json!("local/fo-scaffold")), "{zone:?}: {plan:?}");
+        }
+        let solo = shown.iter().find(|r| matches!(r, PanelRow::Inbox { id, .. } if id == "local/in-only")).unwrap().drop_target().unwrap();
+        let issues = held(DragKind::Inbox, "local", "in-issues");
+        assert_eq!(
+            solo.plan(&l, &issues, Zone::Before).map(|m| m.call()),
+            Some(("inbox.update", json_of(r#"{"inbox": "local/in-issues", "folder": "local/fo-solo", "before": "local/in-only"}"#))),
+            "beside a joined inbox is beside that inbox"
+        );
+    }
+
+    #[test]
+    fn a_joined_rows_menu_reaches_every_folder_it_joins() {
+        let l = chains();
+        let personal = &l.folders[0];
+        let menu = super::named_folder_menu(personal, &l.folders);
+        assert_eq!(
+            commands(&menu),
+            [("Edit Personal...", "inbox.edit"), ("New folder in Personal...", "inbox_folder.new"), ("Move Personal to folder...", "inbox_folder.move"), ("Delete Personal", "inbox_folder.delete")]
+        );
+        assert!(menu[0].4, "each folder's lines start under a rule");
+    }
+
+    #[test]
+    fn a_joined_folder_row_shows_the_tags_of_its_folders() {
+        let mut l = chains();
+        l.folders[0].tags = vec!["home".into()];
+        l.folders[1].tags = vec!["code".into(), "Home".into()];
+        let tags = rows(&l, &Filter::default()).into_iter().find_map(|r| match r {
+            PanelRow::Folder { tags, .. } => Some(tags),
+            _ => None,
+        });
+        assert_eq!(tags, Some(vec!["code".to_owned(), "Home".to_owned()]), "each tag once");
+    }
+
+    #[test]
+    fn a_folder_that_is_its_own_parent_counts_its_unread_once() {
+        let mut l = chains();
+        l.folders[2].parent = Some("local/fo-solo".into());
+        let tree = super::Tree { folders: l.folders.iter().collect(), inboxes: l.inboxes.iter().collect(), filtering: false };
+        assert_eq!(tree.unread_in("local/fo-solo", 0), 5);
     }
 }

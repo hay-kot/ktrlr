@@ -1316,11 +1316,7 @@ impl AppWindow {
     pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((panel, _)) = &self.inbox_panel else { return };
         let panel = panel.read(cx);
-        let rows = match kind {
-            "folder" => panel.folder(id).map(|folder| crate::inbox_view::panel::folder_menu(&folder, &panel.folders_on(&folder.machine))),
-            _ => panel.inbox(id).map(|inbox| crate::inbox_view::panel::inbox_menu(&inbox, &panel.folders_on(&inbox.machine))),
-        };
-        if let Some(rows) = rows {
+        if let Some(rows) = panel.row_menu(kind, id) {
             self.open_row_menu_of(&rows, anchor, window, cx);
         }
     }

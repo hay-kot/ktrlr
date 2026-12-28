@@ -5238,9 +5238,12 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 The window shows the inbox only while the `inbox` feature is on (`feature.set
 {"id": "inbox", "enabled": true}`); the daemon, `ktrl` and MCP always have it.
 With it on, Code's sidebar has an Inbox section. Every machine runs its own
-inbox, and the section shows them all: each machine is a label, then its
-inboxes with no folder, then each folder with its inboxes, each with its
-unread count. An empty folder shows until a filter is on. The section takes the keyboard on a click, and on a Code page
+inbox, and the section shows them all: each machine is a label (only when
+more than one machine has inboxes), then its inboxes with no folder, then each
+folder with its inboxes, each with its unread count. A folder with only one
+folder or inbox in it shares that row (`Personal / scaffold`), and its menu
+has every folder of the row; a folded folder shows the unread count of
+everything in it. An empty folder shows until a filter is on. The section takes the keyboard on a click, and on a Code page
 whose sidebar shows Inbox but no Sessions or Chats (unless the pane shows an inbox or workflow view): Up and Down
 move a cursor, Home, End, PageUp and PageDown jump, Left goes to the folder, and Enter or Space opens the inbox.
 `inbox.panel` (`cmd-shift-i` through `inbox.go`, or the palette) swaps the sidebar between the
