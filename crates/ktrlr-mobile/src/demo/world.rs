@@ -1,6 +1,7 @@
 //! The demo's state, the rows it answers with and the events it publishes when the state changes.
 
 use super::document::Document;
+use super::feeds::Feeds;
 use super::terminals::Consoles;
 use ktrlr_proto::{ErrorKind, RpcError, notification};
 use serde_json::{Value, json};
@@ -178,6 +179,7 @@ pub(super) struct World {
     /// Terminals that no session owns, as `terminal.list` rows.
     pub terminals: Vec<Value>,
     pub notifications: Vec<Value>,
+    pub feeds: Feeds,
     pub consoles: Consoles,
     /// The layout document of each machine.
     pub documents: BTreeMap<String, Document>,

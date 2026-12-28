@@ -84,6 +84,7 @@ async fn the_first_snapshot_shows_two_machines_their_sessions_and_what_needs_you
     assert_eq!(repos, BTreeSet::from(["acme/recipes", "acme/website"]));
     assert_eq!(snapshot.loose_terminals.len(), 1);
     assert_eq!(snapshot.workspaces.len(), 2);
+    assert_eq!(snapshot.feeds.len(), 4);
     assert!(snapshot.sessions.iter().all(|s| s.updated_ms > 0 && s.updated_ms <= snapshot.as_of_ms));
     assert_eq!(snapshot.needs_you.len(), 2);
     assert_eq!(item(&snapshot, NeedsYouSource::Permission).title, "import-from-url");

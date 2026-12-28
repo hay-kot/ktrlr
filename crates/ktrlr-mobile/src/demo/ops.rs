@@ -2,7 +2,7 @@
 
 use super::link::Demo;
 use super::world::{BOX, HOME, LOCAL, World, now_ms, rfc3339, text};
-use super::{conversation, sessions};
+use super::{conversation, feeds, sessions};
 use ktrlr_proto::{ErrorKind, GENERATION, RpcError};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -50,6 +50,14 @@ const OPS: &[(&str, Handler)] = &[
     ("session.risk", sessions::risk),
     ("session.recycle", sessions::recycle),
     ("session.update", sessions::update),
+    ("inbox.list", feeds::list),
+    ("inbox.update", feeds::update),
+    ("inbox.seen", feeds::seen),
+    ("inbox_item.list", feeds::items),
+    ("inbox_item.show", feeds::show),
+    ("inbox_item.archive", feeds::archive),
+    ("inbox_item.image", feeds::image),
+    ("inbox_item.pr", feeds::pull),
     ("run.show", sessions::run_show),
     ("run.logs", sessions::run_logs),
 ];

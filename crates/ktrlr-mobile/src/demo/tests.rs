@@ -50,13 +50,34 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
     let (mut demo, _notices) = Caller::new(&links).await;
 
     demo.client.hello().await.unwrap();
-    demo.client.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces]).await.unwrap();
+    demo.client.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces, Topic::Inbox]).await.unwrap();
     demo.called.extend(["hello".to_owned(), "events.subscribe".to_owned()]);
 
     let sessions = demo.ok("session.list", json!({})).await;
     for method in ["machine.list", "workspace.list", "ask.list"] {
         demo.ok(method, json!({})).await;
     }
+    let feeds = demo.ok("inbox.list", json!({})).await["inboxes"].as_array().unwrap().clone();
+    let mut kinds = BTreeSet::new();
+    for feed in &feeds {
+        let listed = demo.ok("inbox_item.list", json!({"inbox": feed["id"], "limit": 50, "archived": false})).await;
+        for card in listed["items"].as_array().unwrap() {
+            let kind = card["kind"].as_str().unwrap().to_owned();
+            let named = json!({"item": card["id"]});
+            assert_eq!(demo.ok("inbox_item.show", named.clone()).await["title"], card["title"]);
+            match kind.as_str() {
+                "image" => assert!(demo.ok("inbox_item.image", named).await["base64"].as_str().unwrap().starts_with("iVBOR")),
+                "pr" => assert!(!demo.ok("inbox_item.pr", named).await["checks"].as_array().unwrap().is_empty()),
+                "chart" => assert!(crate::chart::chart_plot(card["data"].to_string(), 340.0, true, crate::chart::ChartType { font: 11.0, digit: 7.0 }, 0).is_some()),
+                _ => {}
+            }
+            demo.ok("inbox_item.archive", json!({"item": card["id"], "archived": false})).await;
+            kinds.insert(kind);
+        }
+        demo.ok("inbox.seen", json!({"inbox": feed["id"]})).await;
+        assert_eq!(demo.ok("inbox.update", json!({"inbox": feed["id"], "notify": "muted"})).await["unread"], 0);
+    }
+    assert_eq!(kinds, ["chart", "image", "issue", "note", "pr", "release"].map(str::to_owned).into(), "the store's demo shows one card of each kind");
     demo.ok("notification.list", json!({"unread": true, "kind": "mod"})).await;
     demo.ok("notification.read", json!({"machine": "local", "session": "s-none"})).await;
     assert_eq!(demo.ok("push.list", json!({"machine": "local"})).await["relay"], "");

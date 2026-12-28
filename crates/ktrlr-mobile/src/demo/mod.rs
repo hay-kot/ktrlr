@@ -6,6 +6,7 @@ mod commands;
 mod conversation;
 mod core;
 mod document;
+mod feeds;
 mod files;
 mod git;
 mod keys;

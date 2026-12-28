@@ -105,6 +105,7 @@ pub(super) fn world() -> World {
     image_pipeline(&mut world);
     meal_plan(&mut world);
     search_ranking(&mut world);
+    super::feeds::seed(&mut world);
     let address = world.terminal_address(LOCAL);
     let cwd = format!("{HOME}/code/recipes");
     world.terminals.push(json!({"address": address, "machine": LOCAL, "state": "live", "cwd": cwd, "argv": ["/bin/zsh"], "labels": {}}));
