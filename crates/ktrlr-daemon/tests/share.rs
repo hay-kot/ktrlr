@@ -417,6 +417,9 @@ fn guest_row(conn: &mut Conn, share: &str, guest: u8) -> Value {
     view["guests"].as_array().unwrap().iter().find(|g| g["id"] == guest).unwrap().clone()
 }
 
+/// How long a dial to a host that forgot the guest or closed its endpoint may take before it counts as refused.
+const REFUSED_DIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5); // timing: such a dial only ends at its own 30 s timeout
+
 /// A guest on the share crate: its own endpoint, paired through the code server, speaking the wire protocol over the link.
 struct Guest {
     rt: Arc<tokio::runtime::Runtime>,
@@ -456,8 +459,8 @@ impl Guest {
         self.redial_is_refused_within(test_support::PATIENCE)
     }
 
-    /// `redial_is_refused`, where a dial still under way after `wait` counts as refused: the host never answers the handshake of an
-    /// endpoint it forgot, so the dial runs to the endpoint's own 30 s timeout.
+    /// `redial_is_refused` for a host whose endpoint may be closed: nothing answers the handshake then, so the dial would run to the
+    /// endpoint's own 30 s timeout. A dial still under way after `wait` counts as refused.
     fn redial_is_refused_within(&mut self, wait: std::time::Duration) -> bool {
         let rt = self.rt.clone();
         let Ok(dialed) = rt.block_on(async { tokio::time::timeout(wait, self.endpoint.dial(&self.host)).await }) else { return true };
@@ -1773,7 +1776,7 @@ fn a_guest_that_missed_the_end_hears_only_the_end_with_its_reason_once_and_nothi
     assert!(matches!(heard.as_slice(), [HostMsg::Ended { reason: EndReason::Stopped, .. }]), "{heard:?}");
     let view = conn.call("share.show", json!({"share": id})).unwrap();
     assert_eq!((view["proposals"].as_array().map_or(0, Vec::len), view["chat"].as_array().map_or(0, Vec::len)), (0, 0), "{view}");
-    assert!(guest.redial_is_refused(), "the guest is forgotten after its one answer");
+    assert!(guest.redial_is_refused_within(REFUSED_DIAL_WAIT), "the guest is forgotten after its one answer");
     h.wait_engine_closed();
 }
 
@@ -1792,9 +1795,8 @@ fn a_removed_guest_and_one_that_never_said_hello_are_refused_after_the_end_thoug
 
     conn.call("share.stop", json!({"share": id})).unwrap();
     conn.call("share.stop", json!({"share": second["id"]})).unwrap();
-    let wait = std::time::Duration::from_secs(5); // timing: a refused dial only ends at its own 30 s timeout
-    assert!(removed.redial_is_refused_within(wait), "a removed guest heard it was removed, not the end");
-    assert!(quiet.redial_is_refused_within(wait), "a guest that never said hello was never in the share");
+    assert!(removed.redial_is_refused_within(REFUSED_DIAL_WAIT), "a removed guest heard it was removed, not the end");
+    assert!(quiet.redial_is_refused_within(REFUSED_DIAL_WAIT), "a guest that never said hello was never in the share");
 }
 
 #[test]
@@ -1826,7 +1828,7 @@ fn a_guest_that_missed_the_end_may_hear_it_only_for_thirty_seconds_and_the_engin
     assert!(h.daemon.share_engine_open(), "the window is still open");
     h.set_clock(T0 + 30_000);
     h.wait_engine_closed();
-    assert!(guest.redial_is_refused());
+    assert!(guest.redial_is_refused_within(REFUSED_DIAL_WAIT));
 }
 
 #[test]
