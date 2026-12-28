@@ -511,6 +511,23 @@ mod tests {
         assert!(rename_in(&mut bare, "box", &targets_of(&session(), "agent:pi"), "new"));
     }
 
+    /// A layout names a session of any other machine by that machine's stable id. The session of the same number on the layout's own
+    /// machine must not take that pane's name, and a new name for it must not go to that pane.
+    #[test]
+    fn a_conversation_of_another_machine_is_not_the_session_of_the_same_number_here() {
+        let mut foreign = document();
+        let root = &mut foreign["spaces"][1]["tabs"][2]["root"];
+        root["content"]["props"]["session"] = json!("m-0123456789abcdef/s-1");
+        root["title"] = json!("another machine's pi");
+        let before = foreign.clone();
+        for machine in ["box", HUB_MACHINE] {
+            let own = Shows::Conversation { session: "s-1".into(), agent: "pi".into() };
+            assert!(held_panes(&foreign, machine).iter().all(|pane| pane.shows != own), "{machine}");
+        }
+        assert!(!rename_in(&mut foreign, "box", &targets_of(&session(), "agent:pi"), "new"));
+        assert_eq!(foreign, before);
+    }
+
     #[test]
     fn a_lone_pane_with_a_name_of_its_own_takes_the_new_one_too() {
         let mut document = document();
