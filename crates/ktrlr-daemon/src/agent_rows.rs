@@ -89,18 +89,22 @@ pub(crate) fn put(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Resul
 
 /// Changes agent `name` of the session through `change`, stamps it as just active and tells clients. Answers the row as it is now.
 pub(crate) fn change(inner: &Arc<Inner>, session: &str, name: &str, change: impl FnOnce(&mut AgentRecord)) -> Result<AgentRecord, RpcError> {
-    let mut state = inner.state();
+    change_in(&mut inner.state(), session, name, change)
+}
+
+fn change_in(state: &mut State, session: &str, name: &str, change: impl FnOnce(&mut AgentRecord)) -> Result<AgentRecord, RpcError> {
     let mut record = state.sessions.get(session).map_err(store_error)?;
     let mut agent = state.sessions.agent(session, name).map_err(store_error)?;
     let before = agent.conversation.clone();
     change(&mut agent);
     let now = Timestamp::now();
-    agent.active_at = now;
+    // `adopt_live` tells by it which daemon closed an agent.
+    agent.active_at = if agent.state == AgentState::Closed { now } else { state.starts.takeovers.active_at(session, name) };
     record.updated_at = now;
     state.sessions.upsert_agent(&agent).map_err(store_error)?;
     state.sessions.save(&record).map_err(store_error)?;
-    crate::share::conversation_moved(&mut state, session, name, before.as_deref(), agent.conversation.as_deref());
-    crate::agent_sessions::publish(&mut state, &record, "session.updated");
+    crate::share::conversation_moved(state, session, name, before.as_deref(), agent.conversation.as_deref());
+    crate::agent_sessions::publish(state, &record, "session.updated");
     Ok(agent)
 }
 
@@ -116,10 +120,22 @@ pub(crate) fn set_state(inner: &Arc<Inner>, session: &str, name: &str, to: Agent
 /// Marks agent `name` closed: the person or the agent ended it. Its row stays, so that opening its program again resumes its conversation.
 /// A closed agent shows in no view, which clients read as the terminal.
 pub(crate) fn close(inner: &Arc<Inner>, session: &str, name: &str) -> Result<(), RpcError> {
-    change(inner, session, name, |agent| {
+    close_after(inner, session, name, |_| {})
+}
+
+/// As `close`, for the old agent of a `session.switch`.
+pub(crate) fn close_replaced(inner: &Arc<Inner>, session: &str, name: &str) -> Result<(), RpcError> {
+    close_after(inner, session, name, |state| state.starts.takeovers.old_closes(session, name))
+}
+
+fn close_after(inner: &Arc<Inner>, session: &str, name: &str, first: impl FnOnce(&mut State)) -> Result<(), RpcError> {
+    let mut state = inner.state();
+    first(&mut state);
+    change_in(&mut state, session, name, |agent| {
         agent.state = AgentState::Closed;
         agent.view = AgentView::Terminal.as_str().to_owned();
     })?;
+    drop(state);
     if let Err(e) = inner.state().sessions.clear_agent_token(session, name) {
         tracing::warn!(session, agent = name, error = %e, "cannot drop a closed agent's token");
     }

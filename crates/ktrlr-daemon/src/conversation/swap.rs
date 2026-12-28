@@ -10,7 +10,7 @@
 
 use ktrlr_ops::agent::sessions::{SessionSwitchIn, SessionSwitched, SwitchHow, SwitchSummary};
 
-use super::cut_switch::{self, Replaces};
+use super::cut_switch::{self, Replaces, UnderWay};
 use super::handoff;
 
 use super::*;
@@ -89,10 +89,11 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     let handoff = (how == SwitchHow::Handoff).then(|| build_handoff(inner, &session, &source, from, id.as_deref(), &history, &mut notes));
 
     let before = slot.agent.clone();
-    // As it is now: the summary can take a while.
-    let replaces = Replaces::of(&agent_rows::row(&inner.state(), &session.id, &before.name)?);
     let rows = agent_rows::rows(&inner.state(), &session.id);
     let name = agent_rows::free_name(&rows, &live, &terminal_name(target_identity.as_ref(), &target));
+    let new_key = ConvKey::new(&session.id, &name);
+    // The old agent as it is now: the summary can take a while.
+    let (_under_way, replaces) = UnderWay::begin(inner, new_key.clone(), &before.name)?;
     // A chat's agent keeps the name it was asked for, which its workspace's command is rendered from.
     let command = if session.kind == Kind::Chat { input.to.trim().to_owned() } else { target.clone() };
     let next = AgentRecord {
@@ -107,7 +108,6 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     };
     agent_rows::put(inner, &session.id, &next)?;
     let new_since = since(inner, &session.id, &name);
-    let new_key = ConvKey::new(&session.id, &name);
     // Before the new agent runs: from then on a restart can leave it as the only one.
     let kept = handoff.as_ref().map(|handoff| cut_switch::keep_handoff(inner, &new_key, &before.name, &handoff.text));
     // The new agent runs before the old one ends: the watcher stops a session that has no live terminal, and an agent that does not
@@ -130,7 +130,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
         close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })?;
         return Err(crate::agent_launches::ended_meanwhile());
     }
-    if let Err(e) = agent_rows::close(inner, &session.id, &before.name) {
+    if let Err(e) = agent_rows::close_replaced(inner, &session.id, &before.name) {
         // Both agents run on, so no later daemon may end the new one for this switch.
         switch_over(inner, &new_key, address.as_deref());
         kept.iter().for_each(|path| cut_switch::remove_handoff(path));

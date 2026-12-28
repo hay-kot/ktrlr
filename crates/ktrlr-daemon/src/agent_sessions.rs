@@ -28,8 +28,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, REPLACES_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL,
-    shown_status,
+    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionAgent, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status,
 };
 use sessions::{AgentRecord, AgentState, Identity, Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
@@ -960,7 +959,9 @@ pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcErr
 /// session names, so its token has a place (`SessionStore::set_agent_token`).
 pub(crate) fn issue_agent_token(inner: &Inner, session: &str, name: &str) -> Result<String, RpcError> {
     let token = session_token::mint();
-    inner.state().sessions.set_agent_token(session, name, &session_token::hash(&token), Timestamp::now()).map_err(store_error)?;
+    let mut state = inner.state();
+    let active_at = state.starts.takeovers.active_at(session, name);
+    state.sessions.set_agent_token(session, name, &session_token::hash(&token), active_at).map_err(store_error)?;
     Ok(token)
 }
 
@@ -1223,11 +1224,6 @@ pub(crate) fn start_agent_terminal(
         hold_conversation(inner, &session.id, &row.name, id);
     }
     configure(&mut spec);
-    if spec.labels.contains_key(REPLACES_LABEL)
-        && let Err(e) = inner.state().sessions.set_agent_active_at(&session.id, &row.name, row.active_at)
-    {
-        tracing::warn!(session = %session.id, agent = %row.name, error = %e, "cannot mark the agent as one whose switch is under way");
-    }
     if starting.ended() {
         return Err(crate::agent_launches::ended_meanwhile());
     }
@@ -1815,7 +1811,7 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
     if let Some(id) = assign {
         row.conversation = Some(id.to_owned());
     }
-    row.active_at = ktrlr_kernel::Timestamp::now();
+    row.active_at = inner.state().starts.takeovers.active_at(&session.id, &row.name);
     let (token, active) = activate_for_open(inner, &session)?;
     let was_stopped = token.is_some();
     if let Err(e) = agent_rows::put(inner, &active.id, &row) {

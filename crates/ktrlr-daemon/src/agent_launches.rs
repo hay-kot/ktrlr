@@ -64,6 +64,7 @@ pub(crate) struct Starts {
     /// The new agents of switches that an earlier daemon did not finish (`cut_switch::note_unfinished`).
     pub(crate) unfinished: Vec<ConvKey>,
     settled_switches: bool,
+    pub(crate) takeovers: cut_switch::Takeovers,
 }
 
 impl Starts {

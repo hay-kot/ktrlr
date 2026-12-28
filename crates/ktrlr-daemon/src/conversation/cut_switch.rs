@@ -55,6 +55,56 @@ impl Replaces {
     }
 }
 
+/// The switches of this daemon that did not close their old agent yet. A later daemon tells by the `active_at` of the two rows that a switch was
+/// cut off, so it stands still in both until then: the agents report things, get tokens and take settings meanwhile (t-q6qoqsmy).
+#[derive(Default)]
+pub(crate) struct Takeovers(Vec<Takeover>);
+
+struct Takeover {
+    new: ConvKey,
+    replaces: Replaces,
+}
+
+impl Takeovers {
+    /// The `active_at` for a write to the row of an agent that is not closed: now, but for the two agents of a switch.
+    pub(crate) fn active_at(&self, session: &str, agent: &str) -> Timestamp {
+        let of_session = self.0.iter().filter(|takeover| takeover.new.session == session);
+        let held = of_session.filter_map(|takeover| match agent {
+            _ if takeover.replaces.agent == agent => Some(Timestamp(takeover.replaces.active_at)),
+            _ if takeover.new.agent == agent => Some(takeover.replaces.new_active_at()),
+            _ => None,
+        });
+        held.into_iter().next().unwrap_or_else(Timestamp::now)
+    }
+
+    /// For the write that closes the old agent, under the same lock: one that is opened again after it is no longer the switch's.
+    pub(crate) fn old_closes(&mut self, session: &str, old: &str) {
+        self.0.retain(|takeover| takeover.new.session != session || takeover.replaces.agent != old);
+    }
+}
+
+/// Keeps a switch in `Takeovers` until its old agent closes, or the switch fails.
+pub(super) struct UnderWay<'a> {
+    inner: &'a Inner,
+    new: ConvKey,
+}
+
+impl<'a> UnderWay<'a> {
+    pub(super) fn begin(inner: &'a Inner, new: ConvKey, old: &str) -> Result<(Self, Replaces), RpcError> {
+        let mut state = inner.state();
+        let replaces = Replaces::of(&agent_rows::row(&state, &new.session, old)?);
+        state.starts.takeovers.0.push(Takeover { new: new.clone(), replaces: replaces.clone() });
+        drop(state);
+        Ok((UnderWay { inner, new }, replaces))
+    }
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.inner.state().starts.takeovers.0.retain(|takeover| takeover.new != self.new);
+    }
+}
+
 /// Whether `new` is the row of a switch that did not get to close the old agent. Its times say so: no other write gives two rows of a session
 /// one `created_at` and an `active_at` this close.
 fn is_unfinished(new: &AgentRecord, rows: &[AgentRecord]) -> bool {

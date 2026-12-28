@@ -486,6 +486,18 @@ impl Harness {
         Self::start_with(prepare, Vec::new())
     }
 
+    /// Starts a daemon on which `claude` and `pi` are stubs. Without it a conversation view runs the ones installed on this machine, which can
+    /// end by themselves at any time: they do not take a conversation that a test made up.
+    #[cfg(unix)]
+    fn start_with_stub_agents(claude: &str) -> Self {
+        Self::start_seeded(|paths, _| {
+            let bin = paths.config_home.join("bin");
+            let [claude, pi] = [("claude", claude), ("pi", STUB_PI)].map(|(name, stub)| executable(&bin.join(name), stub));
+            let profiles = json!({"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}});
+            std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"profiles": profiles}}).to_string()).unwrap();
+        })
+    }
+
     /// Starts a daemon whose core already runs `terminals`.
     fn start_with(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>) -> Self {
         Self::start_full(prepare, terminals, false, None)
@@ -27345,7 +27357,7 @@ fn nothing_that_ends_an_agent_while_its_terminal_starts_waits_for_core_or_leaves
     let mut wrong = Vec::new();
     for (start, start_params, name) in &starts {
         for (end, end_params) in &ends {
-            let h = Harness::start();
+            let h = Harness::start_with_stub_agents(STUB_CLAUDE);
             let mut conn = h.conn();
             let id = claude_that_can(&h, start);
             let (mut start_params, mut end_params) = (start_params.clone(), end_params.clone());
@@ -28337,7 +28349,7 @@ fn an_agent_ended_while_it_starts_stays_ended_when_the_daemon_restarts_before_co
     ];
     for (start, start_params, name) in &starts {
         for (end, end_params) in [("conversation.close", json!({"terminal": name})), ("session.stop", json!({})), ("session.delete", json!({"force": true}))] {
-            let mut h = Harness::start();
+            let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
             let id = claude_that_can(&h, start);
             let (mut start_params, mut end_params) = (start_params.clone(), end_params);
             start_params["session"] = json!(id);
@@ -28388,7 +28400,7 @@ fn a_start_that_failed_leaves_no_terminal_when_the_daemon_restarts_before_core_c
         ("conversation.new", json!({"force": true}), "claude"),
     ];
     for (start, mut params, name) in starts {
-        let mut h = Harness::start();
+        let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
         let id = claude_that_can(&h, start);
         params["session"] = json!(id);
         let before = (h.fake.terminals().len(), agent_rows_or_none(&h, &id));
@@ -28410,7 +28422,7 @@ fn a_start_that_failed_leaves_no_terminal_when_the_daemon_restarts_before_core_c
 #[cfg(unix)]
 #[test]
 fn an_agent_whose_start_nothing_ended_runs_after_a_daemon_restart() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.open");
     let (held, _release) = h.fake.hold_run("claude");
     let _open = aside(&h, "session.open", json!({"session": id, "terminal": "agent", "agent": "claude"}));
@@ -28434,7 +28446,7 @@ fn an_agent_whose_start_nothing_ended_runs_after_a_daemon_restart() {
 #[cfg(unix)]
 #[test]
 fn an_agent_opened_again_after_a_daemon_restart_does_not_get_the_late_terminal_too() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.open");
     let open = json!({"session": id, "terminal": "agent", "agent": "claude"});
     let (held, _release) = h.fake.hold_run("claude");
@@ -28564,7 +28576,7 @@ fn a_late_terminal_stays_beside_one_that_is_on_its_way_out() {
 #[cfg(unix)]
 #[test]
 fn a_new_conversation_cut_off_by_a_daemon_restart_leaves_the_agent_on_the_one_that_runs() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.new");
     let old = agent_terminals(&h, &id)[0].labels["ktrlr.agent_session"].clone();
     let (held, _release) = h.fake.hold_run("claude");
@@ -28597,7 +28609,7 @@ fn a_copy_of_a_home_leaves_the_starts_of_the_original_alone() {
 #[cfg(unix)]
 #[test]
 fn a_switch_to_another_agent_cut_off_by_a_restart_leaves_the_old_agent_alone() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, _release) = h.fake.hold_run("pi");
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28611,7 +28623,7 @@ fn a_switch_to_another_agent_cut_off_by_a_restart_leaves_the_old_agent_alone() {
 #[cfg(unix)]
 #[test]
 fn a_switch_to_another_agent_cut_off_before_the_old_one_ended_leaves_the_new_one_alone() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, _release) = hold_in(&h.fake.kill_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28625,7 +28637,7 @@ fn a_switch_to_another_agent_cut_off_before_the_old_one_ended_leaves_the_new_one
 #[cfg(unix)]
 #[test]
 fn a_switch_to_another_agent_cut_off_while_both_run_leaves_the_old_agent_alone() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, _release) = hold_in(&h.fake.replace_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28639,7 +28651,7 @@ fn a_switch_to_another_agent_cut_off_while_both_run_leaves_the_old_agent_alone()
 #[cfg(unix)]
 #[test]
 fn a_switch_under_way_when_core_first_answers_after_a_restart_goes_on() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     h.restart();
     let (held, release) = h.fake.hold_run("pi");
@@ -28656,7 +28668,7 @@ fn a_switch_under_way_when_core_first_answers_after_a_restart_goes_on() {
 #[cfg(unix)]
 #[test]
 fn an_agent_opened_again_after_a_switch_and_the_one_it_was_switched_to_both_go_on_after_a_restart() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, release) = hold_in(&h.fake.replace_hold);
     let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28680,7 +28692,7 @@ fn an_agent_opened_again_after_a_switch_and_the_one_it_was_switched_to_both_go_o
 #[cfg(unix)]
 #[test]
 fn a_switch_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, release) = hold_in(&h.fake.replace_hold);
     let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28703,7 +28715,7 @@ fn a_switch_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
 #[cfg(unix)]
 #[test]
 fn a_switch_in_the_conversation_view_that_cannot_close_the_old_agent_leaves_both_also_after_a_restart() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.switch");
     let (held, release) = hold_in(&h.fake.replace_hold);
     let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28723,7 +28735,7 @@ fn a_switch_in_the_conversation_view_that_cannot_close_the_old_agent_leaves_both
 #[cfg(unix)]
 #[test]
 fn an_old_agent_that_core_would_not_end_after_a_restart_ends_a_moment_later() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let (held, _release) = hold_in(&h.fake.kill_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28742,7 +28754,7 @@ fn an_old_agent_that_core_would_not_end_after_a_restart_ends_a_moment_later() {
 #[cfg(unix)]
 #[test]
 fn the_process_of_a_cut_off_switch_ends_while_its_mark_is_still_there() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.switch");
     let (held, _release) = hold_in(&h.fake.replace_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28762,7 +28774,7 @@ fn the_process_of_a_cut_off_switch_ends_while_its_mark_is_still_there() {
 #[cfg(unix)]
 #[test]
 fn a_cut_off_switch_whose_old_agent_exited_meanwhile_keeps_the_new_one() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let old = agent_terminals(&h, &id)[0].address.clone();
     let (held, _release) = hold_in(&h.fake.replace_hold);
@@ -28793,7 +28805,7 @@ fn restart_with_old_terminal_ended(h: &mut Harness, old: &str, reason: &str) -> 
 #[cfg(unix)]
 #[test]
 fn a_cut_off_switch_whose_old_terminal_core_lost_waits_for_it_to_come_back() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let old = agent_terminals(&h, &id)[0].address.clone();
     let (held, _release) = hold_in(&h.fake.replace_hold);
@@ -28811,7 +28823,7 @@ fn a_cut_off_switch_whose_old_terminal_core_lost_waits_for_it_to_come_back() {
 #[cfg(unix)]
 #[test]
 fn a_cut_off_switch_whose_old_agent_exited_to_its_shell_keeps_the_new_agent() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "session.switch");
     let old = agent_terminals(&h, &id)[0].address.clone();
     let (held, _release) = hold_in(&h.fake.replace_hold);
@@ -28860,7 +28872,7 @@ fn a_cut_off_handoff_whose_old_agent_exited_meanwhile_reaches_the_new_one() {
 #[cfg(unix)]
 #[test]
 fn a_switch_cut_off_before_the_new_process_was_noted_leaves_the_old_agent() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.switch");
     let (held, _go) = hold_in(&h.fake.replace_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28900,12 +28912,93 @@ fn a_cut_off_switch_to_a_codex_with_no_thread_yet_ends_it_and_leaves_the_old_age
     assert!(!std::fs::read_to_string(&lines).unwrap().contains("SUMMARY-FOR-CODEX"));
 }
 
+/// A claude that tells its mode once `$0.report` exists, as one does whose mode the person or a hook changed.
+#[cfg(unix)]
+fn claude_that_reports_its_mode() -> String {
+    let report = r#"(until [ -e "$0.report" ]; do sleep 0.02; done; printf '%s\n' '{"type":"system","subtype":"status","status":null,"permissionMode":"auto"}') &"#;
+    STUB_CLAUDE.replacen("while IFS=", &format!("{report}\nwhile IFS="), 1)
+}
+
+#[cfg(unix)]
+fn running_agents(h: &Harness, id: &str) -> Vec<String> {
+    agent_rows(&mut h.conn(), id).into_iter().filter(|(_, state, _)| state == "running").map(|(name, ..)| name).collect()
+}
+
+/// t-q6qoqsmy: what the old agent says during its switch changes its row, and is no sign that somebody opened it again.
+#[cfg(unix)]
+#[test]
+fn an_old_agent_that_reports_something_during_its_switch_is_the_only_one_after_a_restart() {
+    let mut h = Harness::start_with_stub_agents(&claude_that_reports_its_mode());
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    std::fs::write(h.paths.config_home.join("bin/claude.report"), "").unwrap();
+    wait_until("the row to have the mode", || h.conn().call("conversation.show", json!({"session": id, "terminal": "claude"})).unwrap()["mode"] == "auto");
+    h.restart();
+    assert_eq!((hosted_agents(&h, &id), running_agents(&h, &id)), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// As above, for an agent in its terminal, which reports a `/clear`.
+#[cfg(unix)]
+#[test]
+fn an_old_agent_whose_terminal_reports_a_conversation_during_its_switch_is_the_only_one_after_a_restart() {
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let claude = agent_terminals(&h, &id)[0].address.clone();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    conn_as(&h, Some(&id), None).call("conversation.adopt", json!({"id": "c-cleared", "terminal": claude})).unwrap();
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the daemon to decide", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.launch")));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The switch did not close the old agent, so an old one that the person closed and opened again meanwhile is still the one that stays.
+#[cfg(unix)]
+#[test]
+fn an_old_agent_that_was_opened_again_during_its_switch_is_the_only_one_after_a_restart() {
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    h.restart();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    wait_until("the daemon to decide", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.replaces")));
+    assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
+}
+
+/// The new agent can tell its mode and end before the old one closed. Nothing of it runs, so only its row tells of the switch.
+#[cfg(unix)]
+#[test]
+fn a_new_agent_that_reported_something_and_ended_during_its_switch_does_not_come_back_after_a_restart() {
+    let mut h = Harness::start_with_stub_agents(&claude_that_reports_its_mode());
+    let id = claude_that_can(&h, "conversation.switch");
+    h.conn().call("session.switch", json!({"session": id, "to": "pi", "force": true})).unwrap();
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "claude", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    std::fs::write(h.paths.config_home.join("bin/claude.report"), "").unwrap();
+    wait_until("the row to have the mode", || h.conn().call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap()["mode"] == "auto");
+    let is_new = |dir: &Path| std::fs::read_to_string(dir.join("meta.json")).is_ok_and(|meta| meta.contains(r#""terminal":"claude-2""#));
+    let (_, pid) = conversation_hosts(&h, bare(&id)).into_iter().find(|(dir, _)| is_new(dir)).unwrap();
+    assert!(std::process::Command::new("kill").args(["-KILL", &format!("-{pid}")]).status().unwrap().success());
+    wait_until("the daemon to see its end", || hosted_agents(&h, &id) == ["pi"]);
+    h.restart();
+    assert_eq!(running_agents(&h, &id), ["pi"]);
+}
+
 /// A daemon can go again while it settles a cut-off switch: it closed the new agent's row and did not end its process. The mark is still there,
 /// so the next one ends it.
 #[cfg(unix)]
 #[test]
 fn a_cut_off_switch_that_the_next_daemon_did_not_finish_either_is_settled_by_the_one_after() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.switch");
     let (held, _release) = hold_in(&h.fake.replace_hold);
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -28978,7 +29071,7 @@ fn a_handoff_that_a_restart_cut_off_shows_as_not_sent_in_the_conversation() {
 #[test]
 fn a_switch_to_another_agent_in_the_conversation_view_cut_off_while_both_run_leaves_one_process() {
     for (closed, stays) in [(false, "claude"), (true, "pi")] {
-        let mut h = Harness::start();
+        let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
         let id = claude_that_can(&h, "conversation.switch");
         let (at_replace, go_on) = hold_in(&h.fake.replace_hold);
         let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
@@ -29002,7 +29095,7 @@ fn a_switch_to_another_agent_in_the_conversation_view_cut_off_while_both_run_lea
 #[cfg(unix)]
 #[test]
 fn a_switch_to_another_agent_in_the_conversation_view_cut_off_by_a_restart_leaves_the_old_agent_alone() {
-    let mut h = Harness::start();
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
     let id = claude_that_can(&h, "conversation.switch");
     let (held, _release) = h.fake.hold_agent_start();
     let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));

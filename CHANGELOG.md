@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- When Ktrlr restarts while a session switches to another agent, one agent goes on. Both could go on in the same folder when one of them reported something during the switch, such as a new mode or a `/clear`.
+
 ## [0.1.355] - 2026-12-28
 
 ### Settings
