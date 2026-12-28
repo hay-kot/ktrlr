@@ -7,7 +7,6 @@
 #### Improvements
 
 - A feed's day headings, such as **Yesterday**, and its **Archived** row are now a quiet label in the list's own color, not a tall filled band. The day held at the top keeps a line under it, so cards that scroll under it stay apart.
-
 - A feed's bar is calmer: its name, **All** and **Unread** with the unread count, a search button and one **...** menu. Sort, **Refresh** and the feed's settings are in the menu. The search box opens on the button or `/`, and stays while it holds a search.
 - A click on a card opens it beside the list in a **Full** feed too, as in **Short**. A click on a link, button or chart inside a card still does its own thing.
 - A session's own inbox can show its cards in **Full** or **Short**, from its **...** menu or with `ktrl inbox update <inbox> --cards short`.

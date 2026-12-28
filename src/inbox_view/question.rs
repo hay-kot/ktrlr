@@ -258,6 +258,7 @@ mod tests {
     #[gpui::test]
     fn a_settled_question_shows_its_answer_a_moment_before_it_leaves(cx: &mut gpui::TestAppContext) {
         let (view, cx) = show(cx, "full", pending());
+        view.update(cx, |v, _| v.title = Some("Builds".into()));
         let note = Item::from_row(&json!({"id": "box/i-2", "title": "Build passed", "kind": "note", "level": "info", "last_event_at": 4, "data": {}})).unwrap();
         apply(&view, cx, "full", vec![row(pending()), note.clone()]);
         apply(&view, cx, "full", vec![note.clone()]);

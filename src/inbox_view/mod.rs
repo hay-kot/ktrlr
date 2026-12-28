@@ -1689,8 +1689,11 @@ impl InboxView {
                 .child(words)
         };
         let place = (machine_of(&self.inbox) != daemon::LOCAL_MACHINE).then(|| self.place());
+        // A session's inbox opened in its own tab has no name to read: All then starts at the cards' edge, with no empty gap before it.
+        let name = self.name().filter(|name| !name.is_empty());
+        let named = name.is_some();
         ui::shell::bar()
-            .child(
+            .children(name.map(|name| {
                 div()
                     .debug_selector(|| "inbox-name".into())
                     .flex_none()
@@ -1698,8 +1701,8 @@ impl InboxView {
                     .truncate()
                     .text_size(z(tokens::text::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .children(self.name()),
-            )
+                    .child(name)
+            }))
             .children(place.map(|place| div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(place)))
             .children((!self.fold_show).then(|| {
                 let unread_words = if unread > 0 { format!("Unread {unread}") } else { "Unread".to_owned() };
@@ -1708,7 +1711,7 @@ impl InboxView {
                     .flex_none()
                     .items_center()
                     .gap(z(12.0))
-                    .ml(z(4.0))
+                    .when(named, |d| d.ml(z(4.0)))
                     .child(word("inbox-all", "All".to_owned(), !unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(false, window, cx))))
                     .child(word("inbox-unread-only", unread_words, unread_only).on_click(cx.listener(|this, _, window, cx| this.show_unread_only(true, window, cx))))
             }))
@@ -2301,6 +2304,7 @@ mod tests {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let row = |id: &str, at: u64| Item::from_row(&json!({"id": id, "title": id, "kind": "note", "last_event_at": at, "data": {}})).unwrap();
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": false}), window, cx));
+        view.update(visual, |v, _| v.title = Some("Builds".into()));
         view.update(visual, |v, cx| v.apply(read(vec![row("a", 1), row("b", 2)]), cx));
         draw(visual);
         assert!(visual.debug_bounds("inbox-day").is_none(), "one section has no heading");
@@ -2322,6 +2326,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let row = |id: &str| json!({"id": id, "title": id, "kind": "note", "level": "error", "urgent": true, "unread": true, "last_event_at": 1, "data": {}});
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": false}), window, cx));
+        view.update(visual, |v, _| v.title = Some("Builds".into()));
         view.update(visual, |v, cx| v.apply(read(vec![Item::from_row(&row("a")).unwrap(), Item::from_row(&row("b")).unwrap()]), cx));
         draw(visual);
         let at = |visual: &mut gpui::VisualTestContext, part: &'static str| visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
@@ -2724,6 +2729,7 @@ mod tests {
     fn a_narrow_pane_gives_the_title_the_whole_width_and_an_opened_card_the_whole_pane(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, _| v.title = Some("Builds".into()));
         visual.simulate_resize(gpui::size(gpui::px(372.0), gpui::px(640.0)));
         let long = Item { title: "The nightly backup of the photo library did not finish and needs a look".into(), urgent: true, ..note("a", 2, true) };
         view.update(visual, |v, cx| v.apply(read_full(vec![long, note("b", 1, false)]), cx));
@@ -2746,6 +2752,19 @@ mod tests {
         visual.simulate_click(back.center(), gpui::Modifiers::none());
         draw(visual);
         assert!(drawn(visual, "inbox-feed") && !drawn(visual, "inbox-opened"));
+    }
+
+    #[gpui::test]
+    fn an_inbox_with_no_name_starts_its_bar_at_the_cards_edge(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "local/in-session"}), window, cx));
+        view.update(visual, |v, cx| v.apply(Loaded { feed: Some(Feed { title: None, ..feed_of("full") }), ..read(vec![note("a", 2, true)]) }, cx));
+        draw(visual);
+        draw(visual);
+        let at = |visual: &mut gpui::VisualTestContext, part: &'static str| visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn"));
+        assert!(!drawn(visual, "inbox-name"), "no empty name takes a gap");
+        let (all, icon) = (at(visual, "inbox-all"), at(visual, "inbox-card-icon"));
+        assert_eq!(all.left(), icon.left(), "All and the cards share one left edge");
     }
 
     fn resize(visual: &mut gpui::VisualTestContext, width: f32) {
