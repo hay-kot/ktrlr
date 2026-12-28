@@ -1316,9 +1316,31 @@ impl AppWindow {
     pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((panel, _)) = &self.inbox_panel else { return };
         let panel = panel.read(cx);
-        if let Some(rows) = panel.row_menu(kind, id) {
+        if let Some(mut rows) = panel.row_menu(kind, id) {
+            if kind == "inbox"
+                && let Some(row) = self.beside_row(id)
+            {
+                rows.insert(1, row);
+            }
             self.open_row_menu_of(&rows, anchor, window, cx);
         }
+    }
+
+    /// The menu row that opens an inbox beside the shown session's focused pane. None where that cannot be: no session shows, or
+    /// its tab has the inbox already.
+    pub(super) fn beside_row(&self, inbox: &str) -> Option<crate::inbox_view::panel::MenuRow> {
+        use super::{Content, Node};
+        use crate::inbox_view::VIEW;
+        let space = self.model.active_space().filter(|_| self.shows_tab())?.id.clone();
+        self.view_content(&space, VIEW, json!({ "inbox": inbox })).ok()?;
+        let shown = |n: &Node| matches!(n.content(), Some(Content::View { view, props }) if view == VIEW && props["inbox"] == inbox);
+        if self.model.active_tab()?.root.panes().into_iter().any(shown) {
+            return None;
+        }
+        let pane = self.model.focused_pane()?;
+        let chat = crate::daemon::with_sessions(|d| d.items.get(&space).is_some_and(|s| s["kind"] == "chat"));
+        let label = if chat { "Open beside this chat" } else { "Open beside this session" };
+        Some((label.to_owned(), "panel-right", "pane.split", json!({ "direction": "right", "pane": pane, "view": VIEW, "props": { "inbox": inbox } }), false))
     }
 
     /// A popup of `rows`, hung from `anchor` when the click came from a button.

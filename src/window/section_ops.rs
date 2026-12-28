@@ -244,6 +244,42 @@ impl AppWindow {
         Ok(json!({ "asked": "folder" }))
     }
 
+    /// The arguments of a `tab.new` or `pane.split` that shows an inbox, with the inbox in them. One that names none gets the only
+    /// inbox, or for an agent the one `inbox.open` shows; a person picks from a menu, which runs `command` again (None).
+    pub(super) fn choose_inbox(&mut self, command: &'static str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<Value>, String> {
+        if a["view"] != crate::inbox_view::VIEW || a["props"]["inbox"].is_string() {
+            return Ok(Some(a.clone()));
+        }
+        let (panel, _) = self.inbox_panel.as_ref().ok_or("the inbox is not ready yet")?;
+        let (choices, default) = panel.read_with(cx, |p, _| (p.choices(), p.default_inbox()));
+        let mut args = a.clone();
+        if !args["props"].is_object() {
+            args["props"] = json!({});
+        }
+        // The menu takes the keyboard, so the pane is settled before it opens.
+        if command == "pane.split"
+            && a["pane"].is_null()
+            && let Some(pane) = self.model.focused_pane()
+        {
+            args["pane"] = json!(pane);
+        }
+        let with = |inbox: &str| {
+            let mut args = args.clone();
+            args["props"]["inbox"] = json!(inbox);
+            args
+        };
+        match (choices.as_slice(), default) {
+            ([], _) => Err("there is no inbox yet: `ktrl inbox create` makes one".to_owned()),
+            ([(_, only)], _) => Ok(Some(with(only))),
+            (_, Some(inbox)) if !person => Ok(Some(with(&inbox))),
+            (many, _) => {
+                let rows: Vec<crate::inbox_view::panel::MenuRow> = many.iter().map(|(name, id)| (name.clone(), "inbox", command, with(id), false)).collect();
+                self.open_row_menu_of(&rows, None, window, cx);
+                Ok(None)
+            }
+        }
+    }
+
     pub(super) fn inbox_delete(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let inbox = normalize_inbox(&text_arg(a, "inbox").ok_or("inbox.delete needs inbox")?)?;
         let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);

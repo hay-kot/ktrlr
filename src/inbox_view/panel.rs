@@ -757,6 +757,11 @@ impl InboxPanel {
         self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).cloned()
     }
 
+    /// Every inbox to pick from, by name and id: its folders in its name, and its machine when more than one has inboxes.
+    pub fn choices(&self) -> Vec<(String, String)> {
+        self.listing.as_ref().map(inbox_choices).unwrap_or_default()
+    }
+
     pub fn folder(&self, folder: &str) -> Option<FolderEntry> {
         self.listing.as_ref()?.folders.iter().find(|f| f.id == folder).cloned()
     }
@@ -1074,6 +1079,27 @@ pub fn inbox_menu(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
     }
     rows.push(("Delete inbox".to_owned(), "x", "inbox.delete", json!({ "inbox": inbox.id }), true));
     rows
+}
+
+fn inbox_choices(listing: &Listing) -> Vec<(String, String)> {
+    let mut machines: Vec<&str> = listing.machines.iter().map(|m| m.name.as_str()).collect();
+    machines.extend(listing.inboxes.iter().map(|i| i.machine.as_str()).filter(|m| !listing.machines.iter().any(|known| known.name == *m)));
+    let mut seen = std::collections::HashSet::new();
+    machines.retain(|m| seen.insert(*m) && listing.inboxes.iter().any(|i| i.machine == *m));
+    let many = machines.len() > 1;
+    let mut choices = Vec::new();
+    for machine in machines {
+        let containers = in_tree_order(&listing.folders, machine).into_iter().map(|f| Some(f.id.as_str())).chain([None]);
+        for container in containers {
+            for id in sibling_ids(listing, DragKind::Inbox, machine, container) {
+                let Some(inbox) = listing.inboxes.iter().find(|i| i.id == id) else { continue };
+                let path = container.map(|f| format!("{} / ", folder_path(&listing.folders, f))).unwrap_or_default();
+                let on = if many { format!(" ({})", crate::new_session::machine_label(machine)) } else { String::new() };
+                choices.push((format!("{path}{}{on}", inbox.title), id));
+            }
+        }
+    }
+    choices
 }
 
 /// The folders an inbox can move to, each named by its path, then No folder while it sits in one. The folder it is in is no choice.
@@ -1685,6 +1711,18 @@ mod tests {
                 folder("box", "fo-box", "Boxed", 0),
             ],
         }
+    }
+
+    #[test]
+    fn the_inboxes_to_pick_from_name_their_folders_and_their_machine() {
+        let mut listing = sortable();
+        listing.folders[0].collapsed = true;
+        let names = |l: &Listing| super::inbox_choices(l).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let local = crate::new_session::machine_label("local");
+        let on = |name: &str| format!("{name} ({local})");
+        assert_eq!(names(&listing), [on("Work / A"), on("Work / B"), on("Work / C"), on("Top"), "Box (box)".to_owned()]);
+        listing.inboxes.retain(|i| i.machine == "local");
+        assert_eq!(names(&listing)[0], "Work / A", "one machine with inboxes needs no name");
     }
 
     fn held(kind: DragKind, machine: &str, id: &str) -> InboxDrag {

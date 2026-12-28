@@ -88,6 +88,21 @@ impl InboxView {
                 cx.stop_propagation();
                 cx.emit(InboxViewEvent::Archive { item: id.clone(), archived });
             }));
+        // The inbox has its tab already where the view is alone in one.
+        let own_tab = (place == Place::Panel).then(|| {
+            let args = json!({ "inbox": self.inbox, "item": item.id });
+            let alone = self.own_tab;
+            sidebar_icons::row_button(key("own-tab"), Icon::Expand)
+                .debug_selector(selector("own-tab"))
+                .tooltip(tip(if alone { "This inbox has a tab of its own already" } else { "Open in a tab of its own" }))
+                .when(alone, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    if !alone {
+                        cx.emit(InboxViewEvent::Command("inbox.open", args.clone()));
+                    }
+                }))
+        });
         let handoff = (place == Place::Panel).then(|| {
             let command = |what: &'static str, glyph: Icon, label: &'static str, command: &'static str| {
                 let item = item.id.clone();
@@ -107,7 +122,18 @@ impl InboxView {
                 this.show_details(true, cx);
             }))
         });
-        div().flex().flex_none().items_center().gap(z(2.0)).children(handoff.into_iter().flatten()).children(details).child(open).child(copy).child(archive).child(self.actions_button(item, place, cx))
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(2.0))
+            .children(handoff.into_iter().flatten())
+            .children(own_tab)
+            .children(details)
+            .child(open)
+            .child(copy)
+            .child(archive)
+            .child(self.actions_button(item, place, cx))
     }
 
     /// The ⋮: Mark as read or unread, Start session and Send to session, then the `actions.yml` actions that apply to this item's kind.

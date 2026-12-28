@@ -5325,6 +5325,17 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   (default: the selected one in the section, else the first). A tab that shows it already
   is shown instead. `item` is a card's id: it opens in the side panel, or in
   the whole pane when the pane is narrow.
+- `pane.split {"direction": "right", "view": "inbox", "props": {"inbox": "local/in-..."}}`
+  puts an inbox beside the focused pane of a session or chat, and `tab.new` with the
+  same `view` and `props` makes it a tab there. Without `inbox` a person picks one from
+  a menu, and an agent's call takes the one `inbox.open` shows. A person has Open beside
+  this session in an inbox row's menu, Split right with in a pane's menu, or drags the
+  row onto an edge of a pane. Under 640 px an opened card takes the pane: `j` and `k` go
+  to the next card, and Esc or the back arrow return to the list where it was. The
+  opened card stays open while the pane changes width (a narrow list's bar keeps Feed settings,
+  whose menu takes the sort, refresh, All and Unread), and its Open in a tab of its own
+  button is `inbox.open` with that card. The pane keeps its inbox and the opened card
+  over a restart.
 - An inbox shows its cards in full, so they are read in the list, or short, with
   two lines of text and the selected card in the side panel: Feed settings in its
   bar, or `ktrl inbox update <inbox> --cards full|short`, on every device. A
@@ -5380,15 +5391,15 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   (default), `oldest`, or `unread` (newest first, with unread ahead of read
   inside each Today, Yesterday, This week and Older divider); without `order`
   it goes to the next one, and the sort button next to the search box does the
-  same. The tab keeps its search, sort and side panel with its other state, so
+  same. The tab keeps its search, sort, side panel and opened card with its other state, so
   they come back after a restart.
 - The side panel shows the opened card: all of its body, chart or picture, the
   sessions started from it, for a GitHub pull request also its branch, labels,
   reviewers with where each stands and every check with its state
   (`inbox_item.pr` of the item's machine, asked while the panel is open; a check
   with a link opens it), then its updates, newest first. Its top line has Start
-  session, Send to session, Open in browser, Copy link and Archive; a card under
-  the pointer or selected with the keys has the last three.
+  session, Send to session, Open in a tab of its own, Open in browser, Copy link and
+  Archive; a card under the pointer or selected with the keys has the last three.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips. `inbox.go` (`cmd-shift-i`, `ctrl-shift-i` off macOS)
   goes there from any page: the Code page, its Inbox panel and the selected inbox's tab.

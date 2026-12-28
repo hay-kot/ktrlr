@@ -748,7 +748,7 @@ mod tests {
         let inbox = feature("inbox").expect("an inbox feature");
         assert!(inbox.default && !inbox.experimental);
         assert!(node_enabled("inbox") && command_enabled("inbox.open"));
-        assert!(views().iter().any(|v| v.kind == "inbox" && v.places == ["commands"]));
+        assert!(views().iter().any(|v| v.kind == "inbox" && v.fits(Place::Code) && v.fits(Place::Chat) && !v.fits(Place::Terminals)));
         install(parse(r#"{ "inbox": false }"#).unwrap());
         assert!(!enabled("inbox") && !node_enabled("inbox") && !command_enabled("inbox.open") && !command_enabled("inbox.refresh"));
         assert!(!views().iter().any(|v| v.kind == "inbox"), "no view kind while it is off");

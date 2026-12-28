@@ -12,12 +12,18 @@
 
 #### Features
 
+- An inbox can sit beside a session or a chat. Pick **Open beside this session** in an inbox's menu, **Split right with** > **Inbox** in a pane's menu, or drag the inbox from the sidebar onto an edge of a pane. In a narrow pane a card opens in place of the list: `J` and `K` go to the next card, and `Esc` or the back arrow return to the list where you left it. An opened card stays open while you resize the pane, and **Open in a tab of its own** gives it more room. The pane comes back with its inbox and card after a restart. Agents use `pane.split` or `tab.new` with `view: "inbox"`.
 - [CLI only] A session now has an inbox of its own. `ktrl inbox item post <title>` posts a card there, `--session` picks another session, and a named inbox gets the card too. `ktrl inbox list --session <id>` shows it. It never notifies, and it goes when the session is recycled or deleted.
 - [CLI only] Every question a session asks is now also a card in its inbox. `ktrl inbox item list` and `show` give the question, its status and the answer.
 
 #### Improvements
 
 - Breaking change: the reply of `inbox_item.post` has `inboxes` in place of `inbox`. Update Ktrlr on all your machines together.
+
+#### Fixes
+
+- In a narrow list the bar no longer cuts off its last buttons. **Feed settings** stays in view, and the sort, refresh and **All** / **Unread** move into its menu when there is no room for them.
+- When you open a card in a narrow pane from a notification and go back, the day heading no longer covers the first lines of the card.
 
 ### CLI
 

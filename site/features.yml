@@ -115,6 +115,7 @@ features:
   - { id: inbox, area: Inbox, title: Inbox, folders and cards, page: guides/inbox.md, status: page, media: none, since: 0.1.81 }
   - { id: inbox-cards, area: Inbox, title: Post cards (note, release, pull request, chart, image), page: guides/inbox.md#post-a-card, status: page, media: none, since: 0.1.346 }
   - { id: inbox-full-short, area: Inbox, title: Read cards in the list in full or short, page: guides/inbox.md#show-cards-in-full-or-short, status: page, media: none, since: 0.1.349 }
+  - { id: inbox-beside, area: Inbox, title: Keep an inbox beside a session or chat, page: guides/inbox.md#keep-an-inbox-beside-a-session, status: page, media: none, since: 0.1.350 }
   - { id: inbox-read-marks, area: Inbox, title: A read mark for each card, page: guides/inbox.md#what-counts-as-read, status: page, media: none, since: 0.1.349 }
   - { id: inbox-notify, area: Inbox, title: Choose which cards of an inbox notify, page: guides/inbox.md#choose-what-notifies-you, status: page, media: none, since: 0.1.346 }
   - { id: inbox-session, area: Inbox, title: "A session's own inbox (ktrl)", page: guides/inbox.md#a-sessions-own-inbox, status: page, media: none, since: 0.1.349 }

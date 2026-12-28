@@ -1,5 +1,6 @@
 //! App-owned pane grips and drag gestures, independent of header mods.
 use super::*;
+use crate::inbox_view::panel::{DragKind, InboxDrag};
 use crate::layout::Edge;
 use crate::ui::tokens;
 
@@ -253,8 +254,37 @@ impl AppWindow {
         true
     }
 
+    /// Where an inbox row in hand would land: a pane's edge, in a session's tab only.
+    fn inbox_target(&self, drag: &InboxDrag, at: Point<Pixels>) -> Option<(String, Edge)> {
+        if drag.kind != DragKind::Inbox || !self.shows_tab() {
+            return None;
+        }
+        self.view_content(&self.model.active_space()?.id, crate::inbox_view::VIEW, json!({ "inbox": drag.id })).ok()?;
+        let tab = self.model.active_tab()?;
+        let bounds = self.bounds.borrow();
+        tab.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).find_map(|n| Some((n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)??)))
+    }
+
+    fn drop_inbox(&mut self, inbox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, edge)) = self.inbox_drop.take() else { return };
+        let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+        let split = self.split_view(Some(target.clone()), axis, crate::inbox_view::VIEW, json!({ "inbox": inbox })).and_then(|made| {
+            let pane = made["pane"].as_str().unwrap_or_default();
+            if matches!(edge, Edge::Left | Edge::Top) { self.model.swap_panes(pane, &target) } else { Ok(()) }
+        });
+        if let Err(e) = split {
+            self.error_notice("Couldn't open the inbox there", &e, window, cx);
+        }
+        self.sync(window, cx);
+        cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+        cx.notify();
+    }
+
     pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|target| {
+        // A drag that ends elsewhere tells no one, so what it pointed at counts only while a row is in hand.
+        let row_drop = self.inbox_drop.as_ref().filter(|_| cx.has_active_drag()).map(|(id, edge)| Drop::Pane(id.clone(), Some(*edge)));
+        let takes_row = row_drop.is_some();
+        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).or(row_drop.as_ref()).and_then(|target| {
             let (id, edge) = match target {
                 Drop::Pane(id, edge) => (id, edge),
                 Drop::TabBar => {
@@ -287,7 +317,8 @@ impl AppWindow {
                 }
                 None => {}
             }
-            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height).bg(c(settings::DRAG).opacity(0.18)).border_2().border_color(c(settings::DRAG)).into_any_element())
+            let area = div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height).bg(c(settings::DRAG).opacity(0.18)).border_2().border_color(c(settings::DRAG));
+            Some(area.debug_selector(|| "pane-drop".into()).into_any_element())
         });
         let this = cx.entity().downgrade();
         div()
@@ -295,6 +326,14 @@ impl AppWindow {
             .absolute()
             .inset_0()
             .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<InboxDrag>, _, cx| {
+                let target = this.inbox_target(event.drag(cx), event.event.position);
+                if this.inbox_drop != target {
+                    this.inbox_drop = target;
+                    cx.notify();
+                }
+            }))
+            .when(takes_row, |d| d.on_drop(cx.listener(|this, drag: &InboxDrag, window, cx| this.drop_inbox(&drag.id, window, cx))))
             .children(preview)
             .child(
                 canvas(

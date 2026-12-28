@@ -155,6 +155,22 @@ When a machine cannot be reached, a line at the bottom says so and the cards you
 
 The iPhone app shows the same cards. See [Read your feeds on the iPhone](remote-access.md#read-your-feeds-on-the-iphone).
 
+### Keep an inbox beside a session
+
+Put an inbox next to a session or a chat to read it while an agent works. Show the session, then do one of these:
+
+- Right-click an inbox in the section, or click its **⋮**, and pick **Open beside this session** (**Open beside this chat** in a chat).
+- Right-click a pane, open **Split right with** and pick **Inbox**. With more than one inbox, a menu asks which one.
+- Drag an inbox from the section onto an edge of a pane. The edge lights up where it will land.
+
+Drag the divider to change the width. In a narrow pane, a card you open takes the place of the list. Press <kbd>J</kbd> and <kbd>K</kbd> to go to the next or previous card, and <kbd>Esc</kbd> or the back arrow to return to the list where you left it. In a wide pane the card opens beside the list. It stays open when you change the width.
+
+For a long read, click **Open in a tab of its own** on the opened card.
+
+The pane comes back with its inbox and the opened card after a restart.
+
+From an agent or a script, use `ktrlr do pane.split '{"direction":"right","view":"inbox","props":{"inbox":"<inbox>"}}'`.
+
 ### Show cards in full or short
 
 Click the gear (**Feed settings**) in the inbox's bar and pick one under **Cards in the list**:
@@ -191,7 +207,7 @@ These keys work in an inbox tab when the search box does not have the keyboard:
 
 ### Search and sort
 
-The search box filters the loaded cards, open and archived. **All** and **Unread** beside it are a short way to `is:unread`.
+The search box filters the loaded cards, open and archived. **All** and **Unread** beside it are a short way to `is:unread`. In a narrow list they move into **Feed settings**, with the sort and refresh.
 
 | Query | Matches |
 | --- | --- |

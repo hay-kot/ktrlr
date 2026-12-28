@@ -397,7 +397,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "inbox.open",
         &[opt("inbox"), opt("item")],
-        "Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel, or over the list in a narrow pane, and the column scrolls to it, as a click on its notification does. A tab that shows the inbox already is shown instead. Opening the tab reads nothing: a card is read once it went off the top of the list, or when it is selected, opened or archived. Needs the inbox feature.",
+        "Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel, or over the list in a narrow pane, and the column scrolls to it, as a click on its notification does. The inbox's own tab is shown when it is open already; a pane beside a session is not that tab (`pane.split {direction, view: \"inbox\", props: {inbox}}` makes one). Opening the tab reads nothing: a card is read once it went off the top of the list, or when it is selected, opened or archived. Needs the inbox feature.",
     ),
     cmd(
         "workflow.open",
@@ -588,7 +588,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "tab.new",
         &[opt("name"), opt("space"), opt("machine"), opt("folder"), opt("argv"), opt("launcher"), opt("task"), opt("mod"), opt("view"), opt("props"), opt("focus")],
-        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).",
+        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`; the inbox view takes `props: {inbox}`, and without it a person's call opens a menu of the inboxes and an agent's call takes the one `inbox.open` would show). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).",
     ),
     cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals. tab.reopen brings it back."),
     cmd("tab.close_others", &[opt("id")], "Close every other tab of a tab's space (default: the selected tab), as tab.close does each one; tab.reopen brings them back one by one."),
@@ -618,7 +618,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "pane.split",
         &[req("direction"), opt("pane"), opt("argv"), opt("launcher"), opt("mod"), opt("view"), opt("props")],
-        "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal (with argv: an agent, in a shell that stays, as in tab.new; with launcher: a launcher from settings.json), or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it.",
+        "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal (with argv: an agent, in a shell that stays, as in tab.new; with launcher: a launcher from settings.json), or with a mod (`mod`, its `props`) or a view (`view`: tasks, inbox, ...; `props` as in tab.new) beside it.",
     ),
     cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
     cmd(
