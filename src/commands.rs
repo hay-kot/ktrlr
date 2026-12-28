@@ -169,6 +169,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Open the find bar of a conversation pane (default: the focused one, else the only one), as Cmd+F does there. It searches the person's messages and the agent's replies as shown, not their Markdown, also the ones off screen; tool calls and thinking are left out. query replaces the search text; case is ignored unless it has a capital letter. step \"older\" or \"newer\" goes to the next match that way and scrolls to it, as Enter and Shift+Enter do. Answers { query, matches, current, searching }: current counts from 1, and searching is true while the index still runs, so ask again for the final count.",
     ),
     cmd(
+        "conversation.guests",
+        &[opt("pane"), opt("shown"), opt("role_list")],
+        "Experimental (feature conversation). Show or hide the share popover of a shared conversation pane (default: the focused one, else the only one), as a click on the guests in its header does: shown true or false, else it toggles. role_list (a guest id) also opens that guest's role list; a list exists once the popover has drawn the guest. Answers { shown, share }. Sharing is off by default and not usable yet.",
+    ),
+    cmd(
         "conversation.question",
         &[opt("pane"), opt("key"), opt("other")],
         "Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.",
@@ -856,6 +861,11 @@ pub const COMMANDS: &[Command] = &[
         "share.propose",
         &[req("joined"), req("text")],
         "As a guest, suggest a message in a joined shared conversation (joined is `local/sj-1a2b3c4d`). It waits for the host, who approves or rejects it before the agent sees it; at most three wait at once and each is 8 KiB at most. Sharing is off by default and not usable yet.",
+    ),
+    cmd(
+        "share.role",
+        &[req("share"), req("guest"), req("role"), opt("pane")],
+        "Change what a guest of a share may do, as a pick in the guest's role list of the conversation pane does (default: the focused one, else the only one): viewer, participant or editor. A person's pick of editor asks first with the daemon's warning when the agent does not ask and nobody said yes, and needs the pane. An agent's call runs at once; a failure shows on the guest's row when the pane's popover is open, else in a toast. Same ids as share.allow. Sharing is off by default and not usable yet.",
     ),
     cmd("share.withdraw", &[req("joined"), req("proposal")], "As a guest, take back one of your own waiting messages. Sharing is off by default and not usable yet."),
     cmd("share.stop", &[req("share")], "End a share now: its guests hear that it ended. Sharing is off by default and not usable yet."),

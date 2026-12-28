@@ -10169,6 +10169,11 @@ impl AppWindow {
                 let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.widgets_act(a["shown"].as_bool(), cx)));
                 self.answer(r);
             }
+            "conversation.guests" => {
+                let role_list = a["role_list"].as_u64().and_then(|guest| u8::try_from(guest).ok());
+                let r = self.conversation_view_for(a).and_then(|view| view.update(cx, |v, cx| v.guests_act(a["shown"].as_bool(), role_list, window, cx)));
+                self.answer(r);
+            }
             "conversation.shells" => {
                 let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.shells_act(a["shown"].as_bool(), cx)));
                 self.answer(r);
@@ -11521,6 +11526,27 @@ impl AppWindow {
                     params["on_behalf_of"] = json!({ "kind": "agent", "name": "ktrlr do" });
                 }
                 self.proposal_call(name, params, window, cx);
+                return;
+            }
+            "share.role" => {
+                let (Some(share), Some(guest), Some(role)) = (
+                    Self::owned(a, "share"),
+                    a["guest"].as_u64().and_then(|guest| u8::try_from(guest).ok()),
+                    Self::owned(a, "role").as_deref().and_then(crate::sharing::state::Role::from_hosted_word),
+                ) else {
+                    return self.fail("share.role needs share, guest and a role of viewer, participant or editor".to_owned());
+                };
+                // A person's pick goes the role list's way, with its warning before an Editor, so it needs the pane. An agent's runs at
+                // once, as `ktrl share role` does; the pane only gives a failure its row instead of a toast.
+                if person {
+                    match self.conversation_view_for(a) {
+                        Ok(view) => self.pick_guest_role(view, &share, guest, role, window, cx),
+                        Err(e) => self.fail(e),
+                    }
+                } else {
+                    let view = self.conversation_view_for(a).ok();
+                    self.guest_role_call(view, &share, guest, role, false, window, cx);
+                }
                 return;
             }
             "share.propose" => {
@@ -21984,6 +22010,23 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(last(&fake), Some((op.to_owned(), args)), "{op} sends the share with its machine, and the guest as a number");
         }
+        let role_as_agent = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                this.run_as("share.role", args, false, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        role_as_agent(json!({ "share": "box/sh-1", "guest": 2, "role": "participant" }), cx);
+        assert_eq!(
+            last(&fake),
+            Some(("share.role".to_owned(), json!({ "share": "box/sh-1", "guest": 2, "role": "participant" }))),
+            "an agent's role change needs no conversation pane and asks no one"
+        );
+        let calls = fake.calls.lock().unwrap().len();
+        for role in ["owner", "host"] {
+            role_as_agent(json!({ "share": "box/sh-1", "guest": 2, "role": role }), cx);
+        }
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "a role a host cannot give is refused before any call");
         let calls = fake.calls.lock().unwrap().len();
         view.update_in(cx, |this, window, cx| this.run("share.remove", json!({ "share": "box/sh-1" }), window, cx));
         cx.run_until_parked();
@@ -22032,6 +22075,9 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(fake.calls.lock().unwrap().len(), calls, "a count that is no guest count makes no link");
+        view.update_in(cx, |this, window, cx| this.run("share.role", json!({ "share": "box/sh-1", "guest": 2, "role": "editor" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "a person's pick goes through the pane's warning, so with no pane it calls nothing");
     }
 
     #[test]

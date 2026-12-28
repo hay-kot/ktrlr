@@ -146,6 +146,30 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// `conversation.guests`: shows or hides the share popover as a click on the header's guests does (`shown`, else it toggles), and
+    /// opens guest `role_list`'s role list in it. A role list exists once the popover has drawn its guest, so open the popover first.
+    pub(crate) fn guests_act(&mut self, shown: Option<bool>, role_list: Option<u8>, window: &mut Window, cx: &mut Context<Self>) -> Result<serde_json::Value, String> {
+        let share = self.live_share().ok_or("this conversation is not shared")?.qualified_id();
+        let role_select = match role_list {
+            Some(guest) => Some(self.role_selects.get(&(share.clone(), guest)).map(|(select, _)| select.clone()).ok_or_else(|| format!("guest {guest} has no role list yet: show the popover first"))?),
+            None => None,
+        };
+        let shown = shown.unwrap_or(role_list.is_some() || !self.share_open);
+        if !shown {
+            for (select, _) in self.role_selects.values() {
+                select.update(cx, |select, cx| select.close(window, cx));
+            }
+        }
+        if shown != self.share_open {
+            self.set_share_open(shown, cx);
+        }
+        if let Some(select) = role_select {
+            select.update(cx, |select, cx| select.open("", window, cx));
+        }
+        cx.notify();
+        Ok(serde_json::json!({ "shown": self.share_open, "share": share }))
+    }
+
     pub(super) fn set_share_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.share_open = open;
         if !open {
@@ -1002,6 +1026,28 @@ mod tests {
         draw(cx);
         let shown = view.update(cx, |view, cx| view.role_failed("local/sh-fail-role", 1, "gone", cx));
         assert!(!shown, "with the popover closed the window says it in a toast");
+    }
+
+    #[gpui::test]
+    fn the_guests_command_shows_the_popover_opens_a_role_list_and_hiding_closes_both(cx: &mut TestAppContext) {
+        let guests = json!([{ "id": 1, "name": "Alex", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"] }]);
+        let (host, cx) = open_shared(cx, "guests-cmd-s", share_of("guests-cmd-s", "sh-guests-cmd", guests));
+        let view = view_of(&host, cx);
+        let act = |cx: &mut VisualTestContext, shown: Option<bool>, role_list: Option<u8>| {
+            let answer = view.update_in(cx, |view, window, cx| view.guests_act(shown, role_list, window, cx));
+            draw(cx);
+            answer
+        };
+        let answer = act(cx, None, Some(2));
+        assert!(answer.unwrap_err().contains("show the popover first"), "a role list exists only once the popover drew its guest");
+        assert_eq!(act(cx, None, None).unwrap(), json!({ "shown": true, "share": "local/sh-guests-cmd" }), "no shown toggles it open");
+        assert!(cx.debug_bounds("conversation-share-menu").is_some());
+        act(cx, None, Some(2)).unwrap();
+        assert!(cx.debug_bounds("conversation-share-role-2-popover").is_some(), "role_list opens that guest's list");
+        assert!(cx.debug_bounds("conversation-share-role-1-popover").is_none(), "and no other");
+        assert_eq!(act(cx, Some(false), None).unwrap()["shown"], json!(false));
+        assert!(cx.debug_bounds("conversation-share-menu").is_none());
+        assert!(cx.debug_bounds("conversation-share-role-2-popover").is_none(), "hiding the popover closes its open role list too");
     }
 
     #[gpui::test]
