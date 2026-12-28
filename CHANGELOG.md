@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Guest messages in a shared conversation keep the sender’s name when they move into the transcript, for the host and other guests alike.
+
 ## [0.1.354] - 2026-12-28
 
 ### Sessions
