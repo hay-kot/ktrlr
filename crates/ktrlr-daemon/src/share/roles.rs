@@ -192,12 +192,15 @@ impl Hosted {
 
     /// Moves the brake and, when an Editor's `Send` turns on or off, tells each allowed Editor its new `can` at once, so its screen never
     /// says "goes straight to the agent" while the message would wait. Whether the host's view changed (the reason is part of it).
-    pub(super) fn set_brake(&mut self, brake: Result<(), String>, host: &str) -> bool {
-        if self.brake == brake {
+    pub(super) fn set_brake(&mut self, brake: Result<(), super::Unasked>, host: &str) -> bool {
+        let settled = brake.as_ref().is_err_and(|unasked| unasked.settled);
+        let brake = brake.map_err(|unasked| unasked.why);
+        if self.brake == brake && self.brake_settled == settled {
             return false;
         }
         let was = self.editors_straight();
         self.brake = brake;
+        self.brake_settled = settled;
         self.tell_editors_if_flipped(was, host, None);
         true
     }

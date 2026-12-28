@@ -9742,10 +9742,10 @@ impl AppWindow {
         for note in crate::daemon::take_editor_notes() {
             if let crate::sharing::state::EditorNote::WaitsAgain { share, guest, id } = &note
                 && self.question.is_none()
+                && !self.asked_editors_straight.contains(share)
                 && let Some(effect) = crate::daemon::with_shares(|shares| {
-                    shares.get(share).filter(|found| found.editors.as_ref().is_some_and(crate::sharing::state::Editors::need_yes)).and_then(|found| found.guest(*id)).map(|g| g.editor_effect_line())
+                    shares.get(share).filter(|found| found.editors.as_ref().is_some_and(|editors| editors.need_yes() && editors.ask)).and_then(|found| found.guest(*id)).map(|g| g.editor_effect_line())
                 })
-                && self.asked_editors_straight.insert(share.clone())
             {
                 self.ask_editors_straight(share, *id, guest, &effect, window, cx);
                 continue;
@@ -9762,6 +9762,8 @@ impl AppWindow {
         let share = share.to_owned();
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
             this.close_question(window, cx);
+            // Counted only once answered: a question that went without an answer may come again.
+            this.asked_editors_straight.insert(share.clone());
             // The host may have lowered the guest while the question was open: a yes never raises a guest again.
             let still_editor = crate::daemon::with_shares(|shares| {
                 shares.get(&share).is_some_and(|found| {
@@ -21910,25 +21912,33 @@ mod tests {
             assert_eq!(last_call(&fake), Some(json!({ "share": "box/sh-9", "guest": 1, "role": "editor" })), "Editor is set at once for {editors}");
         }
 
+        // A reason that passes by itself (the agent starts or is checked) gives a toast, and the question stays for a real mode.
+        crate::daemon::apply_share_for_test(share(json!({}), None));
+        let _ = crate::daemon::take_editor_notes();
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is not running" }), Some("approval on: claude is not running")));
+        view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
+        assert!(view.update(cx, |this, _| this.question.is_none() && this.asked_editors_straight.is_empty()), "no question for a reason that is no mode, and none used up");
+
         // A mode switch while Mia is an Editor and nobody said yes: the host gets the question once, never a send first.
         crate::daemon::apply_share_for_test(share(json!({}), None));
         let _ = crate::daemon::take_editor_notes();
-        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default", "ask": true }), Some("approval on: claude is in Default")));
         fake.calls.lock().unwrap().clear();
         view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
         let question = view.update(cx, |this, _| this.question.as_ref().expect("the switch asks").0.clone());
         assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Let Mia Lund's messages go straight to the agent?");
+        assert!(view.update(cx, |this, _| this.asked_editors_straight.is_empty()), "an open question is not counted until it is answered");
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
         cx.run_until_parked();
         assert_eq!(last_call(&fake), Some(json!({ "share": "box/sh-9", "guest": 1, "role": "editor", "straight_to_agent": true })));
 
         crate::daemon::apply_share_for_test(share(json!({}), None));
-        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default", "ask": true }), Some("approval on: claude is in Default")));
         view.update(cx, |this, _| this.asked_editors_straight.clear());
         fake.calls.lock().unwrap().clear();
         view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
         let question = view.update(cx, |this, _| this.question.as_ref().expect("asks").0.clone());
-        let mut lowered = share(json!({ "unasked": "claude is in Default" }), None);
+        let mut lowered = share(json!({ "unasked": "claude is in Default", "ask": true }), None);
         lowered["guests"][0]["role"] = json!("participant");
         crate::daemon::apply_share_for_test(lowered);
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
@@ -21936,7 +21946,7 @@ mod tests {
         assert_eq!(last_call(&fake), None, "a guest lowered while the question was open is not raised again by its yes");
 
         crate::daemon::apply_share_for_test(share(json!({}), None));
-        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default", "ask": true }), Some("approval on: claude is in Default")));
         let toasts = view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
         view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
         assert!(view.update(cx, |this, _| this.question.is_none()), "a second switch in the same share does not ask again");

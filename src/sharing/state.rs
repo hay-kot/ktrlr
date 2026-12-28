@@ -403,6 +403,10 @@ pub struct Editors {
     /// Why the agent does not ask right now; none while it asks.
     #[serde(default)]
     pub unasked: Option<String>,
+    /// The daemon says the reason is the agent's mode or settings, not a start or a check that passes by itself: only then does a mode
+    /// switch ask the host for the yes. An older daemon never sends it, so it never asks.
+    #[serde(default)]
+    pub ask: bool,
 }
 
 impl Editors {

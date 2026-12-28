@@ -272,7 +272,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             (None, None, None, Some(start_invite_host(&state, &engine, room, input.role.unwrap_or_default(), link, &id, now)?))
         }
     };
-    let brake = crate::conversation::brake(&state, &key);
+    let brake = crate::conversation::brake_why(&state, &key);
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -295,7 +295,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             images: Arc::default(),
             next_guest: 0,
             working: working(conversation.status),
-            brake,
+            brake: brake.clone().map_err(|unasked| unasked.why),
+            brake_settled: brake.is_err_and(|unasked| unasked.settled),
             editor_yes: None,
             tickets: std::collections::BTreeMap::new(),
             queue_moved: false,

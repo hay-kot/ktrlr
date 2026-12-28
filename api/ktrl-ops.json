@@ -80724,6 +80724,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -81643,6 +81647,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -82496,6 +82504,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -83469,6 +83481,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -84575,6 +84591,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -85423,6 +85443,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -86359,6 +86383,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -92384,6 +92412,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -94679,6 +94711,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -95535,6 +95571,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -96422,6 +96462,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -97361,6 +97405,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -98209,6 +98257,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [
@@ -99090,6 +99142,10 @@
           "ShareEditors": {
             "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
             "properties": {
+              "ask": {
+                "description": "True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.\nFalse while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.",
+                "type": "boolean"
+              },
               "unasked": {
                 "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
                 "type": [

@@ -719,6 +719,10 @@ pub struct ShareEditors {
     /// messages go straight to it with or without a yes, and the host is not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unasked: Option<String>,
+    /// True while nobody said yes and the agent runs in a mode, or with settings, that do not ask: an app may ask the host for the yes then.
+    /// False while `unasked` says only that the agent is starting, confirming a switch or still being checked, which passes by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
 }
 
 pub struct ShareCreate;

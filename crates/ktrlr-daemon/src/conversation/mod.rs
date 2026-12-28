@@ -1851,7 +1851,7 @@ pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
 }
 
-pub(crate) use braking::brake;
+pub(crate) use braking::{Unasked, brake, brake_why};
 
 /// Whether codex, started as `command` in `cwd`, still asks the host. It reads files, so no caller holds the state lock.
 fn codex_host_check(inner: &Inner, launch: &codex_host::HostLaunch) -> codex_host::HostCheck {
@@ -2138,7 +2138,7 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     state.hub.publish(Topic::Sessions, "conversation.changed", data);
     state.shares.status(key, status);
     if state.shares.is_for(key) {
-        let holds = brake(state, key);
+        let holds = brake_why(state, key);
         crate::share::brake_moved(state, key, holds);
     }
     publish(state, &session, "session.updated");

@@ -33,6 +33,7 @@ use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
 use crate::conversation::ConvKey;
+pub(crate) use crate::conversation::Unasked;
 use crate::conversation::images::Source;
 use crate::{Inner, State, lock};
 
@@ -348,6 +349,8 @@ struct Hosted {
     working: bool,
     /// Whether the agent asks before it changes anything, and if not why ("codex is in Auto"). The conversation sets it (`Shares::brake`).
     brake: Result<(), String>,
+    /// The agent runs and its mode or settings keep it from asking (`Unasked::settled`): only then may the app ask the host for the yes.
+    brake_settled: bool,
     /// The person at the host who said yes to editors' messages going straight to the agent in every mode. It lives and ends with this
     /// share, so a new share asks again; only `share.role` sets it, and never back to none.
     editor_yes: Option<ShareDecider>,
@@ -499,7 +502,7 @@ impl Hosted {
             typing_host: self.host_typing.as_ref().is_some_and(|(until, _)| *until > now),
             invite: self.invite.as_ref().map(|link| link.view(now, self.link_peers(link.room()))),
             chat: self.chat_views(),
-            editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned() }),
+            editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned(), ask: self.editor_yes.is_none() && self.brake.is_err() && self.brake_settled }),
         }
     }
 
@@ -704,7 +707,7 @@ impl Shares {
 
     /// The brake of conversation `key` changed or was read again: an Editor's messages skip approval while it is `Ok`. On a flip every allowed
     /// Editor of the share hears its new `can`. Answers the ids of the shares whose view changed.
-    pub(crate) fn brake(&mut self, key: &ConvKey, brake: Result<(), String>, host: &str) -> Vec<String> {
+    pub(crate) fn brake(&mut self, key: &ConvKey, brake: Result<(), crate::conversation::Unasked>, host: &str) -> Vec<String> {
         let mut moved = Vec::new();
         for share in self.hosted.values_mut().filter(|h| h.is_for(key)) {
             if share.set_brake(brake.clone(), host) {
@@ -1286,7 +1289,7 @@ fn changed(state: &mut State, ids: Vec<String>) {
 }
 
 /// The brake of conversation `key` is `brake` (`conversation::brake`): the shares of it tell their Editors and show the host why approval is on.
-pub(crate) fn brake_moved(state: &mut State, key: &ConvKey, brake: Result<(), String>) {
+pub(crate) fn brake_moved(state: &mut State, key: &ConvKey, brake: Result<(), crate::conversation::Unasked>) {
     let host = state.user.clone();
     let moved = state.shares.brake(key, brake, &host);
     publish_all(state, moved);
@@ -1573,6 +1576,7 @@ mod tests {
             guests,
             working: false,
             brake: Err("the test agent does not ask".to_owned()),
+            brake_settled: true,
             editor_yes: None,
             tickets: BTreeMap::new(),
             queue_moved: false,
@@ -2311,6 +2315,29 @@ mod tests {
         heard
     }
 
+    fn settled(why: &str) -> crate::conversation::Unasked {
+        crate::conversation::Unasked { why: why.to_owned(), settled: true }
+    }
+
+    #[test]
+    fn the_app_is_asked_for_the_yes_only_while_the_agent_runs_in_a_mode_or_with_settings_that_do_not_ask() {
+        let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
+        let ask = |shares: &Shares| shares.hosted["sh-1"].view(0).editors.unwrap().ask;
+        for passing in ["codex is not running", "codex has not been checked yet", "claude has not confirmed Plan yet"] {
+            shares.brake(&key, Err(crate::conversation::Unasked { why: passing.into(), settled: false }), "Priya");
+            assert!(!ask(&shares), "{passing}: no question, it passes by itself");
+        }
+        assert_eq!(shares.brake(&key, Err(settled("codex has not been checked yet")), "Priya"), ["sh-1"], "the same words, settled now, change the view");
+        assert!(ask(&shares));
+        shares.brake(&key, Err(settled("codex is in Auto")), "Priya");
+        assert!(ask(&shares));
+        shares.hosted.get_mut("sh-1").unwrap().editor_yes = Some(by("hayden"));
+        assert!(!ask(&shares), "nobody is asked twice");
+        shares.hosted.get_mut("sh-1").unwrap().editor_yes = None;
+        shares.brake(&key, Ok(()), "Priya");
+        assert!(!ask(&shares), "and nobody while the agent asks");
+    }
+
     fn shares_with_an_editor(brake: Result<(), String>) -> (Shares, ConvKey, gateway::Queue) {
         use ::share::wire::Can;
         let (mut shares, key, mut queue) = shares_with_a_late_guest();
@@ -2330,7 +2357,7 @@ mod tests {
         assert!(!hosted.can(ShareRole::Editor).contains(&Can::Send));
         let view = hosted.view(0);
         assert_eq!(view.guests[0].approval_on.as_deref(), Some("approval on: claude is in Default"));
-        assert_eq!(view.editors, Some(ShareEditors { yes_by: None, unasked: Some("claude is in Default".into()) }), "the app asks before the yes because of this");
+        assert_eq!(view.editors, Some(ShareEditors { yes_by: None, unasked: Some("claude is in Default".into()), ask: true }), "the app asks before the yes because of this");
         assert!(view.guests[0].editor_effect.contains("can run commands, change files and read any file claude can read on this computer, as you"), "{}", view.guests[0].editor_effect);
         shares.apply(propose_report("p1", "one"));
         assert!(shares.role_work.is_empty() && !by_role_of(&shares, "p1"), "it waits as a card");
@@ -2364,7 +2391,7 @@ mod tests {
         let _ = roles_heard(&mut queue);
 
         for brake in [Ok(()), Err("codex is in Full access".to_owned()), Err("codex is not running".to_owned())] {
-            shares.brake(&key, brake, "Priya");
+            shares.brake(&key, brake.map_err(|why| settled(&why)), "Priya");
             assert!(roles_heard(&mut queue).is_empty(), "a mode switch does not take Send away after the yes");
             assert!(shares.hosted["sh-1"].can(ShareRole::Editor).contains(&Can::Send));
             assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None);
@@ -2377,13 +2404,13 @@ mod tests {
         let (mut shares, key, mut queue) = shares_with_an_editor(Ok(()));
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None, "while messages skip approval there is nothing to explain");
 
-        assert_eq!(shares.brake(&key, Err("codex is in Auto".into()), "Priya"), ["sh-1"]);
+        assert_eq!(shares.brake(&key, Err(settled("codex is in Auto")), "Priya"), ["sh-1"]);
         assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())], "the guest hears at once, with no Send");
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on.as_deref(), Some("approval on: codex is in Auto"), "and the host reads why");
 
-        assert_eq!(shares.brake(&key, Err("codex is in Full access".into()), "Priya"), ["sh-1"], "a new reason changes the host's view");
+        assert_eq!(shares.brake(&key, Err(settled("codex is in Full access")), "Priya"), ["sh-1"], "a new reason changes the host's view");
         assert!(roles_heard(&mut queue).is_empty(), "but the guest's can did not change, so it hears nothing");
-        assert!(shares.brake(&key, Err("codex is in Full access".into()), "Priya").is_empty(), "the same again changes nothing");
+        assert!(shares.brake(&key, Err(settled("codex is in Full access")), "Priya").is_empty(), "the same again changes nothing");
 
         assert_eq!(shares.brake(&key, Ok(()), "Priya"), ["sh-1"]);
         assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())]);
@@ -2394,7 +2421,7 @@ mod tests {
     fn the_brake_tells_no_guest_but_an_allowed_editor_and_shows_a_reason_only_for_editors() {
         let (mut shares, key, mut queue) = shares_with_a_late_guest();
         shares.hosted.get_mut("sh-1").unwrap().brake = Ok(());
-        assert_eq!(shares.brake(&key, Err("codex is in Auto".into()), "Priya"), ["sh-1"]);
+        assert_eq!(shares.brake(&key, Err(settled("codex is in Auto")), "Priya"), ["sh-1"]);
         assert!(roles_heard(&mut queue).is_empty(), "a participant never had Send");
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None, "and the host has no line to show for it");
 
@@ -2403,7 +2430,7 @@ mod tests {
         assert_eq!(shares.brake(&key, Ok(()), "Priya"), ["sh-1"]);
         assert!(roles_heard(&mut queue).is_empty(), "a guest that is not connected hears nothing");
         shares.hosted.get_mut("sh-1").unwrap().guests[0].state = ShareGuestState::Left;
-        assert_eq!(shares.brake(&key, Err("x".into()), "Priya"), ["sh-1"]);
+        assert_eq!(shares.brake(&key, Err(settled("x")), "Priya"), ["sh-1"]);
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None, "a guest that left needs no line");
         assert!(shares.brake(&ConvKey::new("s-2", "claude"), Ok(()), "Priya").is_empty(), "another conversation's share is not touched");
     }
@@ -4014,7 +4041,7 @@ mod tests {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" | "chat.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
-                "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images", "queue_changed"],
+                "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed"],
                 _ => &[
                     "ConvKey",
                     "items_and_status",
@@ -4025,6 +4052,7 @@ mod tests {
                     "can_take_message",
                     "still_holds",
                     "brake",
+                    "brake_why",
                     "send_would_wait",
                     "interrupt",
                     "refresh_codex_host",

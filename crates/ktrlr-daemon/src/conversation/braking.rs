@@ -21,34 +21,51 @@ pub(super) struct Facts<'a> {
     pub(super) label: &'a dyn Fn(&str) -> String,
 }
 
-/// `Ok` while the agent asks before it changes anything. `Err` holds why it does not, in plain words that name the agent and its mode where
-/// one is chosen: the host reads them after "approval on: " and in the question before the yes.
+/// Why the agent does not ask before it changes anything right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unasked {
+    /// Plain words that name the agent and its mode where one is chosen: the host reads them after "approval on: " and in the question
+    /// before the yes.
+    pub(crate) why: String,
+    /// The agent runs, and its mode or its settings do not ask. False while it starts, confirms a switch or is still being checked, which
+    /// passes by itself: the app asks the host for the yes only when this is true.
+    pub(crate) settled: bool,
+}
+
+/// `Ok` while the agent asks before it changes anything. `Err` holds why it does not.
+#[cfg(test)]
 pub(super) fn decide(facts: &Facts) -> Result<(), String> {
+    verdict(facts).map_err(|unasked| unasked.why)
+}
+
+fn verdict(facts: &Facts) -> Result<(), Unasked> {
     let program = facts.program;
+    let passing = |why: String| Unasked { why, settled: false };
+    let settled = |why: String| Unasked { why, settled: true };
     if !facts.running {
-        return Err(format!("{program} is not running"));
+        return Err(passing(format!("{program} is not running")));
     }
     let asks = |mode: Option<&str>| mode.is_some_and(|mode| crate::share::asks_before_changes(program, mode));
     let Some(chosen) = facts.chosen.filter(|mode| asks(Some(mode))) else {
-        return Err(match facts.chosen {
+        return Err(settled(match facts.chosen {
             Some(mode) => format!("{program} is in {}", (facts.label)(mode)),
             None => format!("{program} has no mode chosen"),
-        });
+        }));
     };
     if !asks(facts.reported) {
-        return Err(format!("{program} has not confirmed {} yet", (facts.label)(chosen)));
+        return Err(passing(format!("{program} has not confirmed {} yet", (facts.label)(chosen))));
     }
     if program != "codex" {
         return Ok(());
     }
     match facts.approval {
-        None => return Err("codex has not reported its settings yet".to_owned()),
-        Some(approval) if !approval.is_locked_to_the_host() => return Err("codex reports a network or a reviewer other than you".to_owned()),
+        None => return Err(passing("codex has not reported its settings yet".to_owned())),
+        Some(approval) if !approval.is_locked_to_the_host() => return Err(settled("codex reports a network or a reviewer other than you".to_owned())),
         Some(_) => {}
     }
     match facts.host {
-        None => Err("codex has not been checked yet".to_owned()),
-        Some(check) => check.clone(),
+        None => Err(passing("codex has not been checked yet".to_owned())),
+        Some(check) => check.clone().map_err(settled),
     }
 }
 
@@ -56,11 +73,17 @@ pub(super) fn decide(facts: &Facts) -> Result<(), String> {
 /// which the agent asks, the agent confirmed it, and for codex the host's own settings keep it asking. Both modes are read because either alone
 /// leaves a window: the confirmed one lags a switch, and the chosen one can be wrong when the agent moves itself. A conversation that is gone does not hold.
 pub(crate) fn brake(state: &State, key: &ConvKey) -> Result<(), String> {
-    let Some(conversation) = state.conversations.by_key.get(key) else { return Err("the agent is not running".to_owned()) };
-    let Some(agent) = conversation.agent else { return Err("the agent is not running".to_owned()) };
+    brake_why(state, key).map_err(|unasked| unasked.why)
+}
+
+/// `brake`, with whether the reason is settled (`Unasked::settled`).
+pub(crate) fn brake_why(state: &State, key: &ConvKey) -> Result<(), Unasked> {
+    let gone = || Unasked { why: "the agent is not running".to_owned(), settled: false };
+    let Some(conversation) = state.conversations.by_key.get(key) else { return Err(gone()) };
+    let Some(agent) = conversation.agent else { return Err(gone()) };
     let chosen = agent_rows::row(state, &key.session, &key.agent).ok().and_then(|row| row.mode);
     let label = |mode: &str| mode_label(agent, mode);
-    decide(&Facts {
+    verdict(&Facts {
         program: agent.as_str(),
         running: conversation.process.is_some(),
         chosen: chosen.as_deref(),
@@ -78,6 +101,22 @@ fn mode_label(agent: Agent, mode: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_or_settings_that_do_not_ask_are_settled_and_a_start_or_a_check_is_not() {
+        let label = |mode: &str| mode.to_owned();
+        let facts = |program, running, chosen, reported| Facts { program, running, chosen, reported, approval: None, host: None, label: &label };
+        assert!(!verdict(&facts("claude", false, Some("plan"), Some("plan"))).unwrap_err().settled, "not running");
+        assert!(verdict(&facts("claude", true, Some("default"), Some("default"))).unwrap_err().settled, "a mode that does not ask");
+        assert!(verdict(&facts("claude", true, None, None)).unwrap_err().settled, "no mode chosen");
+        assert!(!verdict(&facts("codex", true, Some("read-only"), Some("auto"))).unwrap_err().settled, "a switch not confirmed yet");
+        assert!(!verdict(&facts("codex", true, Some("read-only"), Some("read-only"))).unwrap_err().settled, "codex settings not reported yet");
+        let locked = Approval::of_reply(&serde_json::json!({"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalsReviewer": "user"}));
+        let unchecked = Facts { approval: Some(&locked), ..facts("codex", true, Some("read-only"), Some("read-only")) };
+        assert!(!verdict(&unchecked).unwrap_err().settled, "codex not checked yet");
+        let failed: HostCheck = Err("codex has an MCP server".to_owned());
+        assert!(verdict(&Facts { host: Some(&failed), ..unchecked }).unwrap_err().settled, "a host check that failed");
+    }
 
     fn label(mode: &str) -> String {
         match mode {
