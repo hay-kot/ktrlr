@@ -2,7 +2,7 @@ import KtrlrCore
 import SwiftUI
 
 /// A card in the feed's list. A full one is read there: its text, chart and picture, with a very long note cut until Show all. A short one
-/// has its title and two lines. Pull requests and issues keep to their facts.
+/// has its title and two lines, or the question it holds, which is answered in both. Pull requests and issues keep to their facts.
 struct CardRow: View {
     @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
@@ -12,7 +12,7 @@ struct CardRow: View {
     var isWhole = false
     var toggleWhole: () -> Void = {}
 
-    private var hasQuestion: Bool { card.kind == "question" && !isShort }
+    private var hasQuestion: Bool { card.kind == "question" }
     private var showAll: String? { isShort ? nil : card.showAll.map { isWhole ? "Show less" : $0 } }
 
     var body: some View {
@@ -28,7 +28,7 @@ struct CardRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let facts = card.facts { CardFactsLine(facts: facts) }
-                    if isShort { short } else { full }
+                    if !isShort { full } else if card.ask == nil { short }
                 }
                 .multilineTextAlignment(.leading)
                 // The list offers a row a set height, and the stack then takes lines from the text while CardLead could still shrink.

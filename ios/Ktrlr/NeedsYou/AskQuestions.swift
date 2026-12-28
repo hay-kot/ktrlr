@@ -22,6 +22,27 @@ struct AskDraft: Equatable {
         }
         return askAnswer(ask: ask, picks: picks, note: beside == .note ? note : nil)
     }
+
+    func shownStep(of ask: Ask) -> Int { min(step, ask.questions.count - 1) }
+    func isLast(of ask: Ask) -> Bool { shownStep(of: ask) == ask.questions.count - 1 }
+
+    /// An ask without any answer is a reply or a decline, so the last question cannot be skipped when the others were.
+    func canSkip(_ question: AskQuestion, of ask: Ask) -> Bool {
+        guard isLast(of: ask) else { return true }
+        var without = self
+        without.given[question.id] = nil
+        return without.answer(to: ask) != nil
+    }
+
+    /// Takes the answer to the question on the card, nil for a skipped one, and goes to the next. After the last one it returns what to send.
+    mutating func take(_ answer: AnswerDraft?, for question: AskQuestion, of ask: Ask) -> Answer? {
+        given[question.id] = answer
+        guard isLast(of: ask) else {
+            step = shownStep(of: ask) + 1
+            return nil
+        }
+        return self.answer(to: ask)
+    }
 }
 
 /// A `ktrl ask` that waits: what to know first, its questions one after the other, and the two ways to send words. A tap answers a
@@ -38,8 +59,8 @@ struct AskQuestions: View {
     let send: (Answer) -> Void
     @FocusState private var focus: AskDraft.Beside?
 
-    private var step: Int { min(draft.step, ask.questions.count - 1) }
-    private var isLast: Bool { step == ask.questions.count - 1 }
+    private var step: Int { draft.shownStep(of: ask) }
+    private var isLast: Bool { draft.isLast(of: ask) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -96,21 +117,12 @@ struct AskQuestions: View {
         }
     }
 
-    /// An ask without any answer is a reply or a decline, so the last question cannot be skipped when the others were.
     private func canSkip(_ question: AskQuestion) -> Bool {
-        guard isLast else { return true }
-        var without = draft
-        without.given[question.id] = nil
-        return enabled && without.answer(to: ask) != nil
+        draft.canSkip(question, of: ask) && (enabled || !isLast)
     }
 
     private func take(_ answer: AnswerDraft?, for question: AskQuestion) {
-        draft.given[question.id] = answer
-        if !isLast {
-            draft.step = step + 1
-        } else if let answer = draft.answer(to: ask) {
-            send(answer)
-        }
+        if let answer = draft.take(answer, for: question, of: ask) { send(answer) }
     }
 
     private var words: some View {

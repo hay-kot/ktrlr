@@ -80,8 +80,9 @@ struct QuestionOptions: View {
     let goesOn: Bool
     let pick: (Int) -> Void
     let submit: ([Int], String?) -> Void
-    /// Hears what is picked and typed before it is sent.
+    /// Hears what is picked and typed before it is sent. The draft is then shared: another screen of the same question can change it.
     let keep: ((AnswerDraft) -> Void)?
+    private let draft: AnswerDraft?
     /// The option of a one-pick question that was tapped before the person came back to it.
     private let chosen: Int?
 
@@ -105,6 +106,7 @@ struct QuestionOptions: View {
         self.submit = submit
         self.goesOn = goesOn
         self.keep = keep
+        self.draft = draft
         chosen = multi ? nil : draft?.picks.first.map(Int.init)
         _checked = State(initialValue: multi ? draft.map { Set($0.picks.map(Int.init)) } ?? Self.picked(choices) : [])
         _writing = State(initialValue: draft?.text != nil)
@@ -136,6 +138,15 @@ struct QuestionOptions: View {
         }
         .onChange(of: Self.picked(choices)) { _, now in checked = now }
         .onChange(of: current) { _, now in keep?(now) }
+        .onChange(of: draft) { _, now in follow(now ?? AnswerDraft(picks: [], text: nil)) }
+    }
+
+    /// Takes over what another screen changed. Without `keep` the draft is a failed answer, which goes away when it is sent again.
+    private func follow(_ shared: AnswerDraft) {
+        guard keep != nil, shared != current else { return }
+        if multi { checked = Set(shared.picks.map(Int.init)) }
+        writing = shared.text != nil
+        text = shared.text ?? text
     }
 
     /// Typed words take the place of the tap on a one-pick question.

@@ -312,6 +312,22 @@ final class InboxTests: XCTestCase {
         }
     }
 
+    func testAShortListHasTheQuestionToAnswer() {
+        let options = ["Table", "JSON"].map { AskOption(label: $0, description: nil, recommended: false) }
+        let ask = Ask(id: "local/ask-1", machine: "local", session: nil, sessionName: nil, agent: "claude", terminal: nil, body: nil, links: [],
+            questions: [AskQuestion(id: "q1", header: nil, question: "Which store?", options: options, multi: false, other: false)], atMs: 1, end: nil)
+        func height(_ card: Card) -> CGFloat {
+            let row = CardRow(card: card, isShort: true).environment(AppNavigation()).environment(CardPictures()).environment(hub().makeStore()).environment(\.theme, .hive)
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 375, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        let note = card("note", "claude asks") { $0.short = "Which store?" }
+        let question = card("question", "claude asks") {
+            $0.short = "Which store?"
+            $0.ask = ask
+        }
+        XCTAssertGreaterThan(height(question) - height(note), 88, "two answers, each a row of 44 points or more")
+    }
+
     func testTheBannerSitsUnderAFeedsHeader() {
         let hub = hub()
         hub.feedViews = ["local/1": view(cards)]

@@ -95,7 +95,11 @@ final class QuestionCardTests: XCTestCase {
         ], atMs: 1, end: nil)
 
     private func askCard(_ ask: Ask, _ draft: AskDraft = AskDraft()) -> some View {
-        AskQuestions(ask: ask, draft: .constant(draft), enabled: true, idStem: "q") { _ in }
+        askCard(ask, .constant(draft))
+    }
+
+    private func askCard(_ ask: Ask, _ draft: Binding<AskDraft>) -> some View {
+        AskQuestions(ask: ask, draft: draft, enabled: true, idStem: "q") { _ in }
             .padding(16)
             .frame(width: width, alignment: .leading)
             .background(Theme.hive.color("raised"))
@@ -122,6 +126,42 @@ final class QuestionCardTests: XCTestCase {
         XCTAssertEqual(draft.answer(to: stores), .askEach(id: "local/ask-2", answers: answers, note: "Keep a copy"))
         draft.given["q1"] = nil
         XCTAssertEqual(draft.answer(to: stores), .askEach(id: "local/ask-2", answers: [answers[1]], note: "Keep a copy"), "a skipped question has no answer")
+    }
+
+    func testASkippedQuestionGoesOnAndAnAskWithNoAnswerCannotBeSentBySkipping() {
+        let (first, last) = (stores.questions[0], stores.questions[1])
+        let table = AnswerDraft(picks: [0], text: nil)
+        var draft = AskDraft()
+        XCTAssertTrue(draft.canSkip(first, of: stores))
+        XCTAssertNil(draft.take(nil, for: first, of: stores))
+        XCTAssertEqual(draft.step, 1)
+        XCTAssertFalse(draft.canSkip(last, of: stores), "nothing is answered")
+        XCTAssertNil(draft.take(nil, for: last, of: stores))
+        XCTAssertEqual(draft.take(table, for: last, of: stores), .askEach(id: "local/ask-2", answers: [AskAnswerTo(id: "q2", answer: ["Unit"])], note: nil))
+        XCTAssertFalse(draft.canSkip(last, of: stores), "its own answer goes with it")
+
+        draft = AskDraft()
+        XCTAssertNil(draft.take(table, for: first, of: stores), "the first answer waits for the last question")
+        XCTAssertTrue(draft.canSkip(last, of: stores))
+        XCTAssertEqual(draft.take(nil, for: last, of: stores), .askEach(id: "local/ask-2", answers: [AskAnswerTo(id: "q1", answer: ["Table"])], note: nil))
+    }
+
+    @Observable
+    final class SharedDraft {
+        var draft = AskDraft(step: 1, given: ["q1": AnswerDraft(picks: [0], text: nil)])
+    }
+
+    func testAPickOnOneScreenOfAnAskShowsOnTheOther() {
+        let shared = SharedDraft()
+        let live = KtrlrTests.draw(askCard(stores, Binding { shared.draft } set: { shared.draft = $0 }), in: CGSize(width: width, height: 1200), folder: "QUESTION_SNAPSHOTS", name: "question-shared").window
+        func now() -> Data? { UIGraphicsImageRenderer(bounds: live.bounds).image { _ in live.drawHierarchy(in: live.bounds, afterScreenUpdates: true) }.pngData() }
+        for picks: [UInt32] in [[0, 1], [1], []] {
+            shared.draft.given["q2"] = picks.isEmpty ? nil : AnswerDraft(picks: picks, text: nil)
+            let expected = picture(askCard(stores, shared.draft), name: "shared-\(picks.count)")
+            let deadline = Date().addingTimeInterval(10)
+            while now() != expected, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            XCTAssertEqual(now(), expected, "\(picks)")
+        }
     }
 
     func testAnAskDrawsItsStepsItsWordsAndItsEnd() {
