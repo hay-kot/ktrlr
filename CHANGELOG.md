@@ -6,22 +6,23 @@
 
 #### Features
 
-- **Needs you** lists every question that waits for you, from every machine and session, and you answer it there. Open it with `Cmd+Shift+Y` (`Ctrl+Shift+Y` on Linux and Windows) or from the command palette. `Up` and `Down` pick a question, a number picks an answer and `Enter` sends it. A question whose session is gone is still there. Under the questions, agents that wait on something else have a row that opens them. Agents use `needs_you.open`.
-- A question from `ktrl ask` shows the text and links the agent sent with it, and marks the answer it recommends. **Add a note** sends words with your answer, and **Reply** sends words back without one.
-- For the iPhone app only; it comes with the app's next build, not on the dev channel. You can answer an ask of several questions, add a note and send a reply. A question card in a feed takes your answer too.
+- **Needs you** lists every question your agents wait on, from every machine, and you answer it there. Open it with `Cmd+Shift+Y` (`Ctrl+Shift+Y` on Linux and Windows) or **Needs you** in the command palette. `Up` and `Down` pick a question, a number picks an answer and `Enter` sends it. A question stays after its session is gone. Below the questions, each agent that waits on something else has a row that opens it. Turn it off in Settings > Features. Agents use `needs_you.open`.
+- When a machine does not answer, **Needs you** says **Couldn't connect to** that machine, and its questions fade until it is back.
+- A question from `ktrl ask` now shows the text and links the agent sent, and marks the answer it recommends. **Add a note** sends words with your answer, and **Reply** sends words back without one.
+- iPhone app only, in its next build (the dev channel does not deliver it): answer an ask of several questions, add a note, send a reply, and answer a question card in a feed.
 
 ### Notifications
 
 #### Improvements
 
-- The bell opens a question in **Needs you** when it has more than its answers: text, links, or room for a note or a reply. An ask of several questions opens there too. **Skip** is now **Decline**, as on the question card.
-- A new question shows no toast while **Needs you** is on screen, where it would cover the list that has it.
+- The bell sends a question to **Needs you** when it has more than its answers: text, links, or room for a note or a reply. An ask of several questions goes there too. With Needs you turned off, the row opens the session instead. **Skip** is now **Decline**, as on the question card.
+- While **Needs you** is on screen, a new question makes no toast. The sound and the desktop notification stay.
 
 ### Inbox
 
 #### Features
 
-- A session's own inbox shows beside the session: **Split right with** > **Inbox** > **This session's inbox** (**This chat's inbox** in a chat) in a pane's menu. Each question the session asks is a card there that you answer in place, and it says afterwards what was answered and by whom. To read or archive a card answers nothing. Agents use `pane.split` with `props.session`.
+- A session's own inbox can sit beside it: **Split right with** > **Inbox** > **This session's inbox** in a pane's menu (**This chat's inbox** in a chat). Each question the session asks is a card there that you answer in place. Afterwards the card says what was answered and by whom. Reading or archiving a card answers nothing. The pane comes back after a restart. Agents use `pane.split` with `props.session`.
 
 ## [0.1.350] - 2026-12-28
 
