@@ -702,6 +702,23 @@ pub struct ShareView {
     /// The chat of this share: the last 200 lines, oldest first. It lives in the host's memory and goes with the share.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLineView>,
+    /// When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only
+    /// while the agent asks before it changes anything, and never asks the host for a yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editors: Option<ShareEditors>,
+}
+
+/// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person
+/// at the host said yes (`share.role` with `straight_to_agent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareEditors {
+    /// The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes_by: Option<ShareDecider>,
+    /// Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's
+    /// messages go straight to it with or without a yes, and the host is not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unasked: Option<String>,
 }
 
 pub struct ShareCreate;
@@ -807,12 +824,21 @@ pub struct ShareRoleIn {
     /// `viewer`, `participant` or `editor`.
     #[arg(index = 3, value_enum)]
     pub role: ShareRole,
+    /// With `editor`: the host read what an editor can do and says yes to it. From then on, for the rest of this share, every editor's
+    /// messages go straight to the agent, also in a mode where it does not ask before it changes anything. Only a person can say yes: a
+    /// call from an agent session fails with kind conflict. Without it an editor's messages wait for approval while the agent does not ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub straight_to_agent: bool,
 }
 
 impl Validate for ShareRoleIn {
     fn validate(&self) -> Result<(), RpcError> {
         if self.share.trim().is_empty() {
             return Err(invalid("give the share's id"));
+        }
+        if self.straight_to_agent && self.role != ShareRole::Editor {
+            return Err(invalid("straight_to_agent goes with role editor"));
         }
         Ok(())
     }
@@ -1028,8 +1054,8 @@ impl Op for ShareSetRole {
         guidance: "Sets the guest's role to viewer, participant or editor. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. \
                    A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. \
                    Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. \
-                   A participant proposes messages that wait for the host, and so does an editor unless the agent asks the host before it changes anything: today that is codex in Read only, with the host's own codex settings keeping it asking. Then an editor's messages go to the agent without waiting (the guest's can lists send), and a mode switch takes that away at once. An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. \
-                   A caller that is an agent session is not refused: it is recorded in role_by of the guest. share.invite and share.create take viewer or participant for the guest who uses the code. \
+                   A participant proposes messages that wait for the host. An editor's messages go straight to the agent while it asks the host before it changes anything (today codex in Read only, with the host's own codex settings keeping it asking). In any other mode they wait for the host until a person at the host says yes with straight_to_agent: the editor can then run commands and change files on the host's computer as the host. One yes covers every editor and every later mode switch of that share, and a new share starts without it; editors' messages then go straight to the agent (the guest's can lists send). An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. \
+                   A caller that is an agent session is not refused for the role, and is recorded in role_by of the guest. straight_to_agent from an agent session, here or relayed by a hub, fails with kind conflict: only a person says that yes. share.invite and share.create take viewer or participant for the guest who uses the code. \
                    Sharing is off by default and not usable yet.",
     };
     type In = ShareRoleIn;

@@ -296,6 +296,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             next_guest: 0,
             working: working(conversation.status),
             brake,
+            editor_yes: None,
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
@@ -668,15 +669,23 @@ fn remove(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError
 /// after the call is judged by the new role. Lowering to viewer drops what the guest has waiting: the host never sees a card from a guest it
 /// has set to read only. Raising a role releases nothing that already waits. A guest that has no welcome yet (requesting) reads its role from
 /// the welcome that `share.allow` sends, so it gets no separate frame.
+///
+/// `straight_to_agent` is the host's yes to editors' messages going straight to the agent in every mode, which only a person gives
+/// (`person_says_yes`).
 fn set_role(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareRoleIn) -> Result<ShareView, RpcError> {
     let id = own_id(&input.share).to_owned();
     let mut state = inner.state();
+    let yes = if input.straight_to_agent { Some(person_says_yes(&state, caller)?) } else { None };
     let (by, _) = decider(&state, caller, None);
     let host = state.user.clone();
     let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
-    hosted.set_role(input.guest, input.role, by.clone(), now, &host)?;
+    let first_yes = yes.is_some() && !hosted.has_editor_yes();
+    hosted.set_role(input.guest, input.role, by.clone(), yes, now, &host)?;
     tracing::info!(share = %id, guest = input.guest, role = input.role.word(), by_kind = by.kind.word(), by = %by.name, "a guest's role was set");
+    if first_yes {
+        tracing::info!(share = %id, by = %by.name, "the host said yes to editors' messages going straight to the agent in every mode");
+    }
     changed(&mut state, vec![id.clone()]);
     let view = state.shares.view(&id).ok_or_else(|| not_found(&id));
     let key = state.shares.hosted.get(&id).map(|hosted| ConvKey::new(&hosted.session, &hosted.agent));
@@ -788,6 +797,21 @@ fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDe
     (ShareDecider { kind: ShareDeciderKind::Person, name: if author.user.is_empty() { crate::memories::label(&author) } else { author.user } }, None)
 }
 
+/// The person who says yes to editors' messages going straight to the agent in every mode (Hayden, #430). An agent session's call, a
+/// relayed one, an unverified claim and an app call on an agent's behalf are refused: the yes lets a guest act on this computer as the host,
+/// so only a person gives it. This is the one place that decides it; `share.role` asks here, and so does a hub before it forwards the yes
+/// (`machines::route`), since the machine it forwards to reads the hub's link as a person.
+///
+/// It goes against "every op is open to agents" (AGENTS.md) on purpose, for this one input: the role itself stays open to agents.
+pub(crate) fn person_says_yes(state: &State, caller: Option<&Caller>) -> Result<ShareDecider, RpcError> {
+    let (by, _) = decider(state, caller, None);
+    if by.kind != ShareDeciderKind::Person {
+        return Err(conflict("only a person at the host can let an Editor's messages go straight to the agent")
+            .hint("make the guest an Editor without straight_to_agent: its messages wait for approval while the agent does not ask"));
+    }
+    Ok(by)
+}
+
 /// The `on_behalf_of` a hub sends with a `share.approve` or `share.reject` it forwards: the remote cannot see this daemon's caller and would
 /// record a person. The hub says who it is by the rule `decider` applies to the same call here, with this machine's name added to the
 /// agents it vouches for. A name the app gave is passed on as it is, as the hub would have recorded it. A person is none: the remote records one.
@@ -887,18 +911,23 @@ fn stop_by_role(inner: &Arc<Inner>, share: &str, guest: u8) {
     }
 }
 
-/// What the role worker may send for proposal `proposal`, checked under the state lock: the Editor is still allowed in, and the agent asks
-/// before it changes anything and would take the message now.
-pub(super) fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<ShareDecider, RpcError> {
+/// What the role worker may send for proposal `proposal`, checked under the state lock: the Editor is still allowed in, and either a person
+/// at the host said yes for the share or the agent asks before it changes anything, and the agent would take the message now. A message
+/// that waited in a queue would go later, after the host may have lowered the guest or switched the mode, so it stays a card instead. The
+/// second answer says which of the two let it through, for the same checks again at the write.
+pub(super) fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<(ShareDecider, crate::conversation::LetThrough), RpcError> {
     let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
     let by = hosted.role_decider(proposal)?;
-    if let Err(why) = crate::conversation::brake(state, key) {
+    let through = if hosted.has_editor_yes() { crate::conversation::LetThrough::Yes } else { crate::conversation::LetThrough::Brake };
+    if through == crate::conversation::LetThrough::Brake
+        && let Err(why) = crate::conversation::brake(state, key)
+    {
         return Err(conflict(why));
     }
     if crate::conversation::send_would_wait(state, key) {
         return Err(conflict("the agent would hold the message until its turn ends"));
     }
-    Ok(by)
+    Ok((by, through))
 }
 
 fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, digest: Option<&str>) -> Result<ShareView, RpcError> {
@@ -915,11 +944,16 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
     {
         hook();
     }
+    let mut through = crate::conversation::LetThrough::Person;
     let text = {
         let mut state = inner.state();
         let (decided_by, on_behalf_of) = match by {
             Decide::Host { caller, on_behalf_of } => decider(&state, caller, on_behalf_of),
-            Decide::Role => (role_may_send(&state, &id, proposal, &ConvKey::new(&session, &agent))?, None),
+            Decide::Role => {
+                let (by, let_through) = role_may_send(&state, &id, proposal, &ConvKey::new(&session, &agent))?;
+                through = let_through;
+                (by, None)
+            }
         };
         crate::conversation::still_holds(&state, &session, &agent, conversation.as_deref())?;
         let now = state.shares.now();
@@ -932,7 +966,7 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
     if by_role && let Some(hook) = &inner.options.before_role_write {
         hook();
     }
-    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text, by_role);
+    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text, through);
     let mut state = inner.state();
     let finished = match state.shares.hosted.get_mut(&id) {
         Some(hosted) => hosted.finish_approval(proposal, sent),
@@ -1016,6 +1050,19 @@ mod tests {
     fn forwarded(caller: Option<&Caller>, on_behalf_of: Option<ShareDecider>) -> Option<(ShareDeciderKind, String)> {
         let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
         forwarded_decider(&state, caller, on_behalf_of.as_ref(), "mac").map(|by| (by.kind, by.name))
+    }
+
+    #[test]
+    fn only_a_person_says_the_yes_and_an_agent_a_claim_or_a_relay_is_refused() {
+        let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        let verified = Caller { verified: true, ..Caller::free("s-1") };
+        let relayed = Caller { foreign_machine: Some("box".into()), ..Caller::free("s-1") };
+        for (caller, what) in [(verified, "an agent session"), (Caller::free("s-1"), "an unverified claim"), (relayed, "a call relayed from another machine")] {
+            let refused = person_says_yes(&state, Some(&caller)).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Conflict, "{what}");
+            assert!(refused.message.contains("only a person"), "{what}: {refused}");
+        }
+        assert_eq!(person_says_yes(&state, None).unwrap().kind, ShareDeciderKind::Person, "the app and a shell outside any session are a person");
     }
 
     #[test]

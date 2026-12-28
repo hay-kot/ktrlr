@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item};
-use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareDecider, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareRole, ShareState, ShareView};
+use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareDecider, ShareEditors, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareRole, ShareState, ShareView};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
-pub(crate) use self::ops::{forwarded_decider, share_handlers};
+pub(crate) use self::ops::{forwarded_decider, person_says_yes, share_handlers};
 use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
@@ -346,8 +346,11 @@ struct Hosted {
     /// The id of the last guest this share let in. Counts up and is never given again, so a proposal or a row never changes owner.
     next_guest: u8,
     working: bool,
-    /// Whether an Editor's message may skip approval, and if not why ("codex is in Auto"). The conversation sets it (`Shares::brake`).
+    /// Whether the agent asks before it changes anything, and if not why ("codex is in Auto"). The conversation sets it (`Shares::brake`).
     brake: Result<(), String>,
+    /// The person at the host who said yes to editors' messages going straight to the agent in every mode. It lives and ends with this
+    /// share, so a new share asks again; only `share.role` sets it, and never back to none.
+    editor_yes: Option<ShareDecider>,
     ended: Option<(ShareEndReason, u64)>,
     /// The messages guests proposed, oldest first.
     proposals: Vec<Proposed>,
@@ -482,7 +485,7 @@ impl Hosted {
                     role_by: g.role_by.clone(),
                     typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                     approval_on: self.approval_on(g),
-                    editor_effect: roles::editor_effect(&self.program, &g.name),
+                    editor_effect: roles::editor_effect(&self.program, &g.name, self.brake.as_ref().err().map(String::as_str)),
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -491,6 +494,7 @@ impl Hosted {
             typing_host: self.host_typing.as_ref().is_some_and(|(until, _)| *until > now),
             invite: self.invite.as_ref().map(|link| link.view(now, self.link_peers(link.room()))),
             chat: self.chat_views(),
+            editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned() }),
         }
     }
 
@@ -1530,6 +1534,7 @@ mod tests {
             guests,
             working: false,
             brake: Err("the test agent does not ask".to_owned()),
+            editor_yes: None,
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
@@ -2219,7 +2224,7 @@ mod tests {
         let _ = typing_heard(&mut queue);
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
-        hosted.set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+        hosted.set_role(1, ShareRole::Viewer, by("hayden"), None, now, "Priya").unwrap();
         assert!(!hosted.view(now).guests[0].typing, "a role that drops typing clears it at once");
         hosted.typing_changed(now + TYPING_FRAME_GAP_MS);
         assert_eq!(typing_heard(&mut queue), [Vec::<String>::new()], "and the guests hear that nobody types, as soon as the frame window allows");
@@ -2233,7 +2238,7 @@ mod tests {
         let _ = proposal_states_heard(&mut queue);
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
-        hosted.set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+        hosted.set_role(1, ShareRole::Viewer, by("hayden"), None, now, "Priya").unwrap();
         assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Dropped), ("p2".to_owned(), ProposalState::Dropped)]);
         let mut roles_heard = Vec::new();
         let mut proposals_heard = 0;
@@ -2250,9 +2255,9 @@ mod tests {
 
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
-        assert!(hosted.set_role(9, ShareRole::Viewer, by("hayden"), now, "Priya").is_err(), "nobody holds guest 9");
+        assert!(hosted.set_role(9, ShareRole::Viewer, by("hayden"), None, now, "Priya").is_err(), "nobody holds guest 9");
         hosted.guests[0].state = ShareGuestState::Left;
-        assert!(hosted.set_role(1, ShareRole::Participant, by("hayden"), now, "Priya").is_err(), "a guest that left has no role to set");
+        assert!(hosted.set_role(1, ShareRole::Participant, by("hayden"), None, now, "Priya").is_err(), "a guest that left has no role to set");
     }
 
     fn roles_heard(queue: &mut gateway::Queue) -> Vec<(::share::wire::Role, Vec<::share::wire::Can>, String)> {
@@ -2274,6 +2279,55 @@ mod tests {
         assert!(roles_heard(&mut queue).is_empty());
         assert!(hosted.can(ShareRole::Editor).contains(&Can::Send) == hosted.brake.is_ok());
         (shares, key, queue)
+    }
+
+    #[test]
+    fn without_a_yes_an_editor_in_a_mode_that_does_not_ask_proposes_and_the_host_reads_why() {
+        use ::share::wire::Can;
+        let (mut shares, _key, _queue) = shares_with_an_editor(Err("claude is in Default".into()));
+        let hosted = &shares.hosted["sh-1"];
+        assert!(!hosted.can(ShareRole::Editor).contains(&Can::Send));
+        let view = hosted.view(0);
+        assert_eq!(view.guests[0].approval_on.as_deref(), Some("approval on: claude is in Default"));
+        assert_eq!(view.editors, Some(ShareEditors { yes_by: None, unasked: Some("claude is in Default".into()) }), "the app asks before the yes because of this");
+        assert!(view.guests[0].editor_effect.contains("can run commands, change files and read any file claude can read on this computer, as you"), "{}", view.guests[0].editor_effect);
+        shares.apply(propose_report("p1", "one"));
+        assert!(shares.role_work.is_empty() && !by_role_of(&shares, "p1"), "it waits as a card");
+    }
+
+    #[test]
+    fn a_new_share_starts_without_the_yes_of_another() {
+        let (mut first, _key, _queue) = shares_with_an_editor(Err("codex is in Auto".into()));
+        let now = first.now();
+        first.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Editor, by("hayden"), Some(by("hayden")), now, "Priya").unwrap();
+        assert!(first.hosted["sh-1"].editors_straight());
+        let (second, _key, _queue) = shares_with_an_editor(Err("codex is in Auto".into()));
+        assert!(!second.hosted["sh-1"].editors_straight());
+        assert_eq!(second.hosted["sh-1"].view(0).editors.unwrap().yes_by, None);
+    }
+
+    #[test]
+    fn the_yes_lets_every_editor_send_in_every_mode_for_the_rest_of_the_share() {
+        use ::share::wire::{Can, Role};
+        let (mut shares, key, mut queue) = shares_with_an_editor(Err("codex is in Auto".into()));
+        let now = shares.now();
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(1, ShareRole::Editor, by("hayden"), Some(by("hayden")), now, "Priya").unwrap();
+        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing];
+        assert_eq!(roles_heard(&mut queue), [(Role::Editor, send.clone(), "Priya".to_owned())], "the guest hears Send once, from its own role frame");
+        let view = hosted.view(now);
+        assert_eq!((view.guests[0].approval_on.clone(), view.editors.unwrap().yes_by.map(|by| by.name)), (None, Some("hayden".to_owned())));
+
+        hosted.set_role(1, ShareRole::Editor, by("hayden"), Some(by("someone else")), now, "Priya").unwrap();
+        assert_eq!(hosted.editor_yes.as_ref().map(|by| by.name.as_str()), Some("hayden"), "a second yes changes nothing");
+        let _ = roles_heard(&mut queue);
+
+        for brake in [Ok(()), Err("codex is in Full access".to_owned()), Err("codex is not running".to_owned())] {
+            shares.brake(&key, brake, "Priya");
+            assert!(roles_heard(&mut queue).is_empty(), "a mode switch does not take Send away after the yes");
+            assert!(shares.hosted["sh-1"].can(ShareRole::Editor).contains(&Can::Send));
+            assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None);
+        }
     }
 
     #[test]
@@ -2321,7 +2375,7 @@ mod tests {
             let now = shares.now();
             let hosted = shares.hosted.get_mut("sh-1").unwrap();
             hosted.brake = brake;
-            hosted.set_role(1, ShareRole::Editor, by("hayden"), now, "Priya").unwrap();
+            hosted.set_role(1, ShareRole::Editor, by("hayden"), None, now, "Priya").unwrap();
             let heard = roles_heard(&mut queue);
             assert_eq!(heard.len(), 1);
             assert_eq!((heard[0].0, heard[0].1.contains(&Can::Send), heard[0].1.contains(&Can::Stop)), (Role::Editor, send, true));
@@ -2336,7 +2390,7 @@ mod tests {
         proposed(&mut shares, "p1", "one");
         let _ = proposal_states_heard(&mut queue);
         let now = shares.now();
-        shares.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Participant, by("hayden"), now, "Priya").unwrap();
+        shares.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
         assert_eq!(states(&shares), [("p1".to_owned(), ProposalState::Waiting)], "what waited still waits for the host");
         let heard = roles_heard(&mut queue);
         assert_eq!((heard[0].0, heard[0].1.contains(&::share::wire::Can::Send)), (::share::wire::Role::Participant, false));
@@ -2429,7 +2483,7 @@ mod tests {
         shares.apply(propose_report("p1", "one"));
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
-        hosted.set_role(1, ShareRole::Participant, by("hayden"), now, "Priya").unwrap();
+        hosted.set_role(1, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
         let refused = hosted.role_decider("p1").unwrap_err();
         assert!(refused.message.contains("no longer an Editor"), "{refused}");
         assert!(hosted.decline_by_role("p1", refused.message.clone()));
@@ -2450,7 +2504,36 @@ mod tests {
         assert!(refused.message.contains("hold the message until its turn ends"), "{refused}");
 
         crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
-        assert_eq!(ops::role_may_send(&state, "sh-1", "p1", &key).unwrap().name, "Editor Alex");
+        let (by, through) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
+        assert_eq!((by.name.as_str(), through), ("Editor Alex", crate::conversation::LetThrough::Brake), "without the yes the send leans on the agent asking");
+    }
+
+    #[test]
+    fn without_the_yes_an_editors_message_is_refused_by_role_when_the_agent_does_not_ask() {
+        let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        state.shares = shares;
+        assert!(ops::role_may_send(&state, "sh-1", "p1", &key).is_err(), "the agent is not running, so it does not ask, and no person said yes");
+    }
+
+    #[test]
+    fn with_the_yes_an_editors_message_goes_in_any_mode_but_never_waits_in_a_queue() {
+        let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        shares.hosted.get_mut("sh-1").unwrap().editor_yes = Some(by("hayden"));
+        let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        state.shares = shares;
+        let (by, through) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
+        assert_eq!((by.name.as_str(), through), ("Editor Alex", crate::conversation::LetThrough::Yes), "the agent is not running, so it does not ask, and the yes lets it through");
+
+        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, true);
+        let refused = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap_err();
+        assert!(refused.message.contains("hold the message until its turn ends"), "a queued message would go after the host could lower the guest: {refused}");
+        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+
+        state.shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
+        assert!(ops::role_may_send(&state, "sh-1", "p1", &key).unwrap_err().message.contains("no longer an Editor"), "lowering the role still stops it at once");
     }
 
     #[test]
@@ -2526,7 +2609,7 @@ mod tests {
         shares.engine = Some(host.engine.clone());
         shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Allowed, 0)]));
         let now = shares.now();
-        shares.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Viewer, by("hayden"), now, "Priya").unwrap();
+        shares.hosted.get_mut("sh-1").unwrap().set_role(1, ShareRole::Viewer, by("hayden"), None, now, "Priya").unwrap();
 
         let (link, mut dialed) = host.link();
         let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
@@ -3812,6 +3895,7 @@ mod tests {
                     "image_sources",
                     "show",
                     "send_approved",
+                    "LetThrough",
                     "can_take_message",
                     "still_holds",
                     "brake",

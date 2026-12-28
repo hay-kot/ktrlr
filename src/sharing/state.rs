@@ -278,6 +278,14 @@ pub fn clean_text(raw: &str) -> String {
 /// The most characters of an error's words that a screen shows.
 pub const MESSAGE_LIMIT: usize = 300;
 
+/// The daemon's words about what an Editor gets (`Guest::editor_effect`): a warning with the guest's name in it twice, longer than an error.
+pub const EFFECT_LIMIT: usize = 600;
+
+/// `clean_text` for the daemon's words about what an Editor gets.
+pub fn clean_effect(raw: &str) -> String {
+    cleaned(raw, EFFECT_LIMIT)
+}
+
 /// `clean_text` for an error's words, which are longer than a name: the host and the transport write them.
 pub fn clean_message(raw: &str) -> String {
     cleaned(raw, MESSAGE_LIMIT)
@@ -324,7 +332,7 @@ impl Guest {
 
     /// What an Editor gets, cleaned for the screen.
     pub fn editor_effect_line(&self) -> String {
-        clean_message(&self.editor_effect)
+        clean_effect(&self.editor_effect)
     }
 
     /// The one or two letters of the guest's tile.
@@ -380,6 +388,28 @@ pub struct Share {
     /// The chat of the share, oldest first, as the host keeps it.
     #[serde(default)]
     pub chat: Vec<super::chat::ChatLine>,
+    /// When an Editor's messages go straight to the agent. None from an older daemon, whose own rule holds: only while the agent asks.
+    #[serde(default)]
+    pub editors: Option<Editors>,
+}
+
+/// When an Editor's messages go straight to the agent, as the host's daemon says: while the agent asks before it changes anything, and in
+/// every mode once a person at the host said yes for the share.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Editors {
+    /// Who said yes. The app only reads that someone did.
+    #[serde(default)]
+    pub yes_by: Option<Value>,
+    /// Why the agent does not ask right now; none while it asks.
+    #[serde(default)]
+    pub unasked: Option<String>,
+}
+
+impl Editors {
+    /// Whether an Editor's messages wait for the host until a person says yes: the agent does not ask, and nobody said yes yet.
+    pub fn need_yes(&self) -> bool {
+        self.yes_by.is_none() && self.unasked.is_some()
+    }
 }
 
 impl Share {
@@ -489,7 +519,7 @@ pub struct RoleChange {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditorNote {
     /// The agent stopped asking before it changes things (the host switched its mode), so this Editor's messages wait for the host again.
-    WaitsAgain { share: String, guest: String },
+    WaitsAgain { share: String, guest: String, id: u8 },
     /// A message the daemon sent for an Editor did not reach the agent. `reason` is the daemon's.
     NotReached { share: String, guest: String, agent: String, reason: String },
 }
@@ -664,7 +694,7 @@ impl Shares {
         let Some(before) = before.filter(|_| !share.is_over()) else { return };
         for guest in share.guests.iter().filter(|g| g.role == Role::Editor && g.state == GuestState::Allowed && g.approval_line().is_some()) {
             if before.guest(guest.id).is_some_and(|was| was.role == Role::Editor && was.state == GuestState::Allowed && was.approval_line().is_none()) {
-                notes.push(EditorNote::WaitsAgain { share: share.qualified_id(), guest: guest.shown_name() });
+                notes.push(EditorNote::WaitsAgain { share: share.qualified_id(), guest: guest.shown_name(), id: guest.id });
             }
         }
         for proposal in &share.proposals {
@@ -1007,6 +1037,16 @@ mod tests {
         assert_eq!(share.guests[0].role, Role::Editor);
     }
 
+    #[test]
+    fn a_share_says_when_an_editor_waits_for_the_hosts_yes_and_an_older_daemon_says_nothing() {
+        let with = |editors: Value| serde_json::from_value::<Share>(json!({ "id": "sh-1", "session": "s-1", "agent": "codex", "editors": editors })).unwrap().editors;
+        assert!(with(json!({ "unasked": "codex is in Auto" })).unwrap().need_yes(), "the agent does not ask and nobody said yes");
+        assert!(!with(json!({ "unasked": "codex is in Auto", "yes_by": { "kind": "person", "name": "hayden" } })).unwrap().need_yes(), "one yes covers the share");
+        assert!(!with(json!({})).unwrap().need_yes(), "while the agent asks there is nothing to say yes to");
+        let older: Share = serde_json::from_value(json!({ "id": "sh-1", "session": "s-1", "agent": "codex" })).unwrap();
+        assert_eq!(older.editors, None);
+    }
+
     fn editor_share(approval_on: Option<&str>, proposals: Value) -> Value {
         let mut guest = json!({ "id": 1, "name": "Sam", "state": "allowed", "role": "editor" });
         if let Some(why) = approval_on {
@@ -1025,7 +1065,7 @@ mod tests {
         assert!(shares.take_editor_notes().is_empty(), "the first view has nothing to compare");
         shares.apply(&editor_share(None, json!([])));
         shares.apply(&editor_share(Some(reason), json!([])));
-        assert_eq!(shares.take_editor_notes(), [EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into() }], "the brake went from holding to not holding");
+        assert_eq!(shares.take_editor_notes(), [EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into(), id: 1 }], "the brake went from holding to not holding");
         shares.apply(&editor_share(Some("approval on: codex is in Full access"), json!([])));
         assert!(shares.take_editor_notes().is_empty(), "a new reason while it waits already is no news");
         shares.apply(&role_view("participant", None));

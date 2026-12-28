@@ -1143,6 +1143,8 @@ pub struct AppWindow {
     sent_ops: Vec<(String, Value)>,
     /// A yes/no question (`ask`) with the subscription that answers it.
     question: Option<(Entity<crate::confirm::Confirm>, Subscription)>,
+    /// The shares whose host was asked, after a mode switch, to let Editors' messages go straight to the agent: once per share.
+    asked_editors_straight: std::collections::BTreeSet<String>,
     /// Stops, recycles and deletes in flight, by session id. The tree and the
     /// spaces list read them before the daemon's own state catches up.
     pending: HashMap<String, crate::sessions::pending::Pending>,
@@ -1461,6 +1463,7 @@ impl AppWindow {
             #[cfg(test)]
             sent_ops: Vec::new(),
             question: None,
+            asked_editors_straight: std::collections::BTreeSet::new(),
             pending: HashMap::new(),
             failures: HashMap::new(),
             switching: HashMap::new(),
@@ -9576,23 +9579,35 @@ impl AppWindow {
     /// directly, and the host hears of it in the role-change toast that names the agent.
     fn pick_guest_role(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
         if role != crate::sharing::state::Role::Editor {
-            return self.guest_role_call(view, share, guest, role, window, cx);
+            return self.guest_role_call(Some(view), share, guest, role, false, window, cx);
         }
         let facts = crate::daemon::with_shares(|shares| {
             shares.get(share).map(|found| {
                 let waits_now =
                     found.guest(guest).and_then(|g| g.approval_line()).or_else(|| found.guests.iter().filter(|g| g.role == crate::sharing::state::Role::Editor).find_map(|g| g.approval_line()));
-                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now)
+                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now, found.editors.clone())
             })
         });
-        let Some((name, effect, waits_now)) = facts else { return self.guest_role_call(view, share, guest, role, window, cx) };
-        let (title, detail) = crate::sharing::request::editor_question(&name, &effect, waits_now.as_deref());
+        let Some((name, effect, waits_now, editors)) = facts else { return self.guest_role_call(Some(view), share, guest, role, false, window, cx) };
+        // Hayden, #430: no warning while the agent asks or once a person said yes for this share. An older daemon has its own rule, so the
+        // question says what it does and asks for no yes it could not keep.
+        let (title, detail, straight) = match editors {
+            Some(editors) if !editors.need_yes() => return self.guest_role_call(Some(view), share, guest, role, false, window, cx),
+            Some(_) => {
+                let (title, detail) = crate::sharing::request::editor_question(&name, &effect, None);
+                (title, detail, true)
+            }
+            None => {
+                let (title, detail) = crate::sharing::request::editor_question(&name, &effect, waits_now.as_deref());
+                (title, detail, false)
+            }
+        };
         let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Make Editor", false, cx));
         let share = share.to_owned();
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
             this.close_question(window, cx);
             match event {
-                crate::confirm::ConfirmEvent::Confirm => this.guest_role_call(view.clone(), &share, guest, role, window, cx),
+                crate::confirm::ConfirmEvent::Confirm => this.guest_role_call(Some(view.clone()), &share, guest, role, straight, window, cx),
                 crate::confirm::ConfirmEvent::Cancel => view.update(cx, |view, cx| view.forget_role_pick(&share, guest, cx)),
             }
         });
@@ -9600,14 +9615,29 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// `share.role` from the role list on a guest's row. A failure puts the daemon's role back in the list and says why on the guest's
-    /// row, or in a toast when the popover has closed since the pick.
-    fn guest_role_call(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
-        let (calls, params, share) = (self.session_calls.clone(), json!({ "share": share, "guest": guest, "role": role.word() }), share.to_owned());
+    /// `share.role` from the role list on a guest's row, or from the question after a mode switch (no `view`). `straight` carries the
+    /// person's yes to editors' messages going straight to the agent. A failure puts the daemon's role back in the list and says why on the
+    /// guest's row, or in a toast when the popover has closed since the pick.
+    #[allow(clippy::too_many_arguments)]
+    fn guest_role_call(
+        &mut self,
+        view: Option<Entity<crate::conversation_view::ConversationView>>,
+        share: &str,
+        guest: u8,
+        role: crate::sharing::state::Role,
+        straight: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut params = json!({ "share": share, "guest": guest, "role": role.word() });
+        if straight {
+            params["straight_to_agent"] = json!(true);
+        }
+        let (calls, share) = (self.session_calls.clone(), share.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.role", params) }).await;
             if let Err(e) = result {
-                let on_the_row = view.update(cx, |view, cx| view.role_failed(&share, guest, &e.message, cx));
+                let on_the_row = view.is_some_and(|view| view.update(cx, |view, cx| view.role_failed(&share, guest, &e.message, cx)));
                 if !on_the_row {
                     let _ = this.update_in(cx, |this, window, cx| this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx));
                 }
@@ -9707,11 +9737,43 @@ impl AppWindow {
     }
 
     /// One toast for each Editor whose messages wait again after a mode switch, and for each message the daemon sent for an Editor that
-    /// did not reach the agent.
+    /// did not reach the agent. The first wait of a share whose daemon takes a yes is a question instead (`ask_editors_straight`).
     fn toast_share_editor_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for note in crate::daemon::take_editor_notes() {
+            if let crate::sharing::state::EditorNote::WaitsAgain { share, guest, id } = &note
+                && self.question.is_none()
+                && let Some(effect) = crate::daemon::with_shares(|shares| {
+                    shares.get(share).filter(|found| found.editors.as_ref().is_some_and(crate::sharing::state::Editors::need_yes)).and_then(|found| found.guest(*id)).map(|g| g.editor_effect_line())
+                })
+                && self.asked_editors_straight.insert(share.clone())
+            {
+                self.ask_editors_straight(share, *id, guest, &effect, window, cx);
+                continue;
+            }
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": crate::sharing::request::editor_note_toast(&note) }), window, cx);
         }
+    }
+
+    /// Asks the host once per share, after a mode switch made an Editor's messages wait, whether they may go straight to the agent in every
+    /// mode (Hayden, #430). Until a yes they wait as cards: the daemon never sends first and warns after. Cancel leaves them waiting.
+    fn ask_editors_straight(&mut self, share: &str, guest: u8, name: &str, effect: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, detail) = crate::sharing::request::straight_question(name, effect);
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Let them through", false, cx));
+        let share = share.to_owned();
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
+            this.close_question(window, cx);
+            // The host may have lowered the guest while the question was open: a yes never raises a guest again.
+            let still_editor = crate::daemon::with_shares(|shares| {
+                shares.get(&share).is_some_and(|found| {
+                    found.guest(guest).is_some_and(|g| g.role == crate::sharing::state::Role::Editor) && found.editors.as_ref().is_some_and(crate::sharing::state::Editors::need_yes)
+                })
+            });
+            if matches!(event, crate::confirm::ConfirmEvent::Confirm) && still_editor {
+                this.guest_role_call(None, &share, guest, crate::sharing::state::Role::Editor, true, window, cx);
+            }
+        });
+        self.question = Some((dialog, subscription));
+        cx.notify();
     }
 
     /// One toast for each invite link that turned itself off, so the host knows nobody can join with it any more.
@@ -21796,6 +21858,89 @@ mod tests {
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.role".to_owned(), json!({ "share": "box/sh-9", "guest": 1, "role": "editor" }))));
+    }
+
+    #[test]
+    fn editor_warns_once_before_the_yes_and_not_while_the_agent_asks() {
+        in_own_process("share_editor_yes");
+    }
+
+    #[gpui::test]
+    fn share_editor_yes(cx: &mut gpui::TestAppContext) {
+        use crate::sharing::state::Role;
+        use serde_json::json;
+        if !running_alone("share_editor_yes") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        const WARNING: &str = "Mia Lund can run commands, change files and read any file claude can read on this computer, as you: what they write goes straight to claude without your approval, and right now claude does not ask you before it acts (claude is in Default). One yes covers every Editor of this share, in every mode, until the share ends.";
+        let share = |editors: serde_json::Value, approval_on: Option<&str>| {
+            json!({ "id": "sh-9", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live", "editors": editors,
+                    "guests": [{ "id": 1, "name": "Mia Lund", "state": "allowed", "role": "editor", "words": ["a", "b"], "editor_effect": WARNING, "approval_on": approval_on }] })
+        };
+        let conversation = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::conversation_view::ConversationView::from_props(&json!({ "session": "box/s-1", "agent": "claude" }), window, cx)));
+        let last_call = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.role").last().map(|(_, params)| params.clone());
+        let pick = |cx: &mut gpui::VisualTestContext| {
+            let conversation = conversation.clone();
+            view.update_in(cx, |this, window, cx| this.pick_guest_role(conversation, "box/sh-9", 1, Role::Editor, window, cx));
+            cx.run_until_parked();
+        };
+
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), None));
+        pick(cx);
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("the agent does not ask and nobody said yes: warn first").0.clone());
+        assert_eq!(question.read_with(cx, |q, _| (q.title().to_owned(), q.detail().to_owned())), ("Make Mia Lund an Editor?".to_owned(), WARNING.to_owned()));
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
+        assert_eq!(last_call(&fake), None, "Cancel keeps the old role and gives no yes");
+        pick(cx);
+        let question = view.update(cx, |this, _| this.question.as_ref().unwrap().0.clone());
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(last_call(&fake), Some(json!({ "share": "box/sh-9", "guest": 1, "role": "editor", "straight_to_agent": true })), "the confirm carries the person's yes");
+
+        for editors in [json!({}), json!({ "unasked": "claude is in Default", "yes_by": { "kind": "person", "name": "hayden" } })] {
+            fake.calls.lock().unwrap().clear();
+            crate::daemon::apply_share_for_test(share(editors.clone(), None));
+            pick(cx);
+            assert!(view.update(cx, |this, _| this.question.is_none()), "no warning for {editors}");
+            assert_eq!(last_call(&fake), Some(json!({ "share": "box/sh-9", "guest": 1, "role": "editor" })), "Editor is set at once for {editors}");
+        }
+
+        // A mode switch while Mia is an Editor and nobody said yes: the host gets the question once, never a send first.
+        crate::daemon::apply_share_for_test(share(json!({}), None));
+        let _ = crate::daemon::take_editor_notes();
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        fake.calls.lock().unwrap().clear();
+        view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("the switch asks").0.clone());
+        assert_eq!(question.read_with(cx, |q, _| q.title().to_owned()), "Let Mia Lund's messages go straight to the agent?");
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(last_call(&fake), Some(json!({ "share": "box/sh-9", "guest": 1, "role": "editor", "straight_to_agent": true })));
+
+        crate::daemon::apply_share_for_test(share(json!({}), None));
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        view.update(cx, |this, _| this.asked_editors_straight.clear());
+        fake.calls.lock().unwrap().clear();
+        view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("asks").0.clone());
+        let mut lowered = share(json!({ "unasked": "claude is in Default" }), None);
+        lowered["guests"][0]["role"] = json!("participant");
+        crate::daemon::apply_share_for_test(lowered);
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(last_call(&fake), None, "a guest lowered while the question was open is not raised again by its yes");
+
+        crate::daemon::apply_share_for_test(share(json!({}), None));
+        crate::daemon::apply_share_for_test(share(json!({ "unasked": "claude is in Default" }), Some("approval on: claude is in Default")));
+        let toasts = view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
+        view.update_in(cx, |this, window, cx| this.toast_share_editor_notes(window, cx));
+        assert!(view.update(cx, |this, _| this.question.is_none()), "a second switch in the same share does not ask again");
+        assert_eq!(view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count()), toasts + 1, "it says so in a toast");
     }
 
     #[test]

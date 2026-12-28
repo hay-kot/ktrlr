@@ -284,6 +284,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         "share.approve" | "share.reject" => share_decision(inner, caller, method, params),
+        "share.role" => share_role(inner, caller, params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
         _ if BY_JOINED.contains(&method) => by_reference(inner, method, "joined", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
@@ -359,6 +360,29 @@ fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut
         name_hub_caller(&inner.state(), caller, &ktrlr_proto::host_name(), &mut params);
     }
     by_reference(inner, method, "share", params)
+}
+
+/// `share.role` of another machine's share. That machine reads the hub's link as a person, so the hub refuses a `straight_to_agent` yes that
+/// no person here gave (`share::person_says_yes`). A machine whose ktrl does not take the field gets the role alone and keeps its own rule:
+/// an Editor's messages skip approval there only while the agent asks.
+fn share_role(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let remote = params.get("share").and_then(Value::as_str).and_then(|reference| match split(inner, reference) {
+        (Target::There(machine), _) => Some(machine),
+        _ => None,
+    });
+    if let Some(machine) = remote
+        && params.get("straight_to_agent").and_then(Value::as_bool) == Some(true)
+    {
+        if let Err(e) = crate::share::person_says_yes(&inner.state(), caller) {
+            return Routed::Done(Err(e));
+        }
+        if !inner.machines.conn(&machine).is_some_and(|conn| conn.takes("share.role", "straight_to_agent"))
+            && let Some(map) = params.as_object_mut()
+        {
+            map.remove("straight_to_agent");
+        }
+    }
+    by_reference(inner, "share.role", "share", params)
 }
 
 /// Replaces the `on_behalf_of` of a decision bound for another machine with what this hub vouches for, so a caller cannot choose the

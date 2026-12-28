@@ -80721,6 +80721,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -81171,6 +81195,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -81605,6 +81640,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -82055,6 +82114,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -82423,6 +82493,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -82873,6 +82967,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -83361,6 +83466,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -83811,6 +83940,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -84432,6 +84572,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -84882,6 +85046,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -85245,6 +85420,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -85695,6 +85894,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -86146,6 +86356,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -86596,6 +86830,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -92136,6 +92381,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -92585,6 +92854,17 @@
                   "$ref": "#/$defs/ShareDecision"
                 },
                 "type": "array"
+              },
+              "editors": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareEditors"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
               },
               "ended": {
                 "anyOf": [
@@ -94396,6 +94676,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -94846,6 +95150,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -95217,6 +95532,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -95668,6 +96007,17 @@
             },
             "type": "array"
           },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
+          },
           "ended": {
             "anyOf": [
               {
@@ -95769,7 +96119,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Sets the guest's role to viewer, participant or editor. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. A participant proposes messages that wait for the host, and so does an editor unless the agent asks the host before it changes anything: today that is codex in Read only, with the host's own codex settings keeping it asking. Then an editor's messages go to the agent without waiting (the guest's can lists send), and a mode switch takes that away at once. An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. A caller that is an agent session is not refused: it is recorded in role_by of the guest. share.invite and share.create take viewer or participant for the guest who uses the code. Sharing is off by default and not usable yet.",
+      "guidance": "Sets the guest's role to viewer, participant or editor. A viewer reads the conversation and proposes nothing: its waiting proposals are dropped and announced, and a later propose is dropped. A participant proposes messages that wait for the host. The guest hears the change at once, and a guest that lost its link gets the role the host holds when it comes back. Raising a role releases nothing that already waits. Works for a guest that is requesting, allowed or lost; any other state fails with kind conflict. A participant proposes messages that wait for the host. An editor's messages go straight to the agent while it asks the host before it changes anything (today codex in Read only, with the host's own codex settings keeping it asking). In any other mode they wait for the host until a person at the host says yes with straight_to_agent: the editor can then run commands and change files on the host's computer as the host. One yes covers every editor and every later mode switch of that share, and a new share starts without it; editors' messages then go straight to the agent (the guest's can lists send). An editor can also stop the agent. Only share.role makes an editor: share.invite and share.create refuse role editor, for a code and for a link. A caller that is an agent session is not refused for the role, and is recorded in role_by of the guest. straight_to_agent from an agent session, here or relayed by a hub, fails with kind conflict: only a person says that yes. share.invite and share.create take viewer or participant for the guest who uses the code. Sharing is off by default and not usable yet.",
       "input_schema": {
         "$defs": {
           "ShareRole": {
@@ -95809,6 +96159,10 @@
           "share": {
             "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
             "type": "string"
+          },
+          "straight_to_agent": {
+            "description": "With `editor`: the host read what an editor can do and says yes to it. From then on, for the rest of this share, every editor's\nmessages go straight to the agent, also in a mode where it does not ask before it changes anything. Only a person can say yes: a\ncall from an agent session fails with kind conflict. Without it an editor's messages wait for approval while the agent does not ask.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -96065,6 +96419,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -96515,6 +96893,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -96969,6 +97358,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -97419,6 +97832,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -97782,6 +98206,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -98232,6 +98680,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [
@@ -98628,6 +99087,30 @@
             ],
             "type": "object"
           },
+          "ShareEditors": {
+            "description": "When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person\nat the host said yes (`share.role` with `straight_to_agent`).",
+            "properties": {
+              "unasked": {
+                "description": "Why the agent does not ask before it changes anything right now (`codex is in Auto`). Absent while it asks: then an editor's\nmessages go straight to it with or without a yes, and the host is not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "yes_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShareDecider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The person who said yes for this share. Absent until one did: then an editor's messages wait for approval while `unasked` says why."
+              }
+            },
+            "type": "object"
+          },
           "ShareEndReason": {
             "oneOf": [
               {
@@ -99078,6 +99561,17 @@
               "$ref": "#/$defs/ShareDecision"
             },
             "type": "array"
+          },
+          "editors": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareEditors"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an editor's messages go straight to the agent in this share. Absent from an older daemon, which lets them skip approval only\nwhile the agent asks before it changes anything, and never asks the host for a yes."
           },
           "ended": {
             "anyOf": [

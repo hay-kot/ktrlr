@@ -1,6 +1,7 @@
-//! The brake on an Editor: whether the host's approval may be skipped for a guest's message right now. A message skips it only while the
-//! agent itself asks the host before it changes anything, so what the agent may do on a guest's word stays what the host allowed it to do.
-//! Every other state keeps the message as a card that waits for the host, exactly as a Participant's does.
+//! Whether the agent asks the host before it changes anything right now. While it does, an Editor's message goes straight to it with no
+//! warning: what the agent may do on a guest's word stays what the host's approval would allow. In every other state an Editor's message
+//! goes straight only after a person at the host said yes for the share (`Hosted::editor_yes`, Hayden in #430); until then it waits as a
+//! card for the host, exactly as a Participant's does.
 
 use super::codex_host::{Approval, HostCheck};
 use super::{Agent, ConvKey, agent_rows};
@@ -20,7 +21,8 @@ pub(super) struct Facts<'a> {
     pub(super) label: &'a dyn Fn(&str) -> String,
 }
 
-/// `Ok` while an Editor's message may skip approval. `Err` holds the reason in plain words, to follow "approval on: ".
+/// `Ok` while the agent asks before it changes anything. `Err` holds why it does not, in plain words that name the agent and its mode where
+/// one is chosen: the host reads them after "approval on: " and in the question before the yes.
 pub(super) fn decide(facts: &Facts) -> Result<(), String> {
     let program = facts.program;
     if !facts.running {
@@ -29,8 +31,8 @@ pub(super) fn decide(facts: &Facts) -> Result<(), String> {
     let asks = |mode: Option<&str>| mode.is_some_and(|mode| crate::share::asks_before_changes(program, mode));
     let Some(chosen) = facts.chosen.filter(|mode| asks(Some(mode))) else {
         return Err(match facts.chosen {
-            Some(mode) if facts.program == "codex" => format!("codex is in {}", (facts.label)(mode)),
-            _ => format!("Editor does not skip approval for {program} yet"),
+            Some(mode) => format!("{program} is in {}", (facts.label)(mode)),
+            None => format!("{program} has no mode chosen"),
         });
     };
     if !asks(facts.reported) {
@@ -109,11 +111,13 @@ mod tests {
     }
 
     #[test]
-    fn an_editors_message_waits_for_claude_in_every_mode_until_the_table_says_otherwise() {
+    fn claude_asks_in_no_mode_and_the_reason_names_it_and_its_mode() {
         for mode in ["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "manual"] {
             let facts = Facts { program: "claude", running: true, chosen: Some(mode), reported: Some(mode), approval: None, host: None, label: &label };
-            assert_eq!(decide(&facts), Err("Editor does not skip approval for claude yet".to_owned()), "{mode}");
+            assert_eq!(decide(&facts), Err(format!("claude is in {mode}")), "{mode}");
         }
+        let facts = Facts { program: "claude", running: true, chosen: None, reported: None, approval: None, host: None, label: &label };
+        assert_eq!(decide(&facts), Err("claude has no mode chosen".to_owned()));
     }
 
     #[test]

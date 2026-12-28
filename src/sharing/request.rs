@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::state::{EditorNote, InviteEnd, InviteOff, JoinRequest, RoleChange, clean_message, clean_text, shown_name};
+use super::state::{EditorNote, InviteEnd, InviteOff, JoinRequest, RoleChange, clean_effect, clean_message, clean_text, shown_name};
 
 /// The toast's overlay id, so a guest answered somewhere else takes the toast away.
 pub fn overlay_id(share: &str, guest: u8) -> String {
@@ -46,12 +46,18 @@ pub fn editor_note_toast(note: &EditorNote) -> Value {
 /// skips approval yet. The words name no program: the daemon says which modes ask.
 pub fn editor_question(guest: &str, effect: &str, waits_now: Option<&str>) -> (String, String) {
     let guest = shown_name(guest);
-    let effect = clean_message(effect);
+    let effect = clean_effect(effect);
     let mut detail = if effect.is_empty() { format!("This computer's daemon did not say what an Editor gets. {guest}'s messages may wait for your approval.") } else { effect };
     if let Some(why) = waits_now.map(clean_message).filter(|why| !why.is_empty()) {
         detail.push_str(&format!(" Right now they wait: {}.", why.trim_start_matches("approval on: ")));
     }
     (format!("Make {guest} an Editor?"), detail)
+}
+
+/// The question a mode switch raises once per share, when an Editor's messages wait now that the agent does not ask and nobody said yes
+/// (Hayden, #430). `effect` is the daemon's warning for this guest (`Guest::editor_effect_line`).
+pub fn straight_question(guest: &str, effect: &str) -> (String, String) {
+    (format!("Let {}'s messages go straight to the agent?", shown_name(guest)), clean_effect(effect))
 }
 
 /// The notification for an invite link that turned itself off. It is plain text, like the join toast.
@@ -82,7 +88,7 @@ mod tests {
         let change = |role| RoleChange { share: "local/sh-1".into(), guest: "Sam".into(), role, by: "claude in Fix login (s-1)".into() };
         assert_eq!(role_toast(&change(Role::Editor))["title"], "claude in Fix login (s-1) made Sam an Editor");
         assert_eq!(role_toast(&change(Role::Viewer))["title"], "claude in Fix login (s-1) made Sam a Viewer");
-        let again = editor_note_toast(&EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into() });
+        let again = editor_note_toast(&EditorNote::WaitsAgain { share: "local/sh-1".into(), guest: "Sam".into(), id: 1 });
         assert_eq!((again["title"].as_str(), again["level"].as_str()), (Some("Sam's messages wait for your approval again"), Some("info")));
         let lost = editor_note_toast(&EditorNote::NotReached { share: "local/sh-1".into(), guest: "Sam".into(), agent: "codex".into(), reason: "codex is not running".into() });
         assert_eq!((lost["title"].as_str(), lost["body"].as_str(), lost["level"].as_str()), (Some("Sam's message did not reach Codex"), Some("codex is not running"), Some("error")));
@@ -100,6 +106,13 @@ mod tests {
         assert!(!hostile.contains('\u{202e}'), "a guest's name and the daemon's words are cleaned");
         let (_, silent) = editor_question("Sam", "", None);
         assert_eq!(silent, "This computer's daemon did not say what an Editor gets. Sam's messages may wait for your approval.");
+    }
+
+    #[test]
+    fn the_question_after_a_mode_switch_names_the_guest_and_shows_the_daemons_warning() {
+        let (title, detail) = straight_question("Sam\u{202e}", "Sam can run commands and change files on this computer as you\u{202e}");
+        assert_eq!(title, "Let Sam's messages go straight to the agent?");
+        assert_eq!(detail, "Sam can run commands and change files on this computer as you");
     }
 
     #[test]

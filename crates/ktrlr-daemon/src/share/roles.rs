@@ -36,16 +36,22 @@ const ASKING_MODES: &[AskingMode] = &[AskingMode {
     unasked: "can run commands and read any file on this computer without asking, and {guest} sees what it reads. It cannot change files or reach the network.",
 }];
 
-/// What the host reads before it makes `guest` an Editor of a share of `program`: what an Editor's words do, and when they wait. The guest's name is
-/// put in here so the app shows the text as it is.
-pub(crate) fn editor_effect(program: &str, guest: &str) -> String {
+/// What an Editor's words do in a share of `program`, with `guest`'s name put in so the app shows the text as it is. `unasked` is why the
+/// agent does not ask before it changes anything right now (the brake's reason), none while it asks. Then the text is the warning the host
+/// confirms before the yes: the guest acts on this computer as the host, in every mode, for the rest of the share.
+pub(crate) fn editor_effect(program: &str, guest: &str, unasked: Option<&str>) -> String {
     let guest = shown_name(guest);
+    if let Some(why) = unasked {
+        return format!(
+            "{guest} can run commands, change files and read any file {program} can read on this computer, as you: what they write goes straight to {program} without your approval, and right now {program} does not ask you before it acts ({why}). One yes covers every Editor of this share, in every mode, until the share ends."
+        );
+    }
     let Some(asking) = ASKING_MODES.iter().find(|asking| asking.program == program) else {
-        return format!("{program} has no mode where an Editor skips approval yet, so {guest}'s messages still wait for your approval.");
+        return format!("What {guest} writes goes straight to {program} on this computer, without your approval.");
     };
     let unasked = asking.unasked.replace("{guest}", &guest);
     format!(
-        "What {guest} writes goes straight to {program} on this computer, without your approval, while {program} is in {label}. {program} {unasked} In any other mode, {guest}'s messages wait for your approval.",
+        "What {guest} writes goes straight to {program} on this computer, without your approval, while {program} is in {label}. {program} {unasked} In a mode that does not ask, {guest}'s messages wait for your approval until you say yes.",
         label = asking.label,
     )
 }
@@ -60,13 +66,13 @@ pub(crate) fn asks_before_changes(program: &str, mode: &str) -> bool {
     ASKING_MODES.iter().any(|asking| asking.program == program && asking.mode == mode)
 }
 
-/// What a guest of `role` may send or do. A viewer only reads. An Editor's `Send` stands only while `brake_holds`: the agent asks the host
-/// before it changes anything, so a message that skips the host's approval cannot do more than the host's approval would have let through.
-pub(super) fn can_of(role: ShareRole, brake_holds: bool) -> Vec<Can> {
+/// What a guest of `role` may send or do. A viewer only reads. An Editor's `Send` stands only while `straight` (`Hosted::editors_straight`):
+/// the agent asks the host before it changes anything, or a person at the host said yes for the share.
+pub(super) fn can_of(role: ShareRole, straight: bool) -> Vec<Can> {
     match role {
         ShareRole::Viewer => Vec::new(),
         ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing],
-        ShareRole::Editor if brake_holds => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing],
+        ShareRole::Editor if straight => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing],
         ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing],
     }
 }
@@ -162,14 +168,25 @@ impl Hosted {
 
     /// What a guest of `role` may do in this share right now.
     pub(super) fn can(&self, role: ShareRole) -> Vec<Can> {
-        can_of(role, self.brake.is_ok())
+        can_of(role, self.editors_straight())
+    }
+
+    /// Whether an Editor's messages go straight to the agent now: while it asks before it changes anything, and in every mode once a person
+    /// at the host said yes for this share. Never the other way round: without the yes a mode that does not ask keeps them as cards first.
+    pub(super) fn editors_straight(&self) -> bool {
+        self.brake.is_ok() || self.editor_yes.is_some()
+    }
+
+    /// Whether a person at the host said yes for this share.
+    pub(super) fn has_editor_yes(&self) -> bool {
+        self.editor_yes.is_some()
     }
 
     /// The line the host reads beside an Editor while its messages still wait for approval, with the reason. None for any other role, and
     /// while the Editor's messages go straight to the agent.
     pub(super) fn approval_on(&self, guest: &Guest) -> Option<String> {
         let in_share = matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed | ShareGuestState::Lost);
-        let why = self.brake.as_ref().err().filter(|_| guest.role == ShareRole::Editor && in_share)?;
+        let why = self.brake.as_ref().err().filter(|_| guest.role == ShareRole::Editor && in_share && !self.editors_straight())?;
         Some(format!("approval on: {why}"))
     }
 
@@ -179,33 +196,48 @@ impl Hosted {
         if self.brake == brake {
             return false;
         }
-        let flipped = self.brake.is_ok() != brake.is_ok();
+        let was = self.editors_straight();
         self.brake = brake;
-        if flipped {
-            let can = can_of(ShareRole::Editor, self.brake.is_ok());
-            for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor) {
-                if let Some(out) = &guest.out {
-                    out.push(HostMsg::Role { role: Role::Editor, can: can.clone(), by: host.to_owned() });
-                }
+        self.tell_editors_if_flipped(was, host, None);
+        true
+    }
+
+    /// Tells each allowed Editor but `told` its new `can` when an Editor's `Send` changed since `was`.
+    fn tell_editors_if_flipped(&self, was: bool, host: &str, told: Option<u8>) {
+        if was == self.editors_straight() {
+            return;
+        }
+        let can = self.can(ShareRole::Editor);
+        for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor && Some(g.id) != told) {
+            if let Some(out) = &guest.out {
+                out.push(HostMsg::Role { role: Role::Editor, can: can.clone(), by: host.to_owned() });
             }
         }
-        true
     }
 
     /// Sets the role of guest `guest` and tells it. The caller holds the state lock, so a proposal that arrives after this is judged by
     /// the new role. Lowering to viewer drops what the guest has waiting and says so; raising a role releases nothing that waits. A guest
     /// that is only requesting has no welcome yet and reads its role from the welcome that `share.allow` sends, so it gets no frame.
-    pub(super) fn set_role(&mut self, guest: u8, role: ShareRole, by: ShareDecider, now: u64, host: &str) -> Result<(), RpcError> {
-        let (id, can) = (self.id.clone(), self.can(role));
+    ///
+    /// `yes` is the person who said yes to editors' messages going straight to the agent in every mode (`share::ops::person_says_yes`
+    /// checked the caller). It is kept for the rest of the share; a second one changes nothing, and every allowed Editor hears its new `can`.
+    pub(super) fn set_role(&mut self, guest: u8, role: ShareRole, by: ShareDecider, yes: Option<ShareDecider>, now: u64, host: &str) -> Result<(), RpcError> {
+        let id = self.id.clone();
         if self.ended.is_some() {
             return Err(RpcError::new(ErrorKind::Conflict, format!("share {id} has ended")));
         }
-        let Some(found) = self.guests.iter_mut().find(|g| g.id == guest) else {
+        let Some(found) = self.guests.iter().find(|g| g.id == guest) else {
             return Err(RpcError::new(ErrorKind::NotFound, format!("share {id} has no guest {guest}")).hint("ktrl share show lists the guests"));
         };
         if !matches!(found.state, ShareGuestState::Requesting | ShareGuestState::Allowed | ShareGuestState::Lost) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("guest {guest} of share {id} is not in the share")).hint("ktrl share show says where each guest stands"));
         }
+        let was = self.editors_straight();
+        if self.editor_yes.is_none() {
+            self.editor_yes = yes;
+        }
+        let can = self.can(role);
+        let Some(found) = self.guests.iter_mut().find(|g| g.id == guest) else { return Ok(()) };
         found.role = role;
         found.role_by = Some(by);
         if found.state == ShareGuestState::Allowed
@@ -221,6 +253,7 @@ impl Hosted {
         {
             found.typing_until = None;
         }
+        self.tell_editors_if_flipped(was, host, Some(guest));
         self.typing_changed(now);
         Ok(())
     }
@@ -239,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_can_send_only_while_the_agent_asks_and_can_always_stop() {
+    fn an_editor_can_send_only_while_its_messages_go_straight_and_can_always_stop() {
         assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing]);
         assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing]);
     }
@@ -247,17 +280,23 @@ mod tests {
     #[test]
     fn the_editor_effect_says_what_an_editor_gets_from_the_same_table_that_decides_it() {
         assert_eq!(
-            editor_effect("codex", "Sam Ortiz"),
-            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network. In any other mode, Sam Ortiz's messages wait for your approval."
+            editor_effect("codex", "Sam Ortiz", None),
+            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network. In a mode that does not ask, Sam Ortiz's messages wait for your approval until you say yes."
         );
-        for program in ["claude", "pi", "gemini", ""] {
-            assert_eq!(editor_effect(program, "Sam"), format!("{program} has no mode where an Editor skips approval yet, so Sam's messages still wait for your approval."));
-        }
-        assert!(editor_effect("claude", "Sam\u{202e}").contains("Sam's"), "a guest's name is cleaned like the host's card");
-        assert!(editor_effect("claude", " ").starts_with("claude has no mode where an Editor skips approval yet, so A guest's"));
         for asking in ASKING_MODES {
-            assert!(asks_before_changes(asking.program, asking.mode) && editor_effect(asking.program, "G").contains(asking.label), "{}", asking.program);
+            assert!(asks_before_changes(asking.program, asking.mode) && editor_effect(asking.program, "G", None).contains(asking.label), "{}", asking.program);
         }
+    }
+
+    #[test]
+    fn the_warning_before_the_yes_names_the_guest_the_agent_and_its_mode_and_says_what_the_guest_can_do() {
+        assert_eq!(
+            editor_effect("claude", "Sam Ortiz", Some("claude is in Default")),
+            "Sam Ortiz can run commands, change files and read any file claude can read on this computer, as you: what they write goes straight to claude without your approval, and right now claude does not ask you before it acts (claude is in Default). One yes covers every Editor of this share, in every mode, until the share ends."
+        );
+        assert!(editor_effect("codex", "Sam", Some("codex is in Auto")).contains("(codex is in Auto)"));
+        assert!(editor_effect("claude", "Sam\u{202e}", Some("x")).starts_with("Sam can run"), "a guest's name is cleaned like the host's card");
+        assert!(editor_effect("claude", " ", Some("x")).starts_with("A guest can run"));
     }
 
     #[test]
