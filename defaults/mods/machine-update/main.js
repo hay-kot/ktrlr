@@ -106,9 +106,11 @@ export default class MachineUpdate extends View {
   }
 
   button(t, id, label, primary, enabled, onClick) {
+    const filled = primary && enabled;
     const b = h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.lg).border_1()
-      .border_color(primary ? t.solid : t.field_border).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
-    return enabled ? b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick) : b.opacity(0.4);
+      .border_color(filled ? t.primary : primary ? t.border : t.field_border).bg(filled ? t.primary : t.raised)
+      .text_color(filled ? t.primary_foreground : primary ? t.dim : t.foreground).child(label);
+    return enabled ? b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick) : b.when(!primary, (el) => el.opacity(0.4));
   }
 
   row(t, name, hub, cx) {

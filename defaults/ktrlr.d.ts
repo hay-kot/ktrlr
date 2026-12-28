@@ -784,8 +784,8 @@ export function placement(): {
 
 /** Every theme color by name: background (the terminals'), surface, canvas (behind cards),
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
- *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
- *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
+ *  muted, dim, accent, accent_foreground, solid and solid_foreground (ink on
+ *  paper, paper on ink; a filled button takes primary), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
  *  the accent unless a theme sets it), selection, working, blocked, done (the accent unless a
  *  theme sets it), idle, unknown, ansi0..ansi15.
  *  The shared components' roles, each from a base color unless the theme sets it: badge and

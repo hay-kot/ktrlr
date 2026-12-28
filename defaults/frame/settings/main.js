@@ -506,6 +506,7 @@ export default class Settings extends View {
   // `disabled` dims the label and ignores clicks; it keeps its place.
   // `primary` is the filled one of a row's buttons (`ui::Button`'s Primary).
   button(t, id, label, onClick, disabled = false, primary = false) {
+    const filled = primary && !disabled;
     return h_flex()
       .id(id)
       .flex_none()
@@ -514,11 +515,10 @@ export default class Settings extends View {
       .items_center()
       .rounded(RADIUS.control)
       .border_1()
-      .border_color(primary ? t.solid : t.field_border)
-      .when(primary, (el) => el.bg(t.solid))
+      .border_color(filled ? t.primary : primary ? t.border : t.field_border)
+      .when(primary, (el) => el.bg(filled ? t.primary : t.raised))
       .text_size(TEXT.field)
-      .text_color(primary ? t.solid_foreground : disabled ? t.dim : t.foreground)
-      .when(disabled && primary, (el) => el.opacity(FADE.disabled))
+      .text_color(filled ? t.primary_foreground : disabled ? t.dim : t.foreground)
       .when(!disabled, (el) => el.cursor_pointer().when(!primary, (b) => b.hover((s) => s.bg(t.hover))).on_click(onClick))
       .child(label);
   }

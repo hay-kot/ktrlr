@@ -44,7 +44,7 @@ async function dialog(ship: Record<string, unknown> | null, replies: Record<stri
     daemonCall: async (method: string, input: unknown): Promise<Reply> => { calls.push([method, input]); return replies[method] ?? { ok: true, result: { number: 12, url: "https://github.com/o/r/pull/12" } }; },
     closeOverlay: (id: string) => closed.push(id), notify: (toast: unknown) => toasts.push(toast),
     props: () => ({ session: "box/s-1", overlay: "o1" }), spaces: () => [space],
-    theme: () => ({}), shell: () => shellStub(),
+    theme: () => new Proxy({}, { get: (_t, name) => name }), shell: () => shellStub(),
     agentOf: (await loadUi({ focused: () => null, panes: () => [], spaces: () => [{ id: "box/s-1", agent: "claude" }] })).agentOf,
   };
   const Dialog = modFunction(values, source);
@@ -66,10 +66,12 @@ test("the fields start from the agent's draft and Open sends pr.open with them",
   expect(d.toasts).toEqual([{ title: "Opened pull request #12", body: "https://github.com/o/r/pull/12", level: "success" }]);
 });
 
-test("Open stays faded with no title, and a refusal keeps the dialog and what was typed", async () => {
+test("Open takes no accent with no title, and a refusal keeps the dialog and what was typed", async () => {
   const d = await dialog(SHIP, { "pr.open": { ok: false, error: { kind: "conflict", message: "branch feat/x has commits that are not on origin", hint: "push the branch first" } } });
-  expect(d.render().findById("open-pr-open")!.calls.opacity).toBeDefined();
+  const look = () => { const { bg, text_color } = d.render().findById("open-pr-open")!.calls; return [bg[0], text_color[0]]; };
+  expect(look()).toEqual(["raised", "dim"]);
   d.title.type("Fix it", d.cx);
+  expect(look()).toEqual(["primary", "primary_foreground"]);
   click(d.render().findById("open-pr-open")!, d.cx);
   await d.settle();
   expect(d.closed).toEqual([]);

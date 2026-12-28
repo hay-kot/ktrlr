@@ -37,8 +37,8 @@ export default class Prompt extends View {
     const p = props() ?? {};
     const label = (text) => div().pt(16).pb(7).text_size(TEXT.detail).text_color(t.dim).child(text);
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(RADIUS.lg)
-      .border_1().border_color(primary ? t.solid : t.field_border).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(TEXT.body).font_medium().cursor_pointer()
+      .border_1().border_color(primary ? t.primary : t.field_border).bg(primary ? t.primary : t.raised)
+      .text_color(primary ? t.primary_foreground : t.foreground).text_size(TEXT.body).font_medium().cursor_pointer()
       .hover(s => s.opacity(0.88)).on_click(action).child(text);
     return v_flex().id("prompt").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)

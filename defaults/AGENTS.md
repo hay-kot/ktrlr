@@ -3492,7 +3492,7 @@ All of it is in `ktrlr.d.ts`. In short:
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
-  accent_foreground, solid and solid_foreground (a primary button), drag
+  accent_foreground, solid and solid_foreground (ink on paper; a filled button takes `primary`), drag
   (every drag affordance: resizable edges, grips, a dragged tab, drop
   lines; the accent unless a theme sets it), selection, working, blocked, done (the accent unless a theme sets it), idle, unknown, ansi0..15; light and
   dark themes name the same ones), `settings()` (with `dark`: the

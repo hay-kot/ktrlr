@@ -113,11 +113,12 @@ export default class ShipSettings extends View {
 
   // Settings' button at the shell's button height: `primary` is the row's one filled button, the other an outline.
   button(t, id, label, onClick, { primary = false, disabled = false, tip = null } = {}) {
+    const filled = primary && !disabled;
     return h_flex().id(id).flex_none().h(28).px(12).items_center().rounded(RADIUS.control).border_1()
-      .border_color(primary ? t.solid : t.field_border).when(primary, (el) => el.bg(t.solid))
-      .text_size(TEXT.field).text_color(primary ? t.solid_foreground : t.foreground)
+      .border_color(filled ? t.primary : primary ? t.border : t.field_border).when(primary, (el) => el.bg(filled ? t.primary : t.raised))
+      .text_size(TEXT.field).text_color(filled ? t.primary_foreground : primary ? t.dim : t.foreground)
       .when(Boolean(tip), (el) => el.tooltip(tip))
-      .when(disabled, (el) => el.opacity(FADE.disabled))
+      .when(disabled && !primary, (el) => el.opacity(FADE.disabled))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => (primary ? s.opacity(FADE.held) : s.bg(t.hover))).on_click(onClick))
       .child(label);
   }

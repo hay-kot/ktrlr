@@ -320,9 +320,9 @@ export default class BranchPicker extends View {
           .when(!agent.enabled, (e) => e.opacity(FADE.disabled))
           .when(Boolean(agent.why), (e) => e.tooltip(agent.why))
           .child(agent.label))
-        .child(div().id("commit").h(26).px(12).flex().items_center().rounded(RADIUS.control).bg(t.solid).text_color(t.solid_foreground).text_size(TEXT.body)
+        .child(div().id("commit").h(26).px(12).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body)
+          .border_color(ready ? t.primary : t.border).bg(ready ? t.primary : t.raised).text_color(ready ? t.primary_foreground : t.dim)
           .when(ready, (e) => e.cursor_pointer())
-          .when(!ready, (e) => e.opacity(FADE.disabled))
           .on_click((_e, cx) => this.commit(cx))
           .child(this.committing ? "Committing…" : "Commit")));
   }

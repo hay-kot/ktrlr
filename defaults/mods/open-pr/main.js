@@ -88,9 +88,11 @@ export default class OpenPr extends View {
   }
 
   button(t, id, label, primary, enabled, onClick) {
+    const filled = primary && enabled;
     const b = h_flex().id(id).h(32).px(14).flex_none().items_center().justify_center().rounded(RADIUS.lg).border_1()
-      .border_color(primary ? t.solid : t.field_border).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
-    return enabled ? b.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click(onClick) : b.opacity(FADE.disabled);
+      .border_color(filled ? t.primary : primary ? t.border : t.field_border).bg(filled ? t.primary : t.raised)
+      .text_color(filled ? t.primary_foreground : primary ? t.dim : t.foreground).child(label);
+    return enabled ? b.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click(onClick) : b.when(!primary, (el) => el.opacity(FADE.disabled));
   }
 
   label(t, text) {
@@ -119,7 +121,7 @@ export default class OpenPr extends View {
       .child(v_flex()
         .child(h_flex().items_center()
           .child(div().flex_1().child(this.label(t, "Description")))
-          .child(div().id("open-pr-ask").pb(6).text_size(TEXT.detail).text_color(this.asking || this.asked ? t.dim : t.accent)
+          .child(div().id("open-pr-ask").pb(6).text_size(TEXT.detail).text_color(this.asking || this.asked ? t.dim : t.foreground)
             .when(!this.asking, (el) => el.cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => this.ask(cx)))
             .tooltip("Ask the session's agent to write the title and description; they show here when it is done")
             .child(askLabel)))
