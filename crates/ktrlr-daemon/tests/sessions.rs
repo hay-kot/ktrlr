@@ -8279,6 +8279,8 @@ fn a_session_that_posts_one_key_to_two_inboxes_leaves_a_card_in_each() {
     let titles = |conn: &mut Conn| [&builds, &deploys, &own].map(|inbox| item_titles(conn, inbox).join(", "));
     assert_eq!(titles(&mut conn), ["Build 41 passed", "Deploy failed", "Deploy failed"]);
 
+    let repeated = post(None, "Deploy failed");
+    assert_eq!((repeated["id"].clone(), repeated["created"].as_bool()), (second["id"].clone(), Some(false)), "the same card again changes nothing");
     post(None, "Only for the session");
     assert_eq!(titles(&mut conn), ["Build 41 passed", "Deploy failed", "Only for the session"], "a post that names no inbox changes none");
     let back = post(Some(&builds), "Build 42 passed");

@@ -843,10 +843,11 @@ fn post(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InboxItemPostIn) ->
             let displaced = own_card.filter(|own_card| own_card.id != card.id).map(|own_card| own_card.id);
             (Some(card), displaced)
         }
-        // A card that is also in an inbox this post does not name stays as it is there: a key like `status` can name one card per inbox.
+        // New words do not reach an inbox this post does not name: a key like `status` can name one card per inbox.
         (None, Some(own_card)) => {
             let elsewhere = store.inboxes_of(&own_card.id).map_err(store_error)?.iter().any(|inbox| Some(inbox.as_str()) != own_id);
-            if elsewhere { (None, Some(own_card.id)) } else { (Some(own_card), None) }
+            let splits = elsewhere && (named.is_some() || says_something_new(&own_card.card, &card));
+            if splits { (None, Some(own_card.id)) } else { (Some(own_card), None) }
         }
         (None, None) => (None, None),
     };
