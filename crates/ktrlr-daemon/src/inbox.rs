@@ -1,6 +1,6 @@
 //! `inbox.*`, `inbox_folder.*` and `workflow.*`: inboxes and folders in `inbox.db`, workflows read from
 //! `<config home>/workflows/*.yaml`, a poller that runs their sources (GitHub searches through `gh`, commands) and delivers what they
-//! find into inboxes, and the items and seen marks in `inbox.db`. Every daemon runs its own workflows with its own `gh` login and never
+//! find into inboxes, and the items and their read marks in `inbox.db`. Every daemon runs its own workflows with its own `gh` login and never
 //! copies them to another machine; the hub merges and routes them (`machines::route`).
 //!
 //! The workflows, their source statuses and the store sit in `State`, so one lock covers every read and write and a handler never
@@ -30,9 +30,9 @@ use ktrlr_config_watch::{LookPace, Running, start_in_turn};
 use ktrlr_ops::core::inbox::{
     DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete, InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemImage,
-    InboxItemImageIn, InboxItemImageOut, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut, InboxItemPr, InboxItemPrCheck, InboxItemPrIn,
-    InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut,
-    InboxUpdate, InboxUpdateIn,
+    InboxItemImageIn, InboxItemImageOut, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemMark, InboxItemMarkIn, InboxItemMarkOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut,
+    InboxItemPr, InboxItemPrCheck, InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow,
+    InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
@@ -81,6 +81,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxItemList>(|ctx: &mut Ctx, input| item_list(ctx.state, &input));
     router.bind::<InboxItemShow>(|ctx: &mut Ctx, input| item_show(ctx.state, &input));
     router.bind::<InboxItemArchive>(|ctx: &mut Ctx, input| archive(ctx.state, &input));
+    router.bind::<InboxItemMark>(|ctx: &mut Ctx, input| mark(ctx.state, &input));
     router.bind::<InboxItemImage>(|ctx: &mut Ctx, input| item_image(ctx.state, &input));
     // Free: they wait for GitHub, and the state lock must not be held meanwhile.
     router.bind_free::<InboxItemPost>(|inner, _, input| post(inner, &input));
@@ -416,6 +417,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             unread: counts.unread,
             open: counts.open,
             notify: inbox.notify.into(),
+            cards: inbox.cards.into(),
             tags,
             folder_tags,
         });
@@ -424,7 +426,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
 }
 
 fn inbox_out(inbox: ::inbox::InboxRecord) -> InboxCreateOut {
-    InboxCreateOut { id: inbox.id, machine: LOCAL.to_owned(), title: inbox.title, folder: inbox.folder, notify: inbox.notify.into() }
+    InboxCreateOut { id: inbox.id, machine: LOCAL.to_owned(), title: inbox.title, folder: inbox.folder, notify: inbox.notify.into(), cards: inbox.cards.into() }
 }
 
 /// Tells subscribers an inbox was made or changed, with its counts and where it sits.
@@ -433,7 +435,7 @@ fn publish_inbox(state: &mut State, inbox: &::inbox::InboxRecord) {
     state.hub.publish(
         Topic::Inbox,
         "inbox.changed",
-        json!({ "machine": LOCAL, "inbox": inbox.id, "unread": counts.unread, "open": counts.open, "title": inbox.title, "folder": inbox.folder, "notify": inbox.notify.as_str() }),
+        json!({ "machine": LOCAL, "inbox": inbox.id, "unread": counts.unread, "open": counts.open, "title": inbox.title, "folder": inbox.folder, "notify": inbox.notify.as_str(), "cards": inbox.cards.as_str() }),
     );
 }
 
@@ -479,7 +481,14 @@ pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -
 
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
     let folder = input.folder.as_deref().map(own_id).map(|id| if id.is_empty() { None } else { Some(id) });
-    let patch = InboxPatch { title: input.title.as_deref(), folder, position: input.position, before: own_parent(input.before.as_deref()), notify: input.notify.map(Into::into) };
+    let patch = InboxPatch {
+        title: input.title.as_deref(),
+        folder,
+        position: input.position,
+        before: own_parent(input.before.as_deref()),
+        notify: input.notify.map(Into::into),
+        cards: input.cards.map(Into::into),
+    };
     let updated = state.inbox.store.update_inbox(own_id(&input.inbox), patch).map_err(store_error)?;
     publish_inbox(state, &updated);
     Ok(inbox_out(updated))
@@ -705,6 +714,9 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
     let done = state.inbox.store.set_archived(&input.item, input.archived, now_ms()).map_err(store_error)?;
     if done.changed {
         announce_item(state, &done.item.id).map_err(store_error)?;
+        if input.archived {
+            read_card_notifications(state, LOCAL_MACHINE, Read::Card(&done.item.id))?;
+        }
     }
     let item = done.item;
     Ok(InboxItemArchiveOut {
@@ -924,16 +936,54 @@ fn seen(state: &mut State, input: &InboxSeenIn) -> Result<InboxSeenOut, RpcError
         return Err(no_inbox(&input.inbox));
     }
     let up_to = input.up_to.unwrap_or_else(now_ms);
-    state.inbox.store.set_seen(&input.inbox, up_to).map_err(store_error)?;
-    publish_changed(state, &input.inbox);
-    read_card_notifications(state, LOCAL_MACHINE, &input.inbox)?;
+    let changed = state.inbox.store.mark_inbox(&input.inbox, up_to).map_err(store_error)?;
+    changed.iter().for_each(|inbox| publish_changed(state, inbox));
+    read_card_notifications(state, LOCAL_MACHINE, Read::Inbox(&input.inbox))?;
     let counts = state.inbox.store.counts(&input.inbox).map_err(store_error)?;
-    Ok(InboxSeenOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), seen_up_to: up_to, unread: counts.unread, open: counts.open })
+    Ok(InboxSeenOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), unread: counts.unread, open: counts.open })
 }
 
-/// Whoever saw an inbox saw what its cards' notifications said.
-pub(crate) fn read_card_notifications(state: &mut State, machine: &str, inbox: &str) -> Result<(), RpcError> {
-    let target = NotificationTarget { inbox: Some(inbox.to_owned()), ..NotificationTarget::default() };
+fn mark(state: &mut State, input: &InboxItemMarkIn) -> Result<InboxItemMarkOut, RpcError> {
+    let inboxes = state.inbox.store.mark_item(&input.item, input.read, input.up_to).map_err(store_error)?;
+    if !inboxes.is_empty() {
+        announce_item(state, &input.item).map_err(store_error)?;
+    }
+    let unread = state.inbox.store.is_unread(&input.item).map_err(store_error)?;
+    let mut cleared = Vec::new();
+    if input.read {
+        for inbox in &inboxes {
+            if state.inbox.store.counts(inbox).map_err(store_error)?.unread == 0 {
+                cleared.push(inbox.clone());
+            }
+        }
+        read_marked_notifications(state, LOCAL_MACHINE, &input.item, unread, &cleared)?;
+    }
+    Ok(InboxItemMarkOut { id: input.item.clone(), machine: LOCAL.to_owned(), unread, inboxes, cleared })
+}
+
+/// What someone read.
+#[derive(Clone, Copy)]
+pub(crate) enum Read<'a> {
+    Inbox(&'a str),
+    Card(&'a str),
+}
+
+/// The notifications that a read of one card answers: its own, unless it changed after what the reader saw, and those of each inbox it
+/// left with nothing unread, such as "4 new in Pull requests", which name no card.
+pub(crate) fn read_marked_notifications(state: &mut State, machine: &str, item: &str, unread: bool, cleared: &[String]) -> Result<(), RpcError> {
+    if !unread {
+        read_card_notifications(state, machine, Read::Card(item))?;
+    }
+    cleared.iter().try_for_each(|inbox| read_card_notifications(state, machine, Read::Inbox(inbox)))
+}
+
+/// Whoever saw a card, or its inbox, saw what its notifications said.
+pub(crate) fn read_card_notifications(state: &mut State, machine: &str, read: Read) -> Result<(), RpcError> {
+    let (inbox, item) = match read {
+        Read::Inbox(inbox) => (Some(inbox.to_owned()), None),
+        Read::Card(item) => (None, Some(item.to_owned())),
+    };
+    let target = NotificationTarget { inbox, item, ..NotificationTarget::default() };
     crate::notifications::mark_read(state, ReadWhich::Target { machine, target: &target }).map(drop)
 }
 

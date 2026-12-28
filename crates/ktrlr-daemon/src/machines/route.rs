@@ -764,14 +764,27 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
             params[*key] = json!(format!("{LOCAL}/{rest}"));
         }
     }
-    let seen = (method == "inbox.seen").then(|| params["inbox"].as_str().and_then(|id| id.strip_prefix(&format!("{LOCAL}/"))).map(str::to_owned)).flatten();
+    let own = |key: &str| params[key].as_str().and_then(|id| id.strip_prefix(&format!("{LOCAL}/"))).map(str::to_owned);
+    let seen = own("inbox").filter(|_| method == "inbox.seen");
+    let archived = own("item").filter(|_| method == "inbox_item.archive" && params["archived"] != json!(false));
+    let marked = own("item").filter(|_| method == "inbox_item.mark" && params["read"] != json!(false));
     let answer = forward(inner, &machine, method, params, Duration::ZERO);
-    // This daemon keeps its own rows for the machine's cards (`remote::append_notify_row`), so it reads them too.
-    if answer.is_ok()
-        && let Some(inbox) = seen
-        && let Err(error) = crate::inbox::read_card_notifications(&mut inner.state(), &machine, &inbox)
-    {
-        tracing::warn!(%machine, error = %error.message, "cannot mark the notifications of a linked machine's inbox read");
+    if let Ok(reply) = &answer {
+        // This daemon keeps its own rows for the machine's cards (`remote::append_notify_row`), so it reads them too.
+        let state = &mut inner.state();
+        let read = if let Some(inbox) = &seen {
+            crate::inbox::read_card_notifications(state, &machine, crate::inbox::Read::Inbox(inbox))
+        } else if let Some(item) = &archived {
+            crate::inbox::read_card_notifications(state, &machine, crate::inbox::Read::Card(item))
+        } else if let Some(item) = &marked {
+            let cleared: Vec<String> = reply["cleared"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.rsplit('/').next()?.to_owned())).collect();
+            crate::inbox::read_marked_notifications(state, &machine, item, reply["unread"] == json!(true), &cleared)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = read {
+            tracing::warn!(%machine, error = %error.message, "cannot mark the notifications of a linked machine's inbox read");
+        }
     }
     Routed::Done(answer)
 }

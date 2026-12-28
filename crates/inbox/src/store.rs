@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::card::{Card, FeedNotify, Kind, Level};
+use crate::card::{Card, FeedCards, FeedNotify, Kind, Level};
 use crate::classify::{self, Classification, Transition};
 
 /// The machine every record of this store names. The home daemon only keeps its own data, so the value is fixed here and
@@ -130,6 +130,16 @@ CREATE TABLE item_images (
   item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, media_type TEXT NOT NULL, bytes BLOB NOT NULL);
 ALTER TABLE inboxes ADD COLUMN notify TEXT NOT NULL DEFAULT 'urgent';
 ",
+    // One read mark per card, in place of one per inbox. A card that was read in any of its inboxes stays read. One that is in no inbox
+    // now has no mark left to take, and must not come back unread.
+    "
+ALTER TABLE items ADD COLUMN read_up_to INTEGER NOT NULL DEFAULT 0;
+UPDATE items SET read_up_to = CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE item_id = items.id) THEN COALESCE((
+  SELECT MIN(items.last_event_at, MAX(marks.seen_up_to)) FROM memberships JOIN marks ON marks.inbox = memberships.inbox WHERE memberships.item_id = items.id), 0)
+  ELSE last_event_at END;
+DROP TABLE marks;
+ALTER TABLE inboxes ADD COLUMN cards TEXT NOT NULL DEFAULT 'full';
+",
 ];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -159,7 +169,7 @@ pub struct Observation {
     pub key_kind: String,
     pub key_scope: String,
     pub key_id: String,
-    /// When the thing last changed at its source, in ms. It becomes the item's `last_event_at`, which the seen mark compares with.
+    /// When the thing last changed at its source, in ms. It becomes the item's `last_event_at`, which the read mark compares with.
     pub updated_at: i64,
     pub card: Card,
 }
@@ -214,6 +224,8 @@ pub struct InboxRecord {
     pub created_at: i64,
     /// Which of its cards notify.
     pub notify: FeedNotify,
+    /// How much of a card its list shows.
+    pub cards: FeedCards,
 }
 
 /// The fields of an inbox to change. A `None` field stays as it is.
@@ -227,6 +239,7 @@ pub struct InboxPatch<'a> {
     /// Not together with `position`.
     pub before: Option<Option<&'a str>>,
     pub notify: Option<FeedNotify>,
+    pub cards: Option<FeedCards>,
 }
 
 /// `siblings` in their current order, with `moving` taken out and put before `before` (`None`: last).
@@ -312,7 +325,6 @@ pub struct Migration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MigrationCounts {
     pub memberships: usize,
-    pub marks: usize,
     pub exec_items: usize,
     pub kv_rows: usize,
 }
@@ -347,7 +359,7 @@ pub struct Archive {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemRow {
     pub item: Item,
-    /// Newer than the inbox's seen mark.
+    /// Open, and changed after its read mark.
     pub unread: bool,
 }
 
@@ -545,13 +557,13 @@ impl InboxStore {
         Ok(statement.query_map(params![key_kind], row_to_item)?.collect::<Result<_, _>>()?)
     }
 
-    /// Archives an item by hand, or brings it back. An item that is archived already keeps its actor and reason.
+    /// Archives an item by hand, which also reads it, or brings it back. An item that is archived already keeps its actor and reason.
     pub fn set_archived(&mut self, id: &str, archived: bool, now: i64) -> Result<Archive, InboxError> {
         let item = self.get(id)?;
         let changed = archived != item.archived_at.is_some();
         if changed {
             if archived {
-                self.conn.execute("UPDATE items SET archived_at = ?, archived_actor = 'manual', archived_reason = 'manual' WHERE id = ?", params![now, id])?;
+                self.conn.execute("UPDATE items SET archived_at = ?, archived_actor = 'manual', archived_reason = 'manual', read_up_to = last_event_at WHERE id = ?", params![now, id])?;
             } else {
                 self.conn.execute("UPDATE items SET archived_at = NULL, archived_actor = NULL, archived_reason = NULL WHERE id = ?", params![id])?;
             }
@@ -736,10 +748,18 @@ impl InboxStore {
 
     /// The inboxes of this machine, in the order people put them.
     pub fn inboxes(&self) -> Result<Vec<InboxRecord>, InboxError> {
-        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at, notify FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
+        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at, notify, cards FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
         let rows = statement.query_map(params![LOCAL], |row| {
-            let notify: String = row.get(5)?;
-            Ok(InboxRecord { id: row.get(0)?, title: row.get(1)?, folder: row.get(2)?, position: row.get(3)?, created_at: row.get(4)?, notify: FeedNotify::parse(&notify).unwrap_or_default() })
+            let (notify, cards): (String, String) = (row.get(5)?, row.get(6)?);
+            Ok(InboxRecord {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                folder: row.get(2)?,
+                position: row.get(3)?,
+                created_at: row.get(4)?,
+                notify: FeedNotify::parse(&notify).unwrap_or_default(),
+                cards: FeedCards::parse(&cards).unwrap_or_default(),
+            })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -766,12 +786,12 @@ impl InboxStore {
         let id = new_inbox_id();
         let position: i64 = self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM inboxes WHERE machine = ?", params![LOCAL], |row| row.get(0))?;
         self.conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![LOCAL, id, title, folder, position, now])?;
-        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now, notify: FeedNotify::default() })
+        Ok(InboxRecord { id, title: title.to_owned(), folder: folder.map(str::to_owned), position, created_at: now, notify: FeedNotify::default(), cards: FeedCards::default() })
     }
 
     /// Applies `patch` to an inbox. The id stays.
     pub fn update_inbox(&mut self, id: &str, patch: InboxPatch<'_>) -> Result<InboxRecord, InboxError> {
-        let InboxPatch { title, folder, position, before, notify } = patch;
+        let InboxPatch { title, folder, position, before, notify, cards } = patch;
         if before.is_some() && position.is_some() {
             return Err(InboxError::Invalid("give a position or before, not both".into()));
         }
@@ -795,16 +815,20 @@ impl InboxStore {
         };
         let mut position = position.unwrap_or(current.position);
         let notify = notify.unwrap_or(current.notify);
+        let cards = cards.unwrap_or(current.cards);
         let tx = self.conn.transaction()?;
-        tx.execute("UPDATE inboxes SET title = ?, folder = ?, position = ?, notify = ? WHERE machine = ? AND id = ?", params![title, folder, position, notify.as_str(), LOCAL, id])?;
+        tx.execute(
+            "UPDATE inboxes SET title = ?, folder = ?, position = ?, notify = ?, cards = ? WHERE machine = ? AND id = ?",
+            params![title, folder, position, notify.as_str(), cards.as_str(), LOCAL, id],
+        )?;
         if let Some(order) = order {
             position = renumber(&tx, "inboxes", &order, id)?;
         }
         tx.commit()?;
-        Ok(InboxRecord { title, folder, position, notify, ..current })
+        Ok(InboxRecord { title, folder, position, notify, cards, ..current })
     }
 
-    /// Deletes an inbox with its memberships and its seen mark, in one transaction. The items stay in the store: other inboxes may hold
+    /// Deletes an inbox with its memberships, in one transaction. The items stay in the store: other inboxes may hold
     /// them, and an item that no inbox holds is archived or pruned like any other.
     pub fn delete_inbox(&mut self, id: &str) -> Result<(), InboxError> {
         self.wiring_changes += 1;
@@ -813,7 +837,6 @@ impl InboxStore {
             return Err(no_inbox(id));
         }
         tx.execute("DELETE FROM memberships WHERE inbox = ?", params![id])?;
-        tx.execute("DELETE FROM marks WHERE machine = ? AND inbox = ?", params![LOCAL, id])?;
         tx.commit()?;
         Ok(())
     }
@@ -822,9 +845,6 @@ impl InboxStore {
     pub fn count_migration(&self, migration: &Migration) -> Result<MigrationCounts, InboxError> {
         let mut counts = MigrationCounts::default();
         let count = |sql: &str, value: &str| -> Result<usize, InboxError> { Ok(self.conn.query_row(sql, params![value], |row| row.get::<_, i64>(0))? as usize) };
-        for inbox in &migration.inboxes {
-            counts.marks += count("SELECT COUNT(*) FROM marks WHERE inbox = ?", &inbox.from)?;
-        }
         // A membership row usually moves both its inbox and its source, and counts once.
         let sources: Vec<String> = migration.sheets.iter().map(|sheet| format!("{}/", sheet.sheet)).collect();
         let mut rows = self.conn.prepare("SELECT inbox, source FROM memberships")?;
@@ -845,7 +865,7 @@ impl InboxStore {
     }
 
     /// Rewrites the ids of a sheet-shaped store in one transaction: the folders and inboxes the sheets named become records, and the
-    /// memberships, marks, exec item scopes and `kv` rows move to the new ids. Items and events stay as they are.
+    /// memberships, exec item scopes and `kv` rows move to the new ids. Items and events stay as they are.
     pub fn apply_migration(&mut self, migration: &Migration, now: i64) -> Result<(), InboxError> {
         self.wiring_changes += 1;
         let tx = self.conn.transaction()?;
@@ -858,7 +878,6 @@ impl InboxStore {
                 params![LOCAL, inbox.id, inbox.title, inbox.folder, position as i64, now],
             )?;
             tx.execute("UPDATE memberships SET inbox = ? WHERE inbox = ?", params![inbox.id, inbox.from])?;
-            tx.execute("UPDATE marks SET inbox = ? WHERE machine = ? AND inbox = ?", params![inbox.id, LOCAL, inbox.from])?;
         }
         for sheet in &migration.sheets {
             let prefix = format!("{}/", sheet.sheet);
@@ -1082,36 +1101,54 @@ impl InboxStore {
     /// The open items of one inbox, newest first by `last_event_at`, or with `archived` its archived items, newest archived first,
     /// after `before` when given.
     pub fn list(&self, inbox: &str, archived: bool, limit: usize, before: Option<&Cursor>) -> Result<Vec<ItemRow>, InboxError> {
-        let seen = self.seen_up_to(LOCAL, inbox)?;
         let (at, id) = before.map_or((i64::MAX, String::from("\u{10ffff}")), |c| (c.at, c.id.clone()));
         let (filter, key) = if archived { ("archived_at IS NOT NULL", "archived_at") } else { ("archived_at IS NULL", "last_event_at") };
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {ITEM_COLUMNS} FROM items WHERE id IN (SELECT item_id FROM memberships WHERE inbox = ?1) AND {filter} AND ({key} < ?2 OR ({key} = ?2 AND id < ?3)) ORDER BY {key} DESC, id DESC LIMIT ?4"
+            "SELECT {ITEM_COLUMNS}, last_event_at > read_up_to AS unread FROM items WHERE id IN (SELECT item_id FROM memberships WHERE inbox = ?1) AND {filter} AND ({key} < ?2 OR ({key} = ?2 AND id < ?3)) ORDER BY {key} DESC, id DESC LIMIT ?4"
         ))?;
-        let rows = statement.query_map(params![inbox, at, id, limit as i64], row_to_item)?;
-        rows.map(|item| item.map(|item| ItemRow { unread: !archived && item.last_event_at > seen, item })).collect::<Result<_, _>>().map_err(Into::into)
+        let rows = statement.query_map(params![inbox, at, id, limit as i64], |row| Ok(ItemRow { unread: !archived && row.get("unread")?, item: row_to_item(row)? }))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
-    /// The open items in the inbox and how many of them are newer than its mark. An archived item is neither.
+    /// The open items in the inbox and how many of them are unread. An archived item is neither.
     pub fn counts(&self, inbox: &str) -> Result<Counts, InboxError> {
-        let seen = self.seen_up_to(LOCAL, inbox)?;
         let (open, unread): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(last_event_at > ?2), 0) FROM items WHERE archived_at IS NULL AND id IN (SELECT item_id FROM memberships WHERE inbox = ?1)",
-            params![inbox, seen],
+            "SELECT COUNT(*), COALESCE(SUM(last_event_at > read_up_to), 0) FROM items WHERE archived_at IS NULL AND id IN (SELECT item_id FROM memberships WHERE inbox = ?1)",
+            params![inbox],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         Ok(Counts { unread: unread as u64, open: open as u64 })
     }
 
-    /// Every item before this moment of the inbox counts as read. 0 for an inbox never marked.
-    pub fn seen_up_to(&self, machine: &str, inbox: &str) -> Result<i64, InboxError> {
-        Ok(self.conn.query_row("SELECT seen_up_to FROM marks WHERE machine = ? AND inbox = ?", params![machine, inbox], |row| row.get(0)).optional()?.unwrap_or(0))
+    /// Marks every item of an inbox read as it was at `up_to`: a newer change stays unread, and nothing turns unread. An item has one mark
+    /// for all its inboxes. Returns the inboxes where that changed something, sorted.
+    pub fn mark_inbox(&mut self, inbox: &str, up_to: i64) -> Result<Vec<String>, InboxError> {
+        let tx = self.conn.transaction()?;
+        let due = "read_up_to < MIN(last_event_at, ?2) AND id IN (SELECT item_id FROM memberships WHERE inbox = ?1)";
+        let changed = tx
+            .prepare(&format!("SELECT DISTINCT inbox FROM memberships WHERE item_id IN (SELECT id FROM items WHERE {due}) ORDER BY inbox"))?
+            .query_map(params![inbox, up_to], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        tx.execute(&format!("UPDATE items SET read_up_to = MIN(last_event_at, ?2) WHERE {due}"), params![inbox, up_to])?;
+        tx.commit()?;
+        Ok(changed)
     }
 
-    pub fn set_seen(&mut self, inbox: &str, up_to: i64) -> Result<(), InboxError> {
-        self.conn
-            .execute("INSERT INTO marks (machine, inbox, seen_up_to) VALUES (?, ?, ?) ON CONFLICT (machine, inbox) DO UPDATE SET seen_up_to = excluded.seen_up_to", params![LOCAL, inbox, up_to])?;
-        Ok(())
+    /// Whether an open item changed after its read mark.
+    pub fn is_unread(&self, id: &str) -> Result<bool, InboxError> {
+        Ok(self.conn.query_row("SELECT archived_at IS NULL AND last_event_at > read_up_to FROM items WHERE id = ?", params![id], |row| row.get(0)).optional()?.unwrap_or(false))
+    }
+
+    /// Marks an item read or unread. A read takes the item only as the reader saw it, at `up_to`: a newer change stays unread. Returns the
+    /// inboxes that hold it, sorted, or none when it was marked so already.
+    pub fn mark_item(&mut self, id: &str, read: bool, up_to: Option<i64>) -> Result<Vec<String>, InboxError> {
+        self.get(id)?;
+        let moved = if read {
+            self.conn.execute("UPDATE items SET read_up_to = MIN(last_event_at, ?2) WHERE id = ?1 AND read_up_to < MIN(last_event_at, ?2)", params![id, up_to.unwrap_or(i64::MAX)])?
+        } else {
+            self.conn.execute("UPDATE items SET read_up_to = last_event_at - 1 WHERE id = ? AND read_up_to >= last_event_at", params![id])?
+        };
+        if moved == 0 { Ok(Vec::new()) } else { self.inboxes_of(id) }
     }
 }
 
@@ -1307,8 +1344,8 @@ mod tests {
             conn.execute("INSERT INTO marks (machine, inbox, seen_up_to) VALUES ('local', 'in-1', 1796464800000)", []).unwrap();
         }
         let mut store = InboxStore::open(&path).unwrap();
-        assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent }]);
-        assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 5 }, "the seen mark and the archive stay");
+        assert_eq!(store.inboxes().unwrap(), [InboxRecord { id: "in-1".into(), title: "Mine".into(), folder: None, position: 0, created_at: 5, notify: FeedNotify::Urgent, cards: FeedCards::Full }]);
+        assert_eq!(store.counts("in-1").unwrap(), Counts { unread: 0, open: 5 }, "what was read and the archive stay");
         for (id, key_kind, scope, key, _, _, _, _, payload) in &old[..5] {
             let item = store.get(id).unwrap();
             assert_eq!(item.card, Card::from_message(payload), "{id}");
@@ -1354,6 +1391,88 @@ mod tests {
         assert_eq!(store.posted_pulls(POST).unwrap().len(), 1);
         store.confirm_state(&id, "merged", 2000).unwrap();
         assert!(store.posted_pulls(POST).unwrap().is_empty(), "a merged pull request archives, wherever its card came from");
+    }
+
+    /// A database as v0.1.347 left it: a feed that was read up to a time, one that never was, a card in both, an archived one, and a card
+    /// in no feed.
+    #[test]
+    fn the_marks_of_feeds_move_to_their_cards_and_nothing_old_turns_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before_marks = 11;
+            for (index, sql) in MIGRATIONS[..before_marks].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO inboxes (machine, id, title, folder, position, created_at, notify) VALUES ('local', 'in-read', 'Read', NULL, 0, 1, 'muted'), ('local', 'in-new', 'New', NULL, 1, 1, 'urgent');
+                 INSERT INTO marks (machine, inbox, seen_up_to) VALUES ('local', 'in-read', 2000);",
+            )
+            .unwrap();
+            for (id, at, archived) in [("i1", 1000, None), ("i2", 2000, None), ("i3", 3000, None), ("i4", 4000, Some(4500)), ("i5", 1500, None), ("i6", 1000, None)] {
+                conn.execute(
+                    "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, first_seen_at, last_event_at, archived_at) VALUES (?1, 'local', 'post', 'in-read', ?1, ?1, '', 'note', '', ?2, ?2, ?3)",
+                    params![id, at, archived],
+                )
+                .unwrap();
+            }
+            for (inbox, id) in [("in-read", "i1"), ("in-read", "i2"), ("in-read", "i3"), ("in-read", "i4"), ("in-new", "i1"), ("in-new", "i5")] {
+                conn.execute("INSERT INTO memberships (inbox, item_id, source) VALUES (?, ?, 'post')", params![inbox, id]).unwrap();
+            }
+        }
+        let mut store = InboxStore::open(&path).unwrap();
+        let unread = |store: &InboxStore, inbox: &str| store.list(inbox, false, 10, None).unwrap().into_iter().filter(|row| row.unread).map(|row| row.item.id).collect::<Vec<_>>();
+        assert_eq!((unread(&store, "in-read"), unread(&store, "in-new")), (vec!["i3".to_owned()], vec!["i5".to_owned()]), "a card that was read in one feed is read");
+        assert_eq!(store.counts("in-read").unwrap(), Counts { unread: 1, open: 3 });
+        let feed = store.inbox("in-read").unwrap();
+        assert_eq!((feed.notify, feed.cards), (FeedNotify::Muted, FeedCards::Full));
+        store.set_archived("i4", false, 5000).unwrap();
+        assert_eq!(unread(&store, "in-read"), ["i4", "i3"], "an archived card that changed after the mark comes back unread, as before");
+        store.replace_source("w/a", &["in-new".to_owned()], &["i6".to_owned()], &[]).unwrap();
+        assert_eq!(unread(&store, "in-new"), ["i5"], "a card that was in no feed comes back read");
+        drop(store);
+        let again = InboxStore::open(&path).unwrap();
+        assert_eq!((unread(&again, "in-read"), unread(&again, "in-new")), (vec!["i4".to_owned(), "i3".to_owned()], vec!["i5".to_owned()]), "a second start changes nothing");
+    }
+
+    #[test]
+    fn a_card_has_one_mark_for_all_its_feeds() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (one, _) = store.upsert(&observation("a#1", "One", 1000), 1).unwrap();
+        let (two, _) = store.upsert(&observation("a#2", "Two", 2000), 1).unwrap();
+        for (inbox, id) in [("w/in", &one), ("w/in", &two), ("w/other", &two), ("w/apart", &one)] {
+            store.conn.execute("INSERT INTO memberships (inbox, item_id, source) VALUES (?, ?, 'w/a')", params![inbox, id]).unwrap();
+        }
+        let unread = |store: &InboxStore| ["w/in", "w/other", "w/apart"].map(|inbox| store.counts(inbox).unwrap().unread);
+        assert_eq!(store.mark_item(&two, true, Some(2000)).unwrap(), ["w/in", "w/other"]);
+        assert_eq!(unread(&store), [1, 0, 1], "only that card, in both feeds");
+        assert_eq!(store.mark_item(&two, true, None).unwrap(), Vec::<String>::new(), "a second read changes nothing");
+
+        store.upsert(&observation("a#2", "Two, changed", 3000), 1).unwrap();
+        assert_eq!(unread(&store), [2, 1, 1], "a change after the mark is unread again");
+        store.mark_item(&two, true, Some(2000)).unwrap();
+        assert_eq!(unread(&store), [2, 1, 1], "a reader who saw the old card has not read the change");
+
+        assert_eq!(store.mark_inbox("w/in", 2500).unwrap(), ["w/apart", "w/in", "w/other"], "a card read in one feed is read in its others");
+        assert_eq!(unread(&store), [1, 1, 0]);
+        assert_eq!(store.mark_item(&one, false, None).unwrap(), ["w/apart", "w/in"]);
+        store.mark_inbox("w/other", 9000).unwrap();
+        assert_eq!(store.list("w/in", false, 10, None).unwrap().iter().map(|row| row.unread).collect::<Vec<_>>(), [false, true], "older cards can be unread below a read one");
+        store.mark_inbox("w/in", 1).unwrap();
+        assert_eq!(unread(&store), [1, 0, 1], "an early time turns nothing unread");
+        assert!(matches!(store.mark_item("i-none", true, None), Err(InboxError::NotFound(_))));
+    }
+
+    #[test]
+    fn a_feed_keeps_how_much_of_a_card_it_shows() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let id = store.create_inbox("CI", None, 1).unwrap().id;
+        assert_eq!(store.inbox(&id).unwrap().cards, FeedCards::Full);
+        store.update_inbox(&id, InboxPatch { cards: Some(FeedCards::Short), ..InboxPatch::default() }).unwrap();
+        store.update_inbox(&id, InboxPatch { title: Some("Builds"), ..InboxPatch::default() }).unwrap();
+        assert_eq!(store.inbox(&id).unwrap().cards, FeedCards::Short);
     }
 
     #[test]
@@ -1567,9 +1686,8 @@ mod tests {
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
         store.replace_source("wf-a/prs", std::slice::from_ref(&mine.id), std::slice::from_ref(&one), &[]).unwrap();
         store.replace_source("wf-a/prs", std::slice::from_ref(&loose.id), std::slice::from_ref(&one), &[]).unwrap();
-        store.set_seen(&mine.id, 5).unwrap();
         store.delete_inbox(&mine.id).unwrap();
-        assert_eq!((store.has_inbox(&mine.id).unwrap(), store.seen_up_to("local", &mine.id).unwrap()), (false, 0));
+        assert!(!store.has_inbox(&mine.id).unwrap());
         assert_eq!(store.inboxes_of(&one).unwrap(), [loose.id.clone()], "the item stays in the other inbox");
         assert!(matches!(store.delete_inbox(&mine.id), Err(InboxError::NotFound(_))));
     }
@@ -1592,27 +1710,26 @@ mod tests {
         let (build, _) = store.upsert(&exec, 1).unwrap();
         store.replace_source("work/prs", &inboxes(&["work/mine"]), std::slice::from_ref(&one), &[]).unwrap();
         store.replace_source("work/builds", &inboxes(&["work/mine"]), std::slice::from_ref(&build), &[]).unwrap();
-        store.set_seen("work/mine", 7).unwrap();
+        store.mark_item(&one, true, None).unwrap();
         store.kv_commit("work", &[("split".into(), "k".into(), Some("1".into()), None)]).unwrap();
         let migration = Migration {
             sheets: vec![SheetMove { sheet: "work".into(), workflow: "wf-aaaaaaaa".into() }],
             folders: vec![FolderRecord { id: "fo-bbbbbbbb".into(), name: "PRs".into(), parent: None, position: 0, collapsed: false }],
             inboxes: vec![InboxMove { from: "work/mine".into(), id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()) }],
         };
-        assert_eq!(store.count_migration(&migration).unwrap(), MigrationCounts { memberships: 2, marks: 1, exec_items: 1, kv_rows: 1 });
+        assert_eq!(store.count_migration(&migration).unwrap(), MigrationCounts { memberships: 2, exec_items: 1, kv_rows: 1 });
         assert_eq!(store.inboxes().unwrap().len(), 0, "counting writes nothing");
 
         store.apply_migration(&migration, 99).unwrap();
         store.apply_migration(&migration, 100).unwrap();
-        assert_eq!(store.counts("in-cccccccc").unwrap().open, 2);
-        assert_eq!(store.seen_up_to("local", "in-cccccccc").unwrap(), 7);
+        assert_eq!(store.counts("in-cccccccc").unwrap(), Counts { unread: 1, open: 2 });
         assert_eq!(store.get(&build).unwrap().key_scope, "wf-aaaaaaaa/builds");
         assert_eq!(store.get(&one).unwrap().key_scope, "github.com", "a github item's scope is its host");
         assert_eq!(store.kv_get("wf-aaaaaaaa", "split", "k", 0).unwrap().as_deref(), Some("1"));
         assert_eq!(store.absent_members("wf-aaaaaaaa/builds", &[]).unwrap().len(), 1);
         assert_eq!(
             store.inboxes().unwrap(),
-            [InboxRecord { id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()), position: 0, created_at: 99, notify: FeedNotify::Urgent }]
+            [InboxRecord { id: "in-cccccccc".into(), title: "Mine".into(), folder: Some("fo-bbbbbbbb".into()), position: 0, created_at: 99, notify: FeedNotify::Urgent, cards: FeedCards::Full }]
         );
         assert_eq!(store.count_migration(&migration).unwrap(), MigrationCounts::default());
     }
@@ -1643,17 +1760,15 @@ mod tests {
         store.replace_source("w/a", &inboxes(&["w/in", "w/other"]), &[one, two.clone()], &[]).unwrap();
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 2, open: 2 }, "no mark: everything is unread");
 
-        store.set_seen("w/in", 1000).unwrap();
+        store.mark_inbox("w/in", 1000).unwrap();
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 1, open: 2 }, "an item at the mark is read");
-        assert_eq!(store.counts("w/other").unwrap().unread, 2, "each inbox has its own mark");
         let rows = store.list("w/in", false, 10, None).unwrap();
         assert_eq!(rows.iter().map(|r| (r.item.card.title.as_str(), r.unread)).collect::<Vec<_>>(), [("Two", true), ("One", false)]);
 
         store.upsert(&observation("a/b#1", "One again", 3000), 5).unwrap();
         assert_eq!(store.counts("w/in").unwrap().unread, 2, "a change after the mark is unread again");
-        store.set_seen("w/in", 3000).unwrap();
+        store.mark_inbox("w/in", 3000).unwrap();
         assert_eq!(store.counts("w/in").unwrap().unread, 0);
-        assert_eq!(store.seen_up_to(LOCAL, "w/in").unwrap(), 3000);
     }
 
     #[test]
@@ -1788,6 +1903,7 @@ mod tests {
         assert!(store.set_archived(&id, true, 10_000).unwrap().changed);
         assert!(store.set_archived(&id, false, 11_000).unwrap().changed);
         assert_eq!(store.get(&id).unwrap().archived_at, None);
+        assert!(!store.is_unread(&id).unwrap(), "archiving a card reads it, so it comes back read");
         assert!(!store.set_archived(&id, false, 12_000).unwrap().changed);
         assert!(matches!(store.set_archived("i-nothere0", true, 1), Err(InboxError::NotFound(_))));
     }
@@ -1818,7 +1934,7 @@ mod tests {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (id, _) = store.upsert(&exec_item("x1", "open"), 5000).unwrap();
         store.replace_source("w/e", &inboxes(&["w/in"]), std::slice::from_ref(&id), &[]).unwrap();
-        store.set_seen("w/in", 5000).unwrap();
+        store.mark_inbox("w/in", 5000).unwrap();
         assert_eq!(store.upsert(&exec_item("x1", "open"), 6000).unwrap().1, Outcome::Unchanged, "no time of its own: no change, no new time");
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 0, open: 1 });
         assert_eq!(store.confirm_state(&id, "resolved", 7000).unwrap(), Outcome::Updated);

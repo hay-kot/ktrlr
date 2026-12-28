@@ -812,9 +812,8 @@ pub struct WorkflowMigrateOut {
     pub sheets: Vec<MigratedSheet>,
     /// The folder names the inbox nodes gave, one folder each.
     pub folders: Vec<String>,
-    /// Rows `inbox.db` rewrites: memberships (inbox and source ids), seen marks, exec items (their scope) and script `kv` rows.
+    /// Rows `inbox.db` rewrites: memberships (inbox and source ids), exec items (their scope) and script `kv` rows.
     pub memberships: u64,
-    pub marks: u64,
     pub exec_items: u64,
     pub kv_rows: u64,
     /// Tagged inboxes and folders in `sessions.db` that move to the new ids.
@@ -831,7 +830,7 @@ impl Op for WorkflowMigrate {
         toolset: TOOLSET,
         summary: "Turn the old inbox sheets into workflows and inboxes with generated ids",
         guidance: "The daemon runs this once at start, when `inbox/*.yaml` exists and `workflows/` does not (set KTRLR_WORKFLOW_MIGRATE=manual in the daemon's environment to skip that and run it with this op). \
-                   Each sheet becomes a workflow with a generated id; each inbox node becomes an inbox, and each distinct folder name becomes a folder. Items, events, seen marks, tags and script `kv` rows follow to the new ids. \
+                   Each sheet becomes a workflow with a generated id; each inbox node becomes an inbox, and each distinct folder name becomes a folder. Items, events, read marks, tags and script `kv` rows follow to the new ids. \
                    The sheet files are renamed to `.yaml.migrated`: nothing is deleted. With dry_run it prints the plan and the row counts and changes nothing.",
     };
     type In = WorkflowMigrateIn;

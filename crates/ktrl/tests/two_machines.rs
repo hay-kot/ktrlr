@@ -4142,8 +4142,8 @@ fn two_machines_inbox_list() {
     assert_eq!(
         all["inboxes"],
         json!([
-            {"id": "local/in-same0001", "machine": "local", "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "tags": [], "folder_tags": []},
-            {"id": "box/in-same0001", "machine": REMOTE, "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "tags": [], "folder_tags": []}
+            {"id": "local/in-same0001", "machine": "local", "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "cards": "full", "tags": [], "folder_tags": []},
+            {"id": "box/in-same0001", "machine": REMOTE, "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "notify": "urgent", "cards": "full", "tags": [], "folder_tags": []}
         ])
     );
     let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
@@ -4258,7 +4258,8 @@ fn two_machines_inbox_seen() {
     assert_eq!((all["inboxes"][0]["unread"].as_u64(), all["inboxes"][1]["unread"].as_u64()), (Some(1), Some(0)), "only box's inbox is marked: {all}");
 
     let again = machines.local.json(&["inbox", "seen", "in-same0001", "--machine", REMOTE, "--up-to", "0"]);
-    assert_eq!((again["machine"].as_str(), again["unread"].as_u64()), (Some(REMOTE), Some(1)), "{again}");
+    assert_eq!((again["machine"].as_str(), again["unread"].as_u64()), (Some(REMOTE), Some(0)), "an early time turns nothing unread: {again}");
+    machines.local.json(&["inbox", "item", "mark", "box/i-same0001", "--read", "false"]);
     let local = machines.local.json(&["inbox", "seen", "in-same0001"]);
     assert_eq!((local["machine"].as_str(), local["inbox"].as_str(), local["unread"].as_u64()), (Some("local"), Some("local/in-same0001"), Some(0)), "a bare id is local: {local}");
     assert_eq!(machines.remote.json(&["inbox", "list"])["inboxes"][0]["unread"], 1, "box is untouched by the local mark");
@@ -4930,6 +4931,39 @@ fn two_machines_inbox_item_archive() {
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let missing = machines.local.run(&["inbox", "item", "archive", "box/i-nothere0"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_inbox_item_mark() {
+    let machines = inbox_machines();
+    let unread = |id: &str| {
+        let all = machines.local.json(&["inbox", "list"]);
+        all["inboxes"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["unread"].as_u64().unwrap()
+    };
+    let before = (unread("local/in-same0001"), unread("box/in-same0001"));
+    let read = machines.local.json(&["inbox", "item", "mark", "box/i-same0001"]);
+    assert_eq!((read["id"].as_str(), read["machine"].as_str(), read["inboxes"].clone()), (Some("box/i-same0001"), Some(REMOTE), json!(["box/in-same0001"])), "{read}");
+    assert_eq!((unread("local/in-same0001"), unread("box/in-same0001")), (before.0, before.1 - 1), "only box's item was read");
+    machines.local.json(&["inbox", "item", "mark", "i-same0001", "--read", "false", "--machine", REMOTE]);
+    assert_eq!(unread("box/in-same0001"), before.1);
+
+    let unread_rows = |titled: &str| {
+        let rows = machines.local.json(&["notification", "list"]);
+        rows["notifications"].as_array().unwrap().iter().filter(|row| row["title"] == titled && row["read_at"].is_null()).count()
+    };
+    let posted = machines.local.json(&["inbox", "item", "post", "box/in-same0001", "Disk full", "--urgent"]);
+    test_support::poll("the hub to keep box's notification", Duration::from_millis(50), || (unread_rows("Disk full") == 1).then_some(()));
+    machines.local.json(&["inbox", "item", "mark", posted["id"].as_str().unwrap(), "--read", "false"]);
+    assert_eq!(unread_rows("Disk full"), 1, "marking it unread reads nothing");
+    let read = machines.local.json(&["inbox", "item", "mark", posted["id"].as_str().unwrap()]);
+    assert_eq!((read["unread"].as_bool(), read["cleared"].clone()), (Some(false), json!([])), "box's other item is unread still: {read}");
+    assert_eq!(unread_rows("Disk full"), 0, "a read on box reads the hub's own row");
+
+    let here = machines.local.json(&["inbox", "item", "mark", "i-same0001"]);
+    assert_eq!((here["id"].as_str(), here["machine"].as_str()), (Some("local/i-same0001"), Some("local")), "a bare id is local: {here}");
+    assert_eq!(unread("box/in-same0001"), before.1, "box is untouched");
+    let clash = machines.local.run(&["inbox", "item", "mark", "box/i-same0001", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
 }
 
 #[test]

@@ -7053,7 +7053,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert_eq!(listed["machines"][0]["name"], "local");
     assert_eq!(
         listed["inboxes"],
-        json!([{"id": qualified, "machine": "local", "title": "My PRs", "folder": folder["id"], "position": 0, "unread": 2, "open": 2, "notify": "urgent", "tags": [], "folder_tags": []}]),
+        json!([{"id": qualified, "machine": "local", "title": "My PRs", "folder": folder["id"], "position": 0, "unread": 2, "open": 2, "notify": "urgent", "cards": "full", "tags": [], "folder_tags": []}]),
         "{listed}"
     );
     assert_eq!(listed["folders"][0]["name"], "Pull requests");
@@ -7105,8 +7105,23 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert_eq!((seen["unread"].clone(), seen["open"].clone()), (json!(0), json!(2)), "{seen}");
     sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0);
     assert_eq!(kind(&conn.call("inbox.seen", json!({"inbox": "in-nowhere0"})).unwrap_err()), "not_found");
+    conn.call("inbox_item.mark", json!({"item": id, "read": false})).unwrap();
     let earlier = conn.call("inbox.seen", json!({"inbox": mine, "up_to": 1_796_464_800_000_i64})).unwrap();
-    assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
+    assert_eq!(earlier["unread"], 1, "an item that changed later stays unread: {earlier}");
+
+    let read = conn.call("inbox_item.mark", json!({"item": id, "up_to": first["last_event_at"]})).unwrap();
+    assert_eq!(read, json!({"id": id, "machine": "local", "unread": false, "inboxes": [qualified], "cleared": [qualified]}));
+    sub.event_matching(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0);
+    let again = conn.call("inbox_item.mark", json!({"item": id, "read": false})).unwrap();
+    assert_eq!(again["inboxes"], json!([qualified]));
+    let marks = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap();
+    assert_eq!((marks["items"][0]["unread"].clone(), marks["items"][1]["unread"].clone()), (json!(true), json!(false)), "{marks}");
+    assert_eq!(kind(&conn.call("inbox_item.mark", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
+
+    let short = conn.call("inbox.update", json!({"inbox": qualified, "cards": "short"})).unwrap();
+    assert_eq!((short["cards"].as_str(), short["notify"].as_str()), (Some("short"), Some("urgent")), "{short}");
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["cards"] == "short");
 
     // A bad edit keeps the last good workflow, writes the error beside the file and says so on the config topic.
     write_workflow(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
@@ -7695,7 +7710,7 @@ fn seed_old_sheet(paths: &Paths, store: &mut sessions::SessionStore) {
     let (one, _) = inbox.upsert(&item("acme/app#1", 1000), 1).unwrap();
     let (two, _) = inbox.upsert(&item("acme/app#2", 2000), 1).unwrap();
     inbox.replace_source("work/prs", &["work/mine".to_owned()], &[one, two], &[]).unwrap();
-    inbox.set_seen("work/mine", 1500).unwrap();
+    inbox.mark_inbox("work/mine", 1500).unwrap();
     store.set_item_tags(("local", sessions::ItemKind::Inbox, "work/mine"), &["team".to_owned()]).unwrap();
     store.set_item_tags(("local", sessions::ItemKind::Folder, "work/Pull requests"), &["ci".to_owned()]).unwrap();
 }
@@ -7738,8 +7753,8 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
 
     let plan = conn.call("workflow.migrate", json!({"dry_run": true})).unwrap();
     assert_eq!(
-        (plan["pending"].clone(), plan["dry_run"].clone(), plan["memberships"].clone(), plan["marks"].clone(), plan["tagged"].clone(), plan["folders"].clone()),
-        (json!(true), json!(true), json!(2), json!(1), json!(2), json!(["Pull requests"])),
+        (plan["pending"].clone(), plan["dry_run"].clone(), plan["memberships"].clone(), plan["tagged"].clone(), plan["folders"].clone()),
+        (json!(true), json!(true), json!(2), json!(2), json!(["Pull requests"])),
         "{plan}"
     );
     assert_eq!((plan["sheets"][0]["sheet"].as_str(), plan["sheets"][0]["workflow"].as_str()), (Some("work"), Some("wf-<new>")), "{plan}");
@@ -8237,6 +8252,38 @@ fn a_workflow_that_delivers_many_cards_at_once_raises_one_row_that_counts_them()
     wait_until("the cards to land and notify", || !notify_rows(&mut conn).is_empty());
     let rows = notify_rows(&mut conn);
     assert_eq!((rows.len(), rows[0]["title"].as_str(), rows[0]["item"].clone()), (1, Some("5 new in Builds"), Value::Null), "{rows:?}");
+
+    let listed = conn.call("inbox_item.list", json!({"inbox": ci})).unwrap();
+    let ids: Vec<Value> = listed["items"].as_array().unwrap().iter().map(|item| item["id"].clone()).collect();
+    for id in &ids[1..] {
+        conn.call("inbox_item.mark", json!({"item": id})).unwrap();
+    }
+    assert_eq!(notify_rows(&mut conn)[0]["read_at"], Value::Null, "one card is not read yet");
+    conn.call("inbox_item.mark", json!({"item": ids[0]})).unwrap();
+    assert!(notify_rows(&mut conn)[0]["read_at"].is_string(), "reading the last card reads the row that counted them");
+}
+
+#[test]
+fn a_read_or_an_archive_of_a_card_reads_its_notification_but_not_one_the_reader_did_not_see() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let feed = new_inbox(&mut conn, "Lab");
+    conn.call("inbox.update", json!({"inbox": feed, "notify": "every"})).unwrap();
+    let post = |conn: &mut Conn, key: &str, level: &str| conn.call("inbox_item.post", json!({"inbox": feed, "title": format!("{key} {level}"), "key": key, "level": level})).unwrap()["id"].clone();
+    let shown_at = |conn: &mut Conn| conn.call("inbox_item.list", json!({"inbox": feed})).unwrap()["items"][0]["last_event_at"].as_i64().unwrap();
+    let unread = |conn: &mut Conn| notify_rows(conn).iter().filter(|row| row["read_at"].is_null()).map(|row| row["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    let disk = post(&mut conn, "Disk", "info");
+    let seen = shown_at(&mut conn);
+    conn.call("inbox_item.mark", json!({"item": disk})).unwrap();
+    assert!(unread(&mut conn).is_empty());
+    wait_until("a later clock", || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 > seen);
+    post(&mut conn, "Disk", "error");
+    let stale = conn.call("inbox_item.mark", json!({"item": disk, "up_to": seen})).unwrap();
+    assert_eq!(stale["unread"], true, "{stale}");
+    assert_eq!(unread(&mut conn), ["Disk error"], "the reader saw the card before it failed");
+    conn.call("inbox_item.archive", json!({"item": disk})).unwrap();
+    assert!(unread(&mut conn).is_empty(), "archiving a card reads it");
 }
 
 #[test]

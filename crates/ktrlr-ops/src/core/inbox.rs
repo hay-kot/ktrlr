@@ -77,6 +77,35 @@ impl From<card::FeedNotify> for InboxNotify {
     }
 }
 
+/// How much of a card an inbox's list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum InboxCards {
+    /// The whole card. Only a very long text is cut, and opens in place.
+    #[default]
+    Full,
+    /// The title and two lines. The rest shows beside the list.
+    Short,
+}
+
+impl From<InboxCards> for card::FeedCards {
+    fn from(cards: InboxCards) -> Self {
+        match cards {
+            InboxCards::Full => card::FeedCards::Full,
+            InboxCards::Short => card::FeedCards::Short,
+        }
+    }
+}
+
+impl From<card::FeedCards> for InboxCards {
+    fn from(cards: card::FeedCards) -> Self {
+        match cards {
+            card::FeedCards::Full => InboxCards::Full,
+            card::FeedCards::Short => InboxCards::Short,
+        }
+    }
+}
+
 /// What happened: it sets the card's word and colour. How loud a card is, is `urgent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -194,11 +223,13 @@ pub struct InboxRow {
     pub folder: Option<String>,
     /// Where the inbox sits among the others: lower first.
     pub position: i64,
-    /// Open items newer than the inbox's seen mark.
+    /// Open items that changed after their read mark.
     pub unread: u64,
     /// Items that are not archived.
     pub open: u64,
     pub notify: InboxNotify,
+    /// How much of a card its list shows.
+    pub cards: InboxCards,
     /// The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.
     pub tags: Vec<String>,
     /// The tags of the inbox's folder and of the folders around it, each once, empty when it sits in none.
@@ -280,6 +311,8 @@ pub struct InboxCreateOut {
     pub title: String,
     pub folder: Option<String>,
     pub notify: InboxNotify,
+    /// How much of a card its list shows.
+    pub cards: InboxCards,
 }
 
 pub struct InboxCreate;
@@ -323,6 +356,10 @@ pub struct InboxUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub notify: Option<InboxNotify>,
+    /// How much of a card its list shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub cards: Option<InboxCards>,
     /// The machine that holds the inbox. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -333,8 +370,8 @@ impl Validate for InboxUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_inbox(&self.inbox)?;
-        if self.title.is_none() && self.folder.is_none() && self.position.is_none() && self.before.is_none() && self.notify.is_none() {
-            return Err(invalid("give a title, a folder, a position, before or notify"));
+        if self.title.is_none() && self.folder.is_none() && self.position.is_none() && self.before.is_none() && self.notify.is_none() && self.cards.is_none() {
+            return Err(invalid("give a title, a folder, a position, before, notify or cards"));
         }
         if self.before.is_some() && self.position.is_some() {
             return Err(invalid("give a position or before, not both"));
@@ -360,8 +397,8 @@ impl Op for InboxUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox, move it, or set which of its cards notify",
-        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling) and notify (every, urgent or muted; a new inbox is on urgent). The id never changes. A folder must be on the same machine as the inbox.",
+        summary: "Rename an inbox, move it, or set which of its cards notify and how much of them it shows",
+        guidance: "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox.",
     };
     type In = InboxUpdateIn;
     type Out = InboxCreateOut;
@@ -403,7 +440,7 @@ impl Op for InboxDelete {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Delete an inbox with its memberships, seen mark and tags",
+        summary: "Delete an inbox with its memberships and tags",
         guidance: "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs.",
     };
     type In = InboxDeleteIn;
@@ -615,7 +652,7 @@ pub struct InboxItemRow {
     pub card: InboxCard,
     /// When the item last changed at its source, in milliseconds since the Unix epoch.
     pub last_event_at: i64,
-    /// Newer than the inbox's seen mark. An archived item is never unread.
+    /// It changed after its read mark. An archived item is never unread.
     pub unread: bool,
     /// When the item was archived, in milliseconds since the Unix epoch. Null for an open item.
     pub archived_at: Option<i64>,
@@ -648,7 +685,7 @@ impl Op for InboxItemList {
         toolset: TOOLSET,
         summary: "List the items of one inbox, newest first",
         guidance: "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. \
-                   Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). \
+                   Each open item says whether it is unread: it changed after its read mark, which inbox_item.mark and inbox.seen set. \
                    Page with limit and the next cursor of the answer; one with large cards holds fewer than limit.",
     };
     type In = InboxItemListIn;
@@ -796,7 +833,7 @@ pub struct InboxSeenIn {
     /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
-    /// Mark everything up to this time as seen, in milliseconds since the Unix epoch. Default: now.
+    /// Mark the cards read as they were at this time, in milliseconds since the Unix epoch. Default: now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub up_to: Option<i64>,
@@ -821,7 +858,6 @@ impl Validate for InboxSeenIn {
 pub struct InboxSeenOut {
     pub machine: String,
     pub inbox: String,
-    pub seen_up_to: i64,
     pub unread: u64,
     pub open: u64,
 }
@@ -834,9 +870,9 @@ impl Op for InboxSeen {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Mark an inbox seen up to a time",
-        guidance: "An item is unread in an inbox when it changed after the inbox's mark. Without up_to the mark is now, which reads everything. \
-                   An earlier up_to moves the mark back, so newer items show as unread again.",
+        summary: "Mark every item of an inbox read",
+        guidance: "Marks each item read, in the other inboxes that hold it too. An item that changed after up_to (default now) stays unread, and one that changes later is unread again. \
+                   Nothing turns unread: inbox_item.mark with read false does that for one item.",
     };
     type In = InboxSeenIn;
     type Out = InboxSeenOut;
@@ -1096,6 +1132,73 @@ impl Op for InboxItemArchive {
     type Out = InboxItemArchiveOut;
 }
 
+fn read_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxItemMarkIn {
+    /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.
+    #[arg(index = 1)]
+    pub item: String,
+    /// True (the default) marks the item read, false marks it unread.
+    #[serde(default = "read_default")]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub read: bool,
+    /// The `last_event_at` of the item as the reader saw it: a change after it stays unread. Default: the item as it is now. Only with `read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub up_to: Option<i64>,
+    /// The machine that holds the item. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxItemMarkIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.item.trim().is_empty() {
+            return Err(invalid("give the item's id"));
+        }
+        if self.up_to.is_some_and(|at| at < 0) {
+            return Err(invalid("up_to is a time in milliseconds, 0 or more"));
+        }
+        if self.up_to.is_some() && !self.read {
+            return Err(invalid("up_to goes with read"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemMarkOut {
+    pub id: String,
+    pub machine: String,
+    /// Whether the item is unread now. True after a read when it changed later than `up_to`.
+    pub unread: bool,
+    /// The inboxes that hold the item, sorted. Empty when it was marked so already.
+    pub inboxes: Vec<String>,
+    /// The ones of `inboxes` that this read left with nothing unread.
+    pub cleared: Vec<String>,
+}
+
+pub struct InboxItemMark;
+
+impl Op for InboxItemMark {
+    const SPEC: Spec = Spec {
+        name: "inbox_item.mark",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Mark one inbox item read or unread",
+        guidance: "An item has one mark for all its inboxes. An item that changes after its mark is unread again. \
+                   inbox.seen marks a whole inbox. A read also reads the item's notification.",
+    };
+    type In = InboxItemMarkIn;
+    type Out = InboxItemMarkOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1163,7 +1266,16 @@ mod tests {
     #[test]
     fn an_inbox_update_changes_something_and_places_it_one_way() {
         let update = |v: Value| check::<InboxUpdateIn>(v);
-        for change in [json!({"title": "PRs"}), json!({"folder": ""}), json!({"folder": "f-1"}), json!({"position": 2}), json!({"before": ""}), json!({"before": "in-2"}), json!({"notify": "muted"})] {
+        for change in [
+            json!({"title": "PRs"}),
+            json!({"folder": ""}),
+            json!({"folder": "f-1"}),
+            json!({"position": 2}),
+            json!({"before": ""}),
+            json!({"before": "in-2"}),
+            json!({"notify": "muted"}),
+            json!({"cards": "short"}),
+        ] {
             let mut v = json!({"inbox": "in-1"});
             v.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
             assert!(update(v).is_ok(), "{change}");
@@ -1198,6 +1310,17 @@ mod tests {
         assert!(check::<InboxSeenIn>(json!({"inbox": "in-1", "up_to": 1_765_000_000_000_i64})).is_ok());
         assert!(check::<InboxSeenIn>(json!({"inbox": "in-1", "up_to": -1})).is_err());
         assert!(check::<InboxSeenIn>(json!({"inbox": "a/b/c"})).is_err());
+    }
+
+    #[test]
+    fn a_mark_takes_a_time_only_for_a_read() {
+        let mark = |v: Value| check::<InboxItemMarkIn>(v);
+        assert!(serde_json::from_value::<InboxItemMarkIn>(json!({"item": "i-1"})).unwrap().read);
+        assert!(mark(json!({"item": "box/i-1", "up_to": 0})).is_ok());
+        assert!(mark(json!({"item": "i-1", "read": false})).is_ok());
+        for bad in [json!({"item": " "}), json!({"item": "i-1", "up_to": -1}), json!({"item": "i-1", "read": false, "up_to": 5})] {
+            assert!(mark(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

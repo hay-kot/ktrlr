@@ -10,9 +10,14 @@
 
 ### Inbox
 
+#### Features
+
+- [CLI only] `ktrl inbox item mark <id>` marks one card read, and `--read false` marks it unread. `ktrl inbox update <inbox> --cards short` changes how a feed shows its cards.
+
 #### Improvements
 
 - The Inbox section draws its folders as Drive draws files: Drive's folder icons, indent lines and row spacing. It also uses fewer levels. A folder that holds only one folder or one inbox shares that row (**Personal / scaffold**), the machine heading shows only when more than one machine has inboxes, and a folded folder shows the unread count of everything in it. Your folders stay where they are.
+- The daemon keeps one read mark for each card instead of one for each feed, and moves the marks you have on the first start. Update Ktrlr on all your machines and the iPhone together. After this update, an older `ktrl` cannot open the inbox. `inbox.seen` no longer answers `seen_up_to` and no longer turns cards unread with an earlier `up_to` (use `inbox_item.mark` with `read: false`), `inbox.list` always has `cards`, archiving a card reads it, and `workflow.migrate` no longer answers `marks`.
 
 ## [0.1.348] - 2026-12-28
 

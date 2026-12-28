@@ -216,7 +216,7 @@ pub(crate) fn run_at_start(inner: &Arc<Inner>) {
 }
 
 fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError> {
-    let nothing = |pending| WorkflowMigrateOut { machine: LOCAL.to_owned(), dry_run, pending, sheets: Vec::new(), folders: Vec::new(), memberships: 0, marks: 0, exec_items: 0, kv_rows: 0, tagged: 0 };
+    let nothing = |pending| WorkflowMigrateOut { machine: LOCAL.to_owned(), dry_run, pending, sheets: Vec::new(), folders: Vec::new(), memberships: 0, exec_items: 0, kv_rows: 0, tagged: 0 };
     if !pending(inner) {
         return Ok(nothing(false));
     }
@@ -244,7 +244,6 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
             sheets,
             folders: plan.folders.iter().map(|folder| folder.name.clone()).collect(),
             memberships: counts.memberships as u64,
-            marks: counts.marks as u64,
             exec_items: counts.exec_items as u64,
             kv_rows: counts.kv_rows as u64,
             tagged,

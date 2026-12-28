@@ -226,6 +226,27 @@ impl FeedNotify {
     }
 }
 
+/// How much of a card a feed's list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FeedCards {
+    #[default]
+    Full,
+    Short,
+}
+
+impl FeedCards {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FeedCards::Full => "full",
+            FeedCards::Short => "short",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<FeedCards> {
+        [FeedCards::Full, FeedCards::Short].into_iter().find(|cards| cards.as_str() == word)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

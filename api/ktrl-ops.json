@@ -35238,6 +35238,21 @@
       "name": "inbox.create",
       "output_schema": {
         "$defs": {
+          "InboxCards": {
+            "description": "How much of a card an inbox's list shows.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "The whole card. Only a very long text is cut, and opens in place.",
+                "type": "string"
+              },
+              {
+                "const": "short",
+                "description": "The title and two lines. The rest shows beside the list.",
+                "type": "string"
+              }
+            ]
+          },
           "InboxNotify": {
             "description": "Which cards of an inbox notify, in the bell and on the desktop.",
             "oneOf": [
@@ -35261,6 +35276,10 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "cards": {
+            "$ref": "#/$defs/InboxCards",
+            "description": "How much of a card its list shows."
+          },
           "folder": {
             "type": [
               "string",
@@ -35285,7 +35304,8 @@
           "id",
           "machine",
           "title",
-          "notify"
+          "notify",
+          "cards"
         ],
         "title": "InboxCreateOut",
         "type": "object"
@@ -35340,7 +35360,7 @@
         "title": "InboxDeleteOut",
         "type": "object"
       },
-      "summary": "Delete an inbox with its memberships, seen mark and tags",
+      "summary": "Delete an inbox with its memberships and tags",
       "toolset": "inbox"
     },
     {
@@ -35410,6 +35430,21 @@
             ],
             "type": "object"
           },
+          "InboxCards": {
+            "description": "How much of a card an inbox's list shows.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "The whole card. Only a very long text is cut, and opens in place.",
+                "type": "string"
+              },
+              {
+                "const": "short",
+                "description": "The title and two lines. The rest shows beside the list.",
+                "type": "string"
+              }
+            ]
+          },
           "InboxNotify": {
             "description": "Which cards of an inbox notify, in the bell and on the desktop.",
             "oneOf": [
@@ -35432,6 +35467,10 @@
           },
           "InboxRow": {
             "properties": {
+              "cards": {
+                "$ref": "#/$defs/InboxCards",
+                "description": "How much of a card its list shows."
+              },
               "folder": {
                 "description": "The id of the folder the inbox sits in (`<machine>/fo-...`), if any.",
                 "type": [
@@ -35479,7 +35518,7 @@
                 "type": "string"
               },
               "unread": {
-                "description": "Open items newer than the inbox's seen mark.",
+                "description": "Open items that changed after their read mark.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -35493,6 +35532,7 @@
               "unread",
               "open",
               "notify",
+              "cards",
               "tags",
               "folder_tags"
             ],
@@ -35623,7 +35663,7 @@
     },
     {
       "effect": "write",
-      "guidance": "An item is unread in an inbox when it changed after the inbox's mark. Without up_to the mark is now, which reads everything. An earlier up_to moves the mark back, so newer items show as unread again.",
+      "guidance": "Marks each item read, in the other inboxes that hold it too. An item that changed after up_to (default now) stays unread, and one that changes later is unread again. Nothing turns unread: inbox_item.mark with read false does that for one item.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -35639,7 +35679,7 @@
             ]
           },
           "up_to": {
-            "description": "Mark everything up to this time as seen, in milliseconds since the Unix epoch. Default: now.",
+            "description": "Mark the cards read as they were at this time, in milliseconds since the Unix epoch. Default: now.",
             "format": "int64",
             "type": [
               "integer",
@@ -35669,10 +35709,6 @@
             "minimum": 0,
             "type": "integer"
           },
-          "seen_up_to": {
-            "format": "int64",
-            "type": "integer"
-          },
           "unread": {
             "format": "uint64",
             "minimum": 0,
@@ -35682,21 +35718,35 @@
         "required": [
           "machine",
           "inbox",
-          "seen_up_to",
           "unread",
           "open"
         ],
         "title": "InboxSeenOut",
         "type": "object"
       },
-      "summary": "Mark an inbox seen up to a time",
+      "summary": "Mark every item of an inbox read",
       "toolset": "inbox"
     },
     {
       "effect": "write",
-      "guidance": "Changes the title, the folder, the place (position, or before to put it ahead of a sibling) and notify (every, urgent or muted; a new inbox is on urgent). The id never changes. A folder must be on the same machine as the inbox.",
+      "guidance": "Changes the title, the folder, the place (position, or before to put it ahead of a sibling), notify (every, urgent or muted; a new inbox is on urgent) and cards (full or short; a new inbox is on full). The id never changes. A folder must be on the same machine as the inbox.",
       "input_schema": {
         "$defs": {
+          "InboxCards": {
+            "description": "How much of a card an inbox's list shows.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "The whole card. Only a very long text is cut, and opens in place.",
+                "type": "string"
+              },
+              {
+                "const": "short",
+                "description": "The title and two lines. The rest shows beside the list.",
+                "type": "string"
+              }
+            ]
+          },
           "InboxNotify": {
             "description": "Which cards of an inbox notify, in the bell and on the desktop.",
             "oneOf": [
@@ -35726,6 +35776,17 @@
               "string",
               "null"
             ]
+          },
+          "cards": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InboxCards"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of a card its list shows."
           },
           "folder": {
             "description": "The folder to move it to, as `<machine>/<id>` or `<id>`. An empty text takes it out of its folder.",
@@ -35782,6 +35843,21 @@
       "name": "inbox.update",
       "output_schema": {
         "$defs": {
+          "InboxCards": {
+            "description": "How much of a card an inbox's list shows.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "The whole card. Only a very long text is cut, and opens in place.",
+                "type": "string"
+              },
+              {
+                "const": "short",
+                "description": "The title and two lines. The rest shows beside the list.",
+                "type": "string"
+              }
+            ]
+          },
           "InboxNotify": {
             "description": "Which cards of an inbox notify, in the bell and on the desktop.",
             "oneOf": [
@@ -35805,6 +35881,10 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "cards": {
+            "$ref": "#/$defs/InboxCards",
+            "description": "How much of a card its list shows."
+          },
           "folder": {
             "type": [
               "string",
@@ -35829,12 +35909,13 @@
           "id",
           "machine",
           "title",
-          "notify"
+          "notify",
+          "cards"
         ],
         "title": "InboxCreateOut",
         "type": "object"
       },
-      "summary": "Rename an inbox, move it, or set which of its cards notify",
+      "summary": "Rename an inbox, move it, or set which of its cards notify and how much of them it shows",
       "toolset": "inbox"
     },
     {
@@ -36208,7 +36289,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). Page with limit and the next cursor of the answer; one with large cards holds fewer than limit.",
+      "guidance": "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. Each open item says whether it is unread: it changed after its read mark, which inbox_item.mark and inbox.seen set. Page with limit and the next cursor of the answer; one with large cards holds fewer than limit.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -36332,7 +36413,7 @@
                 "type": "string"
               },
               "unread": {
-                "description": "Newer than the inbox's seen mark. An archived item is never unread.",
+                "description": "It changed after its read mark. An archived item is never unread.",
                 "type": "boolean"
               },
               "urgent": {
@@ -36393,6 +36474,86 @@
         "type": "object"
       },
       "summary": "List the items of one inbox, newest first",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "An item has one mark for all its inboxes. An item that changes after its mark is unread again. inbox.seen marks a whole inbox. A read also reads the item's notification.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "item": {
+            "description": "The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read": {
+            "default": true,
+            "description": "True (the default) marks the item read, false marks it unread.",
+            "type": "boolean"
+          },
+          "up_to": {
+            "description": "The `last_event_at` of the item as the reader saw it: a change after it stays unread. Default: the item as it is now. Only with `read`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "InboxItemMarkIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.mark",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cleared": {
+            "description": "The ones of `inboxes` that this read left with nothing unread.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inboxes": {
+            "description": "The inboxes that hold the item, sorted. Empty when it was marked so already.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "unread": {
+            "description": "Whether the item is unread now. True after a read when it changed later than `up_to`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "unread",
+          "inboxes",
+          "cleared"
+        ],
+        "title": "InboxItemMarkOut",
+        "type": "object"
+      },
+      "summary": "Mark one inbox item read or unread",
       "toolset": "inbox"
     },
     {
@@ -102696,7 +102857,7 @@
     },
     {
       "effect": "write",
-      "guidance": "The daemon runs this once at start, when `inbox/*.yaml` exists and `workflows/` does not (set KTRLR_WORKFLOW_MIGRATE=manual in the daemon's environment to skip that and run it with this op). Each sheet becomes a workflow with a generated id; each inbox node becomes an inbox, and each distinct folder name becomes a folder. Items, events, seen marks, tags and script `kv` rows follow to the new ids. The sheet files are renamed to `.yaml.migrated`: nothing is deleted. With dry_run it prints the plan and the row counts and changes nothing.",
+      "guidance": "The daemon runs this once at start, when `inbox/*.yaml` exists and `workflows/` does not (set KTRLR_WORKFLOW_MIGRATE=manual in the daemon's environment to skip that and run it with this op). Each sheet becomes a workflow with a generated id; each inbox node becomes an inbox, and each distinct folder name becomes a folder. Items, events, read marks, tags and script `kv` rows follow to the new ids. The sheet files are renamed to `.yaml.migrated`: nothing is deleted. With dry_run it prints the plan and the row counts and changes nothing.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -102809,13 +102970,8 @@
           "machine": {
             "type": "string"
           },
-          "marks": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
           "memberships": {
-            "description": "Rows `inbox.db` rewrites: memberships (inbox and source ids), seen marks, exec items (their scope) and script `kv` rows.",
+            "description": "Rows `inbox.db` rewrites: memberships (inbox and source ids), exec items (their scope) and script `kv` rows.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -102844,7 +103000,6 @@
           "sheets",
           "folders",
           "memberships",
-          "marks",
           "exec_items",
           "kv_rows",
           "tagged"

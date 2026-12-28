@@ -1,4 +1,4 @@
-//! The inbox: items that sources bring in, the inboxes they sit in, and a seen mark per inbox.
+//! The inbox: items that sources bring in, the inboxes they sit in, and a read mark per item.
 //! This crate keeps them in SQLite, reads the workflow files, maps GitHub search answers to items and reads what an exec command prints.
 //! It starts no processes: the daemon polls the sources and writes what they return here.
 

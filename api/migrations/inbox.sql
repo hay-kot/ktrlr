@@ -123,3 +123,12 @@ CREATE TABLE item_images (
   item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, media_type TEXT NOT NULL, bytes BLOB NOT NULL);
 ALTER TABLE inboxes ADD COLUMN notify TEXT NOT NULL DEFAULT 'urgent';
 
+-- ktrlr migration 12
+
+ALTER TABLE items ADD COLUMN read_up_to INTEGER NOT NULL DEFAULT 0;
+UPDATE items SET read_up_to = CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE item_id = items.id) THEN COALESCE((
+  SELECT MIN(items.last_event_at, MAX(marks.seen_up_to)) FROM memberships JOIN marks ON marks.inbox = memberships.inbox WHERE memberships.item_id = items.id), 0)
+  ELSE last_event_at END;
+DROP TABLE marks;
+ALTER TABLE inboxes ADD COLUMN cards TEXT NOT NULL DEFAULT 'full';
+
