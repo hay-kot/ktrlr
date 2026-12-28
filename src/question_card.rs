@@ -55,6 +55,14 @@ pub struct QuestionOption {
     pub description: String,
 }
 
+impl QuestionOption {
+    /// The label without the mark that agents put at its end for the answer they would pick, and whether it had one. The answer goes
+    /// back with the label as it came.
+    fn words(&self) -> (&str, bool) {
+        self.label.strip_suffix(" (Recommended)").map_or((self.label.as_str(), false), |label| (label, true))
+    }
+}
+
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
@@ -254,7 +262,7 @@ impl QuestionCard {
             .detach();
             Field::Lines(field)
         } else {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Other\u{2026}"));
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Reply in your own words"));
             cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => this.advance(cx),
                 // Typed text marks the Other row picked.
@@ -375,8 +383,9 @@ fn number_badge(number: usize, picked: bool) -> Div {
 }
 
 /// The card's fills (Hayden, #18, option B of `designs/2026-12-16-question-card-contrast.html`). In the transcript the
-/// card is a raised panel like the composer. A picked row takes a tint of `foreground`, not `selected`: a theme may set
-/// `selected` opaque at about the `raised` step, where the row would vanish into the card.
+/// card is a raised panel like the composer. A row takes a tint of `foreground` and a border, stronger once picked, so each answer
+/// reads as a button (Hayden, t-ztxojn1x), and not `selected`: a theme may set `selected` opaque at about the `raised` step, where
+/// the row would vanish into the card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Look {
     fill: Hsla,
@@ -397,7 +406,7 @@ impl Look {
 
 impl Render for QuestionCard {
     /// Direction A (Hayden, t-uld14ueb): a compact, keyboard-first list with no accent, on the raised fill of [`Look`]. One numbered 28 px row
-    /// per option with its description under the label, Other as the last numbered row, and a footer of key hints, Decline and
+    /// per option with its description under the label, the reply in the person's own words as the last numbered row, and a footer of key hints, Decline and
     /// Next or Answer. Three ways out stay apart: Skip question leaves one question unanswered, Decline answers none,
     /// and Stop (the conversation's activity row, Esc) ends the agent's turn.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -469,12 +478,15 @@ impl Render for QuestionCard {
                 .items_start()
                 .gap(z(space::ROW))
                 .min_h(z(tokens::size::MENU_ROW))
-                .py(z(space::TIGHT))
+                // Less the border, so an answer of one line keeps the height of a menu row.
+                .py(z(space::TIGHT - 1.0))
                 .px(z(space::STACK))
                 .rounded(z(tokens::radius::MD))
+                .border_1()
+                .border_color(tokens::tint(c("foreground"), if on { tokens::Tint::Edge } else { tokens::Tint::Fill }))
                 .text_size(z(tokens::text::BODY))
-                .hover(|s| s.bg(c("hover")))
-                .when(on, |d| d.bg(look.picked))
+                .bg(if on { look.picked } else { tokens::tint(c("foreground"), tokens::Tint::Wash) })
+                .hover(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill)))
                 .child(number_badge(o + 1, on))
         };
         for (o, option) in question.options.iter().enumerate() {
@@ -483,6 +495,7 @@ impl Render for QuestionCard {
             card = card.child(
                 row(o, on)
                     .cursor_pointer()
+                    .active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Edge)))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
                     // The description goes under the label, across the card after the number, so long text wraps in
                     // whole lines instead of a ragged column beside the label (Hayden, t-ssntsrcd).
@@ -494,7 +507,10 @@ impl Render for QuestionCard {
                             .min_w_0()
                             .child({
                                 let selector = format!("question-option-label-{key}-{step}-{o}");
-                                div().debug_selector(move || selector).min_w_0().child(option.label.clone())
+                                let (words, recommended) = option.words();
+                                let mark = div().flex_none().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child("Recommended");
+                                let label = div().debug_selector(move || selector).min_w_0().child(words.to_owned());
+                                div().flex().flex_wrap().items_baseline().gap_x(z(space::STACK)).child(label).when(recommended, |d| d.child(mark))
                             })
                             .when(!option.description.is_empty(), |d| {
                                 let selector = format!("question-option-text-{key}-{step}-{o}");
@@ -573,6 +589,13 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{Answers, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
     use serde_json::json;
+
+    #[test]
+    fn a_recommended_answer_loses_only_its_mark() {
+        let option = |label: &str| QuestionOption { label: label.into(), description: String::new() };
+        assert_eq!(option("Postgres (Recommended)").words(), ("Postgres", true));
+        assert_eq!(option("Recommended reading").words(), ("Recommended reading", false));
+    }
 
     #[test]
     fn question_tools_of_claude_and_codex_read_alike() {

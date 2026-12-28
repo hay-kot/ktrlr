@@ -17,7 +17,7 @@ Click the bell at the right end of the page bar.
 - **All**, **Finished** and **Other** filter the list. **Other** holds what workflows, mods and `ktrl notify` raised.
 - Click a row to go to its agent or session. The **×** marks it read and keeps it.
 
-The popup lists the newest 200 rows. When an agent asks a question with options, **Answer** and **Skip** show on its row.
+The popup lists the newest 200 rows. When an agent asks a question with options, its answers are a list on its row. Click one, or press its number for the first question. **Skip** leaves it unanswered.
 
 ## Toasts
 

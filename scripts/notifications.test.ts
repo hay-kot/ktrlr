@@ -23,11 +23,12 @@ const globals = {
   PathBuilder: { fill: () => pathBuilder }, ScrollHandle: { new: () => scrollHandle },
   Background: { linear_gradient: (angle: number, from: string, to: string) => ({ angle, from, to }) },
   relativeTime: (await loadUi()).relativeTime,
-  shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
+  tint: (color: string, level: string) => `${color}/${level}`, shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
   notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: (method: string, params: unknown) => daemonCall(method, params),
   run: (...args: unknown[]) => { ran.push(args); }, theme: () => theme, closeOverlay() {}, props: () => ({}), shared: (k: string) => stored[k], setShared: (k: string, v: unknown) => { stored[k] = v; },
 };
+const cx0 = { spawn() {}, focus_handle: () => ({ focus() {} }) };
 const Notifications = new Function(...Object.keys(globals), `${source}\nreturn Notifications;`)(...Object.values(globals));
 
 function find(root: any, id: string): any {
@@ -40,7 +41,7 @@ function find(root: any, id: string): any {
 
 test("the bell's filters sit in the segmented box, the chosen one raised, not a filled accent pill", () => {
   const view = new Notifications();
-  view.init({}, { spawn() {} });
+  view.init({}, cx0);
   view.rows = [{ id: "1", at: "2026-12-08T10:00:00Z", event: "finished", title: "a", body: "", source: "x", read_at: null }];
   const tree = view.render({ notify() {} });
   const box = find(tree, "notif-filters");
@@ -60,7 +61,7 @@ const finishedRow = { id: "1", at: "2026-12-08T10:00:00Z", event: "finished", ti
 
 function draw(rows: any[], hovered: string | null = null) {
   const view = new Notifications();
-  view.init({}, { spawn() {} });
+  view.init({}, cx0);
   view.rows = rows;
   view.hovered = hovered;
   return view.render({ notify() {} });
@@ -111,7 +112,7 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   daemonCall = async (method: string, params: unknown) => { calls.push([method, params]); return { ok: true, result: {} }; };
   const askRow = { id: "3", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks: Storage", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null };
   const view = new Notifications();
-  view.init({}, { spawn() {} });
+  view.init({}, cx0);
   view.rows = [askRow];
   view.asks = [
     { id: "box/ask-2", machine: "box", session: "box/s-1", question: "Other?", options: [{ label: "No" }] },
@@ -119,18 +120,36 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   ];
   const tree = view.render({ notify() {} });
   const choices = find(tree, "ask-box/ask-1");
-  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-skip"]);
+  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-reply", "ask-box/ask-1-foot"]);
+  for (const row of choices.nodes.slice(0, 3)) {
+    expect(row.calls.w_full).toBeDefined();
+    expect(row.calls.bg).toEqual(["foreground/wash"]);
+    expect(row.calls.border_1).toBeDefined();
+  }
+  expect(find(tree, "ask-box/ask-1-skip")).toBeDefined();
   let spawned: any;
   choices.nodes[1].calls.on_click[0](null, { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} });
   spawned({ spawn() {}, notify() {} });
   expect(calls[0]).toEqual(["ask.answer", { id: "box/ask-1", answer: ["JSON column"] }]);
+  const cx = { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} };
+  spawned = undefined;
+  view.searching = true;
+  view.key({ key: "1" }, cx);
+  expect(spawned).toBeUndefined();
+  view.searching = false;
+  view.key({ key: "1" }, cx);
+  spawned({ spawn() {}, notify() {} });
+  expect(calls.at(-1)).toEqual(["ask.answer", { id: "box/ask-1", answer: ["Join table"] }]);
+  ran.length = 0;
+  view.key({ key: "3" }, cx);
+  expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
   view.rows = [{ ...askRow, read_at: "2026-12-08T12:01:00Z" }];
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
 });
 
 test("a bell row goes to its agent or session through nav.go, which picks the page tab", () => {
   const view = new Notifications();
-  view.init({}, { spawn() {} });
+  view.init({}, cx0);
   ran.length = 0;
   view.open({ latest: { terminal: "t9", machine: "local" }, rows: [] });
   view.open({ latest: { session: "s-2", machine: "box" }, rows: [] });

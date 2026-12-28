@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Improvements
+
+- The answers to a question are a list everywhere: the question card, the bell's popup and the iPhone app. Each answer has a full-width row of its own that looks like a button, says **Recommended** in words, and the reply in your own words comes last. In the bell's popup a number key answers the first question.
+
 ### Inbox
 
 #### Improvements

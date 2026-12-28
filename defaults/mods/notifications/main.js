@@ -5,7 +5,7 @@
 // and again whenever notifications().changed moves.
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Switch, ScrollHandle } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell, tint } from "ktrlr";
 import { relativeTime } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -18,6 +18,8 @@ const UNREAD_BAR = 2;
 // How far the list fades out over its bottom edge while more rows wait below.
 const FADE_HEIGHT = 32;
 const LIMIT = 200;
+// Agents mark the answer they would pick at the end of its label.
+const RECOMMENDED = " (Recommended)";
 // The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
 const FILTER_KEY = "notifications.filter";
 const UNREAD_ONLY_KEY = "notifications.unreadOnly";
@@ -106,6 +108,13 @@ export default class Notifications extends View {
     this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Search" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
+    // The ask that the number keys answer: the first one shown. The search box keeps its digits.
+    this.keyed = null;
+    this.searching = false;
+    this.input.on("focus", () => { this.searching = true; });
+    this.input.on("blur", () => { this.searching = false; });
+    this.handle = cx.focus_handle();
+    this.handle.focus();
     this.load(cx);
   }
   load(cx) {
@@ -149,28 +158,61 @@ export default class Notifications extends View {
       this.load(cx);
     });
   }
-  // The ask's options under its row, answered in place: one click answers a pick-one ask; a pick-several ask
-  // toggles its options and sends them with Answer. Typing an answer is for the conversation or the terminal strip.
-  askChoices(t, ask) {
+  // One click on an option answers a pick-one ask; a pick-several ask toggles it and sends the picks with Answer.
+  choose(ask, label, cx) {
+    if (ask.multi !== true) return this.answer(ask, [label], cx);
+    const picks = this.askPicks.get(ask.id) ?? [];
+    this.askPicks.set(ask.id, picks.includes(label) ? picks.filter(p => p !== label) : [...picks, label]);
+    cx.notify();
+  }
+  key(e, cx) {
+    const m = e.modifiers ?? {};
+    if (this.searching || !this.keyed || !/^[1-9]$/.test(e.key) || m.platform || m.control || m.alt) return;
+    const { ask, entry } = this.keyed;
+    const options = ask.options ?? [];
+    const at = Number(e.key) - 1;
+    if (at < options.length) this.choose(ask, options[at].label, cx);
+    else if (at === options.length && ask.other !== false) this.open(entry);
+    else return;
+    cx.stop_propagation();
+  }
+  // The ask's answers under its row, one full-width row each. Reply goes to the session, where an answer is typed.
+  askChoices(t, ask, entry) {
     const multi = ask.multi === true;
     const picks = this.askPicks.get(ask.id) ?? [];
-    const pill = (id, label, on, onClick) => div().id(id).h(22).px(8).flex().items_center().flex_none().rounded(RADIUS.md)
-      .border_1().border_color(t.border).text_size(TEXT.detail).cursor_pointer()
-      .text_color(on ? t.foreground : t.muted).when(on, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-      .child(label);
-    const options = (ask.options ?? []).map((o, i) => pill(`ask-${ask.id}-${i}`, o.label, picks.includes(o.label), cx => {
-      if (!multi) return this.answer(ask, [o.label], cx);
-      this.askPicks.set(ask.id, picks.includes(o.label) ? picks.filter(p => p !== o.label) : [...picks, o.label]);
-      cx.notify();
-    }));
-    return h_flex().id(`ask-${ask.id}`).pt(4).gap(4).flex_wrap()
-      .children(options)
-      .when(multi, el => el.child(div().opacity(picks.length > 0 ? 1 : shell().fade.disabled)
-        .child(pill(`ask-${ask.id}-answer`, "Answer", false, cx => { if (picks.length > 0) this.answer(ask, picks, cx); }))))
-      .child(pill(`ask-${ask.id}-skip`, "Skip", false, cx => this.skip(ask, cx)));
+    this.keyed ??= { ask, entry };
+    const keys = this.keyed.ask.id === ask.id;
+    const press = onClick => (_e, cx) => { cx.stop_propagation(); onClick(cx); };
+    const stay = (_e, cx) => cx.stop_propagation();
+    const row = (id, at, on, onClick, words) => h_flex().id(id).w_full().min_h(28).px(8).py(4).gap(8).items_start().rounded(RADIUS.md)
+      .border_1().border_color(tint("foreground", on ? "edge" : "fill")).bg(tint("foreground", on ? "fill" : "wash"))
+      .text_size(TEXT.body).text_color(t.foreground).cursor_pointer()
+      .hover(s => s.bg(tint("foreground", "fill"))).active(s => s.bg(tint("foreground", "edge")))
+      .on_mouse_down("left", stay).on_click(press(onClick))
+      .when(keys && at < 9, el => el.child(div().flex_none().min_w(18).h(18).flex().items_center().justify_center().rounded(RADIUS.controlSm)
+        .bg(tint("foreground", "fill")).text_size(TEXT.caption).text_color(t.muted).child(String(at + 1))))
+      .child(words)
+      .when(on, el => el.child(svg("icons/ui/check.svg").size(14).flex_none().mt(2).text_color(t.foreground)));
+    const options = ask.options ?? [];
+    const rows = options.map((o, i) => {
+      const recommended = o.label.endsWith(RECOMMENDED);
+      const label = recommended ? o.label.slice(0, -RECOMMENDED.length) : o.label;
+      return row(`ask-${ask.id}-${i}`, i, picks.includes(o.label), cx => this.choose(ask, o.label, cx), v_flex().flex_1().min_w(0)
+        .child(h_flex().flex_wrap().items_baseline().gap(6).child(div().min_w(0).child(label))
+          .when(recommended, el => el.child(div().flex_none().text_size(TEXT.detail).font_semibold().text_color(t.muted).child("Recommended"))))
+        .when(Boolean(o.description), el => el.child(div().text_size(TEXT.detail).text_color(t.muted).child(o.description))));
+    });
+    if (ask.other !== false) rows.push(row(`ask-${ask.id}-reply`, options.length, false, () => this.open(entry), div().flex_1().min_w(0).child("Reply in the session")));
+    const quiet = (id, label, usable, onClick) => div().id(id).h(24).px(8).flex().items_center().flex_none().rounded(RADIUS.md).text_size(TEXT.detail)
+      .text_color(t.muted).opacity(usable ? 1 : shell().fade.disabled).on_mouse_down("left", stay)
+      .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
+      .on_click(press(cx => { if (usable) onClick(cx); })).child(label);
+    return v_flex().id(`ask-${ask.id}`).pt(6).gap(4)
+      .children(rows)
+      .child(h_flex().id(`ask-${ask.id}-foot`).justify_end().gap(4)
+        .child(quiet(`ask-${ask.id}-skip`, "Skip", true, cx => this.skip(ask, cx)))
+        .when(multi, el => el.child(quiet(`ask-${ask.id}-answer`, "Answer", picks.length > 0, cx => this.answer(ask, picks, cx))
+          .border_1().border_color(t.border).text_color(t.foreground))));
   }
   hover(id) {
     return (hovered, cx) => {
@@ -262,7 +304,7 @@ export default class Notifications extends View {
           .when(count > 1, el => el.child(div().flex_none().px(5).rounded(RADIUS.control).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
           .child(when))
         .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail)))
-        .when(Boolean(ask), el => el.child(this.askChoices(t, ask))));
+        .when(Boolean(ask), el => el.child(this.askChoices(t, ask, entry))));
   }
   dayHeader(t, label) {
     return div().id(`notif-day-${label}`).h(24).px(INSET).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);
@@ -281,6 +323,7 @@ export default class Notifications extends View {
     const now = new Date();
     const programs = new Map(terminals().map(term => [term.address, term.program]));
     const list = [];
+    this.keyed = null;
     const days = new Map();
     for (const n of shown) {
       const key = dayKey(parse(n.at));
@@ -309,7 +352,7 @@ export default class Notifications extends View {
       }));
 
     const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(TEXT.body).text_color(t.dim).child(text);
-    return v_flex().id("notifications").size_full().bg(t.popover).text_color(t.foreground)
+    return v_flex().id("notifications").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx)).size_full().bg(t.popover).text_color(t.foreground)
       .child(h_flex().h(40).px(INSET).gap(8).items_center().flex_none()
         .child(div().text_size(TEXT.title).font_semibold().child("Notifications"))
         .child(div().flex_1().text_size(TEXT.body).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))

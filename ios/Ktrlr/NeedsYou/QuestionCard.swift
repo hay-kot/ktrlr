@@ -9,6 +9,12 @@ struct QuestionChoice: Equatable {
     var enabled = true
     /// Its checkbox is on already, in the terminal.
     var picked = false
+
+    private static let recommended = " (Recommended)"
+
+    /// Agents mark the answer they would pick at the end of its label. The answer goes back with the label as it came.
+    var isRecommended: Bool { label.hasSuffix(Self.recommended) }
+    var words: String { isRecommended ? String(label.dropLast(Self.recommended.count)) : label }
 }
 
 /// Who asks: the status mark, the session's name, the ask's own tag as a small chip, then where and when. Used by the Needs you
@@ -54,9 +60,10 @@ struct QuestionHeader: View {
     }
 }
 
-/// The options of a question as plain rows with hairlines between them: the label in the foreground colour, the description muted,
-/// a chevron (or a checkbox when several may be picked). One tap on a row answers. An "Other..." row opens a text field when the
-/// ask takes an answer of the person's own, and a several-pick question gets a Submit button.
+/// The options of a question as a list, one row each over the whole width, with a border and a fill of its own so it reads as a button:
+/// the label, Recommended in words, the description, and a chevron (or a checkbox when several may be picked). One tap on a row
+/// answers. The last row, Reply, opens a text field when the ask takes an answer of the person's own, and a several-pick question gets
+/// a Submit button.
 struct QuestionOptions: View {
     @Environment(\.theme) private var theme
     let choices: [QuestionChoice]
@@ -104,15 +111,11 @@ struct QuestionOptions: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
-                if choice.enabled {
-                    hairline
-                    row(index, choice)
-                }
+                if choice.enabled { row(index, choice) }
             }
             if other && !compact {
-                hairline
                 otherRow
             }
             if multi && !compact {
@@ -120,10 +123,6 @@ struct QuestionOptions: View {
             }
         }
         .onChange(of: Self.picked(choices)) { _, now in checked = now }
-    }
-
-    private var hairline: some View {
-        Rectangle().fill(theme.color("border")).frame(height: 0.5)
     }
 
     private func row(_ index: Int, _ choice: QuestionChoice) -> some View {
@@ -140,32 +139,36 @@ struct QuestionOptions: View {
                         .foregroundStyle(checked.contains(index) ? theme.color("accent") : theme.color("muted"))
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(choice.label)
+                    Text(choice.words)
                         .font(compact ? .subheadline : .body)
                         .foregroundStyle(theme.color("foreground"))
-                        .multilineTextAlignment(.leading)
                         .lineLimit(compact ? 2 : nil)
+                    if choice.isRecommended {
+                        Text("Recommended")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.color("foreground"))
+                    }
                     if let detail = choice.detail, !compact {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(theme.color("muted"))
-                            .multilineTextAlignment(.leading)
                     }
                 }
+                .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
-                if !multi {
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(theme.color("dim"))
-                }
+                if !multi { chevron("chevron.right") }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AnswerRowStyle())
         .disabled(!enabled || !choice.enabled)
-        .opacity(choice.enabled ? 1 : 0.5)
         .accessibilityIdentifier("\(idStem)-\(index + 1)")
+    }
+
+    private func chevron(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(theme.color("muted"))
+            .accessibilityHidden(true)
     }
 
     private var otherRow: some View {
@@ -175,19 +178,16 @@ struct QuestionOptions: View {
                 focused = writing
             } label: {
                 HStack(spacing: 12) {
-                    Text("Other\u{2026}")
+                    Text("Reply")
                         .font(.body)
                         .foregroundStyle(theme.color("foreground"))
                     Spacer(minLength: 8)
-                    Image(systemName: writing ? "chevron.down" : "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(theme.color("dim"))
+                    chevron(writing ? "chevron.down" : "chevron.right")
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AnswerRowStyle())
             .disabled(!enabled)
+            .accessibilityHint("Answer in your own words")
             .accessibilityIdentifier("\(idStem)-other")
             if writing {
                 HStack(spacing: 8) {
@@ -206,7 +206,6 @@ struct QuestionOptions: View {
                             .accessibilityIdentifier("\(idStem)-send")
                     }
                 }
-                .padding(.bottom, 8)
             }
         }
     }
@@ -222,8 +221,25 @@ struct QuestionOptions: View {
         .buttonStyle(.borderedProminent)
         .tint(theme.color("accent"))
         .disabled(!canSubmit)
-        .padding(.top, 8)
         .accessibilityIdentifier("\(idStem)-submit")
+    }
+}
+
+/// A row of an answer list. Its fill is a tint of the text's colour, so it stands out on every surface a question sits on.
+struct AnswerRowStyle: ButtonStyle {
+    @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        configuration.label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(theme.color("foreground").opacity(configuration.isPressed ? 0.18 : 0.07), in: shape)
+            .overlay { shape.strokeBorder(theme.color("foreground").opacity(0.2)) }
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(shape)
     }
 }
 

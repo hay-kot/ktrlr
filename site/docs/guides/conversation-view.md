@@ -210,7 +210,7 @@ Codex and the ACP agents show their plan as a checklist.
 
 When the agent asks a question with options, the turn waits on a question card with **Needs you** in the header.
 
-1. Press a number key, or click an option. The last number is **Other**, where you type your own answer.
+1. Press a number key, or click an option. The last number is **Reply in your own words**, where you type your own answer.
 2. Press <kbd>Enter</kbd> or click **Answer**.
 
 For several questions, the card shows them one at a time, with **Back** and **Next**. **Answer** on the last one sends them all. Three ways out stay apart:
@@ -234,7 +234,7 @@ ktrl ask create "How should tags be stored?" --option "Join table::easy to filte
 The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it.
 
 - `ktrl ask create` waits for your answer and prints it. `--wait 0` returns at once.
-- Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Other**.
+- Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Reply in your own words**.
 - Several questions go in one ask. See below.
 - `ktrl ask list` lists pending asks on every machine.
 - `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it.

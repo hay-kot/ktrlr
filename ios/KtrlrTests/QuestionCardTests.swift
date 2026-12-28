@@ -11,7 +11,7 @@ final class QuestionCardTests: XCTestCase {
     private let width: CGFloat = 402
 
     private func ask(multi: Bool = false, other: Bool = true) -> NeedsYouItem {
-        let options = ["Yes, it shows", "Shows, but looks off", "Does not show"].enumerated().map { index, label in
+        let options = ["Yes, it shows (Recommended)", "Shows, but looks off", "Does not show"].enumerated().map { index, label in
             NeedsYouOption(label: label, detail: index == 0 ? "The card arrived and answering works" : index == 1 ? "It arrived but something about it needs fixing" : nil,
                 answer: multi ? nil : .ask(id: "local/ask-1", options: [label]))
         }
@@ -42,6 +42,14 @@ final class QuestionCardTests: XCTestCase {
     private func picture<V: View>(_ view: V, name: String) -> Data? {
         let window = KtrlrTests.draw(view, in: CGSize(width: width, height: 1200), folder: "QUESTION_SNAPSHOTS", name: "question-\(name)").window
         return UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }.pngData()
+    }
+
+    func testARecommendedAnswerIsMarkedInWordsAndGoesBackAsItCame() {
+        let choice = QuestionChoice(label: "Monthly (Recommended)", detail: nil)
+        XCTAssertTrue(choice.isRecommended)
+        XCTAssertEqual(choice.words, "Monthly")
+        XCTAssertEqual(choice.label, "Monthly (Recommended)")
+        XCTAssertFalse(QuestionChoice(label: "Yearly", detail: nil).isRecommended)
     }
 
     func testTheCardsDrawAndAMultiCardIsTallerThanASingleOne() {
@@ -79,6 +87,6 @@ final class QuestionCardTests: XCTestCase {
     }
 
     func testLimitedKeepsTheNamedOptionsInOrder() {
-        XCTAssertEqual(ask().limited(to: [2, 0]).options.map(\.label), ["Does not show", "Yes, it shows"])
+        XCTAssertEqual(ask().limited(to: [2, 0]).options.map(\.label), ["Does not show", "Yes, it shows (Recommended)"])
     }
 }
