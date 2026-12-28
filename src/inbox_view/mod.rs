@@ -371,8 +371,13 @@ pub struct InboxView {
     archived: Vec<Item>,
     archived_open: bool,
     archived_loaded: bool,
-    /// The updates of the opened card, by item id.
-    updates: Option<(String, Vec<Value>)>,
+    /// The updates of the opened card, or why they did not load, by item id.
+    updates: Option<(String, Result<Vec<Value>, String>)>,
+    /// The card whose updates were asked for and have not answered yet.
+    updates_asked: Option<String>,
+    /// How many reads of the cards were sent, and the number of the newest one shown.
+    reads_sent: u64,
+    read_shown: u64,
     /// The reviewers and checks of the opened pull request, by item id.
     pull: Option<(String, ui::Load<PullDetail>)>,
     /// Whether a short feed shows the selected card in the panel (`p`). The tab keeps it.
@@ -475,6 +480,9 @@ impl InboxView {
             archived_open: false,
             archived_loaded: false,
             updates: None,
+            updates_asked: None,
+            reads_sent: 0,
+            read_shown: 0,
             pull: None,
             pictures: HashMap::new(),
             details: props["details"].as_bool().unwrap_or(true),
@@ -554,10 +562,27 @@ impl InboxView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// The items read again when an inbox changed, and on any news while the last read failed (`daemon::read_again`).
+    /// The items read again when an inbox changed, and on any news while the last read of the cards or of the opened card's
+    /// updates failed (`daemon::read_again`).
     /// That read also reads the archived list and the opened card's updates again.
     fn read_again(&mut self) -> bool {
-        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some() || matches!(self.updates, Some((_, Err(_)))))
+    }
+
+    /// Whether the opened card shows without its updates, and nobody asked for them yet: it was restored or opened before the
+    /// daemon answered, or their read failed.
+    fn updates_missing(&self) -> bool {
+        self.shows_details() && self.selected.as_ref().is_some_and(|id| self.updates_asked.as_ref() != Some(id) && !matches!(&self.updates, Some((shown, Ok(_))) if shown == id))
+    }
+
+    /// Takes the reply of read number `read`. Reads run side by side, so an older one can answer after a newer one, with the
+    /// cards from before a change: it is dropped.
+    fn apply_read(&mut self, read: u64, loaded: Loaded, cx: &mut Context<Self>) {
+        if read <= self.read_shown {
+            return;
+        }
+        self.read_shown = read;
+        self.apply(loaded, cx);
     }
 
     /// Takes the reply of a read. A failed read keeps the cards it had, faded, with the reason in the strip.
@@ -599,6 +624,9 @@ impl InboxView {
                 self.take_the_rows_ids();
                 if let Some(id) = self.mark_when_read.take_if(|id| self.items.iter().any(|i| &i.id == id)) {
                     self.mark(vec![id], cx);
+                }
+                if self.updates_missing() {
+                    self.load_opened(cx);
                 }
                 self.cards_changed(cx);
                 self.list.remeasure();
@@ -1080,7 +1108,11 @@ impl InboxView {
         if !self.shows_details() {
             return;
         }
-        let Some(id) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
+        let Some(id) = self.selected.clone() else { return };
+        self.updates_asked = Some(id.clone());
+        if cfg!(test) {
+            return;
+        }
         if self.selected_item().is_some_and(|i| i.kind == "pr") {
             self.load_pull(cx);
         }
@@ -1093,11 +1125,16 @@ impl InboxView {
     }
 
     fn apply_updates(&mut self, item: String, result: Result<Value, String>, cx: &mut Context<Self>) {
+        self.updates_asked.take_if(|asked| *asked == item);
         if self.selected.as_deref() != Some(item.as_str()) {
             return;
         }
-        let Ok(reply) = result else { return };
-        self.updates = Some((item, reply["events"].as_array().cloned().unwrap_or_default()));
+        let events = result.map(|reply| reply["events"].as_array().cloned().unwrap_or_default()).inspect_err(|e| tracing::info!("inbox_item.show {item}: {e}"));
+        // A failed refresh keeps the updates already shown: the next change of the inbox reads them again.
+        if events.is_err() && matches!(&self.updates, Some((shown, Ok(_))) if *shown == item) {
+            return;
+        }
+        self.updates = Some((item, events));
         cx.notify();
     }
 
@@ -1167,10 +1204,12 @@ impl InboxView {
             return;
         }
         let inbox = self.inbox.clone();
+        self.reads_sent += 1;
+        let read = self.reads_sent;
         cx.spawn(async move |this, cx| {
             let loaded = cx.background_executor().spawn(async move { fetch(&inbox) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.apply(loaded, cx);
+                this.apply_read(read, loaded, cx);
                 if this.needs_archived() {
                     this.load_archived(cx);
                 }
@@ -1474,7 +1513,11 @@ impl InboxView {
 
     /// The card's updates, newest first. The heading stays while they load, so the panel does not jump.
     fn updates(&self, item: &str) -> Div {
-        let events = self.updates.as_ref().filter(|(id, _)| id == item).map(|(_, events)| events.as_slice()).unwrap_or_default();
+        let (events, failed) = match self.updates.as_ref().filter(|(id, _)| id == item) {
+            Some((_, Ok(events))) => (events.as_slice(), None),
+            Some((_, Err(e))) => (&[][..], Some(e.clone())),
+            None => (&[][..], None),
+        };
         let rows = timeline(events, time::now()).into_iter().map(|a| {
             div()
                 .flex()
@@ -1485,7 +1528,8 @@ impl InboxView {
                 .children(a.marker.map(|m| ui::chip(m, None, Tone::Outline)))
                 .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(a.when))
         });
-        div().debug_selector(|| "inbox-updates".into()).flex().flex_col().gap(z(6.0)).child(ui::section_label("Updates")).children(rows)
+        let failed = failed.map(|e| div().debug_selector(|| "inbox-updates-failed".into()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("The updates did not load: {e}")));
+        div().debug_selector(|| "inbox-updates".into()).flex().flex_col().gap(z(6.0)).child(ui::section_label("Updates")).children(rows).children(failed)
     }
 
     /// The opened card: its actions in the bar, then all of it.
@@ -2020,6 +2064,49 @@ mod tests {
         draw(visual);
         assert!(!drawn(visual, "inbox-opened"));
         assert_eq!(selected(&view, visual), Some("a".to_owned()), "Esc closes the panel first");
+    }
+
+    /// Reads of the cards run side by side, so an older one can answer last. It holds the cards from before a change, so it is
+    /// dropped (t-hql4c3a6).
+    #[gpui::test]
+    fn an_older_read_of_the_cards_that_answers_last_is_dropped(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "local/in-a"}), window, cx));
+        view.update(visual, |v, cx| {
+            v.apply_read(2, read_full(vec![note("a", DAY, true), note("b", DAY, true)]), cx);
+            v.apply_read(1, read_full(vec![note("a", DAY, true)]), cx);
+            assert_eq!(v.item_ids(), vec!["a", "b"], "the newer read's cards stay");
+            v.apply_read(3, read_full(vec![note("b", DAY, true)]), cx);
+            assert_eq!(v.item_ids(), vec!["b"]);
+        });
+    }
+
+    /// After a restart the pane comes back with its card before the daemon answers (t-hql4c3a6: its Updates stayed empty). A read of
+    /// the updates that failed shows why, makes the next news read again, and the next read of the cards asks for them again. The
+    /// card stays unread: no person opened it.
+    #[gpui::test]
+    fn a_restored_card_reads_its_updates_again_once_the_daemon_answers(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "local/in-a", "open": "a"}), window, cx));
+        view.update(visual, |v, cx| {
+            v.apply_updates("a".into(), Err("the daemon is not running".into()), cx);
+            assert!(v.read_again(), "a failed read of the updates reads again on the next news");
+            v.apply(read_full(vec![note("a", DAY, true), note("b", DAY, true)]), cx);
+            assert_eq!(v.updates_asked.as_deref(), Some("a"), "the read of the cards asks for the updates again");
+        });
+        draw(visual);
+        assert!(drawn(visual, "inbox-updates-failed"), "the reason shows until the updates come");
+        view.update(visual, |v, cx| {
+            v.apply_updates("a".into(), Ok(json!({"events": [{"summary": "Added", "created_at": DAY}]})), cx);
+            assert!(!v.read_again(), "nothing left to read again");
+            v.apply(read_full(vec![note("a", DAY, true), note("b", DAY, true)]), cx);
+            assert_eq!(v.updates_asked, None, "updates that came are not asked for again");
+            v.apply_updates("a".into(), Err("the daemon is not running".into()), cx);
+            assert!(matches!(&v.updates, Some((_, Ok(events))) if events.len() == 1), "a failed refresh keeps the updates shown");
+        });
+        draw(visual);
+        assert!(!drawn(visual, "inbox-updates-failed"));
+        assert_eq!(unread_ids(&view, visual), vec!["a".to_owned(), "b".to_owned()], "a card opened by props or a restart stays unread");
     }
 
     /// Unread cards `i-0`, `i-1` and on, a day apart in pairs.

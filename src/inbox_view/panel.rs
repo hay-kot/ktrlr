@@ -586,6 +586,9 @@ pub struct InboxPanel {
     error: Option<String>,
     selected: Option<String>,
     events_seen: u64,
+    /// How many reads of the inboxes were sent, and the number of the newest one shown.
+    reads_sent: u64,
+    read_shown: u64,
     anchors: ui::Anchors,
     focus: FocusHandle,
     /// The keyboard's row, an index into `rows`. It moves beside the selection: Enter opens it.
@@ -637,12 +640,14 @@ impl InboxPanel {
                 this.load(cx);
             }
         });
-        let panel = InboxPanel {
+        let mut panel = InboxPanel {
             listing: None,
             filter: Filter::default(),
             error: None,
             selected: None,
             events_seen: daemon::inbox_changes(),
+            reads_sent: 0,
+            read_shown: 0,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
             cursor: None,
@@ -659,16 +664,28 @@ impl InboxPanel {
         panel
     }
 
-    pub fn load(&self, cx: &mut Context<Self>) {
+    pub fn load(&mut self, cx: &mut Context<Self>) {
         // A window test seeds the state it wants, and there is no daemon to ask.
         if cfg!(test) {
             return;
         }
+        self.reads_sent += 1;
+        let read = self.reads_sent;
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async { daemon::call("inbox.list", json!({})) }).await;
-            let _ = this.update(cx, |this, cx| this.apply(result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
+            let _ = this.update(cx, |this, cx| this.apply_read(read, result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
         })
         .detach();
+    }
+
+    /// Takes the reply of read number `read`. Reads run side by side, so an older one can answer after a newer one, with the
+    /// counts from before a change: it is dropped.
+    fn apply_read(&mut self, read: u64, result: Result<Listing, String>, cx: &mut Context<Self>) {
+        if read <= self.read_shown {
+            return;
+        }
+        self.read_shown = read;
+        self.apply(result, cx);
     }
 
     /// The inboxes read again when one changed, and on any news while the last read failed (`daemon::read_again`).
@@ -1398,6 +1415,26 @@ mod tests {
         assert!(shown("tag:nothing").is_empty(), "with no rows a machine label says nothing: the strip names the machine that does not answer");
         assert!(shown("kind:session").is_empty(), "a filter that leaves out the inbox kind hides every heading, problems too");
         assert_eq!(shown("review"), ["0 local/in-review as Pull requests / Review me"], "words match titles");
+    }
+
+    /// Reads of the inboxes run side by side, so an older one can answer last. It holds the counts from before a change, so it
+    /// is dropped (t-hql4c3a6: a new inbox showed 3 unread of its 4 cards until the next change).
+    #[gpui::test]
+    fn an_older_read_that_answers_last_does_not_bring_back_old_counts(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let counted = |unread: u64| {
+            Listing::from_reply(
+                &serde_json::json!({"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": null, "position": 0, "unread": unread}], "folders": []}),
+            )
+        };
+        let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
+        panel.update(visual, |p, cx| {
+            p.apply_read(2, Ok(counted(4)), cx);
+            p.apply_read(1, Ok(counted(3)), cx);
+            assert_eq!(p.total_unread(), 4, "the newer read's count stays");
+            p.apply_read(3, Ok(counted(2)), cx);
+            assert_eq!(p.total_unread(), 2);
+        });
     }
 
     #[test]
