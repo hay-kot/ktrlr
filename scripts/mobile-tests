@@ -39,7 +39,9 @@ elif ! rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios-s
   missing="no rust target aarch64-apple-ios-sim"
 fi
 if [ -n "$missing" ]; then
-  echo "mobile-tests: Swift tests SKIPPED: $missing (ios/README.md, Prerequisites)"
+  echo "mobile-tests: Swift tests SKIPPED: $missing (ios/README.md, Prerequisites). This run is not recorded as green."
+  # mise run test records the commit in target/green-full-head as fully green after this script; without the Swift tests it is not.
+  rm -f target/green-full-head
   exit 0
 fi
 
