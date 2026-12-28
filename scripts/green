@@ -1,0 +1,42 @@
+#!/bin/sh
+# Remembers commits a test run passed on, so a later run can skip tests whose inputs did not change since:
+#
+#   scripts/green <kind> base      prints a green commit whose inputs match HEAD and the worktree, or exits 1
+#   scripts/green <kind> head      prints HEAD when the worktree holds no change to the inputs, so a run can name what it tests
+#   scripts/green <kind> record <commit>   records a commit the run passed on
+#
+# A kind's inputs are git pathspecs: `ios` takes them from scripts/ios-inputs. The log is shared by every checkout of this
+# Mac (${XDG_STATE_HOME:-~/.local/state}/ktrlr/green/<kind>, or KTRLR_GREEN_DIR): a commit is the same code in any clone. The
+# last release counts as green too, since a release runs the full tests first.
+set -eu
+cd "$(dirname "$0")/.."
+
+kind=${1:?usage: green <kind> base|head|record <commit>}
+case $kind in
+  ios) inputs=${KTRLR_GREEN_INPUTS:-$(sh scripts/ios-inputs)} ;;
+  *) echo "green: unknown kind $kind" >&2; exit 2 ;;
+esac
+log=${KTRLR_GREEN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ktrlr/green}/$kind
+
+# shellcheck disable=SC2086
+clean() { [ -z "$(git status --porcelain -- $inputs)" ]; }
+
+case ${2:-} in
+  base)
+    clean || exit 1
+    release=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+    for base in $(tail -n 50 "$log" 2>/dev/null) $release; do
+      git cat-file -e "$base^{commit}" 2>/dev/null || continue
+      # shellcheck disable=SC2086
+      if git diff --quiet "$base" HEAD -- $inputs; then git rev-parse "$base^{commit}"; exit 0; fi
+    done
+    exit 1 ;;
+  head)
+    clean || { echo "green: $kind inputs have uncommitted changes, so this run proves no commit" >&2; exit 1; }
+    git rev-parse HEAD ;;
+  record)
+    commit=${3:?usage: green <kind> record <commit>}
+    mkdir -p "$(dirname "$log")"
+    echo "$commit" >>"$log" ;;
+  *) echo "usage: green <kind> base|head|record <commit>" >&2; exit 2 ;;
+esac

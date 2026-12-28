@@ -1,29 +1,35 @@
 #!/bin/sh
-# The iOS app's tests, as `mise run test` runs them on a Mac:
-#
-#   scripts/mobile-tests
-#
 # The Rust core's tests (crates/ktrlr-mobile, its own workspace), then the Swift unit tests and the demo's UI test on the
 # simulator. The core's tests run the repo's ktrl and scripted daemons, so a desktop change that breaks the phone fails here
 # and not on Hayden's phone.
 #
-# KTRLR_MOBILE_TESTS picks how much runs: `all` (default), `rust` (no Xcode needed) or `none`. Without Xcode, its iOS
-# simulator or the rust target for it, the Swift tests are skipped with a line that says why. KTRLR_SIM picks the simulator.
+# KTRLR_MOBILE_TESTS picks how much runs: `auto` (default), `all`, `rust` (no Xcode needed) or `none`. `auto` runs the
+# Swift tests only when what they build from changed since a commit they last passed on (any checkout of this Mac) or the
+# last release (scripts/green): they take minutes on the simulator and most commits never touch the phone. `all` runs
+# them anyway.
+# Without Xcode, its iOS simulator or the rust target for it, the Swift tests are skipped with a line that says why.
+# KTRLR_SIM picks the simulator.
 set -eu
 cd "$(dirname "$0")/.."
 
-want=${KTRLR_MOBILE_TESTS:-all}
+want=${KTRLR_MOBILE_TESTS:-auto}
 case $want in
-  all|rust) ;;
+  auto|all|rust) ;;
   none) echo "mobile-tests: skipped (KTRLR_MOBILE_TESTS=none)"; exit 0 ;;
-  *) echo "mobile-tests: KTRLR_MOBILE_TESTS is all, rust or none, not $want" >&2; exit 2 ;;
+  *) echo "mobile-tests: KTRLR_MOBILE_TESTS is auto, all, rust or none, not $want" >&2; exit 2 ;;
 esac
 
 # tests/ssh_terminal.rs runs the repo's ktrl (core stdio), which trim deletes.
 scripts/cargo build --locked -p ktrl
 scripts/cargo test --manifest-path crates/ktrlr-mobile/Cargo.toml
 
-[ "$want" = all ] || { echo "mobile-tests: Swift tests skipped (KTRLR_MOBILE_TESTS=rust)"; exit 0; }
+[ "$want" != rust ] || { echo "mobile-tests: Swift tests skipped (KTRLR_MOBILE_TESTS=rust)"; exit 0; }
+
+if [ "$want" = auto ] && base=$(sh scripts/green ios base); then
+  echo "mobile-tests: Swift tests SKIPPED: nothing they build from changed since $(git rev-parse --short "$base"), where they passed. KTRLR_MOBILE_TESTS=all runs them."
+  exit 0
+fi
+
 missing=
 if ! xcodebuild -version >/dev/null 2>&1; then
   missing="no Xcode"
@@ -37,8 +43,10 @@ if [ -n "$missing" ]; then
   exit 0
 fi
 
+tested=$(sh scripts/green ios head || true)
 sh scripts/ios-core
 nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
 # The only UI tests here: they walk the whole app and need no hub.
 nice -n 10 xcodebuild test -quiet -project ios/Ktrlr.xcodeproj -scheme KtrlrPoke -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build -only-testing:KtrlrUITests/DemoUITests
+[ -z "$tested" ] || sh scripts/green ios record "$tested"
 echo "mobile-tests: the Rust and Swift tests passed"

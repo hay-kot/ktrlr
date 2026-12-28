@@ -1,0 +1,24 @@
+#!/bin/sh
+# Prints the paths the iPhone app builds from, one per line, for git pathspecs: scripts/mobile-tests skips the Swift tests
+# when none of them changed. The crates come from cargo, so a new path dependency of the core counts by itself; the files
+# its crates include from outside their folders (include_str!, include_bytes!) are listed by hand, and
+# scripts/ios-inputs.test.ts fails when one is missing.
+set -eu
+cd "$(dirname "$0")/.."
+# A failed cargo would list no crates and let a change slip by: stop instead.
+metadata=$(scripts/cargo metadata --manifest-path crates/ktrlr-mobile/Cargo.toml --format-version 1 --locked --offline 2>/dev/null)
+printf '%s\n' "$metadata" | jq -r --arg root "$PWD/" '.packages[] | select(.source == null) | .manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")'
+cat <<'EOF'
+ios
+vendor/ghostty
+api/ktrl-ops.json
+defaults/programs.json
+distribution/core-pin
+distribution/core-version
+mise.toml
+mise.lock
+scripts/mobile-tests
+scripts/ios-inputs
+scripts/ios-core
+scripts/ios-sim
+EOF
