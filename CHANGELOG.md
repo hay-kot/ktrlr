@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.348] - 2026-12-28
+
 ### Chats
 
 #### Improvements
