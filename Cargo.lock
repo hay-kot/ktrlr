@@ -5273,7 +5273,7 @@ dependencies = [
 
 [[package]]
 name = "ktrl"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5304,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-client"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "ktrlr-proto",
  "ktrlr-spawn",
@@ -5401,7 +5401,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-cloud-server"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5463,7 +5463,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-daemon"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5724,7 +5724,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-share-mailbox"
-version = "0.1.350"
+version = "0.1.351"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
