@@ -34,6 +34,7 @@ use ktrlr_ops::core::inbox::{
     InboxItemPr, InboxItemPrCheck, InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow,
     InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn, MAX_POST_TITLE,
 };
+use ktrlr_ops::core::inbox::{InboxArchiveRead, InboxArchiveReadIn, InboxArchiveReadOut};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
     NodeCard, NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowChange, WorkflowChangeIn, WorkflowChangeItem, WorkflowChangeOut, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut,
@@ -85,6 +86,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind_free::<InboxItemPost>(|inner, caller, input| post(inner, caller, &input));
     router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
+    router.bind::<InboxArchiveRead>(|ctx: &mut Ctx, input| archive_read(ctx.state, &input));
     // Free: the rows ask the plugin view, which the state lock does not cover.
     router.bind_free::<WorkflowList>(|inner, _, input| workflow_list(inner, &mut inner.state(), &input));
     // Free: the poller must find the lock released when a create or delete wakes it.
@@ -1091,11 +1093,17 @@ fn try_question_card(state: &mut State, ask: &str, session: &str, question: &str
     announce_item(state, &id)
 }
 
-/// Tells subscribers the card of an ask changed, so a view reads the ask again.
-pub(crate) fn announce_question(state: &mut State, ask: &str) {
-    let announced = state.inbox.store.question_card(ask).and_then(|card| card.map_or(Ok(()), |card| announce_item(state, &card.id)));
-    if let Err(error) = announced {
-        tracing::warn!(%ask, %error, "cannot announce the card of an ask");
+/// Archives the card of an ask that ended, with how it ended as the reason, and tells subscribers, so a view reads the ask again. The
+/// daemon does it rather than each view, so every device shows the card gone, also when the ask was answered somewhere else (Hayden,
+/// t-edmmurvj).
+pub(crate) fn settle_question(state: &mut State, ask: &str, ended: &str) {
+    let settled = state.inbox.store.question_card(ask).and_then(|card| {
+        let Some(card) = card else { return Ok(()) };
+        state.inbox.store.archive_for(&card.id, ended, now_ms())?;
+        announce_item(state, &card.id)
+    });
+    if let Err(error) = settled {
+        tracing::warn!(%ask, %error, "cannot archive the card of an ask");
     }
 }
 
@@ -1151,11 +1159,37 @@ pub(crate) fn repair_at_start(state: &mut State) {
         tracing::warn!(%error, "cannot read the question cards");
         Vec::new()
     });
-    for (_, ask) in cards {
-        if matches!(state.sessions.ask(&ask), Ok(None)) {
-            drop_question_card(state, &ask);
+    for (item, ask) in cards {
+        // An open card of an ended ask: a daemon from before cards left by themselves, or one that stopped in between. A card a person
+        // moved back to the inbox looks the same, so a start archives that one again.
+        let open = state.inbox.store.get(&item).is_ok_and(|card| card.archived_at.is_none());
+        match crate::asks::as_json(state, &ask) {
+            None if matches!(state.sessions.ask(&ask), Ok(None)) => drop_question_card(state, &ask),
+            Some(row) if open && row["status"] != "pending" => settle_question(state, &ask, row["status"].as_str().unwrap_or_default()),
+            _ => {}
         }
     }
+}
+
+/// Archives what is read of an inbox and answers what it archived. A question that waits for its answer stays: archiving it would
+/// answer nothing, and it would wait unseen.
+fn archive_read(state: &mut State, input: &InboxArchiveReadIn) -> Result<InboxArchiveReadOut, RpcError> {
+    if !state.inbox.store.has_inbox(&input.inbox).map_err(store_error)? {
+        return Err(no_inbox(&input.inbox));
+    }
+    let now = now_ms();
+    let mut archived = Vec::new();
+    for item in state.inbox.store.read_items(&input.inbox).map_err(store_error)? {
+        if ask_of_card(state, &item.card).is_some_and(|ask| ask["status"] == "pending") {
+            continue;
+        }
+        if state.inbox.store.set_archived(&item.id, true, now).map_err(store_error)?.changed {
+            announce_item(state, &item.id).map_err(store_error)?;
+            read_card_notifications(state, LOCAL_MACHINE, Read::Card(&item.id))?;
+            archived.push(item.id);
+        }
+    }
+    Ok(InboxArchiveReadOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), archived })
 }
 
 fn seen(state: &mut State, input: &InboxSeenIn) -> Result<InboxSeenOut, RpcError> {

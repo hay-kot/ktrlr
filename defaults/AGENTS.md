@@ -5268,6 +5268,11 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   `logs`, `error` and, for a deliver node, the `items` ids that would land.
 - `ktrl inbox seen <machine>/<inbox> [--up-to <ms>]` marks every item of an
   inbox read as it was at that time (default now). Nothing turns unread.
+- `ktrl inbox archive_read <machine>/<inbox>` archives every read item of an
+  inbox and lists them. Unread items stay, and so does a question that waits
+  for its answer. A question card goes to Archived by itself once its ask ends,
+  with how it ended (`answered`, `replied`, `cancelled`, `withdrawn`,
+  `expired`) as its `archived_reason`.
 - `ktrl workflow refresh [--workflow <machine>/<id> | --inbox <machine>/<id>]`
   polls the sources of that workflow, or of the workflows that deliver to that
   inbox, now, whatever their interval.
@@ -5370,11 +5375,14 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   those of the workflows that deliver to `inbox`, or those of `workflow`
   (both `<machine>/<id>`). Without a target it polls the inbox of the focused
   inbox tab, else every workflow on every machine that answers.
-- `inbox.archive {item?, archived?}` archives an item or brings it back
-  (`inbox_item.archive` of the daemon). `item` is `<machine>/i-xxxx`;
-  without it, the selected item of the focused inbox tab. `archived` false
-  unarchives; without it the item's state flips. In an inbox tab with an item
-  selected, `e` does the same (`view:inbox` in keys.json).
+- `inbox.archive {item?, items?, archived?}` archives an item or brings it back
+  (`inbox_item.archive` of the daemon). `item` is `<machine>/i-xxxx`, or
+  `items` a list of them; without either, the selected item of the focused
+  inbox tab. `archived` false unarchives; without it the item's state flips.
+  The selection goes to the next card. In an inbox tab with an item selected,
+  `e` does the same (`view:inbox` in keys.json).
+- `inbox.archive_read {inbox?}` archives every read card of an inbox (default:
+  the focused tab's) and raises a toast with Undo. The inbox's ... menu has it.
 - `inbox.action {item, action}` runs an item action of `actions.yml` on an item, through its dialog when the action asks for inputs or a machine (see "Actions on inbox items and sessions")
 - `inbox.start_session {item?}` opens the New Session dialog for an item on
   its machine: its repository, a pull request's head branch, a name from its

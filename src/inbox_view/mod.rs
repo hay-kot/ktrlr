@@ -55,7 +55,8 @@ const CARD: &str = "inbox-card";
 /// The card's text, the day headings and the feed's name start here: a bar's own padding, as in the conversation's header (Hayden,
 /// t-52v99iuv).
 const CARD_INSET: f32 = ui::shell::BAR_PAD;
-/// Five card actions and the gaps between them. A card keeps this room, so its actions never cover its words.
+/// The card actions that show under the pointer, and the gaps between them: an open card's Archive shows all the time beside them, an
+/// archived card's Move back to the inbox is among them. A card keeps this room, so its actions never cover its words.
 const CARD_ACTIONS: f32 = 5.0 * sidebar_icons::ROW_BUTTON + 4.0 * 2.0;
 /// A list narrower than this puts a card's icon, label and time on a line of their own over its title.
 const NARROW_LIST: f32 = 520.0;
@@ -63,6 +64,8 @@ const NARROW_LIST: f32 = 520.0;
 const NARROW_PANE: f32 = PANEL.min + 360.0;
 /// Narrower than this, a list's bar has no room for All and Unread: they move into its ... menu.
 const FOLD_SHOW: f32 = 330.0;
+/// How long a question card stays in the list after its ask ended, so the answer can be seen before the card goes to Archived.
+const SETTLED_HOLD: Duration = Duration::from_millis(2500);
 /// The room a day heading takes, also while it stays at the top of the list.
 const DAY_ROW: f32 = tokens::size::LIST_HEADING;
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
@@ -432,6 +435,16 @@ pub struct InboxView {
     questions: question::Questions,
     /// Asks the person answered here, whose cards are still open.
     answered: HashSet<String>,
+    /// Question cards the daemon archived when their ask ended, still drawn in the list for a moment (`SETTLED_HOLD`).
+    settling: HashSet<String>,
+    /// A timer runs that lets the settling cards go.
+    letting_go: bool,
+    /// Their moment is over, and they wait for the pointer to leave the list.
+    settled_wait_for_pointer: bool,
+    /// Cards archived from this window, which leave at once.
+    archived_here: HashSet<String>,
+    /// The pointer is over the list: nothing leaves it from under the pointer.
+    pointer_in_list: bool,
     /// The person's typing lost its field with its question. The letters still to come are text, not the list's keys.
     cut_off: bool,
     /// The selection came from the keyboard, so its card shows the hover actions.
@@ -515,6 +528,11 @@ impl InboxView {
             pictures: HashMap::new(),
             questions: HashMap::new(),
             answered: HashSet::new(),
+            settling: HashSet::new(),
+            letting_go: false,
+            settled_wait_for_pointer: false,
+            archived_here: HashSet::new(),
+            pointer_in_list: false,
             cut_off: false,
             details: props["details"].as_bool().unwrap_or(true),
             opened: kept_open.is_some(),
@@ -650,10 +668,13 @@ impl InboxView {
             self.actions = actions;
         }
         match loaded.items {
-            Ok(items) => {
+            Ok(mut items) => {
                 self.error = None;
+                self.keep_settled_questions(&mut items, cx);
+                let successor = self.successor_in(&items);
                 self.fresh.extend(items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = items;
+                self.follow_successor(successor, cx);
                 // Once a read shows the mark, a later unread is someone's own: another tab's, or another device's.
                 self.marked.retain(|id, _| self.items.iter().any(|i| i.unread && &i.id == id));
                 self.take_the_rows_ids();
@@ -669,6 +690,106 @@ impl InboxView {
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    /// A question card whose ask ended leaves for Archived, but stays drawn a moment so the person sees how it ended, and while the
+    /// pointer is over the list, so nothing moves under it (Hayden, t-edmmurvj). A card archived from this window goes at once.
+    fn keep_settled_questions(&mut self, items: &mut Vec<Item>, cx: &mut Context<Self>) {
+        let left: Vec<Item> = self.items.iter().filter(|old| old.kind == "question" && !self.archived_here.contains(&old.id) && !items.iter().any(|i| i.id == old.id)).cloned().collect();
+        self.archived_here.retain(|id| items.iter().any(|i| &i.id == id));
+        if left.is_empty() {
+            return;
+        }
+        for item in left {
+            self.settling.insert(item.id.clone());
+            items.push(item);
+        }
+        // A card that just left gets its own moment, also when the ones before it wait only for the pointer.
+        self.settled_wait_for_pointer = false;
+        items.sort_by_key(|i| std::cmp::Reverse(i.last_event_at));
+        self.load_archived(cx);
+        self.let_go_later(cx);
+    }
+
+    fn let_go_later(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.letting_go, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLED_HOLD).await;
+            let _ = this.update(cx, |this, cx| {
+                this.letting_go = false;
+                // An opened card that has the whole pane hides the list, which then gets no hover-out.
+                if this.narrow_pane && this.opened().is_some() {
+                    this.pointer_in_list = false;
+                }
+                if this.pointer_in_list {
+                    this.settled_wait_for_pointer = true;
+                } else {
+                    this.let_go(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.settled_wait_for_pointer = false;
+        let settling = std::mem::take(&mut self.settling);
+        let items: Vec<Item> = self.items.iter().filter(|i| !settling.contains(&i.id)).cloned().collect();
+        let successor = self.successor_in(&items);
+        self.items = items;
+        self.follow_successor(successor, cx);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    /// The pointer left the list: what waited for that goes now.
+    fn pointer_left_list(&mut self, cx: &mut Context<Self>) {
+        self.pointer_in_list = false;
+        if self.settled_wait_for_pointer {
+            self.let_go(cx);
+        }
+    }
+
+    /// Cards an archive from this window takes out of the list, which do not wait as a settled question does.
+    pub fn archived_here(&mut self, items: &[String]) {
+        self.archived_here.extend(items.iter().cloned());
+    }
+
+    /// The archive of `item` failed, so it stays, and leaves later as any other card does.
+    pub fn archive_failed(&mut self, item: &str) {
+        self.archived_here.remove(item);
+    }
+
+    /// When the selected open card left the list, the card that takes its place: the next one down, else the one above (Hayden,
+    /// t-edmmurvj). None while it is still there, Some(None) when no card is left.
+    fn successor_in(&self, items: &[Item]) -> Option<Option<String>> {
+        let selected = self.selected.as_ref()?;
+        if items.iter().any(|i| &i.id == selected) {
+            return None;
+        }
+        let order = self.visible_ids();
+        let at = order.iter().position(|id| id == selected)?;
+        Some(order[at + 1..].iter().chain(order[..at].iter().rev()).find(|id| items.iter().any(|i| &i.id == *id)).cloned())
+    }
+
+    fn follow_successor(&mut self, successor: Option<Option<String>>, cx: &mut Context<Self>) {
+        match successor {
+            Some(Some(next)) => {
+                // A card that had the whole pane gives the list back, with the next card selected in it.
+                if self.narrow_pane {
+                    self.opened = false;
+                }
+                self.select(next.clone(), cx);
+                self.scroll_to = Some(next);
+            }
+            Some(None) => {
+                self.selected = None;
+                self.keep_opened(cx);
+            }
+            None => {}
+        }
     }
 
     /// A card asked for before it was read may have been named without its machine, or with it. From here on it has the id of its row.
@@ -748,6 +869,7 @@ impl InboxView {
         entries.extend([Sort::Newest, Sort::Oldest, Sort::Unread].map(|sort| ui::MenuEntry::item(format!("sort:{}", sort.name()), sort.label(), None, self.sort == sort)));
         entries.push(ui::MenuEntry::Separator);
         entries.push(ui::MenuEntry::item("refresh", "Refresh", Some(Icon::Retry), false));
+        entries.push(ui::MenuEntry::item("archive-read", "Archive all read", Some(Icon::Archive), false));
         // A session's inbox takes only Short and Full from a person, and it never notifies: its questions do that themselves.
         entries.push(ui::MenuEntry::Label("Cards in the list".into()));
         entries.extend(choices(&CARDS, Some(&self.cards)));
@@ -763,6 +885,7 @@ impl InboxView {
             Some(("show", what)) => return self.show_unread_only(what == "unread", window, cx),
             Some(("sort", name)) => return Sort::from_name(name).into_iter().for_each(|sort| self.set_sort(sort, cx)),
             _ if id == "refresh" => return self.refresh(cx),
+            _ if id == "archive-read" => return cx.emit(InboxViewEvent::Command("inbox.archive_read", json!({ "inbox": self.inbox }))),
             _ => {}
         }
         for (setting, choices) in [("notify", &NOTIFY[..]), ("cards", &CARDS[..])] {
@@ -990,7 +1113,7 @@ impl InboxView {
 
     /// The archived items the query lets through, by when they were archived, newest first unless the sort says oldest.
     fn archived_shown(&self) -> Vec<&Item> {
-        let mut shown: Vec<&Item> = self.archived.iter().filter(|i| self.query.matches(i, false)).collect();
+        let mut shown: Vec<&Item> = self.archived.iter().filter(|i| !self.settling.contains(&i.id) && self.query.matches(i, false)).collect();
         if self.sort == Sort::Oldest {
             shown.reverse();
         }
@@ -1142,6 +1265,12 @@ impl InboxView {
         if let Ok(items) = result {
             // An item that was archived is not unread any more, even if it showed a mark in the open list.
             self.fresh.retain(|id| !items.iter().any(|i| &i.id == id));
+            // A settling card shows how its ask ended: the archived copy has the ask as it is now.
+            for held in self.items.iter_mut().filter(|i| self.settling.contains(&i.id)) {
+                if let Some(now) = items.iter().find(|i| i.id == held.id) {
+                    held.clone_from(now);
+                }
+            }
             self.archived = items;
             self.take_the_rows_ids();
             self.archived_loaded = true;
@@ -1486,8 +1615,18 @@ impl InboxView {
         let actions = div().debug_selector(|| "inbox-card-actions".into()).absolute().top_0().bottom_0().right_0().flex().items_center().child(surface);
         let actions = if actions_shown { actions } else { ui::hover_only(actions, CARD) };
         let place = div().relative().flex().flex_none().items_center().justify_end().min_w(z(CARD_ACTIONS)).h_full().child(age).child(actions);
-        let trailing =
-            div().flex().flex_none().items_center().gap(z(7.0)).h(z(sidebar_icons::ROW_BUTTON)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(place).child(card::dot(unread));
+        let archive = (!item.archived()).then(|| self.archive_button(item, header::Place::Card, cx));
+        let trailing = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(7.0))
+            .h(z(sidebar_icons::ROW_BUTTON))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(place)
+            .children(archive)
+            .child(card::dot(unread));
         let short = self.is_short();
         let title_lines = match (short, self.narrow_list) {
             (true, false) => 1,
@@ -1806,6 +1945,13 @@ impl Render for InboxView {
             .children(held)
             // A press on the scrollbar's track jumps without a drag. What the list passed before the press is marked already.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.passed = None))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.pointer_in_list = true;
+                } else {
+                    this.pointer_left_list(cx);
+                }
+            }))
             .child(div().absolute().inset_0().child(gpui_base::Scrollbar::vertical(&self.list).id("inbox-scrollbar").viewport_from_layout()));
         let feed = (!alone).then(|| {
             div().debug_selector(|| "inbox-feed".into()).relative().flex_1().min_w_0().h_full().flex().flex_col().child(measured(&self.list_width)).child(self.bar(cx)).child(cards).children(strip)
@@ -2116,8 +2262,8 @@ mod tests {
         };
         draw(visual);
         open(visual);
-        // Newest, Oldest, Unread first and Refresh come first.
-        visual.simulate_keystrokes("down down down down down down enter");
+        // Newest, Oldest, Unread first, Refresh and Archive all read come first.
+        visual.simulate_keystrokes("down down down down down down down enter");
         assert_eq!(*asked.borrow(), [("cards", "short")], "a heading is no choice");
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         open(visual);
@@ -2125,7 +2271,7 @@ mod tests {
         assert!(view.read_with(visual, |v, _| v.settings.is_none()));
         assert_eq!(asked.borrow().len(), 1, "Esc picks nothing");
         open(visual);
-        visual.simulate_keystrokes("down down down down down down down down enter");
+        visual.simulate_keystrokes("down down down down down down down down down enter");
         assert_eq!(asked.borrow().last(), Some(&("notify", "urgent")));
     }
 
@@ -2663,8 +2809,46 @@ mod tests {
         pick(visual, "show:all");
         view.read_with(visual, |v, _| assert!(!v.unread_only()));
         resize(visual, 600.0);
-        // Sort and its three orders, a separator, Refresh, and the two settings with their labels.
-        view.read_with(visual, |v, _| assert_eq!(v.settings_entries().len(), 8 + super::CARDS.len() + super::NOTIFY.len(), "a wide bar has All and Unread itself"));
+        // Sort and its three orders, a separator, Refresh, Archive all read, and the two settings with their labels.
+        view.read_with(visual, |v, _| assert_eq!(v.settings_entries().len(), 9 + super::CARDS.len() + super::NOTIFY.len(), "a wide bar has All and Unread itself"));
+    }
+
+    /// Hayden (t-edmmurvj): every open card shows Archive without a hover, and after an archive the selection goes to the next card.
+    #[gpui::test]
+    fn an_open_card_shows_archive_and_the_selection_goes_on_after_an_archive(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let three = || vec![note("a", 3, false), note("b", 2, false), note("c", 1, false)];
+        view.update(visual, |v, cx| v.apply(read_full(three()), cx));
+        draw(visual);
+        assert!(drawn(visual, "inbox-card-archive"), "Archive shows with no pointer over the card");
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        let _watch = visual.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &InboxViewEvent, _| match event {
+                InboxViewEvent::Archive { item, archived } => log.borrow_mut().push((item.clone(), *archived)),
+                InboxViewEvent::Command(name, args) => log.borrow_mut().push((format!("{name} {args}"), true)),
+                _ => {}
+            })
+        });
+        let archive = visual.debug_bounds("inbox-card-archive").unwrap().center();
+        visual.simulate_click(archive, gpui::Modifiers::none());
+        draw(visual);
+        assert_eq!(asked.borrow().first().map(|(_, archived)| *archived), Some(true), "a click on it archives the card");
+        assert!(!drawn(visual, "inbox-opened"), "and opens nothing");
+
+        for _ in 0..2 {
+            act(&view, visual, "inbox.next", json!({})).unwrap();
+        }
+        assert_eq!(selected(&view, visual).as_deref(), Some("b"));
+        for (left, then, why) in [(vec!["a", "c"], Some("c"), "the next card down"), (vec!["a"], Some("a"), "the last card's place goes to the one above"), (vec![], None, "nothing is left")] {
+            let items = three().into_iter().filter(|i| left.contains(&i.id.as_str())).collect();
+            view.update(visual, |v, cx| v.apply(read_full(items), cx));
+            assert_eq!(selected(&view, visual).as_deref(), then, "{why}");
+        }
+
+        view.update_in(visual, |v, window, cx| v.pick_setting("archive-read", window, cx));
+        assert_eq!(asked.borrow().last(), Some(&(format!("inbox.archive_read {}", json!({"inbox": "box/in-mine"})), true)), "the menu's Archive all read asks the window");
     }
 
     #[gpui::test]

@@ -11,6 +11,9 @@
 - A feed's bar is calmer: its name, **All** and **Unread** with the unread count, a search button and one **...** menu. Sort, **Refresh** and the feed's settings are in the menu. The search box opens on the button or `/`, and stays while it holds a search.
 - A click on a card opens it beside the list in a **Full** feed too, as in **Short**. A click on a link, button or chart inside a card still does its own thing.
 - A session's own inbox can show its cards in **Full** or **Short**, from its **...** menu or with `ktrl inbox update <inbox> --cards short`.
+- An answered question leaves the list by itself: its card shows the answer for a moment, then moves to **Archived** on every device, the iPhone too. It waits while the pointer is over the list. The same goes for a question that was replied to, cancelled, withdrawn or expired.
+- Every open card shows its **Archive** button all the time, not only under the pointer. After an archive the next card is selected.
+- **Archive all read** in an inbox's **...** menu archives every read card, with **Undo**. Unread cards and questions that still wait stay. From a terminal: `ktrl inbox archive_read <inbox>`.
 - The list's side padding matches the conversation's header. A card under the pointer no longer turns gray: its actions come up on their own small surface. A selected card keeps its own text colors.
 
 #### Fixes

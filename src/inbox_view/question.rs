@@ -165,7 +165,7 @@ impl InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::super::{Feed, InboxView, Item, Loaded};
+    use super::super::{Feed, InboxView, Item, Loaded, SETTLED_HOLD};
     use super::headline;
     use crate::ask_card;
     use gpui::{Entity, Focusable as _, VisualTestContext};
@@ -251,6 +251,42 @@ mod tests {
             assert_eq!(sent(cx), [answer("JSON column")], "{cards}");
             click(cx, "question-option-box/ask-1-0-1");
         }
+    }
+
+    /// Hayden (t-edmmurvj): the daemon archives an answered question. Its card shows the answer a moment, and stays while the pointer is
+    /// over the list, then goes. One archived from this window goes at once.
+    #[gpui::test]
+    fn a_settled_question_shows_its_answer_a_moment_before_it_leaves(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, "full", pending());
+        let note = Item::from_row(&json!({"id": "box/i-2", "title": "Build passed", "kind": "note", "level": "info", "last_event_at": 4, "data": {}})).unwrap();
+        apply(&view, cx, "full", vec![row(pending()), note.clone()]);
+        apply(&view, cx, "full", vec![note.clone()]);
+        assert!(drawn(cx, "inbox-card-box/i-1"), "the answered card stays a moment");
+        let archived = Item { archived_at: Some(9), archived_reason: Some("answered".into()), ..row(settled()) };
+        view.update(cx, |v, cx| v.apply_archived(Ok(vec![archived]), cx));
+        redraw(cx);
+        assert!(drawn(cx, "ask-settled-box/ask-1"), "answered elsewhere, it shows the answer the daemon has");
+        let list = cx.debug_bounds("inbox-cards").unwrap().center();
+        cx.simulate_mouse_move(list, None, gpui::Modifiers::none());
+        cx.executor().advance_clock(SETTLED_HOLD * 3);
+        redraw(cx);
+        assert!(drawn(cx, "inbox-card-box/i-1"), "nothing leaves from under the pointer");
+        let bar = cx.debug_bounds("inbox-name").unwrap().center();
+        cx.simulate_mouse_move(bar, None, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(!drawn(cx, "inbox-card-box/i-1"), "it goes once the pointer leaves the list");
+
+        apply(&view, cx, "full", vec![row(settled()), note.clone()]);
+        cx.simulate_mouse_move(bar, None, gpui::Modifiers::none());
+        apply(&view, cx, "full", vec![note.clone()]);
+        cx.executor().advance_clock(SETTLED_HOLD);
+        redraw(cx);
+        assert!(!drawn(cx, "inbox-card-box/i-1"), "and after the moment with the pointer elsewhere");
+
+        apply(&view, cx, "full", vec![row(settled()), note.clone()]);
+        view.update(cx, |v, _| v.archived_here(&["box/i-1".to_owned()]));
+        apply(&view, cx, "full", vec![note]);
+        assert!(!drawn(cx, "inbox-card-box/i-1"), "a card archived here goes at once");
     }
 
     #[gpui::test]
@@ -349,6 +385,8 @@ mod tests {
         view.update(cx, |v, cx| v.show_details(false, cx));
         redraw(cx);
         let archived = Item { archived_at: Some(9), archived_reason: Some("manual".into()), ..row(pending()) };
+        // As the window's inbox.archive tells it.
+        view.update(cx, |v, _| v.archived_here(&["box/i-1".to_owned()]));
         apply(&view, cx, "full", Vec::new());
         view.update(cx, |v, cx| {
             v.apply_archived(Ok(vec![archived]), cx);

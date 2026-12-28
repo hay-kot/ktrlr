@@ -1046,12 +1046,22 @@ Poll the workflow sources now (`workflow.refresh` of the daemon): the sources of
 
 ## `inbox.archive`
 
-Archive an inbox item, or bring it back: it leaves the inbox's open list for its Archived group (`inbox_item.archive` of the daemon). item is `<machine>/i-xxxx` as `ktrl inbox item list` shows it (default: the selected item of the focused inbox tab); archived false unarchives (default: the opposite of what the item is now). The `e` key in an inbox tab does the same. It answers at once. Needs the inbox feature.
+Archive an inbox item, or bring it back: it leaves the inbox's open list for its Archived group (`inbox_item.archive` of the daemon). item is `<machine>/i-xxxx` as `ktrl inbox item list` shows it (default: the selected item of the focused inbox tab), or items a list of them; archived false unarchives (default: the opposite of what the item is now, and true for items). The selection goes to the next card. The `e` key in an inbox tab and the Archive button on each open card do the same. It answers at once. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `item` | no |
+| `items` | no |
 | `archived` | no |
+
+## `inbox.archive_read`
+
+Archive every read card of an inbox (`inbox.archive_read` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). Unread cards stay, and so does a question that waits for its answer. A toast says how many went, with Undo. The inbox's ... menu has it as Archive all read. It answers at once. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | no |
+| `pane` | no |
 
 ## `inbox.action`
 

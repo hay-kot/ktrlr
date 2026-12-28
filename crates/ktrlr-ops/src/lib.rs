@@ -240,6 +240,7 @@ impl Catalog {
                 info::<core::inbox::InboxItemPr>(),
                 info::<core::inbox::InboxItemImage>(),
                 info::<core::inbox::InboxSeen>(),
+                info::<core::inbox::InboxArchiveRead>(),
                 info::<agent::actions::ActionList>(),
                 info::<agent::actions::ActionRun>(),
                 info::<core::workflow::WorkflowList>(),

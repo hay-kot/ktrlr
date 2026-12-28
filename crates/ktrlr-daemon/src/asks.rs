@@ -504,9 +504,13 @@ fn end(state: &mut State, mut ask: Ask, now: Timestamp) -> Result<Ask, RpcError>
     let rows: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, id, unread)| *unread && *id == ask.id).map(|(row, ..)| row).collect();
     mark_read(state, &rows);
     publish(state, &ask);
-    crate::inbox::announce_question(state, &ask.id);
+    crate::inbox::settle_question(state, &ask.id, &wire_status(ask.status));
     state.asks.wake.notify();
     Ok(ask)
+}
+
+fn wire_status(status: AskStatus) -> String {
+    serde_json::to_value(status).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 fn already(ask: &Ask) -> RpcError {

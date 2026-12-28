@@ -672,6 +672,23 @@ impl InboxStore {
         Ok(Archive { item: self.get(id)?, changed })
     }
 
+    /// Archives an open item for the daemon, with why it left, and reads it. False when it was archived already: an earlier archive keeps
+    /// its actor and reason.
+    pub fn archive_for(&mut self, id: &str, reason: &str, now: i64) -> Result<bool, InboxError> {
+        let changed = self
+            .conn
+            .execute("UPDATE items SET archived_at = ?, archived_actor = 'system', archived_reason = ?, read_up_to = last_event_at WHERE id = ? AND archived_at IS NULL", params![now, reason, id])?;
+        Ok(changed > 0)
+    }
+
+    /// The open items of an inbox that are read, oldest first.
+    pub fn read_items(&self, inbox: &str) -> Result<Vec<Item>, InboxError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {ITEM_COLUMNS} FROM items WHERE archived_at IS NULL AND last_event_at <= read_up_to AND id IN (SELECT item_id FROM memberships WHERE inbox = ?) ORDER BY last_event_at, id"
+        ))?;
+        Ok(statement.query_map(params![inbox], row_to_item)?.collect::<Result<_, _>>()?)
+    }
+
     /// An item's events, newest first.
     pub fn events(&self, id: &str, limit: usize) -> Result<Vec<ItemEvent>, InboxError> {
         let mut statement =

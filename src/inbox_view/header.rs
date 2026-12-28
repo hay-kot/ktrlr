@@ -55,7 +55,6 @@ impl InboxView {
         let prefix = place.prefix();
         let url = item.url.clone();
         let openable = ktrlr_card::can_open(&url);
-        let (id, archived) = (item.id.clone(), !item.archived());
         let key = |what: &str| SharedString::from(format!("{prefix}-{what}-{}", item.id));
         let selector = |what: &'static str| move || format!("{prefix}-{what}");
         let open = {
@@ -81,13 +80,8 @@ impl InboxView {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                 }
             });
-        let archive = sidebar_icons::row_button(key("archive"), Icon::Archive)
-            .debug_selector(selector("archive"))
-            .tooltip(tip(if archived { "Archive (e)" } else { "Move back to the inbox (e)" }))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.stop_propagation();
-                cx.emit(InboxViewEvent::Archive { item: id.clone(), archived });
-            }));
+        // An open card shows its Archive all the time, beside these (Hayden, t-edmmurvj).
+        let archive = (place != Place::Card || item.archived()).then(|| self.archive_button(item, place, cx));
         // The inbox has its tab already where the view is alone in one.
         let own_tab = (place == Place::Panel).then(|| {
             let args = json!({ "inbox": self.inbox, "item": item.id });
@@ -133,8 +127,21 @@ impl InboxView {
             .children(details)
             .child(open)
             .child(copy)
-            .child(archive)
+            .children(archive)
             .child(self.actions_button(item, place, cx))
+    }
+
+    /// Archive, or Move back to the inbox on an archived card.
+    pub(super) fn archive_button(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
+        let prefix = place.prefix();
+        let (id, archived) = (item.id.clone(), !item.archived());
+        sidebar_icons::row_button(SharedString::from(format!("{prefix}-archive-{}", item.id)), Icon::Archive)
+            .debug_selector(move || format!("{prefix}-archive"))
+            .tooltip(tip(if archived { "Archive (e)" } else { "Move back to the inbox (e)" }))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(InboxViewEvent::Archive { item: id.clone(), archived });
+            }))
     }
 
     /// The ⋮: Mark as read or unread, Start session and Send to session, then the `actions.yml` actions that apply to this item's kind.

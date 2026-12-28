@@ -10299,20 +10299,61 @@ impl AppWindow {
             }
             "inbox.archive" => {
                 let archived = a.get("archived").and_then(Value::as_bool);
+                let listed: Vec<String> = a.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect();
                 let chosen = match Self::owned(a, "item") {
-                    Some(item) => Some((item, archived.unwrap_or(true))),
-                    None => self.focused_inbox_item(window, cx).map(|(item, now)| (item, archived.unwrap_or(!now))),
+                    _ if !listed.is_empty() => Some((listed, archived.unwrap_or(true))),
+                    Some(item) => Some((vec![item], archived.unwrap_or(true))),
+                    None => self.focused_inbox_item(window, cx).map(|(item, now)| (vec![item], archived.unwrap_or(!now))),
                 };
-                let Some((item, archived)) = chosen else { return self.fail("no item to archive: name one with item, or select one in a focused inbox tab") };
+                let Some((items, archived)) = chosen else { return self.fail("no item to archive: name one with item or items, or select one in a focused inbox tab") };
+                if archived {
+                    self.inbox_views.values().for_each(|(view, _)| view.update(cx, |v, _| v.archived_here(&items)));
+                }
                 cx.spawn_in(window, async move |this, cx| {
-                    let id = item.clone();
-                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox_item.archive", json!({ "item": id, "archived": archived })) }).await;
-                    if let Err(e) = result {
-                        let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.archive", &e.message, window, cx));
+                    for item in items {
+                        let asked = item.clone();
+                        let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox_item.archive", json!({ "item": asked, "archived": archived })) }).await;
+                        if let Err(e) = result {
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.inbox_views.values().for_each(|(view, _)| view.update(cx, |v, _| v.archive_failed(&item)));
+                                this.command_error("inbox.archive", &e.message, window, cx);
+                            });
+                        }
                     }
                 })
                 .detach();
                 self.answer(Ok(json!({ "archived": archived })));
+            }
+            "inbox.archive_read" => {
+                let inbox = match Self::owned(a, "inbox") {
+                    Some(inbox) => Ok(inbox),
+                    None => self.inbox_view_for(a, window, cx).map(|v| v.read(cx).inbox().to_owned()),
+                };
+                let inbox = match inbox.and_then(|inbox| crate::inbox_view::check_inbox(&inbox).map(|()| inbox)) {
+                    Ok(inbox) => inbox,
+                    Err(e) => return self.fail(e),
+                };
+                let asked = inbox.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.archive_read", json!({ "inbox": asked })) }).await;
+                    let _ = this.update_in(cx, |this, window, cx| match result {
+                        Ok(reply) => {
+                            let items: Vec<Value> = reply["archived"].as_array().cloned().unwrap_or_default();
+                            let notification = match items.len() {
+                                0 => json!({ "title": "No read cards to archive", "level": "info" }),
+                                n => {
+                                    let title = if n == 1 { "Archived 1 read card".to_owned() } else { format!("Archived {n} read cards") };
+                                    let undo = json!({ "items": items, "archived": false });
+                                    json!({ "title": title, "level": "info", "actions": [{ "label": "Undo", "name": "inbox.archive", "args": undo }] })
+                                }
+                            };
+                            this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                        }
+                        Err(e) => this.command_error("inbox.archive_read", &e.message, window, cx),
+                    });
+                })
+                .detach();
+                self.answer(Ok(json!({ "inbox": inbox })));
             }
             "inbox.go" => {
                 // Hive's `g i`: from any page, to the Code page's Inbox panel and an inbox tab.

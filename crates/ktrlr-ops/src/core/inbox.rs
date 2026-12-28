@@ -892,6 +892,48 @@ impl Op for InboxSeen {
     type Out = InboxSeenOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxArchiveReadIn {
+    /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
+    #[arg(index = 1)]
+    pub inbox: String,
+    /// The machine whose inbox to clear. Default: the machine the inbox id names, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxArchiveReadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_inbox(&self.inbox)?;
+        check_machine(&self.machine)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxArchiveReadOut {
+    pub machine: String,
+    pub inbox: String,
+    /// The items this call archived, oldest first: inbox_item.archive with archived false brings each back.
+    pub archived: Vec<String>,
+}
+
+pub struct InboxArchiveRead;
+
+impl Op for InboxArchiveRead {
+    const SPEC: Spec = Spec {
+        name: "inbox.archive_read",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Archive every read item of an inbox",
+        guidance: "Archives the open items of the inbox that are read, as inbox_item.archive does one by one. An unread item stays, and so does a question that waits for its answer, read or not. \
+                   The reply lists what it archived, so a caller can bring them back.",
+    };
+    type In = InboxArchiveReadIn;
+    type Out = InboxArchiveReadOut;
+}
+
 fn archive_default() -> bool {
     true
 }

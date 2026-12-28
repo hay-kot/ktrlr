@@ -772,6 +772,7 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
     let seen = own("inbox").filter(|_| method == "inbox.seen");
     let archived = own("item").filter(|_| method == "inbox_item.archive" && params["archived"] != json!(false));
     let marked = own("item").filter(|_| method == "inbox_item.mark" && params["read"] != json!(false));
+    let cleared_out = method == "inbox.archive_read";
     let answer = forward(inner, &machine, method, params, Duration::ZERO);
     if let Ok(reply) = &answer {
         // This daemon keeps its own rows for the machine's cards (`remote::append_notify_row`), so it reads them too.
@@ -783,6 +784,9 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
         } else if let Some(item) = &marked {
             let cleared: Vec<String> = reply["cleared"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.rsplit('/').next()?.to_owned())).collect();
             crate::inbox::read_marked_notifications(state, &machine, item, reply["unread"] == json!(true), &cleared)
+        } else if cleared_out {
+            let archived: Vec<String> = reply["archived"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.rsplit('/').next()?.to_owned())).collect();
+            archived.iter().try_for_each(|item| crate::inbox::read_card_notifications(state, &machine, crate::inbox::Read::Card(item)))
         } else {
             Ok(())
         };

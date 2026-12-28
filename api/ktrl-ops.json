@@ -36613,6 +36613,60 @@
     },
     {
       "effect": "write",
+      "guidance": "Archives the open items of the inbox that are read, as inbox_item.archive does one by one. An unread item stays, and so does a question that waits for its answer, read or not. The reply lists what it archived, so a caller can bring them back.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose inbox to clear. Default: the machine the inbox id names, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox"
+        ],
+        "title": "InboxArchiveReadIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.archive_read",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "archived": {
+            "description": "The items this call archived, oldest first: inbox_item.archive with archived false brings each back.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "inbox": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "inbox",
+          "archived"
+        ],
+        "title": "InboxArchiveReadOut",
+        "type": "object"
+      },
+      "summary": "Archive every read item of an inbox",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
       "guidance": "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and agents and scripts post into it with inbox_item.post. Its urgent cards notify: inbox.update changes that. Answers the id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

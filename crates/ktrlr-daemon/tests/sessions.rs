@@ -8335,17 +8335,59 @@ fn an_ask_of_a_session_has_a_question_card_that_says_how_the_ask_stands() {
     sub.event_matching(|kind, _| kind == "inbox.item");
     let shown = conn.call("inbox_item.show", json!({"item": card["id"]})).unwrap();
     assert_eq!(shown["ask"]["status"], "answered", "{shown}");
+    // Hayden (t-edmmurvj): an answered question leaves the list by itself, and can still be read in Archived.
+    assert_eq!((shown["archived_reason"].as_str(), shown["archived_actor"].as_str()), (Some("answered"), Some("system")), "{shown}");
+    assert_eq!((item_titles(&mut conn, &own), archived_titles(&mut conn, &own)), (vec![], vec!["Which store?".to_owned()]));
+
+    let withdrawn = conn.call("ask.create", json!({"session": id, "question": "Still needed?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0})).unwrap();
+    conn.call("ask.withdraw", json!({"id": withdrawn["id"], "note": "done already"})).unwrap();
+    let mut archived = conn.call("inbox_item.list", json!({"inbox": own, "archived": true})).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["archived_reason"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    archived.sort();
+    assert_eq!(archived, ["answered", "withdrawn"], "every end of an ask archives its card, with how it ended");
 
     let waiting = conn.call("ask.create", json!({"session": id, "question": "And now?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0})).unwrap();
+    let answered = card["id"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
     h.restart_after(|paths| {
         let mut store = ::inbox::InboxStore::open(&paths.data_home.join("inbox.db")).unwrap();
         let lost = store.question_card(bare(waiting["id"].as_str().unwrap())).unwrap().expect("the ask has a card");
         store.delete_item(&lost.id).unwrap();
+        // What a daemon from before t-edmmurvj left: an answered question still open.
+        store.set_archived(&answered, false, 1).unwrap();
     });
     let mut conn = h.conn();
-    let mut titles = item_titles(&mut conn, &own);
-    titles.sort();
-    assert_eq!(titles, ["And now?", "Which store?"], "the start makes the card of a waiting ask again");
+    assert_eq!(item_titles(&mut conn, &own), ["And now?"], "the start makes the card of a waiting ask again, and archives the card of an answered one");
+}
+
+#[test]
+fn archive_all_read_takes_what_is_read_and_leaves_a_waiting_question() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work")}));
+    let read = conn.call("inbox_item.post", json!({"session": id, "title": "Read"})).unwrap()["id"].clone();
+    conn.call("inbox_item.post", json!({"session": id, "title": "Unread"})).unwrap();
+    conn.call("ask.create", json!({"session": id, "question": "Which store?", "options": [{"label": "a"}, {"label": "b"}], "wait": 0})).unwrap();
+    let own = session_inbox_of(&mut conn, &id);
+    let question = conn.call("inbox_item.list", json!({"inbox": own})).unwrap()["items"].as_array().unwrap().iter().find(|i| i["kind"] == "question").unwrap()["id"].clone();
+    for item in [&read, &question] {
+        conn.call("inbox_item.mark", json!({"item": item})).unwrap();
+    }
+
+    let done = conn.call("inbox.archive_read", json!({"inbox": own})).unwrap();
+    assert_eq!(done["archived"], json!([read]), "{done}");
+    let mut open = item_titles(&mut conn, &own);
+    open.sort();
+    assert_eq!(open, ["Unread", "Which store?"], "an unread card stays, and so does a question that waits, read or not");
+    let asks = conn.call("ask.list", json!({})).unwrap();
+    assert_eq!(asks["asks"][0]["status"], "pending", "archiving answers nothing: {asks}");
+
+    conn.call("inbox_item.archive", json!({"item": read, "archived": false})).unwrap();
+    assert_eq!(item_titles(&mut conn, &own).len(), 3, "Undo brings each back");
+    assert_eq!(kind(&conn.call("inbox.archive_read", json!({"inbox": "in-nowhere0"})).unwrap_err()), "not_found");
 }
 
 #[test]

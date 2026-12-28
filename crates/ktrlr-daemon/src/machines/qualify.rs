@@ -733,6 +733,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "inbox.delete",
     "inbox.list",
     "inbox.seen",
+    "inbox.archive_read",
     "inbox.update",
     "inbox_folder.create",
     "inbox_folder.delete",
@@ -1153,6 +1154,10 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
             }
         }
         "inbox.seen" => qualify_field(machine, reply, "inbox"),
+        "inbox.archive_read" => {
+            qualify_field(machine, reply, "inbox");
+            qualify_ids(machine, reply, "archived");
+        }
         "inbox_item.post" => {
             qualify_field(machine, reply, "id");
             qualify_ids(machine, reply, "inboxes");

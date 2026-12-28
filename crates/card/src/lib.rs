@@ -90,6 +90,11 @@ pub fn archived_badge(reason: Option<&str>) -> &'static str {
     match reason {
         Some("merged") => "Merged",
         Some("closed") => "Closed",
+        Some("answered") => "Answered",
+        Some("replied") => "Replied",
+        Some("cancelled") => "Cancelled",
+        Some("withdrawn") => "Withdrawn",
+        Some("expired") => "Expired",
         _ => "Archived",
     }
 }
@@ -888,6 +893,7 @@ mod tests {
     #[test]
     fn an_archived_card_wears_why_it_left() {
         assert_eq!([Some("merged"), Some("closed"), Some("manual"), None].map(archived_badge), ["Merged", "Closed", "Archived", "Archived"]);
+        assert_eq!([Some("answered"), Some("replied"), Some("cancelled"), Some("withdrawn"), Some("expired")].map(archived_badge), ["Answered", "Replied", "Cancelled", "Withdrawn", "Expired"]);
     }
 
     #[test]

@@ -129,7 +129,7 @@ Each [question an agent asks](conversation-view.md#questions-from-any-agent) fro
 
 In the app the card holds the question itself, and you answer it there. Click the question first to use its keys, and press <kbd>Esc</kbd> to go back to the list. When it is settled, the card says what was answered, by whom and when.
 
-To read, open or archive the card answers nothing: the agent still waits. The card stays after the question is settled. It goes after 90 days, with the question.
+To read, open or archive the card answers nothing: the agent still waits. Once the question is settled (answered, replied to, cancelled, withdrawn or expired), the card shows how it ended for a moment and then moves to **Archived** by itself, on every device. It waits while the pointer is over the list, so nothing moves under it. In **Archived** it still says what was answered, by whom and when. It goes after 90 days, with the question.
 
 ## Choose what notifies you
 
@@ -153,7 +153,7 @@ You read a card where it is: the list shows its whole text, its chart or its pic
 
 Click a card, or select it with <kbd>J</kbd> and <kbd>K</kbd> and press <kbd>Enter</kbd>. It opens in the side panel, with its **Updates**. A GitHub pull request also lists its branch, labels, reviewers and checks there. Drag the panel's edge to resize it. In a narrow pane the card takes the whole pane. Click the back arrow or press <kbd>Esc</kbd> to return to the list.
 
-The panel's top line, and a card under the pointer, carry **Open in browser**, **Copy link** and Archive.
+Every open card shows **Archive** in its first line, and the panel's top line has it too. A card under the pointer also shows **Open in browser** and **Copy link**. After an archive the next card is selected.
 
 When a machine cannot be reached, a line at the bottom says so and the cards you had stay, faded.
 
@@ -190,6 +190,8 @@ Each card has its own mark. A card is read when its last line has gone off the t
 
 Cards at the end of a feed cannot scroll away. Click **Mark as read** on their day, or press <kbd>Shift</kbd>+<kbd>A</kbd> for the whole inbox. To keep a card for later, press <kbd>U</kbd> or pick **Mark as unread** in its **⋮** menu.
 
+To clear out what you have read, pick **Archive all read** in the inbox's **...** menu. Unread cards stay, and so does a question that still waits for its answer. A toast says how many cards went, with **Undo**.
+
 ### Keys
 
 These keys work in an inbox tab when the search box does not have the keyboard:
@@ -200,7 +202,7 @@ These keys work in an inbox tab when the search box does not have the keyboard:
 | <kbd>Enter</kbd> | Open the card. |
 | <kbd>O</kbd> | Open the card's link in the browser. |
 | <kbd>U</kbd> | Mark the card read, or unread again. |
-| <kbd>E</kbd> | Archive the card, or bring an archived one back. |
+| <kbd>E</kbd> | Archive the card, or bring an archived one back. The next card is selected. |
 | <kbd>S</kbd> | Start a session from the item. |
 | <kbd>Shift</kbd>+<kbd>S</kbd> | Send the item to a running session or chat. |
 | <kbd>R</kbd> | Poll the inbox's sources now. |
@@ -250,6 +252,7 @@ The item's **⋮** menu also lists the actions in `actions.yml` that apply to it
 | `ktrl inbox item list <inbox>` | Open items, newest first. `--archived` for the archived ones. |
 | `ktrl inbox item show <item>` | One item with its inboxes and its events. |
 | `ktrl inbox item archive <item>` | Archive an item. `--archived false` brings it back. |
+| `ktrl inbox archive_read <inbox>` | Archive every read card of the inbox. Unread cards and questions that still wait stay. |
 | `ktrl inbox item mark <item>` | Mark a card read. `--read false` marks it unread. |
 | `ktrl inbox item post [<inbox>] <title>` | Post a card to the session's inbox, and to `<inbox>` when given. `--key` updates one. |
 | `ktrl inbox item image <item>` | The picture of an image card. |

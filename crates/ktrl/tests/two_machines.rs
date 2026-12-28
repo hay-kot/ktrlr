@@ -5022,6 +5022,35 @@ fn two_machines_inbox_item_archive() {
 }
 
 #[test]
+fn two_machines_inbox_archive_read() {
+    let machines = inbox_machines();
+    let none = machines.local.json(&["inbox", "archive_read", "box/in-same0001"]);
+    assert_eq!((none["machine"].as_str(), none["inbox"].as_str(), none["archived"].clone()), (Some(REMOTE), Some("box/in-same0001"), json!([])), "an unread card stays: {none}");
+
+    machines.local.json(&["inbox", "item", "mark", "box/i-same0001"]);
+    let swept = machines.local.json(&["inbox", "archive_read", "box/in-same0001"]);
+    assert_eq!((swept["machine"].as_str(), swept["inbox"].as_str(), swept["archived"].clone()), (Some(REMOTE), Some("box/in-same0001"), json!(["box/i-same0001"])), "{swept}");
+    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "in-same0001"])), Vec::<&str>::new());
+    assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "in-same0001"])), ["Local PR"], "the local inbox of the same id is untouched");
+    let listed = machines.local.json(&["inbox", "item", "list", "box/in-same0001", "--archived"]);
+    assert_eq!((item_titles(&listed), listed["items"][0]["archived_reason"].as_str()), (vec!["Box PR"], Some("manual")), "{listed}");
+
+    // Undo in the app sends the returned ids back through the hub as they are.
+    for id in swept["archived"].as_array().unwrap() {
+        let back = machines.local.json(&["inbox", "item", "archive", id.as_str().unwrap(), "--archived", "false"]);
+        assert_eq!((back["id"].as_str(), back["machine"].as_str(), back["archived"].as_bool()), (Some("box/i-same0001"), Some(REMOTE), Some(false)), "{back}");
+    }
+    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "in-same0001"])), ["Box PR"], "undo brings the same card back");
+
+    let bare = machines.local.json(&["inbox", "archive_read", "in-same0001", "--machine", REMOTE]);
+    assert_eq!((bare["inbox"].as_str(), bare["archived"].clone()), (Some("box/in-same0001"), json!(["box/i-same0001"])), "{bare}");
+    let clash = machines.local.run(&["inbox", "archive_read", "box/in-same0001", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+    let missing = machines.local.run(&["inbox", "archive_read", "box/in-nowhere0"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
 fn two_machines_inbox_item_mark() {
     let machines = inbox_machines();
     let unread = |id: &str| {
