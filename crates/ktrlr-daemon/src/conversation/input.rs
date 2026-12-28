@@ -625,7 +625,7 @@ mod tests {
             let mut piece = vec![0; 256 * 1024];
             while agents.read(&mut piece).unwrap() > 0 {
                 // timing: the whole record takes longer than the limit, each piece much less.
-                std::thread::sleep(Duration::from_millis(60));
+                std::thread::sleep(Duration::from_millis(8));
             }
         });
         slow.wait(input.limits()).unwrap();
