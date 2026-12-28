@@ -1090,6 +1090,7 @@ pub struct AppWindow {
     workflows_panel: Option<(Entity<crate::flow_view::panel::WorkflowsPanel>, Vec<Subscription>)>,
     /// The workflow view of each workflow pane in a tab, by pane id.
     flow_views: HashMap<String, Entity<crate::flow_view::FlowView>>,
+    needs_you_views: HashMap<String, (Entity<crate::needs_you::NeedsYouView>, Subscription)>,
     /// The sidebar sections a Code tab showed before the inbox panel took its place, by tab id (in memory: a restart falls back to every section).
     sections_before_inbox: HashMap<String, Vec<String>>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
@@ -1431,6 +1432,7 @@ impl AppWindow {
             inbox_views: HashMap::new(),
             workflows_panel: None,
             flow_views: HashMap::new(),
+            needs_you_views: HashMap::new(),
             sections_before_inbox: HashMap::new(),
             failed_creates: Vec::new(),
             new_session: None,
@@ -2666,6 +2668,51 @@ impl AppWindow {
         self.sync_conversation_images(window, cx);
         self.sync_inbox(window, cx);
         self.sync_flow(window, cx);
+        self.sync_needs_you(window, cx);
+    }
+
+    fn sync_needs_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::needs_you::{NeedsYouEvent, NeedsYouView};
+        let panes = self.view_blocks(crate::needs_you::VIEW);
+        self.needs_you_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for (pane, _) in panes {
+            if self.needs_you_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| NeedsYouView::new(window, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, _, event: &NeedsYouEvent, window, cx| {
+                let NeedsYouEvent::Open(args) = event;
+                this.run("nav.go", args.clone(), window, cx);
+            });
+            self.needs_you_views.insert(pane, (view, subscription));
+        }
+    }
+
+    /// The one "Needs you" tab: the one a pane shows already, else a new one in its own space. `ask` arms that question.
+    fn open_needs_you(&mut self, ask: Option<String>, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let shown = self.model.tabs().flat_map(|t| t.root.panes()).find(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::needs_you::VIEW)).map(|n| n.id.clone());
+        let pane = match shown {
+            Some(pane) => pane,
+            None => {
+                let (tab, pane) = (self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+                let content = Content::View { view: crate::needs_you::VIEW.to_owned(), props: json!({}) };
+                let space = model::NEEDS_YOU_SPACE;
+                let folder = self.folder_for(space);
+                if !self.model.place_tab(space, Tab::with_pane(&tab, "Needs you", Node::block(pane.clone(), content)), &folder, false) {
+                    return Err("cannot open the Needs you tab".to_owned());
+                }
+                pane
+            }
+        };
+        self.sync_pane_views(window, cx);
+        let opened = self.nav_go(nav::Target::Pane(pane.clone()), person, window, cx)?;
+        if let Some(ask) = ask
+            && let Some((view, _)) = self.needs_you_views.get(&pane)
+            && !view.update(cx, |view, cx| view.focus_ask(&ask, cx))
+        {
+            return Err(format!("no open question {ask:?}"));
+        }
+        Ok(opened)
     }
 
     /// Each workflow pane in a tab gets its own view of its workflow.
@@ -5797,7 +5844,8 @@ impl AppWindow {
         let flow = || self.flow_views.get(pane).map(|v| v.focus_handle(cx));
         let diff = || self.diff_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
-        inbox().or_else(flow).or_else(diff).or_else(conversation)
+        let needs_you = || self.needs_you_views.get(pane).map(|(v, _)| v.focus_handle(cx));
+        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -10168,6 +10216,10 @@ impl AppWindow {
             }
             "drive.collapse_all" | "drive.expand_all" | "drive.locate" => {
                 let r = self.drive_tree_command(name, a, window, cx);
+                self.answer(r);
+            }
+            "needs_you.open" => {
+                let r = self.open_needs_you(Self::owned(a, "ask"), person, window, cx);
                 self.answer(r);
             }
             "runs.open" => {
@@ -20496,6 +20548,38 @@ mod tests {
     #[test]
     fn a_mod_registers_a_view_kind_that_opens_as_a_pane() {
         in_own_process("mod_view_kinds");
+    }
+
+    #[test]
+    fn needs_you_opens_one_view() {
+        in_own_process("needs_you_open");
+    }
+
+    #[gpui::test]
+    fn needs_you_open(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("needs_you_open") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let opened = this.run_as("needs_you.open", json!({}), false, window, cx);
+            assert_eq!(opened["space"], json!(crate::model::NEEDS_YOU_SPACE), "{opened}");
+            let pane = opened["pane"].as_str().expect("a pane").to_owned();
+            let needs_you = this.needs_you_views[&pane].0.clone();
+            assert_eq!(this.pane_focus(&pane, cx), Some(gpui::Focusable::focus_handle(needs_you.read(cx), cx)));
+            let ask = |id: &str| json!({"id": id, "questions": [{"id": "q1", "question": "Ship it?", "options": []}], "status": "pending"});
+            let listed = crate::needs_you::Snapshot::build(Some(Ok(())), Vec::new(), vec![ask("a1"), ask("a2")], &Default::default(), |_| true);
+            needs_you.update(cx, |v, cx| v.apply(listed, window, cx));
+
+            let again = this.run_as("needs_you.open", json!({ "ask": "a2" }), false, window, cx);
+            assert_eq!((again["pane"].as_str(), again["tab"].clone()), (Some(pane.as_str()), opened["tab"].clone()), "one view");
+            assert_eq!(needs_you.read(cx).armed(), Some("a2"));
+            assert!(this.run_as("needs_you.open", json!({ "ask": "gone" }), false, window, cx)["error"].is_string());
+        });
     }
 
     /// hc-8pn9wuyc slice 3: a mod declares a view kind in mod.json; it joins

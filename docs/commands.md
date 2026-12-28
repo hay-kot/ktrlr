@@ -863,6 +863,14 @@ Show the Runs page: every run the daemon has, newest first, with a status and a 
 | `id` | no |
 | `session` | no |
 
+## `needs_you.open`
+
+Show the Needs you view: every open question of every machine (`ktrl ask`), oldest first, each on a card to answer, and under them the agents that wait on something only their own screen can answer. A view that shows already is focused, else a new tab opens. ask (an id from `ktrl ask list`) puts the keyboard on that question; it fails when no such question is open. The `cmd-shift-y` key (`ctrl-shift-y` off macOS) does it. Needs the needs-you feature.
+
+| Argument | Required |
+|---|---|
+| `ask` | no |
+
 ## `inbox.open`
 
 Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel, or over the list in a narrow pane, and the column scrolls to it, as a click on its notification does. The inbox's own tab is shown when it is open already; a pane beside a session is not that tab (`pane.split {direction, view: "inbox", props: {inbox}}` makes one). Opening the tab reads nothing: a card is read once it went off the top of the list, or when it is selected, opened or archived. Needs the inbox feature.
@@ -1937,7 +1945,7 @@ Open Settings (default: setup). Sections are setup, look, keyboard (macOS only),
 
 ## `feature.set`
 
-Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.
+Turn a feature (needs-you, sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.
 
 | Argument | Required |
 |---|---|

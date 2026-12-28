@@ -2024,7 +2024,8 @@ a feature that is off leaves nothing behind (no panels, menu entries,
 palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
-The features: `sessions` (Coding sessions: the Code page, the sessions tree
+The features: `needs-you` (the Needs you view and `needs_you.open`; on by
+default), `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
@@ -2036,6 +2037,20 @@ sections and the feeds of cards; on by default, see "The inbox") and `conversati
 (off by default and experimental: Settings > Features shows an Experimental badge, as
 `experimental: true` in the registry does for any feature; see "The conversation view").
 Pages need no feature to be hidden: the bar shows only what was opened (see Pages).
+
+### Needs you
+
+The Needs you view (`needs_you.open {ask?}`, `cmd-shift-y`, `ctrl-shift-y`
+off macOS, or "Needs you" in the palette) lists every pending `ktrl ask` of
+every machine, oldest first, each on a card. A tab, a split (view kind
+`needs-you`) and a mod can open it. Below the questions, one row for each agent
+that is blocked on something a card cannot answer, such as its own question
+tool or a permission, with Open. In the view Up and Down (or J and K) pick the
+question, and a number, Enter, S, N, R and Shift+Tab answer that one only. When
+the picked question leaves and the person did not answer it there, no question
+is picked until they press Up or Down or click one. Esc in a card's text field
+leaves the field. Closing the view sends nothing: no answer is never a yes.
+`ask` (an id from `ktrl ask list`) picks that question.
 
 ### The conversation view
 

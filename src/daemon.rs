@@ -910,6 +910,10 @@ struct Shared {
     asks: BTreeMap<String, Value>,
     /// How many `ask.changed` events came, so that a list asked for before one of them does not undo it.
     ask_changes: u64,
+    /// What the last `ask.list` said: None before the first, an error while none has succeeded.
+    ask_list: Option<Result<(), String>>,
+    /// The machines the last `ask.list` got no answer from, each with why.
+    ask_unreachable: Vec<(String, String)>,
     shares: crate::sharing::Shares,
     /// The conversations this computer joined as a guest.
     joined: crate::sharing::Joined,
@@ -1112,6 +1116,8 @@ impl Shared {
             status: Status { state: "starting", ..Status::default() },
             asks: BTreeMap::new(),
             ask_changes: 0,
+            ask_list: None,
+            ask_unreachable: Vec::new(),
             shares: crate::sharing::Shares::default(),
             joined: crate::sharing::Joined::default(),
             reviews: ReviewSummaries::default(),
@@ -2880,10 +2886,18 @@ fn ask_loop() {
                     let unanswered = reply["machines"].as_array().into_iter().flatten().any(|m| m["error"].is_string() && m["state"] == "connected");
                     retry.listed(unanswered, request_asks_later);
                     s.asks.extend(reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))));
+                    s.ask_list = Some(Ok(()));
+                    let failed = reply["machines"].as_array().into_iter().flatten().filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str()?.to_owned())));
+                    s.ask_unreachable = failed.collect();
                 });
             }
             Err(e) => {
                 tracing::info!("ask.list: {}", e.message);
+                change(|s| {
+                    if !matches!(s.ask_list, Some(Ok(()))) {
+                        s.ask_list = Some(Err(e.message.clone()));
+                    }
+                });
                 retry.listed(true, request_asks_later);
             }
         }
@@ -2896,14 +2910,29 @@ fn ask_loop() {
 pub fn asks_of_agent(session: &str, agent: &str) -> Vec<Value> {
     let takes_unowned = with_sessions(|sessions| crate::sessions::agents::last_active(sessions.items.get(session)?)).as_deref() == Some(agent);
     pending_asks(|ask| {
-        // A linked machine with an older ktrl lists its asks without `questions`: an empty card would hide the ones that can be answered.
-        ask["questions"].as_array().is_some_and(|questions| !questions.is_empty())
+        has_questions(ask)
             && ask["session"].as_str() == Some(session)
             && match ask["agent"].as_str() {
                 Some(asker) => asker == agent,
                 None => takes_unowned,
             }
     })
+}
+
+/// A linked machine with an older ktrl lists its asks without `questions`: an empty card would hide the ones that can be answered.
+fn has_questions(ask: &Value) -> bool {
+    ask["questions"].as_array().is_some_and(|questions| !questions.is_empty())
+}
+
+/// Every pending ask of every machine that a card can answer, oldest first.
+pub fn open_asks() -> Vec<Value> {
+    pending_asks(has_questions)
+}
+
+/// Whether the asks were read (`Shared::ask_list`), and the machines that did not answer.
+pub fn ask_list() -> (Option<Result<(), String>>, Vec<(String, String)>) {
+    let shared = shared();
+    (shared.ask_list.clone(), shared.ask_unreachable.clone())
 }
 
 fn pending_asks(keep: impl Fn(&Value) -> bool) -> Vec<Value> {
@@ -3693,6 +3722,8 @@ mod tests {
         answer.send(()).unwrap();
         shows("s-3", &["ask-3"]);
         assert_eq!(cards("box/s-1"), ["box/ask-1"], "a machine that did not answer lost its card");
+        assert_eq!(ask_list(), (Some(Ok(())), vec![("box".to_owned(), "box did not answer in time".to_owned())]));
+        assert!(open_asks().iter().all(|ask| ask["id"] != "box/ask-0"), "an ask without questions is in no list");
         list_asked("again after a machine did not answer");
         answer.send(()).unwrap();
         shows("box/s-1", &[]);

@@ -32,6 +32,7 @@ pub struct Button {
     label: SharedString,
     kind: ButtonKind,
     kbd: Option<SharedString>,
+    kbd_hidden: bool,
     disabled: bool,
     grow: bool,
     compact: bool,
@@ -51,6 +52,7 @@ impl Button {
             label: label.into(),
             kind,
             kbd: None,
+            kbd_hidden: false,
             disabled: false,
             grow: false,
             compact: false,
@@ -102,6 +104,12 @@ impl Button {
 
     pub fn kbd(mut self, keys: impl Into<SharedString>) -> Self {
         self.kbd = Some(keys.into());
+        self
+    }
+
+    /// Keeps the key chip's room without showing it, for a button whose key acts only some of the time.
+    pub fn kbd_hidden(mut self, hidden: bool) -> Self {
+        self.kbd_hidden = hidden;
         self
     }
 
@@ -208,7 +216,7 @@ impl RenderOnce for Button {
             .when_some(self.tip, |d, tip| d.tooltip(super::tip(tip)))
             .when_some(self.icon, |d, glyph| d.child(icon(glyph, 14.0, fg)))
             .when(!icon_only, |d| d.child(self.label))
-            .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg)))
+            .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg).when(self.kbd_hidden, |chip| chip.invisible())))
     }
 }
 

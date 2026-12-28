@@ -270,6 +270,10 @@ pub struct QuestionCard {
     replying: bool,
     /// Where the keyboard goes back to when the note or reply field closes.
     return_focus: Option<FocusHandle>,
+    /// In `Place::List`, whether the list's keys reach this card: only then does it show them.
+    armed: bool,
+    /// A call for this ask is on its way, so the card takes no second answer.
+    sending: bool,
 }
 
 impl EventEmitter<QuestionCardEvent> for QuestionCard {}
@@ -291,7 +295,38 @@ impl QuestionCard {
             reply: None,
             replying: false,
             return_focus: None,
+            armed: true,
+            sending: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+
+    pub fn set_armed(&mut self, armed: bool, cx: &mut Context<Self>) {
+        if self.armed != armed {
+            self.armed = armed;
+            cx.notify();
+        }
+    }
+
+    pub fn set_sending(&mut self, sending: bool, cx: &mut Context<Self>) {
+        if self.sending != sending {
+            self.sending = sending;
+            cx.notify();
+        }
+    }
+
+    /// Whether one of the card's text fields has the keyboard.
+    pub fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        let words = [&self.note, &self.reply].into_iter().flatten().any(|f| f.read(cx).focus_handle(cx).is_focused(window));
+        words
+            || self.others.values().any(|field| match field {
+                Field::Line(f) => f.read(cx).focus_handle(cx).is_focused(window),
+                Field::Lines(f) => f.read(cx).focus_handle(cx).is_focused(window),
+            })
     }
 
     /// The card of a `ktrl ask`: it shows the ask's body and links, and offers a note and Reply.
@@ -388,6 +423,9 @@ impl QuestionCard {
 
     /// What the filled-in card does on Enter in a field and on its last button.
     fn primary(&mut self, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
         if !self.replying {
             return self.advance(cx);
         }
@@ -509,6 +547,9 @@ impl QuestionCard {
     }
 
     fn decline(&mut self, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
         let note = self.open_note_words(cx);
         cx.emit(QuestionCardEvent::Declined(note));
     }
@@ -667,6 +708,12 @@ impl Render for QuestionCard {
         let mut card = panel(self.place).debug_selector(move || card_selector);
         let replying = self.replying;
         let keys = self.place != Place::OverTerminal;
+        // In a list only the armed card shows its keys. The others keep their room, so arming moves nothing.
+        let hints_hidden = self.place == Place::List && !self.armed;
+        if self.place == Place::List && self.armed {
+            card = card.border_color(c("pane_focus"));
+        }
+        let hint = move |keys: &'static str| key_hint(keys).when(hints_hidden, |chip| chip.invisible());
 
         let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         if !question.header.is_empty() {
@@ -697,7 +744,7 @@ impl Render for QuestionCard {
                         }))
                     })
                     .child("Skip question")
-                    .when(keys, |d| d.child(key_hint("S"))),
+                    .when(keys, |d| d.child(hint("S"))),
             );
         }
         let question_selector = self.selector("text");
@@ -837,21 +884,23 @@ impl Render for QuestionCard {
             }
         }
         let decline = self.selector("decline");
-        let primary = |id: String, label: &'static str| Button::new(SharedString::from(id), label, ButtonKind::Secondary).compact().when(keys, |b| b.kbd("\u{21b5}"));
+        let primary = |id: String, label: &'static str| Button::new(SharedString::from(id), label, ButtonKind::Secondary).compact().when(keys, |b| b.kbd("\u{21b5}").kbd_hidden(hints_hidden));
         let label = match (replying, last) {
             (true, _) => "Send reply",
             (false, true) => "Answer",
             (false, false) => "Next",
         };
-        let answer = primary(self.selector("answer"), label).disabled(replying && Self::words_of(self.reply.as_ref(), cx).is_empty()).on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
+        let sending = self.sending;
+        let answer =
+            primary(self.selector("answer"), label).disabled(sending || replying && Self::words_of(self.reply.as_ref(), cx).is_empty()).on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
         // An ask's button keeps the width of its longest words, so Reply does not move from under the pointer.
         let room = self.ask.is_some().then(|| div().h_0().overflow_hidden().invisible().child(primary(self.selector("answer-room"), "Send reply")));
         let extras = self.ask.is_some().then(|| {
             let note = text_button(self.selector("add-note"), "Add a note", self.note_open && !replying)
-                .when(self.place == Place::List, |d| d.child(key_hint("N")))
+                .when(self.place == Place::List, |d| d.child(hint("N")))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_note(window, cx)));
             let reply = text_button(self.selector("write-reply"), "Reply", replying)
-                .when(self.place == Place::List, |d| d.child(key_hint("R")))
+                .when(self.place == Place::List, |d| d.child(hint("R")))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_reply(window, cx)));
             [note, reply]
         });
@@ -864,14 +913,28 @@ impl Render for QuestionCard {
                 .gap(z(space::ROW))
                 .pt(z(space::TIGHT))
                 .px(z(space::HAIR))
-                .child(div().flex().flex_1().min_w_0().overflow_hidden().items_center().gap(z(space::TIGHT)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).children(hints))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(z(space::TIGHT))
+                        .text_size(z(tokens::text::CAPTION))
+                        .text_color(c("dim"))
+                        .when(hints_hidden, |d| d.invisible())
+                        .children(hints),
+                )
                 .children(extras.into_iter().flatten())
-                .child(text_button(decline, "Decline", false).on_click(cx.listener(|this, _, _, cx| this.decline(cx))))
+                .child(text_button(decline, "Decline", false).when(sending, |d| d.opacity(tokens::fade::DISABLED)).on_click(cx.listener(|this, _, _, cx| this.decline(cx))))
                 // Back stays on the first question, faded, so Next and Answer never move (no layout shift).
                 .when(stepped, |d| {
-                    d.child(Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary).compact().disabled(step == 0 || replying).on_click(cx.listener(|this, _, _, cx| {
-                        this.step_back(cx);
-                    })))
+                    d.child(Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary).compact().disabled(step == 0 || replying || sending).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.step_back(cx);
+                        },
+                    )))
                 })
                 .child(div().flex().flex_col().flex_none().child(answer).children(room)),
         )

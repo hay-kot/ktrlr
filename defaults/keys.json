@@ -59,6 +59,7 @@
     "ctrl-shift-k": "app.palette:goto",
     "ctrl-shift-p": "app.palette",
     "ctrl-shift-i": "inbox.go",
+    "ctrl-shift-y": "needs_you.open",
     "ctrl-,": "app.settings",
     "ctrl-shift-o": "pane.split:right",
     "ctrl-shift-e": "pane.split:down",

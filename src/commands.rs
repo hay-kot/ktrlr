@@ -395,6 +395,11 @@ pub const COMMANDS: &[Command] = &[
         "Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run.",
     ),
     cmd(
+        "needs_you.open",
+        &[opt("ask")],
+        "Show the Needs you view: every open question of every machine (`ktrl ask`), oldest first, each on a card to answer, and under them the agents that wait on something only their own screen can answer. A view that shows already is focused, else a new tab opens. ask (an id from `ktrl ask list`) puts the keyboard on that question; it fails when no such question is open. The `cmd-shift-y` key (`ctrl-shift-y` off macOS) does it. Needs the needs-you feature.",
+    ),
+    cmd(
         "inbox.open",
         &[opt("inbox"), opt("item")],
         "Open an inbox as a tab: its cards in one column, newest first under Today, Yesterday, This week and Older. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). item is a card's id (`ktrl inbox item list`): it opens in the side panel, or over the list in a narrow pane, and the column scrolls to it, as a click on its notification does. The inbox's own tab is shown when it is open already; a pane beside a session is not that tab (`pane.split {direction, view: \"inbox\", props: {inbox}}` makes one). Opening the tab reads nothing: a card is read once it went off the top of the list, or when it is selected, opened or archived. Needs the inbox feature.",
@@ -777,7 +782,11 @@ pub const COMMANDS: &[Command] = &[
         &[opt("section"), opt("anchor"), opt("machine"), opt("source")],
         "Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (Plugins: what needs you on every machine, then each installed plugin with its switch on the picked machine), plugins:add (the Plugins page with the Add plugin dialog open: read a source on a machine, pick plugins, then trust and install in one step; machine picks where installs go and source reads that source at once; short form app.settings:plugins:add@<machine>), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts (titled Notifications), sharing (whether this computer hosts shared conversations and which relay and code server a share uses; off by default and not usable yet), updates and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). anchor works on every page: it scrolls a block to the top of the page and marks it for a moment. Plugins takes needs (Needs you; when nothing needs you the page opens at the top) and installed. A plugin page takes problems, machine (the top), inputs, bindings, jobs, adds and source, and machine picks the machine shown. A core page takes its group ids: setup the machine names (local is This computer), look page, theme, size-and-fonts, markdown-text-size and conversation, features, drive reader, keyboard option-key, machines, alerts notifications, toasts and sounds, updates channel, versions, daily-count and notes (the release notes), agents views, and config the group ids daemon.paths reports (such as binaries). The short form is app.settings:<section>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens Plugins, an unknown anchor the top of the page and an unknown machine the usual pick. While Settings is open, a call with a section, an anchor or a machine opens it again there (an anchor or machine alone: on setup, as when it is closed); a call with none leaves it as it is.",
     ),
-    cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once."),
+    cmd(
+        "feature.set",
+        &[req("id"), req("enabled")],
+        "Turn a feature (needs-you, sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.",
+    ),
     cmd(
         "page.open",
         &[req("kind"), opt("new")],

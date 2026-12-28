@@ -2,7 +2,7 @@
 //! transcript and in a strip over the terminal of the agent that asked. The card is the one question card
 //! ([`crate::question_card`]); this keeps the asks and sends what the person chose.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -37,9 +37,6 @@ pub struct AskCards {
     asks: Vec<Value>,
     cards: HashMap<String, Entity<QuestionCard>>,
     _watch: Task<()>,
-    /// The calls a test's cards made: they never reach a daemon.
-    #[cfg(test)]
-    sent: Vec<(&'static str, Value)>,
 }
 
 pub enum AskCardsEvent {
@@ -53,15 +50,7 @@ impl AskCards {
     pub fn new(owner: Owner, shape: Shape, cx: &mut Context<Self>) -> Self {
         let asks = asks_of(&owner);
         let watch = daemon::watch_view(cx, |this: &mut AskCards, cx| this.refresh(cx));
-        AskCards {
-            owner,
-            shape,
-            asks,
-            cards: HashMap::new(),
-            _watch: watch,
-            #[cfg(test)]
-            sent: Vec::new(),
-        }
+        AskCards { owner, shape, asks, cards: HashMap::new(), _watch: watch }
     }
 
     /// Shows the asks of `owner` from now on.
@@ -94,48 +83,132 @@ impl AskCards {
         Some(self.card(&ask, cx))
     }
 
-    /// The card of `ask`, made on first use: a stepper when the ask has several questions. Answer on the last one sends
-    /// one `ask.answer` with every question's answer and the note, Send reply sends `ask.reply`, and Decline sends
-    /// `ask.cancel`.
+    /// The card of `ask`, made on first use.
     fn card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
         let id = ask["id"].as_str().unwrap_or_default().to_owned();
         if let Some(card) = self.cards.get(&id) {
             return card.clone();
         }
         let place = if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript };
-        let questions = from_ask_record(ask);
-        let context = AskContext::from_record(ask);
-        let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place).ask(context));
-        let asked = id.clone();
-        cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| match event {
-            QuestionCardEvent::Answered(answers) => {
-                if let Some(params) = answer_call(&asked, &questions, answers) {
-                    this.call(card, "ask.answer", params, cx);
-                }
+        let card = card_of(ask, place, cx, |_, card, call, cx| match call {
+            Some(call) => {
+                send(card, call, cx, |_, _| {});
             }
-            QuestionCardEvent::Replied(words) => this.call(card, "ask.reply", json!({ "id": asked, "text": words }), cx),
-            QuestionCardEvent::Declined(note) => this.call(card, "ask.cancel", with_note(json!({ "id": asked }), note.as_deref()), cx),
-            QuestionCardEvent::Resized => cx.emit(AskCardsEvent::Changed),
-        })
-        .detach();
+            None => cx.emit(AskCardsEvent::Changed),
+        });
         self.cards.insert(id, card.clone());
         card
     }
+}
 
-    /// Sends the card's answer. A refusal shows on the card; on success the ask leaves the list at the next refresh.
-    fn call(&mut self, card: Entity<QuestionCard>, method: &'static str, params: Value, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            let _ = (card, cx);
-            self.sent.push((method, params));
-        }
-        #[cfg(not(test))]
-        cx.spawn(async move |_, cx| {
-            let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map_err(|e| e.message) }).await;
-            let _ = card.update(cx, |card, cx| card.set_error(reply.err(), cx));
-        })
-        .detach();
+/// What a card's answer, reply or decline sends.
+pub struct Call {
+    pub ask: String,
+    pub method: &'static str,
+    pub params: Value,
+}
+
+/// The asks with a call on its way. Every card of an ask reads it, so no second view or card sends another before the reply.
+#[derive(Default)]
+struct Sends {
+    flying: HashSet<String>,
+    /// A test's calls never reach a daemon.
+    #[cfg(test)]
+    sent: Vec<(&'static str, Value)>,
+    #[cfg(test)]
+    hold: bool,
+    #[cfg(test)]
+    held: Vec<(String, Finish)>,
+}
+
+impl Global for Sends {}
+
+type Finish = Box<dyn FnOnce(Result<(), String>, &mut App)>;
+
+fn sending(ask: &str, cx: &App) -> bool {
+    cx.try_global::<Sends>().is_some_and(|sends| sends.flying.contains(ask))
+}
+
+/// The card of a pending ask. `on_event` gets the call of what the person chose, or None when the card only changed size.
+/// Answer on the last question of several sends one `ask.answer` with every question's answer and the note, Send reply
+/// sends `ask.reply`, and Decline sends `ask.cancel`.
+pub fn card_of<V: 'static>(ask: &Value, place: Place, cx: &mut Context<V>, on_event: impl Fn(&mut V, Entity<QuestionCard>, Option<Call>, &mut Context<V>) + 'static) -> Entity<QuestionCard> {
+    let id = ask["id"].as_str().unwrap_or_default().to_owned();
+    let questions = from_ask_record(ask);
+    let context = AskContext::from_record(ask);
+    let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place).ask(context));
+    card.update(cx, |card, cx| {
+        card.set_sending(sending(&id, cx), cx);
+        let id = id.clone();
+        cx.observe_global::<Sends>(move |card, cx| card.set_sending(sending(&id, cx), cx)).detach();
+    });
+    cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| {
+        let call = |method, params| Some(Call { ask: id.clone(), method, params });
+        let call = match event {
+            QuestionCardEvent::Answered(answers) => match answer_call(&id, &questions, answers) {
+                Some(params) => call("ask.answer", params),
+                None => return,
+            },
+            QuestionCardEvent::Replied(words) => call("ask.reply", json!({ "id": id, "text": words })),
+            QuestionCardEvent::Declined(note) => call("ask.cancel", with_note(json!({ "id": id }), note.as_deref())),
+            QuestionCardEvent::Resized => None,
+        };
+        on_event(this, card, call, cx);
+    })
+    .detach();
+    card
+}
+
+/// Sends a card's call. A refusal shows on the card; on success the ask leaves the list at the next refresh. False when a
+/// call for the ask is already on its way: nothing is sent then. `replied` gets whether the daemon took it.
+pub fn send(card: Entity<QuestionCard>, call: Call, cx: &mut App, replied: impl FnOnce(bool, &mut App) + 'static) -> bool {
+    let Call { ask, method, params } = call;
+    if !cx.default_global::<Sends>().flying.insert(ask.clone()) {
+        return false;
     }
+    let id = ask.clone();
+    let finish: Finish = Box::new(move |reply, cx| {
+        cx.default_global::<Sends>().flying.remove(&id);
+        let ok = reply.is_ok();
+        card.update(cx, |card, cx| card.set_error(reply.err(), cx));
+        replied(ok, cx);
+    });
+    #[cfg(test)]
+    {
+        let sends = cx.default_global::<Sends>();
+        sends.sent.push((method, params));
+        if sends.hold {
+            sends.held.push((ask, finish));
+        } else {
+            cx.defer(|cx| finish(Ok(()), cx));
+        }
+    }
+    #[cfg(not(test))]
+    cx.spawn(async move |cx| {
+        let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map(|_| ()).map_err(|e| e.message) }).await;
+        cx.update(|cx| finish(reply, cx))
+    })
+    .detach();
+    true
+}
+
+#[cfg(test)]
+pub fn take_sent(cx: &mut App) -> Vec<(&'static str, Value)> {
+    std::mem::take(&mut cx.default_global::<Sends>().sent)
+}
+
+/// From now on a test's calls wait for `reply_for_test`.
+#[cfg(test)]
+pub fn hold_replies_for_test(cx: &mut App) {
+    cx.default_global::<Sends>().hold = true;
+}
+
+#[cfg(test)]
+pub fn reply_for_test(ask: &str, reply: Result<(), String>, cx: &mut App) {
+    let held = &mut cx.default_global::<Sends>().held;
+    let at = held.iter().position(|(id, _)| id == ask).expect("a call for the ask is held");
+    let (_, finish) = held.remove(at);
+    finish(reply, cx);
 }
 
 fn asks_of(owner: &Owner) -> Vec<Value> {
@@ -298,8 +371,8 @@ mod tests {
         (cards, cx)
     }
 
-    fn sent(cards: &Entity<AskCards>, cx: &mut VisualTestContext) -> Vec<(&'static str, Value)> {
-        cards.update(cx, |cards, _| std::mem::take(&mut cards.sent))
+    fn sent(_: &Entity<AskCards>, cx: &mut VisualTestContext) -> Vec<(&'static str, Value)> {
+        cx.update(|_, cx| super::take_sent(cx))
     }
 
     #[gpui::test]

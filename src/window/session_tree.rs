@@ -360,6 +360,10 @@ impl AppWindow {
                 Some(flow) => flow.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::needs_you::VIEW => match self.needs_you_views.get(block) {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "filter" => self.render_filter_bar(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),

@@ -161,7 +161,7 @@ A session still being made shows a spinner and the step it is on in its row;
 one whose create failed shows "failed", and a toast that stays says why. Clicking
 either opens its run: `run.open {id}` (the session's `run_id`) shows the run as a
 tab with its steps and live log, and `run.retry {id}` and `run.cancel {id}` act
-on it (a retry opens the run it starts).
+on it (a retry opens the run it starts). `needs_you.open {ask?}` (`cmd-shift-y`, `ctrl-shift-y` off macOS) opens or focuses the Needs you view (view kind `needs-you`): every pending `ktrl ask` of every machine, oldest first, each on a card, then a row for each agent blocked on something a card cannot answer. `ask` picks a question by its id. A call of yours moves the person's keyboard there, so use it only when they want to see the questions (`ktrlr do needs_you.open --ask ask-3k9x0abq`).
 
 `runs.open {id?, session?}` shows the Runs page: every run newest first, with
 Status and Kind filters (only values some run has), and the selected run's steps

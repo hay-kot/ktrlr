@@ -43,6 +43,7 @@ const COMMAND_ICON = {
   "session.new": "icons/ui/plus.svg", "terminal.open": "icons/ui/terminal.svg",
   "pane.split:down": "icons/ui/split-down.svg", "pane.zoom": "icons/ui/zoom.svg", "pane.close": "icons/ui/x.svg",
   "tab.close": "icons/ui/x.svg", "app.help": "frame/settings/keyboard.svg", "app.theme": "frame/settings/palette.svg",
+  "needs_you.open": "icons/ui/bell.svg",
   "app.settings": "mods/page-bar/settings.svg", "session.tasks": "mods/page-bar/tasks.svg",
 };
 const iconOf = (e) => e.icon ?? COMMAND_ICON[`${e.name}:${e.args.direction}`] ?? COMMAND_ICON[e.name] ?? GROUP_ICON[e.group] ?? "frame/palette/command.svg";
@@ -92,6 +93,7 @@ const NAMED = [
   ["window.minimize", {}, "Window", "Minimize window", ""],
   ["window.maximize", {}, "Window", "Maximize window", "restore"],
   ["window.close", {}, "Window", "Close window", "quit"],
+  ["needs_you.open", {}, "App", "Needs you", "question ask answer waiting blocked"],
   ["app.settings", {}, "App", "Settings", "preferences options config look font theme sound"],
   ["app.help", {}, "App", "Keys", "keybindings shortcuts help"],
   ["app.welcome", {}, "App", "Welcome", "intro start onboarding"],

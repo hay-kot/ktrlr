@@ -64,6 +64,7 @@ mod mod_schema;
 mod model;
 mod mods;
 mod nav;
+mod needs_you;
 mod new_session;
 mod pages;
 mod pair_phone;
