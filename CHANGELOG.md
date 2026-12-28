@@ -20,6 +20,7 @@
 - An agent that needs you is easier to tell from a finished one and from **Delete**. In Hive and Hive Light its color is now orange instead of the amber of the accent. Graphite, Ink, Moss, Paper and Atom One Dark get an orange instead of a red, Gruvbox Dark an orange instead of the accent's yellow (its cautions are now yellow), Rosé Pine Dawn a darker gold, and Windows 98 purple. A theme or `colors` of your own that sets `blocked` keeps its color.
 - The color `done` now colors the mark of a finished agent as well as its word. Before, only the word took it and the dot always took the accent. If your own theme or `colors` sets `done`, the dot changes to that color. Without it, both follow `accent`.
 - Checks that still run and changed files take the color `warning`, no longer the one of an agent that needs you. If your own theme sets `blocked` and you want the old look, set `ci_pending` and `git_modified` to the same color. A merged pull request and a required review show in the accent.
+- Quiet text, error text and status marks are easier to read in the shipped themes that were too faint: Tokyo Night Day, Rosé Pine Dawn, Solarized, Catppuccin Latte, Nord, Kanagawa, Gruvbox Dark, Atom One Dark and Windows 98, and the hints in Graphite, Ink and Moss. Each color moved only as far as it had to. A theme of your own, or a shipped one you edited, does not change.
 
 #### Fixes
 

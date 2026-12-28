@@ -8,6 +8,8 @@
     "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff"
   ],
   "colors": {
+    "warning": "#a55200",
+    "danger": "#a20302",
     "background": "#000000",
     "foreground": "#000000",
     "surface": "#c0c0c0",
@@ -17,12 +19,12 @@
     "border": "#808080",
     "input": "#ffffff",
     "muted": "#404040",
-    "dim": "#808080",
+    "dim": "#696969",
     "accent": "#000080",
     "accent_foreground": "#ffffff",
     "ring": "#000000",
     "field_border": "#606060",
-    "working": "#808000",
+    "working": "#6d6d05",
     "blocked": "#800080",
     "done": "#0000ff",
     "idle": "#808080",

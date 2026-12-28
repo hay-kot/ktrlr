@@ -38,7 +38,7 @@ const GRAPHITE: Palette = Palette {
     selection: 0x394454,
     cursor: None,
     status: DARK_STATUS,
-    colors: &[],
+    colors: &[("dim", "#6f7073")],
     ansi: [0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef, 0xcbb7e6, 0xa4d5db, 0xf0f0f2],
 };
 const INK: Palette = Palette {
@@ -47,7 +47,7 @@ const INK: Palette = Palette {
     selection: 0x344861,
     cursor: None,
     status: DARK_STATUS,
-    colors: &[],
+    colors: &[("dim", "#6a6e74")],
     ansi: [0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa, 0xd0b7f4, 0xa0dce5, 0xf0f5fc],
 };
 const MOSS: Palette = Palette {
@@ -57,7 +57,7 @@ const MOSS: Palette = Palette {
     cursor: None,
     // A yellower orange than the other two: Moss's own red leans orange, and theirs is too close to it.
     status: Some([0xe5c07b, 0xec9640]),
-    colors: &[],
+    colors: &[("dim", "#6e7371")],
     ansi: [0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee],
 };
 
@@ -222,6 +222,16 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("themes/shipped/atom-one-dark-1.json")),
     ("gruvbox-dark", include_str!("themes/shipped/gruvbox-dark-1.json")),
     ("rose-pine-dawn", include_str!("themes/shipped/rose-pine-dawn-1.json")),
+    ("atom-one-dark", include_str!("themes/shipped/atom-one-dark-2.json")),
+    ("catppuccin-latte", include_str!("themes/shipped/catppuccin-latte-1.json")),
+    ("gruvbox-dark", include_str!("themes/shipped/gruvbox-dark-2.json")),
+    ("kanagawa", include_str!("themes/shipped/kanagawa-1.json")),
+    ("nord", include_str!("themes/shipped/nord-1.json")),
+    ("rose-pine-dawn", include_str!("themes/shipped/rose-pine-dawn-2.json")),
+    ("solarized-dark", include_str!("themes/shipped/solarized-dark-1.json")),
+    ("solarized-light", include_str!("themes/shipped/solarized-light-1.json")),
+    ("tokyo-night-day", include_str!("themes/shipped/tokyo-night-day-1.json")),
+    ("win98", include_str!("themes/shipped/win98-5.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-1.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-2.json")),
     ("t3-dark", include_str!("themes/shipped/t3-dark-3.json")),
@@ -1713,6 +1723,38 @@ fn every_theme_draws_needs_you_apart_from_the_accent_and_from_danger() {
             assert!(distance >= 8.0, "{name}: blocked {} is {distance:.1} from {other} {}", t["blocked"], t[other]);
         }
     }
+}
+
+/// What the theme guide promises for every shipped theme (t-ybmusves): 4.5:1 for words on the page, and 3:1 for the quietest words
+/// and for marks, also on a menu and in a sidebar section.
+#[test]
+fn every_theme_holds_the_contrast_floors() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let mut short = Vec::new();
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let mut hold = |token: &str, page: &str, least: f32| {
+            let ground = parse_hex(&t["surface"]).unwrap().blend(parse_hex(&t[page]).unwrap());
+            let ratio = contrast(ground.blend(parse_hex(&t[token]).unwrap()), ground);
+            if ratio < least {
+                short.push(format!("{name}: {token} {} on {page} has {ratio:.2}:1, under {least}:1", t[token]));
+            }
+        };
+        for token in ["foreground", "muted", "danger"] {
+            hold(token, "surface", TEXT_CONTRAST);
+        }
+        for token in ["foreground", "muted", "danger", "dim", "accent", "done", "blocked", "working", "warning", "info"] {
+            // Hive Light's amber is part of its look: a fill or a dot, with `done` and `focus` for words and rings.
+            if name == "hive-light" && token == "accent" {
+                continue;
+            }
+            for page in ["surface", "popover", "section_body"] {
+                hold(token, page, EDGE_CONTRAST);
+            }
+        }
+    }
+    assert!(short.is_empty(), "{}", short.join("\n"));
 }
 
 /// In a form the field with the keyboard has the strongest edge (t-ybmusves). Hive's own quiet edge at rest is part of its look.

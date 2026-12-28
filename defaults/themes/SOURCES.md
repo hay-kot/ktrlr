@@ -21,6 +21,8 @@ Each licence above was read from the upstream repository's LICENSE file. Their t
 
 `every_shipped_theme_reads_on_its_own_surfaces` (`src/settings.rs`) holds every shipped theme to a contrast floor: 4.5:1 for text, 3:1 for muted text and syntax colours, 2.5:1 for comments, on the page, a code block and a diff's raised fill. Where an original colour falls short, it moves toward black (light themes) or white (dark themes) by the least amount that passes, and keeps its hue:
 
+- `every_theme_holds_the_contrast_floors` holds the panel colours of all 22 themes, Windows 98 too: 4.5:1 for `muted` and `danger` on the page, 3:1 for `dim` and for the status and accent marks on the page, a menu and a sidebar section. These moved to the nearest lightness that passes, with their hue: atom-one-dark (`dim`); catppuccin-latte (`muted`, `dim`, `blocked`, `warning`, `working`); gruvbox-dark (`danger`); kanagawa (`danger`); nord (`danger`); rose-pine-dawn (`muted`, `danger`, `dim`, `warning`, `working`, `accent`, `info`); solarized-dark (`danger`, `dim`, `warning`); solarized-light (`muted`, `danger`, `dim`, `blocked`, `working`); tokyo-night-day (`muted`, `danger`, `accent`, `done`, `info`); win98 (`danger`, `dim`, `warning`, `working`).
+- Tokyo Night Day's accent goes a little further than its floor, so that white on a filled button reads at 4.5:1.
 - Gruvbox light: yellow types and attributes `#b57614` to `#ac7013`.
 - Catppuccin Latte: green, pink, yellow, peach and sky darken a step for syntax.
 - Tokyo Night night: comments `#565f89` to `#606990`. Day: comments, functions and tags darken a step; code blocks sit a step lighter than the page.
