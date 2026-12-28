@@ -4317,8 +4317,11 @@ impl AppWindow {
         let mut props = if props.is_object() { props } else { json!({}) };
         // An inbox names its own machine, whatever machine the space is on.
         if view == crate::inbox_view::VIEW {
-            let inbox = props["inbox"].as_str().ok_or("the inbox view needs props.inbox, as `ktrl inbox list` shows it")?;
-            props["inbox"] = json!(crate::inbox_view::normalize_inbox(inbox)?);
+            match props["inbox"].as_str() {
+                Some(inbox) => props["inbox"] = json!(crate::inbox_view::normalize_inbox(inbox)?),
+                None if props["session"].is_string() => {}
+                None => return Err("the inbox view needs props.inbox, as `ktrl inbox list` shows it, or props.session for a session's own".to_owned()),
+            }
             return Ok(Content::View { view: view.to_owned(), props });
         }
         // A diff reads its space's session: a session's space id is its session id.
@@ -19489,7 +19492,12 @@ mod tests {
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
             let split = json!({ "direction": "right", "pane": "pa", "view": "inbox" });
-            assert!(this.run_as("pane.split", split.clone(), false, window, cx)["error"].as_str().unwrap().contains("no inbox yet"));
+            // With no inbox made yet, the session's own one opens. The sidebar lists it nowhere.
+            let own = this.run_as("pane.split", split.clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
+            let content = this.model.tab("a").unwrap().root.find(&own).unwrap().content().cloned();
+            assert!(matches!(&content, Some(Content::View { props, .. }) if props["session"] == "s-1" && props["inbox"].is_null()), "{content:?}");
+            this.run_as("pane.close", json!({ "pane": own }), false, window, cx);
+            this.model.focus_pane("pa");
             this.inbox_panel.as_ref().unwrap().0.clone().update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&listing)), cx));
 
             let row = this.beside_row("local/in-a").expect("a session shows, so the row menu offers it");
@@ -19513,11 +19521,12 @@ mod tests {
             assert_eq!(this.overlays.len(), overlays + 1, "a menu of the inboxes");
             assert_eq!(inboxes(this, "a").len(), 2, "nothing opens before the pick");
             let items = this.copies[&this.overlays.last().unwrap().slot].inst.props["items"].clone();
-            assert_eq!([&items[0]["label"], &items[1]["label"]], ["Work / Alpha", "Beta"]);
+            assert_eq!([&items[0]["label"], &items[1]["label"], &items[2]["label"]], ["This session's inbox", "Work / Alpha", "Beta"]);
+            assert_eq!(items[0]["args"]["props"], json!({ "session": "s-1" }));
             this.run_as("overlay.close", json!({}), true, window, cx);
             // The pick splits the pane the menu was for, whatever has the keyboard by then.
             this.model.focus_pane(&beside);
-            let picked = this.run_as(items[1]["command"].as_str().unwrap(), items[1]["args"].clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
+            let picked = this.run_as(items[2]["command"].as_str().unwrap(), items[2]["args"].clone(), true, window, cx)["pane"].as_str().expect("a pane").to_owned();
             assert_eq!(inboxes(this, "a"), ["pa", "local/in-b", "local/in-a"]);
             this.run_as("pane.close", json!({ "pane": picked }), false, window, cx);
             let folded = json!({ "machines": [{ "name": "local", "state": "connected" }], "folders": [{ "id": "local/fo-1", "machine": "local", "name": "Work", "collapsed": true }],

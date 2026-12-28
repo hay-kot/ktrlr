@@ -91,10 +91,11 @@ impl InboxView {
         // The inbox has its tab already where the view is alone in one.
         let own_tab = (place == Place::Panel).then(|| {
             let args = json!({ "inbox": self.inbox, "item": item.id });
-            let alone = self.own_tab;
+            let alone = self.own_tab || self.session.is_some();
+            let why = if self.session.is_some() { "A session's inbox shows beside its session" } else { "This inbox has a tab of its own already" };
             sidebar_icons::row_button(key("own-tab"), Icon::Expand)
                 .debug_selector(selector("own-tab"))
-                .tooltip(tip(if alone { "This inbox has a tab of its own already" } else { "Open in a tab of its own" }))
+                .tooltip(tip(if alone { why } else { "Open in a tab of its own" }))
                 .when(alone, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();

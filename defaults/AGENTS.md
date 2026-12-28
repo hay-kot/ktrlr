@@ -5205,12 +5205,14 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
     it shows"}'`. Over MCP it is `kind` `image` with `data.base64`.
 - A session has an inbox of its own, made with its first card or ask.
   `ktrl inbox list --session <id>` answers it, with no row before that. A plain `inbox list`
-  leaves it out. It never notifies, also for `--urgent` cards. The app and the iPhone app do not
-  show it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
+  leaves it out. It never notifies, also for `--urgent` cards. The app shows it beside the session
+  (Split right with, Inbox, This session's inbox; `pane.split` with `props.session`), never in the
+  sidebar. The iPhone app does not show it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
   it. A stop keeps it. It goes when the session is recycled or deleted, with every card that is
   in no other inbox.
 - Every ask of a session is a card of kind `question` in that inbox. `inbox item list` and
-  `show` answer it with `ask`, the whole ask as it stands. You cannot post this kind. The card
+  `show` answer it with `ask`, the whole ask as it stands. You cannot post this kind. In the app a person
+  answers it on the card; to read or archive the card answers nothing. The card
   stays after the ask settles, and goes with it after 90 days.
 - A named inbox on another machine than the session gets the card first, and the session's inbox
   gets a copy with the same key (`copy` in the answer). Each has its own read mark and archive.
@@ -5342,8 +5344,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   the whole pane when the pane is narrow.
 - `pane.split {"direction": "right", "view": "inbox", "props": {"inbox": "local/in-..."}}`
   puts an inbox beside the focused pane of a session or chat, and `tab.new` with the
-  same `view` and `props` makes it a tab there. Without `inbox` a person with more than one picks from
-  a menu, and an agent's call takes the one `inbox.open` shows. A person has Open beside
+  same `view` and `props` makes it a tab there. `"props": {"session": "<id>"}` in place of `inbox`
+  shows that session's own inbox, also before its first card. Without either a person picks from
+  a menu that starts with This session's inbox, and an agent's call takes the one `inbox.open` shows. A person has Open beside
   this session in an inbox row's menu, Split right with in a pane's menu, or drags the
   row onto an edge of a pane. Under 640 px an opened card takes the pane: `j` and `k` go
   to the next card, and Esc or the back arrow return to the list where it was. The

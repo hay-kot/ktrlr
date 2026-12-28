@@ -47,6 +47,7 @@ pub const PANEL_VIEW: &str = "inbox-panel";
 /// How long a pull request stays selected before the pane asks GitHub about it, so `j` held down asks nothing.
 const PR_DWELL: Duration = Duration::from_millis(300);
 const UNREAD: &str = "is:unread";
+const SESSION_TITLE: &str = "Session inbox";
 /// Items one read asks for. Paging comes with the reading keys.
 const ITEM_LIMIT: usize = 200;
 /// The hover group of a card: its actions show under the pointer, and its age gives them the place.
@@ -293,6 +294,8 @@ impl EventEmitter<InboxViewEvent> for InboxView {}
 /// What `inbox.list` says about this inbox.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Feed {
+    /// The inbox a session has by now.
+    inbox: Option<String>,
     title: Option<String>,
     notify: Option<String>,
     /// How much of a card the list shows. None, as every field here, for an inbox that no machine named.
@@ -307,12 +310,21 @@ impl Feed {
         let at = listing.inboxes.iter().position(|i| i.id == inbox);
         let machine = machine_of(inbox);
         Feed {
+            inbox: None,
             title: at.map(|at| listing.inboxes[at].title.clone()),
             notify: at.and_then(|at| reply["inboxes"][at]["notify"].as_str()).map(str::to_owned),
             cards: at.and_then(|at| reply["inboxes"][at]["cards"].as_str()).map(str::to_owned),
             problem: listing.machines.iter().find(|m| m.name == machine).and_then(panel::MachineEntry::problem),
         }
     }
+}
+
+/// What `inbox.list` says for a session: its own inbox, or no row while it has no card.
+fn session_feed(reply: &Value, session: &str) -> Feed {
+    let inbox = panel::Listing::from_reply(reply).inboxes.first().map(|i| i.id.clone());
+    let none_yet = format!("{}/", crate::address::machine_name(session));
+    let feed = Feed::from_reply(reply, inbox.as_deref().unwrap_or(&none_yet));
+    Feed { inbox, title: Some(SESSION_TITLE.to_owned()), ..feed }
 }
 
 fn machine_of(inbox: &str) -> &str {
@@ -358,7 +370,10 @@ impl Focusable for InboxView {
 }
 
 pub struct InboxView {
+    /// `<machine>/<id>`. The id is empty while a session has no inbox yet.
     inbox: String,
+    /// The session whose own inbox shows, instead of one a person made. It gets that inbox with its first card.
+    session: Option<String>,
     title: Option<String>,
     items: Vec<Item>,
     loaded: bool,
@@ -445,7 +460,8 @@ pub struct InboxView {
 
 impl InboxView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let inbox = props["inbox"].as_str().unwrap_or_default().to_owned();
+        let session = props["session"].as_str().filter(|_| !props["inbox"].is_string()).map(daemon::own_id);
+        let inbox = session.as_ref().map_or_else(|| props["inbox"].as_str().unwrap_or_default().to_owned(), |s| format!("{}/", crate::address::machine_name(s)));
         let query_text = props["query"].as_str().unwrap_or_default().to_owned();
         let kept_open = props["open"].as_str().map(str::to_owned);
         let search = cx.new(|cx| QueryField::new("inbox-search", "Filter", &query::GRAMMAR, window, cx).sidebar("Search by title or repo#num, or filter by author: repo: kind: state: tag: is:unread"));
@@ -472,7 +488,8 @@ impl InboxView {
         });
         let mut view = InboxView {
             inbox,
-            title: None,
+            title: session.is_some().then(|| SESSION_TITLE.to_owned()),
+            session,
             items: Vec::new(),
             loaded: false,
             error: None,
@@ -595,6 +612,7 @@ impl InboxView {
     fn apply(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         self.loaded = true;
         if let Some(feed) = loaded.feed {
+            self.inbox = feed.inbox.unwrap_or(std::mem::take(&mut self.inbox));
             self.problem = feed.problem;
             self.title = feed.title.or(self.title.take());
             self.notify = feed.notify.or(self.notify.take());
@@ -711,8 +729,11 @@ impl InboxView {
         };
         let mut entries = vec![ui::MenuEntry::Label("Cards in the list".into())];
         entries.extend(choices(&CARDS, Some(&self.cards)));
-        entries.push(ui::MenuEntry::Label("Notify me about".into()));
-        entries.extend(choices(&NOTIFY, self.notify.as_deref()));
+        // A session's inbox never notifies: its questions do that themselves.
+        if self.session.is_none() {
+            entries.push(ui::MenuEntry::Label("Notify me about".into()));
+            entries.extend(choices(&NOTIFY, self.notify.as_deref()));
+        }
         if self.fold_show {
             let unread = self.unread_only();
             entries.push(ui::MenuEntry::Label("Show".into()));
@@ -731,7 +752,7 @@ impl InboxView {
         match id.split_once(':') {
             Some(("show", what)) => return self.show_unread_only(what == "unread", window, cx),
             Some(("sort", name)) => return Sort::from_name(name).into_iter().for_each(|sort| self.set_sort(sort, cx)),
-            _ if id == "refresh" => return cx.emit(InboxViewEvent::Refresh),
+            _ if id == "refresh" => return self.refresh(cx),
             _ => {}
         }
         for (setting, choices) in [("notify", &NOTIFY[..]), ("cards", &CARDS[..])] {
@@ -739,6 +760,15 @@ impl InboxView {
                 cx.emit(InboxViewEvent::Set(setting, choice.word));
             }
         }
+    }
+
+    /// No workflow fills a session's inbox, so there is only its list to read again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() { self.load(cx) } else { cx.emit(InboxViewEvent::Refresh) }
+    }
+
+    fn has_inbox(&self) -> bool {
+        !self.inbox.ends_with('/')
     }
 
     fn settings_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1209,11 +1239,11 @@ impl InboxView {
         if cfg!(test) {
             return;
         }
-        let inbox = self.inbox.clone();
+        let (inbox, session) = (self.inbox.clone(), self.session.clone());
         self.reads_sent += 1;
         let read = self.reads_sent;
         cx.spawn(async move |this, cx| {
-            let loaded = cx.background_executor().spawn(async move { fetch(&inbox) }).await;
+            let loaded = cx.background_executor().spawn(async move { fetch(&inbox, session.as_deref()) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.apply_read(read, loaded, cx);
                 if this.needs_archived() {
@@ -1385,6 +1415,9 @@ impl InboxView {
     }
 
     fn empty(&self) -> Div {
+        if self.session.is_some() {
+            return note(ui::empty_state("No cards yet", Some("Questions and results of this session show up here.".into())), "inbox-empty");
+        }
         let id = self.inbox.strip_prefix("local/").unwrap_or(&self.inbox);
         let command = div()
             .px(z(12.0))
@@ -1494,14 +1527,21 @@ impl InboxView {
                     .children(
                         (!self.fold_actions).then(|| button("inbox-sort", Icon::List, format!("Sort: {}", sort.label())).on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx)))),
                     )
-                    .children((!self.fold_actions).then(|| button("inbox-refresh", Icon::Retry, "Refresh (r)".into()).on_click(cx.listener(|_, _, _, cx| cx.emit(InboxViewEvent::Refresh)))))
-                    .child(button("inbox-settings", Icon::Settings, "Feed settings".into()).relative().child(self.anchors.track("inbox-settings")).on_click(cx.listener(
-                        |this, event: &ClickEvent, window, cx| {
-                            this.focus.focus(window, cx);
-                            this.settings = Some((this.anchors.below("inbox-settings", event.position()), ui::MenuList::default()));
-                            cx.notify();
-                        },
-                    ))),
+                    .children((!self.fold_actions).then(|| button("inbox-refresh", Icon::Retry, "Refresh (r)".into()).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
+                    .child(
+                        button("inbox-settings", Icon::Settings, "Feed settings".into())
+                            .when(!self.has_inbox(), |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                            .relative()
+                            .child(self.anchors.track("inbox-settings"))
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if !this.has_inbox() {
+                                    return;
+                                }
+                                this.focus.focus(window, cx);
+                                this.settings = Some((this.anchors.below("inbox-settings", event.position()), ui::MenuList::default()));
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -1638,10 +1678,27 @@ fn fetch_picture(item: &str) -> Result<Arc<RenderImage>, String> {
     conversation_image::decode_bytes(&bytes)
 }
 
-fn fetch(inbox: &str) -> Loaded {
+fn fetch(inbox: &str, session: Option<&str>) -> Loaded {
+    if let Some(session) = session {
+        return fetch_session(session);
+    }
     let feed = daemon::call("inbox.list", json!({})).map_err(|e| tracing::info!("inbox.list: {}", e.message)).ok().map(|reply| Feed::from_reply(&reply, inbox));
     let actions = crate::actions::fetch_item_actions().map_err(|e| tracing::info!("action.list: {e}")).ok();
     Loaded { feed, items: fetch_items(inbox, false), actions }
+}
+
+fn fetch_session(session: &str) -> Loaded {
+    let actions = crate::actions::fetch_item_actions().map_err(|e| tracing::info!("action.list: {e}")).ok();
+    let feed = match daemon::call("inbox.list", json!({ "session": session })) {
+        Ok(reply) => session_feed(&reply, session),
+        Err(e) => return Loaded { feed: None, items: Err(e.message), actions },
+    };
+    let items = match (&feed.inbox, &feed.problem) {
+        (Some(inbox), _) => fetch_items(inbox, false),
+        (None, Some(problem)) => Err(problem.clone()),
+        (None, None) => Ok(Vec::new()),
+    };
+    Loaded { feed: Some(feed), items, actions }
 }
 
 impl Render for InboxView {
@@ -1803,10 +1860,38 @@ mod tests {
             "inboxes": [{"id": "in-1", "machine": "local", "title": "Here", "notify": "urgent", "cards": "short"}, {"id": "box/in-1", "machine": "box", "title": "Mine", "notify": "muted"}],
             "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}, {"name": "attic", "state": "offline", "error": "timed out"}],
         });
-        let feed = |title: &str, notify: &str| Feed { title: Some(title.into()), notify: Some(notify.into()), cards: None, problem: None };
+        let feed = |title: &str, notify: &str| Feed { inbox: None, title: Some(title.into()), notify: Some(notify.into()), cards: None, problem: None };
         assert_eq!(Feed::from_reply(&reply, "local/in-1"), Feed { cards: Some("short".into()), ..feed("Here", "urgent") }, "the app keeps this machine's ids bare");
         assert_eq!(Feed::from_reply(&reply, "box/in-1"), feed("Mine", "muted"), "the same id on another machine is another feed");
         assert_eq!(Feed::from_reply(&reply, "attic/in-1"), Feed { problem: Some("timed out".into()), ..Feed::default() });
+    }
+
+    #[test]
+    fn a_sessions_feed_has_its_inbox_once_there_is_a_card_and_says_why_its_machine_is_away() {
+        let has = json!({"inboxes": [{"id": "box/in-9", "machine": "box", "title": "fix menu", "cards": "full", "notify": "muted"}], "machines": [{"name": "box", "state": "connected"}]});
+        let feed = super::session_feed(&has, "box/s-1");
+        assert_eq!((feed.inbox.as_deref(), feed.title.as_deref(), feed.cards.as_deref()), (Some("box/in-9"), Some("Session inbox"), Some("full")));
+        let none = super::session_feed(&json!({"inboxes": [], "machines": [{"name": "box", "state": "connected"}]}), "box/s-1");
+        assert_eq!((none.inbox, none.problem), (None, None));
+        let away = json!({"inboxes": [], "machines": [{"name": "box", "state": "offline", "error": "timed out"}]});
+        assert_eq!(super::session_feed(&away, "box/s-1").problem.as_deref(), Some("timed out"));
+    }
+
+    #[gpui::test]
+    fn a_sessions_inbox_is_empty_until_its_first_card_and_has_no_notify_setting(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"session": "box/s-1"}), window, cx));
+        view.update(visual, |v, cx| v.apply(Loaded { feed: Some(Feed::default()), ..read(vec![]) }, cx));
+        draw(visual);
+        assert!(drawn(visual, "inbox-empty"));
+        view.update(visual, |v, cx| {
+            assert!(!v.has_inbox() && v.machine_name() == "box", "{}", v.inbox());
+            v.apply(Loaded { feed: Some(Feed { inbox: Some("box/in-9".into()), ..feed_of("full") }), ..read(vec![note("a", 1, false)]) }, cx);
+            assert_eq!(v.inbox(), "box/in-9");
+            assert!(!v.settings_entries().iter().any(|e| matches!(e, crate::ui::MenuEntry::Label(l) if l.as_ref() == "Notify me about")));
+        });
+        draw(visual);
+        assert!(drawn(visual, "inbox-card-a") && !drawn(visual, "inbox-empty"));
     }
 
     #[test]

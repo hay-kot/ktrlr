@@ -245,9 +245,10 @@ impl AppWindow {
     }
 
     /// The arguments of a `tab.new` or `pane.split` that shows an inbox, with the inbox in them. One that names none gets the only
-    /// inbox, or for an agent the one `inbox.open` shows; a person picks from a menu, which runs `command` again (None).
+    /// inbox, or for an agent the one `inbox.open` shows; a person picks from a menu, which runs `command` again (None). The menu starts
+    /// with the session's own inbox, which the sidebar does not list, and with no other inbox that one opens.
     pub(super) fn choose_inbox(&mut self, command: &'static str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<Value>, String> {
-        if a["view"] != crate::inbox_view::VIEW || a["props"]["inbox"].is_string() {
+        if a["view"] != crate::inbox_view::VIEW || a["props"]["inbox"].is_string() || a["props"]["session"].is_string() {
             return Ok(Some(a.clone()));
         }
         let (panel, _) = self.inbox_panel.as_ref().ok_or("the inbox is not ready yet")?;
@@ -268,19 +269,34 @@ impl AppWindow {
             args["props"]["inbox"] = json!(inbox);
             args
         };
+        let own = self.session_of_split(command, &args).map(|session| {
+            let mut args = args.clone();
+            args["props"]["session"] = json!(session);
+            args
+        });
         match (choices.as_slice(), default) {
+            ([], _) if own.is_some() => Ok(own),
             ([], _) => Err("there is no inbox yet: `ktrl inbox create` makes one".to_owned()),
-            ([(_, only)], _) => Ok(Some(with(only))),
+            ([(_, only)], _) if !person || own.is_none() => Ok(Some(with(only))),
             (_, Some(inbox)) if !person => Ok(Some(with(&inbox))),
             // Every inbox sits in a folded folder. A menu would wait on a dialog nobody asked for.
             _ if !person => Err("name the inbox in props.inbox: `ktrl inbox list` shows them".to_owned()),
             (many, _) => {
-                let rows: Vec<crate::inbox_view::panel::MenuRow> = many.iter().map(|(name, id)| (name.clone(), "inbox", command, with(id), false)).collect();
+                let divided = own.is_some();
+                let own = own.map(|args| ("This session's inbox".to_owned(), "inbox", command, args, false));
+                let others = many.iter().enumerate().map(|(n, (name, id))| (name.clone(), "inbox", command, with(id), divided && n == 0));
+                let rows: Vec<crate::inbox_view::panel::MenuRow> = own.into_iter().chain(others).collect();
                 let anchor = self.inbox_choice_anchor(command, &args);
                 self.open_row_menu_of(&rows, anchor, window, cx);
                 Ok(None)
             }
         }
+    }
+
+    /// The session or chat that a `tab.new` or `pane.split` lands in.
+    fn session_of_split(&self, command: &str, args: &Value) -> Option<String> {
+        let space = if command == "pane.split" { self.model.space_of(args["pane"].as_str()?) } else { args["space"].as_str().map_or_else(|| self.model.active_space(), |id| self.model.space(id)) }?;
+        (!space.is_window_space() && !space.holds_plain_terminals()).then(|| space.id.clone())
     }
 
     /// Where the menu of the inboxes opens. A key or the palette leaves the pointer anywhere, so the menu goes to the pane that is
