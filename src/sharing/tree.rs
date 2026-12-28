@@ -39,17 +39,30 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Agent,
+    People,
 }
 
 impl Part {
+    /// In the order the tree lists them.
+    pub const ALL: [Part; 2] = [Part::Agent, Part::People];
+
     pub fn word(self) -> &'static str {
         match self {
             Part::Agent => "agent",
+            Part::People => "people",
         }
     }
 
     pub fn from_word(word: &str) -> Option<Part> {
-        (word == Part::Agent.word()).then_some(Part::Agent)
+        Part::ALL.into_iter().find(|part| part.word() == word)
+    }
+
+    /// What its row and its tab read, given the share's agent.
+    pub fn label(self, agent: &str) -> String {
+        match self {
+            Part::Agent => agent.to_owned(),
+            Part::People => "People".to_owned(),
+        }
     }
 }
 
@@ -64,10 +77,21 @@ pub struct Entry {
     pub agent: String,
     /// The agent's program mark and whether it takes the text's colour.
     pub icon: Option<(String, bool)>,
-    /// What waits for the person in the conversation.
+    /// Messages of guests that wait for the person.
     pub waiting: usize,
+    /// Guests who ask to get in.
+    pub asking: usize,
     /// Over, or its link is down.
     pub faded: bool,
+}
+
+impl Entry {
+    fn waits_in(&self, part: Part) -> usize {
+        match part {
+            Part::Agent => self.waiting,
+            Part::People => self.asking,
+        }
+    }
 }
 
 /// What a session is called and the group its row sits in.
@@ -93,7 +117,8 @@ fn hosted_entry(share: &Share, facts: impl Fn(&str) -> Option<SessionFacts>) -> 
         group: grouped(facts.map_or_else(|| "Conversations".to_owned(), |f| f.group), &share.machine),
         agent: share.agent.clone(),
         icon: PaneAgent::of(&share.agent, Some(&share.agent), None).and_then(|a| a.icon()),
-        waiting: share.waiting_total(),
+        waiting: share.waiting_messages(),
+        asking: share.asking(),
         faded: false,
     }
 }
@@ -108,6 +133,7 @@ fn joined_entry(view: &JoinedView) -> Entry {
         icon: PaneAgent::of(&agent, Some(&agent), None).and_then(|a| a.icon()),
         agent,
         waiting: 0,
+        asking: 0,
         faded: view.state != JoinedState::Live,
     }
 }
@@ -176,7 +202,7 @@ pub fn rows(entries: &[Entry], filter: &Filter, folded: &BTreeSet<String>) -> Ve
         let open = !folded.contains(&entry.id);
         rows.push(Row::Share { entry: entry.clone(), open });
         if open {
-            rows.push(Row::Part { entry: entry.clone(), part: Part::Agent, last: true });
+            rows.extend(Part::ALL.into_iter().enumerate().map(|(i, part)| Row::Part { entry: entry.clone(), part, last: i + 1 == Part::ALL.len() }));
         }
     }
     rows
@@ -402,7 +428,8 @@ impl ShareTree {
                     .text_size(z(tokens::text::BODY))
                     .text_color(c("foreground"))
                     .cursor_pointer();
-                let count = (!open && entry.waiting > 0).then(|| ui::hidden_on_hover(ui::count_badge(entry.waiting), ROW));
+                let waits: usize = Part::ALL.into_iter().map(|part| entry.waits_in(part)).sum();
+                let count = (!open && waits > 0).then(|| ui::hidden_on_hover(ui::count_badge(waits), ROW));
                 Self::look(el, selected, cursor)
                     .when(entry.faded, |d| d.opacity(tokens::fade::INACTIVE))
                     .on_click(cx.listener(move |this, _, _, cx| this.press_share(&id, open, cx)))
@@ -424,11 +451,13 @@ impl ShareTree {
                 let (id, menu) = (entry.id.clone(), entry.id.clone());
                 let selected = self.selected.as_ref().is_some_and(|(shown, shown_part)| *shown == entry.id && *shown_part == Some(part));
                 let mark = match &entry.icon {
+                    _ if part == Part::People => ui::icon(Icon::User, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
                     None => ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                 };
                 let badge = format!("{selector}-count");
-                let count = (entry.waiting > 0).then(|| ui::hidden_on_hover(ui::count_badge(entry.waiting).debug_selector(move || badge.clone()), ROW));
+                let waits = entry.waits_in(part);
+                let count = (waits > 0).then(|| ui::hidden_on_hover(ui::count_badge(waits).debug_selector(move || badge.clone()), ROW));
                 let el = div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -456,7 +485,7 @@ impl ShareTree {
                     )
                     .child(sessions.stem(*last))
                     .child(div().w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().child(mark))
-                    .child(div().flex_1().min_w_0().truncate().child(entry.agent.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(part.label(&entry.agent)))
                     .children(count)
                     .child(self.more_button(&entry.id, Some(part), cx))
                     .into_any_element()
@@ -525,7 +554,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Filter, Joined, Row, SessionFacts, Shares, Side, entries, problems, rows};
+    use super::{Filter, Joined, Part, Row, SessionFacts, Shares, Side, entries, problems, rows};
 
     fn shares() -> Shares {
         let mut shares = Shares::default();
@@ -560,7 +589,7 @@ mod tests {
             .map(|row| match row {
                 Row::Group(name) => format!("# {name}"),
                 Row::Share { entry, .. } => entry.name.clone(),
-                Row::Part { entry, part, .. } => format!("- {} {}", part.word(), entry.agent),
+                Row::Part { entry, part, .. } => format!("- {}", part.label(&entry.agent)),
             })
             .collect()
     }
@@ -571,7 +600,23 @@ mod tests {
         let rows = rows(&entries, &Filter::default(), &BTreeSet::new());
         assert_eq!(
             words(&rows),
-            ["# Conversations on box", "s-9", "- agent claude", "# acme/web", "address-form", "- agent claude", "cart-totals", "- agent claude", "# acme/search", "search-index", "- agent claude"]
+            [
+                "# Conversations on box",
+                "s-9",
+                "- claude",
+                "- People",
+                "# acme/web",
+                "address-form",
+                "- claude",
+                "- People",
+                "cart-totals",
+                "- claude",
+                "- People",
+                "# acme/search",
+                "search-index",
+                "- claude",
+                "- People"
+            ]
         );
     }
 
@@ -587,7 +632,17 @@ mod tests {
         let entries = entries(Side::Hosting, &shares(), &joined(), facts);
         let folded = BTreeSet::from(["local/sh-1".to_owned()]);
         assert_eq!(words(&rows(&entries, &Filter::parse("address"), &folded)), ["# acme/web", "address-form"]);
-        assert_eq!(words(&rows(&entries, &Filter::parse("search"), &folded)), ["# acme/search", "search-index", "- agent claude"]);
+        assert_eq!(words(&rows(&entries, &Filter::parse("search"), &folded)), ["# acme/search", "search-index", "- claude", "- People"]);
+    }
+
+    #[test]
+    fn a_guest_who_asks_counts_on_people_and_a_message_that_waits_on_the_agent() {
+        let mut shares = Shares::default();
+        shares.replace_now(&json!({ "shares": [{ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "created_at": 1,
+            "guests": [{ "id": 1, "name": "Mia", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Jo", "state": "requesting", "words": ["c", "d"] }],
+            "proposals": [{ "id": "p1", "guest": 1, "state": "waiting" }, { "id": "p2", "guest": 1, "state": "waiting" }, { "id": "p3", "guest": 1, "state": "approved" }] }] }));
+        let entries = entries(Side::Hosting, &shares, &Joined::default(), facts);
+        assert_eq!((entries[0].waits_in(Part::Agent), entries[0].waits_in(Part::People)), (2, 1));
     }
 
     #[test]

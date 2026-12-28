@@ -128,6 +128,8 @@ pub struct Select {
     disabled: Option<SharedString>,
     /// The widest the list may grow past its trigger to fit its rows. None: as wide as the trigger.
     list_max: Option<Pixels>,
+    /// The list has this width and wraps each item's detail in it, for details that must read in full.
+    wrapped: Option<Pixels>,
     filter: Filter,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -160,6 +162,7 @@ impl Select {
             compact: false,
             disabled: None,
             list_max: None,
+            wrapped: None,
             filter: Rc::new(fuzzy_filter),
             focus: cx.focus_handle(),
             search,
@@ -222,6 +225,11 @@ impl Select {
     /// beside a narrow control.
     pub fn fit_list(&mut self, max: Pixels) {
         self.list_max = Some(max);
+    }
+
+    /// Gives the list `width`, or its trigger's when that is wider, and wraps the details instead of cutting them.
+    pub fn wrap_details(&mut self, width: Pixels) {
+        self.wrapped = Some(width);
     }
 
     pub fn set_compact(&mut self, compact: bool) {
@@ -438,6 +446,7 @@ impl Select {
                                 .gap(z(2.0))
                                 .child(
                                     div()
+                                        .debug_selector(|| format!("{}-label-{i}", self.id))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
@@ -449,13 +458,10 @@ impl Select {
                                 .when_some(item.detail.clone(), |d, detail| {
                                     d.child(
                                         div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
+                                            .when(self.wrapped.is_none(), |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis())
                                             .text_size(z(tokens::text::CAPTION))
                                             .line_height(z(14.0))
-                                            .text_color(c("dim"))
-                                            .opacity(0.8)
+                                            .map(|d| if self.wrapped.is_some() { d.text_color(c("muted")) } else { d.text_color(c("dim")).opacity(0.8) })
                                             .child(detail),
                                     )
                                 }),
@@ -477,9 +483,10 @@ impl Select {
             popover::place(MenuAt::Below(button)).child(
                 popover_chrome(SharedString::from(format!("{}-popover", self.id)))
                     .debug_selector(|| format!("{}-popover", self.id))
-                    .map(|d| match self.list_max {
-                        Some(max) => d.min_w(button.size.width).max_w(max.max(button.size.width)),
-                        None => d.w(button.size.width),
+                    .map(|d| match (self.wrapped, self.list_max) {
+                        (Some(width), _) => d.w(width.max(button.size.width).min(window.viewport_size().width - z(popover::MARGIN) * 2.0)),
+                        (None, Some(max)) => d.min_w(button.size.width).max_w(max.max(button.size.width)),
+                        (None, None) => d.w(button.size.width),
                     })
                     .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         if !trigger.get().contains(&event.position) {

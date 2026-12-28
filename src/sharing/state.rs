@@ -464,9 +464,16 @@ impl Share {
 
     /// Guests who ask to get in plus messages that wait for an answer.
     pub fn waiting_total(&self) -> usize {
-        let asking = self.guests.iter().filter(|g| g.state == GuestState::Requesting).count();
-        let proposals = self.proposals.iter().filter(|p| p.state == super::proposals::ProposalState::Waiting && !self.guest(p.guest).is_some_and(|g| g.state.is_gone())).count();
-        asking + proposals
+        self.asking() + self.waiting_messages()
+    }
+
+    pub fn asking(&self) -> usize {
+        self.guests.iter().filter(|g| g.state == GuestState::Requesting).count()
+    }
+
+    /// Messages that wait for an answer, but not those of a guest who is gone.
+    pub fn waiting_messages(&self) -> usize {
+        self.proposals.iter().filter(|p| p.state == super::proposals::ProposalState::Waiting && !self.guest(p.guest).is_some_and(|g| g.state.is_gone())).count()
     }
 
     /// The time left before the share ends by itself at `now`, or none for a share that ends when the host stops it.

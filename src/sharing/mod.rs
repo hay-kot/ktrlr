@@ -9,6 +9,7 @@ pub mod join;
 pub mod joined;
 pub mod layouts;
 pub mod owners;
+pub mod people;
 pub mod proposals;
 pub mod propose;
 pub mod request;
@@ -17,4 +18,4 @@ pub mod tree;
 pub mod typing;
 
 pub use joined::{Joined, JoinedView};
-pub use state::{Departure, Guest, GuestState, JoinRequest, Share, ShareState, Shares};
+pub use state::{Departure, Guest, JoinRequest, Share, Shares};

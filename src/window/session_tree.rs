@@ -401,6 +401,10 @@ impl AppWindow {
                 Some((guest, _)) => guest.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::sharing::people::VIEW => match self.people_views.get(block) {
+                Some((people, _)) => people.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

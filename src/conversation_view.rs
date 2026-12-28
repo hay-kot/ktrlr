@@ -60,43 +60,8 @@ pub enum ConversationViewEvent {
         path: Option<String>,
     },
     OpenDrive(crate::markdown::doc_links::ContextLink),
-    /// Allow or Deny on a guest of this conversation's share, in the share popover: `share.allow` or `share.deny`.
-    AnswerGuest {
-        share: String,
-        guest: u8,
-        allow: bool,
-    },
-    /// Stop sharing in the share popover: the window asks before it runs `share.stop`.
-    StopShare {
-        share: String,
-    },
-    /// Remove on a guest's row: the window asks before it runs `share.remove`. `name` is the guest's name as the screens show it.
-    RemoveGuest {
-        share: String,
-        guest: u8,
-        name: String,
-    },
-    /// Invite another and New invite in the share popover: the window opens the Share dialog, which asks for the guests and the role.
-    InviteGuests {
-        session: String,
-        agent: String,
-    },
-    /// A pick in the role list on a guest's row in the share popover: `share.role`.
-    SetGuestRole {
-        share: String,
-        guest: u8,
-        role: crate::sharing::state::Role,
-    },
-    /// Turn off on the invite row in the share popover: `share.uninvite`.
-    UninviteShare {
-        share: String,
-    },
-    /// Copy on the invite row in the share popover: the window asks `share.link` in the background and puts the answer on the clipboard.
-    CopyInviteLink {
-        share: String,
-    },
-    /// +1 hour in the share popover: `share.extend`.
-    ExtendShare {
+    /// A click on the share chip: who is in the share.
+    ShowPeople {
         share: String,
     },
     /// Enter in the host's composer with Chat on: `share.chat`. The window raises a toast when it fails.
@@ -363,34 +328,12 @@ pub struct ConversationView {
     shells: shells::Shells,
     /// What the open cards of the conversation's subagents show.
     transcripts: subagent_transcript::Transcripts,
-    /// The share popover hung from the bar's share chip is open.
-    share_open: bool,
     /// A joined share's conversation (a guest reads it): the host's name. It has no composer, header or way to answer the agent, and
     /// its rows come from the joined share, not from a session.
     guest: Option<String>,
     /// The joined share this guest view reads, with its machine: its images come from `share.joined_image`.
     joined: Option<String>,
-    /// Guests whose Allow or Deny was clicked and has not had time to come back as news: their buttons wait, so a second click is not a second call.
-    answering: std::collections::BTreeSet<u8>,
-    /// Invite another and +1 hour clicks that have not had time to come back as news: their buttons wait, so a second click does not
-    /// add a second hour.
-    share_calls: std::collections::BTreeSet<&'static str>,
-    /// Counts the invite-link copies that reached the clipboard; the invite row says Copied while the newest one is fresh, and only its
-    /// timer takes the word away. None until a copy lands, so a failed share.link never shows Copied.
-    invite_link_copies: Option<u32>,
-    invite_link_copy_count: u32,
-    /// The role list on each guest's row in the share popover, by share and guest, with its subscription. A guest who is gone loses theirs.
-    role_selects: std::collections::HashMap<(String, u8), (Entity<crate::ui::Select>, Subscription)>,
-    /// Roles picked on a guest's row that the daemon has not confirmed yet: the list shows the pick, not the daemon's older word, until
-    /// the news agrees or the call fails.
-    role_picks: std::collections::HashMap<(String, u8), crate::sharing::state::Role>,
-    /// Why the last role change of a guest failed, shown on the guest's row until the next pick or until the popover closes.
-    role_errors: std::collections::HashMap<(String, u8), String>,
-    /// What the popover counts its times against, moved once a second while it is open.
-    share_now: std::time::Instant,
-    /// The popover's clock, alive while it is open.
-    share_clock: Option<Task<()>>,
-    /// The share chip is a stop on the Tab path: Enter and Space open its popover.
+    /// The share chip is a stop on the Tab path: Enter and Space press it.
     share_focus: FocusHandle,
     /// The guests' proposals as the tail draws them: the host's cards and a guest's rows.
     proposals: proposals::Proposals,
@@ -1051,15 +994,6 @@ impl ConversationView {
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
-                if this.update(cx, |this, cx| this.role_select_key(&event.keystroke, window, cx)) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).share_open {
-                    this.update(cx, |this, cx| this.set_share_open(false, cx));
-                    cx.stop_propagation();
-                    return;
-                }
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.read(cx).find_has_keyboard(window, cx) {
                     this.update(cx, |this, cx| this.close_find(window, cx));
                     cx.stop_propagation();
@@ -1211,18 +1145,8 @@ impl ConversationView {
             subagent_rows: Default::default(),
             shells: shells::Shells::default(),
             transcripts: Default::default(),
-            share_open: false,
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             joined: None,
-            answering: std::collections::BTreeSet::new(),
-            share_calls: std::collections::BTreeSet::new(),
-            invite_link_copies: None,
-            invite_link_copy_count: 0,
-            role_selects: std::collections::HashMap::new(),
-            role_picks: std::collections::HashMap::new(),
-            role_errors: std::collections::HashMap::new(),
-            share_now: std::time::Instant::now(),
-            share_clock: None,
             share_focus: cx.focus_handle().tab_stop(true),
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),
@@ -4519,7 +4443,6 @@ impl Render for ConversationView {
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure);
         let root = if self.guest.is_some() { root.child(body).children(error) } else { root.child(self.header(&view, cx)).child(body).children(error).children(composer_area) };
         root.children(self.chip_menu(&view, cx))
-            .children(self.share_popover(window, cx))
             .children(self.completion_popup(cx))
             .children(self.quote_pick_button(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))

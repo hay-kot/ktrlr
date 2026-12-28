@@ -1129,6 +1129,8 @@ pub struct AppWindow {
     join_backend: std::sync::Arc<dyn crate::sharing::join::Backend>,
     /// The guest tab of each `shared-conversation` pane, by pane id. App view state: a joined share dies with the daemon.
     guest_views: HashMap<String, (Entity<crate::sharing::guest_view::GuestView>, Subscription)>,
+    /// The People pane of a share, by pane.
+    people_views: HashMap<String, (Entity<crate::sharing::people::PeopleView>, Subscription)>,
     /// Joined shares this window is leaving (the person closed their tab or pressed Leave): their tab does not come back while the daemon
     /// still lists them as live.
     left_joined: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
@@ -1461,6 +1463,7 @@ impl AppWindow {
             join_dialog: None,
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
             guest_views: HashMap::new(),
+            people_views: HashMap::new(),
             left_joined: Default::default(),
             guest_seen: GuestLook::default(),
             share_toasts: Vec::new(),
@@ -2594,6 +2597,7 @@ impl AppWindow {
             self.run_views.insert(pane, (view, subscription));
         }
         self.sync_guest_views(window, cx);
+        self.sync_people_views(window, cx);
         let conversations = self.view_blocks(crate::conversation_view::VIEW);
         // A pane saved before it named its agent gets the name once the session's rows arrive (`session_spaces::converge`),
         // after its view was built with none: that view is rebuilt on the name, else it would show no conversation until a restart.
@@ -2602,7 +2606,7 @@ impl AppWindow {
             if !self.conversation_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::conversation_view::ConversationView::from_props(&props, window, cx));
                 let at = pane.clone();
-                let subscription = cx.subscribe_in(&view, window, move |this, view, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
+                let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
                     crate::conversation_view::ConversationViewEvent::ToTerminal(send) => this.run("conversation.switch", json!({ "pane": at, "view": "terminal", "send": send }), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenDrive(link) => {
@@ -2614,16 +2618,7 @@ impl AppWindow {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
                     }
-                    crate::conversation_view::ConversationViewEvent::AnswerGuest { share, guest, allow } => {
-                        this.run(if *allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }), window, cx)
-                    }
-                    crate::conversation_view::ConversationViewEvent::StopShare { share } => this.ask_to_stop_share(share, window, cx),
-                    crate::conversation_view::ConversationViewEvent::RemoveGuest { share, guest, name } => this.ask_to_remove_guest(share, *guest, name, window, cx),
-                    crate::conversation_view::ConversationViewEvent::InviteGuests { session, agent } => this.open_share_dialog(session.clone(), agent.clone(), window, cx),
-                    crate::conversation_view::ConversationViewEvent::SetGuestRole { share, guest, role } => this.pick_guest_role(view.clone(), share, *guest, *role, window, cx),
-                    crate::conversation_view::ConversationViewEvent::UninviteShare { share } => this.share_call("share.uninvite", json!({ "share": share }), window, cx),
-                    crate::conversation_view::ConversationViewEvent::CopyInviteLink { share } => this.copy_invite_link(view.clone(), share, window, cx),
-                    crate::conversation_view::ConversationViewEvent::ExtendShare { share } => this.run("share.extend", json!({ "share": share }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::ShowPeople { share } => this.run("share.show", json!({ "share": share, "part": "people" }), window, cx),
                     crate::conversation_view::ConversationViewEvent::AnswerProposal { share, proposal, digest, approve } => {
                         let op = if *approve { "share.approve" } else { "share.reject" };
                         let mut params = json!({ "share": share, "proposal": proposal });
@@ -9423,8 +9418,8 @@ impl AppWindow {
         .detach();
     }
 
-    /// Copy on the share popover's invite row: `share.link` runs in the background, and the link goes to the clipboard when it arrives.
-    fn copy_invite_link(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Copy on the People pane's invite row: `share.link` runs in the background, and the link goes to the clipboard when it arrives.
+    fn copy_invite_link(&mut self, view: Entity<crate::sharing::people::PeopleView>, share: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (calls, params) = (self.session_calls.clone(), json!({ "share": share }));
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.link", params) }).await;
@@ -9432,7 +9427,7 @@ impl AppWindow {
                 Ok(reply) => match crate::sharing::state::link_of(&reply) {
                     Some(link) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(link));
-                        let _ = view.update(cx, |view, cx| view.invite_link_copied(cx));
+                        view.update(cx, |view, cx| view.link_copied(cx));
                     }
                     None => this.open_error_toast("Couldn't copy the invite link", "The daemon answered no link.", window, cx),
                 },
@@ -9456,9 +9451,9 @@ impl AppWindow {
     /// A person's pick in the role list of a guest's row. Editor asks first (what an Editor's words do is the host's to allow); the other
     /// roles lower or keep what a guest may do and run at once. An agent's `share.role` never comes through here: it reaches the daemon
     /// directly, and the host hears of it in the role-change toast that names the agent.
-    fn pick_guest_role(&mut self, view: Entity<crate::conversation_view::ConversationView>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_guest_role(&mut self, view: Option<Entity<crate::sharing::people::PeopleView>>, share: &str, guest: u8, role: crate::sharing::state::Role, window: &mut Window, cx: &mut Context<Self>) {
         if role != crate::sharing::state::Role::Editor {
-            return self.guest_role_call(Some(view), share, guest, role, false, window, cx);
+            return self.guest_role_call(view, share, guest, role, false, window, cx);
         }
         let facts = crate::daemon::with_shares(|shares| {
             shares.get(share).map(|found| {
@@ -9467,11 +9462,17 @@ impl AppWindow {
                 (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now, found.editors.clone())
             })
         });
-        let Some((name, effect, waits_now, editors)) = facts else { return self.guest_role_call(Some(view), share, guest, role, false, window, cx) };
+        let Some((name, effect, waits_now, editors)) = facts else {
+            // Without the share there is no warning to show, and an Editor is never made without one.
+            if let Some(view) = view {
+                view.update(cx, |view, cx| view.forget_pick(guest, cx));
+            }
+            return self.open_error_toast("Couldn't change the guest's role", "The share is gone.", window, cx);
+        };
         // Hayden, #430: no warning while the agent asks or once a person said yes for this share. An older daemon has its own rule, so the
         // question says what it does and asks for no yes it could not keep.
         let (title, detail, straight) = match editors {
-            Some(editors) if !editors.need_yes() => return self.guest_role_call(Some(view), share, guest, role, false, window, cx),
+            Some(editors) if !editors.need_yes() => return self.guest_role_call(view, share, guest, role, false, window, cx),
             Some(_) => {
                 let (title, detail) = crate::sharing::request::editor_question(&name, &effect, None);
                 (title, detail, true)
@@ -9486,8 +9487,12 @@ impl AppWindow {
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
             this.close_question(window, cx);
             match event {
-                crate::confirm::ConfirmEvent::Confirm => this.guest_role_call(Some(view.clone()), &share, guest, role, straight, window, cx),
-                crate::confirm::ConfirmEvent::Cancel => view.update(cx, |view, cx| view.forget_role_pick(&share, guest, cx)),
+                crate::confirm::ConfirmEvent::Confirm => this.guest_role_call(view.clone(), &share, guest, role, straight, window, cx),
+                crate::confirm::ConfirmEvent::Cancel => {
+                    if let Some(view) = &view {
+                        view.update(cx, |view, cx| view.forget_pick(guest, cx));
+                    }
+                }
             }
         });
         self.question = Some((dialog, subscription));
@@ -9496,11 +9501,11 @@ impl AppWindow {
 
     /// `share.role` from the role list on a guest's row, or from the question after a mode switch (no `view`). `straight` carries the
     /// person's yes to editors' messages going straight to the agent. A failure puts the daemon's role back in the list and says why on the
-    /// guest's row, or in a toast when the popover has closed since the pick.
+    /// guest's row, or in a toast when no People pane shows the share.
     #[allow(clippy::too_many_arguments)]
     fn guest_role_call(
         &mut self,
-        view: Option<Entity<crate::conversation_view::ConversationView>>,
+        view: Option<Entity<crate::sharing::people::PeopleView>>,
         share: &str,
         guest: u8,
         role: crate::sharing::state::Role,
@@ -9512,14 +9517,14 @@ impl AppWindow {
         if straight {
             params["straight_to_agent"] = json!(true);
         }
-        let (calls, share) = (self.session_calls.clone(), share.to_owned());
+        let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("share.role", params) }).await;
             if let Err(e) = result {
-                let on_the_row = view.is_some_and(|view| view.update(cx, |view, cx| view.role_failed(&share, guest, &e.message, cx)));
-                if !on_the_row {
-                    let _ = this.update_in(cx, |this, window, cx| this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx));
-                }
+                let _ = this.update_in(cx, |this, window, cx| match view.filter(|view| this.shows_people(view)) {
+                    Some(view) => view.update(cx, |view, cx| view.role_failed(guest, &e.message, cx)),
+                    None => this.open_error_toast("Couldn't change the guest's role", &e.message, window, cx),
+                });
             }
         })
         .detach();
@@ -10053,11 +10058,6 @@ impl AppWindow {
             }
             "conversation.widgets" => {
                 let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.widgets_act(a["shown"].as_bool(), cx)));
-                self.answer(r);
-            }
-            "conversation.guests" => {
-                let role_list = a["role_list"].as_u64().and_then(|guest| u8::try_from(guest).ok());
-                let r = self.conversation_view_for(a).and_then(|view| view.update(cx, |v, cx| v.guests_act(a["shown"].as_bool(), role_list, window, cx)));
                 self.answer(r);
             }
             "conversation.shells" => {
@@ -11420,15 +11420,12 @@ impl AppWindow {
                 ) else {
                     return self.fail("share.role needs share, guest and a role of viewer, participant or editor".to_owned());
                 };
-                // A person's pick goes the role list's way, with its warning before an Editor, so it needs the pane. An agent's runs at
-                // once, as `ktrl share role` does; the pane only gives a failure its row instead of a toast.
+                // A person's pick goes the role list's way, with its warning before an Editor. An agent's runs at once, as
+                // `ktrl share role` does.
+                let view = self.people_view_of(&share, cx);
                 if person {
-                    match self.conversation_view_for(a) {
-                        Ok(view) => self.pick_guest_role(view, &share, guest, role, window, cx),
-                        Err(e) => self.fail(e),
-                    }
+                    self.pick_guest_role(view, &share, guest, role, window, cx);
                 } else {
-                    let view = self.conversation_view_for(a).ok();
                     self.guest_role_call(view, &share, guest, role, false, window, cx);
                 }
                 return;
@@ -21731,11 +21728,11 @@ mod tests {
             json!({ "id": "sh-9", "machine": "box", "session": "box/s-1", "agent": "codex", "state": "live", "guests": guests })
         };
         crate::daemon::apply_share_for_test(share(json!([])));
-        let conversation = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::conversation_view::ConversationView::from_props(&json!({ "session": "box/s-1", "agent": "codex" }), window, cx)));
+        let people = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::sharing::people::PeopleView::new("box/sh-9".to_owned(), window, cx)));
         let calls = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.role").count();
         let pick = |role: Role, cx: &mut gpui::VisualTestContext| {
-            let conversation = conversation.clone();
-            view.update_in(cx, |this, window, cx| this.pick_guest_role(conversation, "box/sh-9", 1, role, window, cx));
+            let people = people.clone();
+            view.update_in(cx, |this, window, cx| this.pick_guest_role(Some(people), "box/sh-9", 1, role, window, cx));
             cx.run_until_parked();
         };
 
@@ -21784,11 +21781,11 @@ mod tests {
             json!({ "id": "sh-9", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live", "editors": editors,
                     "guests": [{ "id": 1, "name": "Mia Lund", "state": "allowed", "role": "editor", "words": ["a", "b"], "editor_effect": WARNING, "approval_on": approval_on }] })
         };
-        let conversation = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::conversation_view::ConversationView::from_props(&json!({ "session": "box/s-1", "agent": "claude" }), window, cx)));
+        let people = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::sharing::people::PeopleView::new("box/sh-9".to_owned(), window, cx)));
         let last_call = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.role").last().map(|(_, params)| params.clone());
         let pick = |cx: &mut gpui::VisualTestContext| {
-            let conversation = conversation.clone();
-            view.update_in(cx, |this, window, cx| this.pick_guest_role(conversation, "box/sh-9", 1, Role::Editor, window, cx));
+            let people = people.clone();
+            view.update_in(cx, |this, window, cx| this.pick_guest_role(Some(people), "box/sh-9", 1, Role::Editor, window, cx));
             cx.run_until_parked();
         };
 
@@ -21952,7 +21949,7 @@ mod tests {
         assert_eq!(fake.calls.lock().unwrap().len(), calls, "a count that is no guest count makes no link");
         view.update_in(cx, |this, window, cx| this.run("share.role", json!({ "share": "box/sh-1", "guest": 2, "role": "editor" }), window, cx));
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap().len(), calls, "a person's pick goes through the pane's warning, so with no pane it calls nothing");
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "a person's pick of Editor needs the share's warning, so for a share the app does not know it calls nothing");
     }
 
     #[test]
@@ -22354,6 +22351,24 @@ mod tests {
         let pane = view.update(cx, |this, _| this.model.focused_pane().unwrap());
         view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": pane }), window, cx));
         assert_eq!(panes(&view, cx), 1);
+
+        click(cx, "share-tree-local/sh-1-people");
+        assert!(drawn(cx, "share-people") && drawn(cx, "share-people-host-row"), "People opens the share's People pane");
+        click(cx, "share-tree-local/sh-1-people");
+        assert_eq!(panes(&view, cx), 2, "once");
+        let stops = calls(&fake, "share.stop");
+        click(cx, "share-people-stop");
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("Stop sharing in the pane asks first").0.clone());
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
+        assert_eq!(calls(&fake, "share.stop"), stops);
+        let refused = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sh-1", "part": "agent", "role_list": 1 }), false, window, cx));
+        assert!(refused["error"].is_string(), "a role list is only in the People pane: {refused}");
+        view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1", "part": "people" }), window, cx));
+        let tab = view.update(cx, |this, _| this.model.active_tab().unwrap().id.clone());
+        view.update_in(cx, |this, window, cx| this.run("tab.close", json!({ "id": tab }), window, cx));
+        cx.run_until_parked();
+        assert_eq!((panes(&view, cx), view.update(cx, |this, _| this.people_views.len())), (1, 0), "a closed pane drops its view");
         let tab = view.update(cx, |this, _| this.model.active_tab().unwrap().id.clone());
         view.update_in(cx, |this, window, cx| this.run("tab.close", json!({ "id": tab }), window, cx));
         cx.run_until_parked();

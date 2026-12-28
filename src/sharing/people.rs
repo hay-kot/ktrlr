@@ -1,0 +1,834 @@
+//! The People pane of a share: who is in it and with which role, the invite, when it ends, and Stop sharing or Leave. On the host's side
+//! every control is here (Allow and Deny, the role, Remove, the invite link, +1 hour); a guest reads the same list and can leave. The
+//! pane reads the daemon's word (`daemon::with_sharing`) and asks the window to do each thing through its events.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use super::dialog::{countdown, invite_left_words};
+use super::state::{Guest, GuestState, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
+use super::{JoinedView, Shares};
+use crate::conversation_view::space;
+use crate::daemon;
+use crate::settings::{color as c, z};
+use crate::ui::guest_avatar::guest_avatar;
+use crate::ui::setting::{self, ABOUT_LINE, GAP, PAD_X, PAD_Y, ROW_MIN, TEXT_GAP};
+use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem, sidebar_icons, tokens};
+
+/// The view name in layouts.
+pub const VIEW: &str = "share-people";
+/// How long a button waits after a click before it takes another: the answer normally comes back as news well before.
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
+/// The widest the pane's content grows.
+const CONTENT: f32 = 560.0;
+/// A row whose words would get less than this puts its buttons under them.
+const WORDS_MIN: f32 = 180.0;
+/// The role list's control: its longest role in full, with the chevron.
+const ROLE_CONTROL: f32 = 124.0;
+/// The open role list: wide enough that each explanation wraps to two or three lines.
+const ROLE_LIST: f32 = 260.0;
+const EXTEND: &str = "extend";
+const COPY_LINK: &str = "copy-link";
+const TURN_OFF_LINK: &str = "turn-off-link";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PeopleEvent {
+    Answer {
+        guest: u8,
+        allow: bool,
+    },
+    /// The window asks before it runs `share.remove`. `name` is the guest's name as the screens show it.
+    Remove {
+        guest: u8,
+        name: String,
+    },
+    SetRole {
+        guest: u8,
+        role: Role,
+    },
+    /// Opens the Share form, which asks for the guests and the role of a new link.
+    Invite {
+        session: String,
+        agent: String,
+    },
+    CopyLink,
+    TurnOffLink,
+    Extend,
+    /// The window asks before it runs `share.stop`.
+    Stop,
+    Leave,
+}
+
+impl EventEmitter<PeopleEvent> for PeopleView {}
+
+enum Shown {
+    Hosted(Share),
+    Joined(JoinedView),
+}
+
+pub struct PeopleView {
+    /// The share with its machine: `local/sh-1` hosted, `local/sj-1` joined.
+    share: String,
+    /// What the pane counts its times against.
+    now: Instant,
+    /// The role list of each guest who has one, by guest.
+    selects: HashMap<u8, (Entity<Select>, Subscription)>,
+    /// Roles picked here that the daemon has not confirmed yet: the list shows the pick until the news agrees or the call fails.
+    picks: HashMap<u8, Role>,
+    /// Why the last role change of a guest failed, until the next pick.
+    errors: HashMap<u8, String>,
+    /// Guests whose Allow or Deny was clicked: the buttons wait for the news, so a second click is not a second call.
+    answering: BTreeSet<u8>,
+    /// Other clicks that wait for the news, by the call they made.
+    calls: BTreeSet<&'static str>,
+    /// Counts the copies that reached the clipboard; Copied shows while the newest one is fresh.
+    copies: u32,
+    copied: Option<u32>,
+    scroll: ScrollHandle,
+    _watch: Task<()>,
+    _clock: Option<Task<()>>,
+    _keys: Subscription,
+}
+
+impl PeopleView {
+    pub fn new(share: String, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let weak = cx.entity().downgrade();
+        // The select's keys come before the actions its search field binds.
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let taken = weak.update(cx, |this, cx| {
+                let selects: Vec<Entity<Select>> = this.selects.values().map(|(select, _)| select.clone()).collect();
+                selects.iter().any(|select| select.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx)))
+            });
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        // Under test the clock is moved by hand.
+        let clock = (!cfg!(test)).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |this: &mut Self, cx| this.tick(Instant::now(), cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        PeopleView {
+            share,
+            now: Instant::now(),
+            selects: HashMap::new(),
+            picks: HashMap::new(),
+            errors: HashMap::new(),
+            answering: BTreeSet::new(),
+            calls: BTreeSet::new(),
+            copies: 0,
+            copied: None,
+            scroll: ScrollHandle::new(),
+            _watch: daemon::watch_view(cx, Self::follow),
+            _clock: clock,
+            _keys: keys,
+        }
+    }
+
+    pub fn share(&self) -> &str {
+        &self.share
+    }
+
+    fn shown(&self) -> Option<Shown> {
+        daemon::with_sharing(|shares, joined| hosted(shares, &self.share).map(Shown::Hosted).or_else(|| joined.get(&self.share).cloned().map(Shown::Joined)))
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let guests = daemon::with_shares(|shares| hosted(shares, &self.share).map(|s| s.guests).unwrap_or_default());
+        let has_list = |id: &u8| guests.iter().any(|g| g.id == *id && has_role_list(g.state));
+        self.selects.retain(|id, _| has_list(id));
+        self.picks.retain(|id, _| has_list(id));
+        self.errors.retain(|id, _| has_list(id));
+        self.answering.retain(|id| guests.iter().any(|g| g.id == *id && g.state == GuestState::Requesting));
+        self.now = Instant::now();
+        cx.notify();
+    }
+
+    /// Moves the pane's clock. It draws again only while something on it counts down.
+    pub fn tick(&mut self, now: Instant, cx: &mut Context<Self>) {
+        self.now = now;
+        let counts = match self.shown() {
+            Some(Shown::Hosted(share)) => {
+                share.ends_deadline.is_some() || share.guests.iter().any(|g| g.lost_deadline.is_some()) || share.invite.as_ref().is_some_and(|i| i.is_live() && i.deadline.is_some())
+            }
+            Some(Shown::Joined(view)) => view.ends_at.is_some() && !view.is_over(),
+            None => false,
+        };
+        if counts {
+            cx.notify();
+        }
+    }
+
+    fn answer(&mut self, guest: u8, allow: bool, cx: &mut Context<Self>) {
+        if !self.answering.insert(guest) {
+            return;
+        }
+        cx.emit(PeopleEvent::Answer { guest, allow });
+        self.release_later(cx, move |this| {
+            this.answering.remove(&guest);
+        });
+    }
+
+    /// Emits `event` unless the last click of the same `call` still waits for its news.
+    fn call(&mut self, call: &'static str, event: PeopleEvent, cx: &mut Context<Self>) {
+        if !self.calls.insert(call) {
+            return;
+        }
+        cx.emit(event);
+        self.release_later(cx, move |this| {
+            this.calls.remove(call);
+        });
+    }
+
+    fn release_later(&mut self, cx: &mut Context<Self>, release: impl FnOnce(&mut Self) + 'static) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANSWER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                release(this);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The window wrote the invite link to the clipboard.
+    pub fn link_copied(&mut self, cx: &mut Context<Self>) {
+        self.copies += 1;
+        let copy = self.copies;
+        self.copied = Some(copy);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ui::copy_button::SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied == Some(copy) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A `share.role` call failed: the list shows the daemon's role again and the guest's row says why.
+    pub fn role_failed(&mut self, guest: u8, why: &str, cx: &mut Context<Self>) {
+        self.picks.remove(&guest);
+        self.errors.insert(guest, why.to_owned());
+        cx.notify();
+    }
+
+    /// Drops a pick the person took back, so the list shows the daemon's role again.
+    pub fn forget_pick(&mut self, guest: u8, cx: &mut Context<Self>) {
+        self.picks.remove(&guest);
+        cx.notify();
+    }
+
+    /// Opens a guest's role list, as a click on it does.
+    pub fn open_role_list(&mut self, guest: u8, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(Shown::Hosted(share)) = self.shown() else { return Err("only the host of a share sets roles".to_owned()) };
+        let found = share.guest(guest).filter(|g| has_role_list(g.state)).ok_or_else(|| format!("guest {guest} has no role list"))?;
+        let select = self.role_select(found, window, cx);
+        select.update(cx, |select, cx| select.open("", window, cx));
+        Ok(())
+    }
+
+    /// The guest's role list, kept in step with the role the daemon last said, except while a pick waits for its answer.
+    fn role_select(&mut self, guest: &Guest, window: &mut Window, cx: &mut Context<Self>) -> Entity<Select> {
+        let id = guest.id;
+        if !self.selects.contains_key(&id) {
+            let select = cx.new(|cx| {
+                let mut select = Select::new(format!("share-people-role-{id}"), window, cx);
+                select.set_compact(true);
+                select.wrap_details(z(ROLE_LIST));
+                select.set_items(Role::HOSTABLE.into_iter().map(|role| SelectItem::new(role.word(), role.label()).detail(role.detail())).collect(), cx);
+                select
+            });
+            let picked = cx.subscribe(&select, move |this, _, SelectEvent::Change(item), cx| {
+                if let Some(role) = Role::from_hosted_word(&item.value) {
+                    this.errors.remove(&id);
+                    this.picks.insert(id, role);
+                    cx.emit(PeopleEvent::SetRole { guest: id, role });
+                    cx.notify();
+                }
+            });
+            self.selects.insert(id, (select, picked));
+        }
+        if self.picks.get(&id) == Some(&guest.role) {
+            self.picks.remove(&id);
+        }
+        let select = self.selects[&id].0.clone();
+        let wanted = self.picks.get(&id).copied().or_else(|| Role::HOSTABLE.into_iter().find(|role| *role == guest.role));
+        if select.read(cx).selected().and_then(|item| Role::from_hosted_word(&item.value)) != wanted {
+            select.update(cx, |select, cx| select.set_selected(wanted.map(|role| SelectItem::new(role.word(), role.label())), cx));
+        }
+        select
+    }
+
+    fn guest_row(&mut self, share: &Share, guest: &Guest, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = guest.id;
+        let status = status_words(guest, share.waiting_of(id), share.lost_left(id, self.now), self.errors.get(&id).map(String::as_str));
+        let failed = self.errors.contains_key(&id);
+        let (about, controls): (String, Vec<AnyElement>) = if guest.state == GuestState::Requesting {
+            let waits = self.answering.contains(&id);
+            let button = |id: String, label: &'static str, kind| Button::new(SharedString::from(id), label, kind).compact().disabled(waits);
+            let deny = button(format!("share-people-deny-{id}"), "Deny", ButtonKind::Secondary).on_click(cx.listener(move |this, _, _, cx| this.answer(id, false, cx)));
+            let allow = button(format!("share-people-allow-{id}"), "Allow", ButtonKind::Primary).on_click(cx.listener(move |this, _, _, cx| this.answer(id, true, cx)));
+            ("Wants to join".to_owned(), vec![deny.into_any_element(), allow.into_any_element()])
+        } else {
+            let name = guest.shown_name();
+            let select = self.role_select(guest, window, cx);
+            let remove = Button::new(SharedString::from(format!("share-people-remove-{id}")), "Remove", ButtonKind::Secondary)
+                .compact()
+                .danger_ink()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::Remove { guest: id, name: name.clone() })));
+            (guest.role.detail().to_owned(), vec![div().flex_none().w(z(ROLE_CONTROL)).child(select).into_any_element(), remove.into_any_element()])
+        };
+        let words = words(guest.shown_name(), about)
+            .child(line(format!("share-people-status-{id}"), status, if failed { ui::danger() } else { c("dim") }))
+            .when(guest.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE));
+        let avatar = guest_avatar(guest.initials(), Some(id), ("share-people-guest", usize::from(id)));
+        row(format!("share-people-row-{id}"), avatar.into_any_element(), words, controls)
+    }
+
+    /// The invite: its link while there is one, and New invite when there is none to use.
+    fn invite_row(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
+        let invite = share.invite.as_ref();
+        let live = invite.is_some_and(Invite::is_live);
+        let usable = invite.is_some_and(|i| i.is_live() && !i.taken);
+        let why_not = why_no_invite(share);
+        let first = if usable {
+            Button::new("share-people-invite-copy", if self.copied.is_some() { "Copied" } else { "Copy" }, ButtonKind::Secondary)
+                .compact()
+                .disabled(self.calls.contains(COPY_LINK))
+                .on_click(cx.listener(|this, _, _, cx| this.call(COPY_LINK, PeopleEvent::CopyLink, cx)))
+        } else {
+            let (session, agent) = (share.session.clone(), share.agent.clone());
+            Button::new("share-people-invite-new", "New invite", ButtonKind::Secondary)
+                .compact()
+                .disabled(why_not.is_some())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::Invite { session: session.clone(), agent: agent.clone() })))
+        };
+        let turn_off = invite.is_some().then(|| {
+            Button::new("share-people-invite-off", "Turn off", ButtonKind::Secondary)
+                .compact()
+                .danger_ink()
+                .disabled(!live || self.calls.contains(TURN_OFF_LINK))
+                .on_click(cx.listener(|this, _, _, cx| this.call(TURN_OFF_LINK, PeopleEvent::TurnOffLink, cx)))
+                .into_any_element()
+        });
+        let about = invite.map_or_else(|| format!("Up to {MAX_GUESTS} people can join."), |invite| invite_words(invite, self.now));
+        let words = words("Invite", about).when_some(why_not.filter(|_| !usable), |d, why| d.child(line("share-people-invite-why".to_owned(), why.to_owned(), c("dim"))));
+        row("share-people-invite".to_owned(), tile(Icon::Share), words, std::iter::once(first.into_any_element()).chain(turn_off).collect())
+    }
+
+    fn hosted_body(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let you = tile(Icon::User);
+        let mut rows = vec![row("share-people-host-row".to_owned(), you, words("You", "Host"), Vec::new())];
+        for guest in share.guests.iter().filter(|g| !g.state.is_gone()) {
+            rows.push(self.guest_row(share, guest, window, cx));
+        }
+        rows.push(self.invite_row(share, cx));
+        let ends = share.ends_in(self.now).map(ends_in_words);
+        let extend = ends.is_some().then(|| {
+            Button::new("share-people-extend", "+1 hour", ButtonKind::Secondary)
+                .compact()
+                .disabled(self.calls.contains(EXTEND))
+                .on_click(cx.listener(|this, _, _, cx| this.call(EXTEND, PeopleEvent::Extend, cx)))
+                .into_any_element()
+        });
+        let stop = Button::new("share-people-stop", "Stop sharing", ButtonKind::Secondary).compact().danger_ink().on_click(cx.listener(|_, _, _, cx| cx.emit(PeopleEvent::Stop))).into_any_element();
+        let ends = ends.map_or_else(|| "Runs until you stop it".to_owned(), |words| sentence(&words));
+        vec![setting::card(rows).into_any_element(), footer(ends, extend.into_iter().chain([stop]).collect())]
+    }
+
+    fn joined_body(&self, view: &JoinedView, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let host = view.host_name();
+        let own = shown_name(&view.name);
+        let role = div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(view.role.unwrap_or(Role::Participant).label());
+        let rows = vec![
+            row("share-people-host-row".to_owned(), guest_avatar(view.host_initial(), None, ("share-people-host", 0)).into_any_element(), words(host.clone(), "Host"), Vec::new()),
+            row(
+                "share-people-own-row".to_owned(),
+                guest_avatar(initials_of(&own), view.you, ("share-people-own", 0)).into_any_element(),
+                words("You", own_role_words(view)),
+                vec![role.into_any_element()],
+            ),
+        ];
+        let over = view.ended_words(|at| ui::time::clock_ms(at as i64));
+        let ends = match over {
+            Some(words) => words,
+            None if view.is_over() => "This share has ended".to_owned(),
+            None => view.ends_in_words(ui::time::now().max(0) as u64 * 1000).map_or_else(|| format!("Runs until {host} stops it"), |words| sentence(&words)),
+        };
+        let leave =
+            (!view.is_over()).then(|| Button::new("share-people-leave", "Leave", ButtonKind::Secondary).compact().on_click(cx.listener(|_, _, _, cx| cx.emit(PeopleEvent::Leave))).into_any_element());
+        vec![setting::card(rows).into_any_element(), footer(ends, leave.into_iter().collect())]
+    }
+}
+
+impl Render for PeopleView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.shown() {
+            Some(Shown::Hosted(share)) => self.hosted_body(&share, window, cx),
+            Some(Shown::Joined(view)) => self.joined_body(&view, cx),
+            None => Vec::new(),
+        };
+        div()
+            .id("share-people")
+            .debug_selector(|| "share-people".into())
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .p(z(PAD_X))
+            .child(div().w_full().max_w(z(CONTENT)).mx_auto().flex().flex_col().gap(z(PAD_Y)).children(body))
+    }
+}
+
+fn hosted(shares: &Shares, id: &str) -> Option<Share> {
+    shares.get(id).cloned()
+}
+
+/// A guest who is in or lost has a role the host can change; one who asks joins with the role of the invite and gets no list.
+fn has_role_list(state: GuestState) -> bool {
+    matches!(state, GuestState::Allowed | GuestState::Lost)
+}
+
+/// A name over what it means. Nothing here is cut: a narrow pane wraps it.
+fn words(title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(z(TEXT_GAP))
+        .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(title.into()))
+        .child(div().text_size(z(tokens::text::BODY)).line_height(z(ABOUT_LINE)).text_color(c("muted")).child(about.into()))
+}
+
+/// The quiet line under a row's words. It keeps its height with nothing to say, so a row does not move when it gets something.
+fn line(id: String, words: String, color: Hsla) -> impl IntoElement {
+    let selector = id.clone();
+    div().id(SharedString::from(id)).debug_selector(move || selector.clone()).min_h(z(ABOUT_LINE)).text_size(z(tokens::text::DETAIL)).line_height(z(ABOUT_LINE)).text_color(color).child(words)
+}
+
+fn row(id: String, tile: AnyElement, words: Div, controls: Vec<AnyElement>) -> AnyElement {
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(z(GAP))
+        .w_full()
+        .min_h(z(ROW_MIN))
+        .px(z(PAD_X))
+        .py(z(PAD_Y))
+        .child(div().flex().items_center().gap(z(GAP)).flex_1().min_w(z(WORDS_MIN)).child(tile).child(words))
+        .when(!controls.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(z(space::ROW)).ml_auto().children(controls)))
+        .into_any_element()
+}
+
+fn footer(words: String, controls: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(z(GAP))
+        .child(div().id("share-people-ends").debug_selector(|| "share-people-ends".into()).flex_1().min_w(z(WORDS_MIN)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(words))
+        .child(div().flex().flex_none().items_center().gap(z(space::ROW)).ml_auto().children(controls))
+        .into_any_element()
+}
+
+/// A disc as big as a guest's, for a row that is no guest.
+fn tile(icon: Icon) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(z(tokens::size::GUEST_TILE))
+        .rounded_full()
+        .bg(tokens::tint(c("foreground"), tokens::Tint::Fill))
+        .child(ui::icon(icon, sidebar_icons::ROW_ICON, c("foreground")))
+        .into_any_element()
+}
+
+fn sentence(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// How it stands with a guest now: why their last role change failed, the time a lost one has left, what they wait for, their path.
+fn status_words(guest: &Guest, waiting: usize, lost_left: Option<Duration>, error: Option<&str>) -> String {
+    if let Some(why) = error {
+        return format!("Couldn't change the role: {why}");
+    }
+    match guest.state {
+        GuestState::Requesting => guest.request_line(),
+        GuestState::Lost => match lost_left {
+            Some(left) => format!("Lost connection, {} left", countdown(left).unwrap_or_else(|| "0:00".to_owned())),
+            None => "Lost connection".to_owned(),
+        },
+        _ if guest.typing => "Typing a message".to_owned(),
+        _ => {
+            let waiting = (waiting > 0).then(|| format!("{waiting} {} waiting", if waiting == 1 { "message" } else { "messages" }));
+            let link = guest.path.map(|path| path.words()).into_iter().chain(waiting).collect::<Vec<_>>().join(", ");
+            guest.approval_line().into_iter().chain((!link.is_empty()).then_some(link)).map(|part| sentence(&part)).collect::<Vec<_>>().join(". ")
+        }
+    }
+}
+
+/// What this guest may do, from what the host lets it send and never from the role's name.
+fn own_role_words(view: &JoinedView) -> String {
+    let (host, agent) = (view.host_name(), view.agent_name());
+    let writes = if view.can_send() {
+        format!("Your messages go straight to {agent}.")
+    } else if view.can_propose() {
+        format!("You suggest messages. {} approves each one.", sentence(&host))
+    } else {
+        "You read along.".to_owned()
+    };
+    if view.can_stop() { format!("{writes} You can stop {agent}.") } else { writes }
+}
+
+/// Why no new invite can be made now.
+fn why_no_invite(share: &Share) -> Option<&'static str> {
+    if share.holding_a_place() >= MAX_GUESTS {
+        Some("Four guests is the most at once.")
+    } else if share.invite.is_none() && share.code.is_some() {
+        Some("A code is waiting for a guest already.")
+    } else {
+        None
+    }
+}
+
+/// How the link stands while it works, and why it is off when it is not.
+fn invite_words(invite: &Invite, now: Instant) -> String {
+    let role = invite.role.label();
+    if invite.taken && invite.off.is_none() {
+        return format!("{role} link, someone else holds its room; make a new one");
+    }
+    match invite.off {
+        None => {
+            let used = format!("{} of {} used", invite.used, invite.uses);
+            match (invite.deadline, invite.left(now).filter(|left| !left.is_zero())) {
+                (None, _) => format!("{role} link, {used}, lasts with the share"),
+                (Some(_), Some(left)) => format!("{role} link, {used}, expires in {}", invite_left_words(left)),
+                (Some(_), None) => format!("{role} link, expired"),
+            }
+        }
+        Some(InviteOff::Expired) => format!("{role} link, expired"),
+        Some(InviteOff::UsedUp) if invite.uses == 1 => format!("{role} link, used"),
+        Some(InviteOff::UsedUp) => format!("{role} link, all {} used", invite.uses),
+        Some(InviteOff::Off) => format!("{role} link, turned off"),
+        Some(InviteOff::Denials) => format!("{role} link, off after {} denied or failed joins", invite.denials),
+        Some(InviteOff::Unknown) => format!("{role} link, off"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
+    use serde_json::{Value, json};
+
+    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, invite_words, own_role_words, status_words};
+    use crate::daemon;
+    use crate::sharing::JoinedView;
+    use crate::sharing::state::{Guest, Invite, Role};
+
+    struct Host {
+        view: Entity<PeopleView>,
+        width: f32,
+        asked: Vec<PeopleEvent>,
+        _events: Subscription,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().h_full().w(px(self.width)).child(self.view.clone())
+        }
+    }
+
+    fn open<'a>(cx: &'a mut TestAppContext, share: &str) -> (Entity<Host>, &'a mut VisualTestContext) {
+        cx.update(gpui_base::init);
+        cx.update(ktrlr_shell::init);
+        let share = share.to_owned();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| PeopleView::new(share, window, cx));
+            let events = cx.subscribe(&view, |this: &mut Host, _, event: &PeopleEvent, _| this.asked.push(event.clone()));
+            Host { view, width: 640.0, asked: Vec::new(), _events: events }
+        });
+        draw(cx);
+        (host, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn news(host: &Entity<Host>, cx: &mut VisualTestContext, share: Value) {
+        daemon::apply_share_for_test(share);
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow(cx)));
+        draw(cx);
+    }
+
+    fn hosted(id: &str, guests: Value) -> Value {
+        json!({ "id": id, "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "created_at": 1, "guests": guests })
+    }
+
+    fn guest(id: u8, state: &str) -> Value {
+        json!({ "id": id, "name": format!("Guest {id}"), "state": state, "words": ["amber", "tiger"] })
+    }
+
+    fn drawn(cx: &mut VisualTestContext, selector: &str) -> bool {
+        cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str())).is_some()
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        draw(cx);
+    }
+
+    fn asked(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<PeopleEvent> {
+        host.update(cx, |host, _| std::mem::take(&mut host.asked))
+    }
+
+    fn role_shown(host: &Entity<Host>, cx: &mut VisualTestContext, guest: u8) -> Option<String> {
+        cx.read(|cx| host.read(cx).view.read(cx).selects.get(&guest).and_then(|(select, _)| select.read(cx).selected().map(|item| item.label.to_string())))
+    }
+
+    #[gpui::test]
+    fn each_guest_has_the_controls_of_their_state_and_one_who_is_gone_has_no_row(cx: &mut TestAppContext) {
+        daemon::apply_share_for_test(hosted("sh-people", json!([guest(1, "allowed"), guest(2, "lost"), guest(3, "requesting"), guest(4, "left")])));
+        let (host, cx) = open(cx, "local/sh-people");
+        assert!(drawn(cx, "share-people-host-row"));
+        for (id, role, answers) in [(1, true, false), (2, true, false), (3, false, true)] {
+            assert_eq!((drawn(cx, &format!("share-people-role-{id}")), drawn(cx, &format!("share-people-remove-{id}"))), (role, role), "guest {id}");
+            assert_eq!((drawn(cx, &format!("share-people-allow-{id}")), drawn(cx, &format!("share-people-deny-{id}"))), (answers, answers), "guest {id}");
+        }
+        assert!(!drawn(cx, "share-people-row-4"));
+
+        click(cx, "share-people-allow-3");
+        click(cx, "share-people-deny-3");
+        assert_eq!(asked(&host, cx), [PeopleEvent::Answer { guest: 3, allow: true }], "a second click before the news is not a second answer");
+        cx.executor().advance_clock(ANSWER_WAIT);
+        click(cx, "share-people-deny-3");
+        click(cx, "share-people-remove-1");
+        click(cx, "share-people-stop");
+        assert_eq!(asked(&host, cx), [PeopleEvent::Answer { guest: 3, allow: false }, PeopleEvent::Remove { guest: 1, name: "Guest 1".into() }, PeopleEvent::Stop]);
+    }
+
+    #[gpui::test]
+    fn a_role_pick_shows_until_the_daemon_answers_and_a_failure_says_why_on_the_row(cx: &mut TestAppContext) {
+        daemon::apply_share_for_test(hosted("sh-pick-role", json!([guest(1, "allowed"), guest(2, "allowed")])));
+        let (host, cx) = open(cx, "local/sh-pick-role");
+        let view = cx.read(|cx| host.read(cx).view.clone());
+        click(cx, "share-people-role-1");
+        cx.simulate_keystrokes("up enter");
+        draw(cx);
+        assert_eq!(asked(&host, cx), [PeopleEvent::SetRole { guest: 1, role: Role::Viewer }]);
+        view.update(cx, |view, cx| view.tick(Instant::now() + Duration::from_secs(60), cx));
+        news(&host, cx, hosted("sh-pick-role", json!([guest(1, "allowed"), guest(2, "allowed")])));
+        assert_eq!(role_shown(&host, cx, 1).as_deref(), Some("Viewer"), "other news keeps the pick while its call runs");
+
+        view.update(cx, |view, cx| view.role_failed(1, "the share has ended", cx));
+        draw(cx);
+        assert_eq!(role_shown(&host, cx, 1).as_deref(), Some("Participant"), "a failed call puts the daemon's role back");
+        assert!(cx.read(|cx| view.read(cx).errors.contains_key(&1)));
+
+        click(cx, "share-people-role-1");
+        let list = cx.debug_bounds("share-people-role-1-popover").expect("the list is open");
+        cx.simulate_click(gpui::point(list.center().x, list.bottom() - px(16.0)), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(asked(&host, cx), [PeopleEvent::SetRole { guest: 1, role: Role::Editor }], "a click picks the last row of the list");
+        assert!(cx.read(|cx| view.read(cx).errors.is_empty()), "the next pick clears the reason");
+        view.update(cx, |view, cx| view.forget_pick(1, cx));
+        draw(cx);
+        assert_eq!(role_shown(&host, cx, 1).as_deref(), Some("Participant"));
+
+        let opened = view.update_in(cx, |view, window, cx| view.open_role_list(2, window, cx));
+        draw(cx);
+        assert!(opened.is_ok() && drawn(cx, "share-people-role-2-popover"));
+        assert!(view.update_in(cx, |view, window, cx| view.open_role_list(9, window, cx)).is_err());
+
+        news(&host, cx, hosted("sh-pick-role", json!([guest(2, "allowed")])));
+        assert_eq!(role_shown(&host, cx, 1), None, "a guest who is gone loses their list");
+    }
+
+    #[gpui::test]
+    fn a_narrow_pane_wraps_words_and_puts_the_buttons_under_them(cx: &mut TestAppContext) {
+        let mut editor = guest(1, "allowed");
+        editor["role"] = json!("editor");
+        editor["approval_on"] = json!("approval on: codex is in Auto");
+        daemon::apply_share_for_test(hosted("sh-narrow", json!([editor])));
+        let (host, cx) = open(cx, "local/sh-narrow");
+        let bounds = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap();
+        let (row, role) = (bounds(cx, "share-people-row-1"), bounds(cx, "share-people-role-1"));
+        assert!(role.top() < bounds(cx, "share-people-status-1").bottom(), "with room the controls sit beside the words");
+        host.update(cx, |host, cx| {
+            host.width = 300.0;
+            cx.notify();
+        });
+        draw(cx);
+        let (narrow, role, status) = (bounds(cx, "share-people-row-1"), bounds(cx, "share-people-role-1"), bounds(cx, "share-people-status-1"));
+        assert!(role.top() >= status.bottom() && narrow.size.height > row.size.height, "without it they go under the words");
+        assert!(narrow.right() <= px(300.0) && bounds(cx, "share-people-remove-1").right() <= narrow.right() && status.right() <= narrow.right(), "and nothing leaves the pane");
+    }
+
+    #[gpui::test]
+    fn the_role_list_is_wider_than_its_button_has_room_for_every_role_and_stays_in_the_window(cx: &mut TestAppContext) {
+        daemon::apply_share_for_test(hosted("sh-wide-list", json!([guest(1, "allowed")])));
+        let (host, cx) = open(cx, "local/sh-wide-list");
+        for width in [640.0, 300.0] {
+            host.update(cx, |host, cx| {
+                host.width = width;
+                cx.notify();
+            });
+            cx.simulate_resize(gpui::size(px(width), px(700.0)));
+            click(cx, "share-people-role-1");
+            let list = cx.debug_bounds("share-people-role-1-popover").expect("the list is open");
+            let button = cx.debug_bounds("share-people-role-1").unwrap();
+            assert!(list.size.width >= px(super::ROLE_LIST) && list.size.width > button.size.width, "{width}: {list:?} {button:?}");
+            assert!(list.left() >= px(0.0) && list.right() <= px(width), "{width}: the list stays in the window: {list:?}");
+            for i in 0..3 {
+                let label = cx.debug_bounds(Box::leak(format!("share-people-role-1-label-{i}").into_boxed_str())).unwrap();
+                assert!(label.size.width >= px(120.0) && label.right() < list.right(), "{width}: a name has its room beside the check mark: {label:?}");
+            }
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn the_end_has_one_more_hour_only_when_the_share_ends_by_itself(cx: &mut TestAppContext) {
+        let mut timed = hosted("sh-ends", json!([]));
+        timed["ends_in_ms"] = json!(41 * 60_000 + 30_000);
+        daemon::apply_share_for_test(timed);
+        let (host, cx) = open(cx, "local/sh-ends");
+        click(cx, "share-people-extend");
+        click(cx, "share-people-extend");
+        assert_eq!(asked(&host, cx), [PeopleEvent::Extend], "a second click before the news is not a second hour");
+        news(&host, cx, hosted("sh-ends", json!([])));
+        assert!(!drawn(cx, "share-people-extend") && drawn(cx, "share-people-stop"));
+    }
+
+    #[gpui::test]
+    fn the_invite_copies_while_it_works_and_otherwise_asks_for_a_new_one_when_there_is_room(cx: &mut TestAppContext) {
+        let with = |invite: Value, guests: Value| {
+            let mut share = hosted("sh-inv", guests);
+            share["invite"] = invite;
+            share
+        };
+        let live = json!({ "role": "viewer", "uses": 4, "used": 2, "expires_in_ms": 1_260_000, "denials": 0 });
+        daemon::apply_share_for_test(with(live.clone(), json!([guest(1, "allowed")])));
+        let (host, cx) = open(cx, "local/sh-inv");
+        let view = cx.read(|cx| host.read(cx).view.clone());
+        click(cx, "share-people-invite-copy");
+        click(cx, "share-people-invite-copy");
+        assert_eq!(asked(&host, cx), [PeopleEvent::CopyLink], "the window reads the link; the pane never holds it");
+        assert!(cx.read(|cx| view.read(cx).copied.is_none()), "Copied waits until the link is on the clipboard");
+        view.update(cx, |view, cx| view.link_copied(cx));
+        assert!(cx.read(|cx| view.read(cx).copied.is_some()));
+        click(cx, "share-people-invite-off");
+        assert_eq!(asked(&host, cx), [PeopleEvent::TurnOffLink]);
+
+        let new = PeopleEvent::Invite { session: "s-1".into(), agent: "claude".into() };
+        for change in [json!({ "off": "expired" }), json!({ "taken": true })] {
+            let mut link = live.clone();
+            link.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            news(&host, cx, with(link, json!([guest(1, "allowed")])));
+            assert!(!drawn(cx, "share-people-invite-copy"), "nobody can join with it, so there is nothing to copy");
+            click(cx, "share-people-invite-new");
+            assert_eq!(asked(&host, cx), [new.clone()]);
+        }
+        news(&host, cx, with(Value::Null, json!([guest(1, "allowed"), guest(2, "allowed"), guest(3, "lost"), guest(4, "requesting")])));
+        click(cx, "share-people-invite-new");
+        assert!(asked(&host, cx).is_empty() && drawn(cx, "share-people-invite-why"), "four guests hold the four places, and the row says so");
+        let mut coded = hosted("sh-inv", json!([guest(1, "allowed")]));
+        coded["code"] = json!("4821-7730");
+        news(&host, cx, coded);
+        click(cx, "share-people-invite-new");
+        assert!(asked(&host, cx).is_empty(), "a new invite would replace the code that is out");
+        news(&host, cx, hosted("sh-inv", json!([guest(1, "allowed"), guest(2, "left")])));
+        click(cx, "share-people-invite-new");
+        assert_eq!(asked(&host, cx), [new]);
+    }
+
+    #[gpui::test]
+    fn a_guest_reads_the_list_and_can_leave_until_the_share_is_over(cx: &mut TestAppContext) {
+        let view = |state: &str| json!({ "id": "sj-people", "machine": "local", "state": state, "name": "Mia", "host": "Priya", "agent": "claude", "role": "viewer", "you": 2, "created_at": 1 });
+        daemon::apply_joined_for_test("local", view("live"));
+        let (host, cx) = open(cx, "local/sj-people");
+        assert!(drawn(cx, "share-people-host-row") && drawn(cx, "share-people-own-row"));
+        assert!(!drawn(cx, "share-people-stop") && !drawn(cx, "share-people-invite"), "nothing of the host's");
+        click(cx, "share-people-leave");
+        assert_eq!(asked(&host, cx), [PeopleEvent::Leave]);
+        daemon::apply_joined_for_test("local", view("ended"));
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow(cx)));
+        draw(cx);
+        assert!(!drawn(cx, "share-people-leave") && drawn(cx, "share-people-ends"));
+    }
+
+    #[test]
+    fn a_guests_status_says_the_most_pressing_thing() {
+        let of = |raw: Value| serde_json::from_value::<Guest>(raw).unwrap();
+        let mut raw = guest(1, "allowed");
+        raw["path"] = json!({ "direct": true, "rtt_ms": 12 });
+        assert_eq!(status_words(&of(raw.clone()), 2, None, None), "Direct, 12 ms, 2 messages waiting");
+        raw["approval_on"] = json!("approval on: codex is in Auto");
+        assert_eq!(status_words(&of(raw.clone()), 1, None, None), "Approval on: codex is in Auto. Direct, 12 ms, 1 message waiting");
+        raw["typing"] = json!(true);
+        assert_eq!(status_words(&of(raw.clone()), 1, None, None), "Typing a message");
+        assert_eq!(status_words(&of(raw), 1, None, Some("no answer")), "Couldn't change the role: no answer");
+        assert_eq!(status_words(&of(guest(1, "lost")), 0, Some(Duration::from_secs(90)), None), "Lost connection, 1:30 left");
+        assert_eq!(status_words(&of(guest(1, "requesting")), 0, None, None), "Joins as Participant. Words: amber-tiger");
+        assert_eq!(status_words(&of(guest(1, "allowed")), 0, None, None), "");
+    }
+
+    #[test]
+    fn a_guests_own_words_follow_what_the_host_lets_them_send() {
+        let of = |can: Value| own_role_words(&serde_json::from_value::<JoinedView>(json!({ "id": "sj-1", "host": "Priya", "agent": "claude", "role": "editor", "can": can })).unwrap());
+        assert_eq!(of(json!(["send", "propose", "stop"])), "Your messages go straight to claude. You can stop claude.");
+        assert_eq!(of(json!(["propose", "stop"])), "You suggest messages. Priya approves each one. You can stop claude.");
+        assert_eq!(of(json!([])), "You read along.");
+    }
+
+    #[test]
+    fn the_invite_says_its_role_uses_and_time_left_or_why_it_is_off() {
+        let now = Instant::now();
+        let words = |extra: Value| {
+            let mut raw = json!({ "role": "viewer", "uses": 4, "used": 3, "expires_in_ms": 1_260_000, "denials": 5 });
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let mut invite: Invite = serde_json::from_value(raw).unwrap();
+            invite.deadline = invite.expires_in_ms.map(|ms| now + Duration::from_millis(ms));
+            invite_words(&invite, now)
+        };
+        for (extra, said) in [
+            (json!({}), "Viewer link, 3 of 4 used, expires in 21:00"),
+            (json!({ "expires_in_ms": null }), "Viewer link, 3 of 4 used, lasts with the share"),
+            (json!({ "off": "expired" }), "Viewer link, expired"),
+            (json!({ "off": "used_up" }), "Viewer link, all 4 used"),
+            (json!({ "off": "used_up", "uses": 1, "used": 1 }), "Viewer link, used"),
+            (json!({ "off": "off", "taken": true }), "Viewer link, turned off"),
+            (json!({ "off": "denials" }), "Viewer link, off after 5 denied or failed joins"),
+            (json!({ "taken": true }), "Viewer link, someone else holds its room; make a new one"),
+        ] {
+            assert_eq!(words(extra), said);
+        }
+    }
+}
