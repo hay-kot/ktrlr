@@ -61,7 +61,8 @@ features:
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
   - { id: ask-withdraw, area: Sessions, title: Take a question back or let it expire (ktrl ask withdraw and --expires), page: guides/conversation-view.md#questions-from-any-agent, status: page, media: none, since: 0.1.349 }
-  - { id: ask-reply-context, area: Sessions, title: "Reply to an ask, add context, or let it outlive its session (ktrl)", page: guides/conversation-view.md#reply-and-add-context, status: page, media: none, since: 0.1.349 }
+  - { id: ask-reply-context, area: Sessions, title: "Reply to an ask, add a note or context, or let it outlive its session", page: guides/conversation-view.md#reply-and-add-context, status: page, media: none, since: 0.1.349 }
+  - { id: needs-you, area: Sessions, title: "Needs you: every open question in one list", page: guides/conversation-view.md#answer-every-open-question-in-one-place, status: page, media: none, since: 0.1.351 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
   - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: page, media: shot, since: 0.1.68 }
   - { id: diff-commits, area: Sessions, title: Step through a branch's commits in the diff pane, page: guides/diff-and-reviews.md#step-through-the-commits, status: page, media: none, since: 0.1.315 }
@@ -118,8 +119,8 @@ features:
   - { id: inbox-beside, area: Inbox, title: Keep an inbox beside a session or chat, page: guides/inbox.md#keep-an-inbox-beside-a-session, status: page, media: none, since: 0.1.350 }
   - { id: inbox-read-marks, area: Inbox, title: A read mark for each card, page: guides/inbox.md#what-counts-as-read, status: page, media: none, since: 0.1.349 }
   - { id: inbox-notify, area: Inbox, title: Choose which cards of an inbox notify, page: guides/inbox.md#choose-what-notifies-you, status: page, media: none, since: 0.1.346 }
-  - { id: inbox-session, area: Inbox, title: "A session's own inbox (ktrl)", page: guides/inbox.md#a-sessions-own-inbox, status: page, media: none, since: 0.1.349 }
-  - { id: inbox-questions, area: Inbox, title: "Questions of a session as cards (ktrl)", page: guides/inbox.md#questions-as-cards, status: page, media: none, since: 0.1.349 }
+  - { id: inbox-session, area: Inbox, title: "A session's own inbox", page: guides/inbox.md#a-sessions-own-inbox, status: page, media: none, since: 0.1.349 }
+  - { id: inbox-questions, area: Inbox, title: "Answer a session's questions on their cards", page: guides/inbox.md#questions-as-cards, status: page, media: none, since: 0.1.349 }
   - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: verified, media: none, since: 0.1.120 }
   - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: shot, since: 0.1.99 }
   - { id: workflow-change, area: Workflows, title: Change a workflow's nodes from the CLI, page: guides/workflows.md#from-an-agent-or-the-cli, status: page, media: none, since: 0.1.264 }
@@ -138,6 +139,7 @@ features:
   - { id: phone-pair, area: Machines, title: Pair a phone with a QR code (iPhone app), page: guides/remote-access.md#pair-the-iphone-app, status: page, media: none, since: 0.1.306 }
   - { id: phone-demo, area: Machines, title: Try the iPhone app without a computer (iPhone app), page: guides/remote-access.md#try-the-iphone-app-without-a-computer, status: page, media: none, since: 0.1.338 }
   - { id: phone-agent-picker, area: Sessions, title: One tree of sessions with their agents and terminals on the iPhone app, page: guides/remote-access.md#find-your-way-in-the-iphone-app, status: page, media: none, since: 0.1.314 }
+  - { id: phone-questions, area: Sessions, title: "Answer a whole ask in the iPhone app, with a note or a reply", page: guides/remote-access.md#answer-a-question-on-the-iphone, status: page, media: none, since: 0.1.351 }
   - { id: phone-inbox, area: Inbox, title: Read and archive cards in the iPhone app, page: guides/remote-access.md#read-your-feeds-on-the-iphone, status: page, media: none, since: 0.1.347 }
   - { id: phone-parts, area: Sessions, title: Start, rename and close a session's agents and terminals from the iPhone app, page: guides/remote-access.md#add-an-agent-or-terminal-from-the-iphone, status: page, media: none, since: 0.1.325 }
   - { id: phone-terminal, area: Sessions, title: Start a plain terminal from the iPhone app, page: guides/remote-access.md#start-a-terminal-from-the-iphone, status: page, media: none, since: 0.1.316 }

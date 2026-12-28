@@ -85,7 +85,9 @@ Post what you want to read hours later: something shipped, broke or needs a deci
 
 ## A session's own inbox
 
-A session has an inbox of its own for its results and questions. It is on the command line and for agents. The app and the iPhone app do not show it yet.
+A session has an inbox of its own for its results and questions. The iPhone app does not show it yet.
+
+To see it beside a session or chat, open the menu of a pane there and pick **Split right with** > **Inbox** > **This session's inbox**. It is empty until the first card. The sidebar does not list it.
 
 To post a card there, leave out the inbox. Inside a session, run:
 
@@ -125,7 +127,9 @@ When the named inbox is on another machine than the session, each machine keeps 
 
 Each [question an agent asks](conversation-view.md#questions-from-any-agent) from a session is also a card in that session's inbox. `ktrl inbox item list` and `ktrl inbox item show` give the card with its `ask`: the question, its status and the answer.
 
-The card stays after the question is settled. It goes after 90 days, with the question. These cards are on the command line and for agents only. The bell and the question card in a session work as before.
+In the app the card holds the question itself, and you answer it there. Click the question first to use its keys, and press <kbd>Esc</kbd> to go back to the list. When it is settled, the card says what was answered, by whom and when.
+
+To read, open or archive the card answers nothing: the agent still waits. The card stays after the question is settled. It goes after 90 days, with the question.
 
 ## Choose what notifies you
 

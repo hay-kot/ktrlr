@@ -108,6 +108,17 @@ The iPhone app is one tree with the sections of the desktop sidebar: **Chats**, 
 
 A message that the agent never got stays in the chat as **Not sent**, with the reason. Tap **Send again** to send it with its files, or **Dismiss** to drop it. The app never sends it again on its own.
 
+### Answer a question on the iPhone
+
+Tap the amber mark, or the sidebar button and then **Needs you**. One tap on an answer sends it.
+
+- An ask of several questions shows them one at a time. The tap on the last one sends every answer. **Back** returns to the one before, and **Skip question** leaves one out.
+- To send words with your answer, tap **Add a note** first, type them, then tap the answer.
+- **Reply** sends words back without an answer.
+- An ask whose session is gone shows the session's name, and you can still answer it.
+
+A question card in a feed takes the same answers.
+
 ### Read your feeds on the iPhone
 
 Tap the sidebar button, then **Inbox**. The list has the [inboxes](inbox.md) of every machine, each with its count of unread cards.

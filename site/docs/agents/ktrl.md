@@ -236,7 +236,7 @@ To leave a result for the person to read later, post a card to your session's in
 ktrl inbox item post "CSV export is ready for review" --key csv-export
 ```
 
-Say the outcome in the title, and never post progress. Name an inbox before the title only when the card matters outside the session. The app does not show session inboxes yet. See [A session's own inbox](../guides/inbox.md#a-sessions-own-inbox).
+Say the outcome in the title, and never post progress. Name an inbox before the title only when the card matters outside the session. The person can open that inbox beside your session. See [A session's own inbox](../guides/inbox.md#a-sessions-own-inbox).
 
 ## Notify the person
 

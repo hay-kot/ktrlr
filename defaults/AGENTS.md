@@ -5207,7 +5207,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   `ktrl inbox list --session <id>` answers it, with no row before that. A plain `inbox list`
   leaves it out. It never notifies, also for `--urgent` cards. The app shows it beside the session
   (Split right with, Inbox, This session's inbox; `pane.split` with `props.session`), never in the
-  sidebar. The iPhone app does not show it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
+  sidebar. The iPhone app does not list it yet. It cannot be renamed, moved, deleted or tagged, and no workflow or plugin can use
   it. A stop keeps it. It goes when the session is recycled or deleted, with every card that is
   in no other inbox.
 - Every ask of a session is a card of kind `question` in that inbox. `inbox item list` and

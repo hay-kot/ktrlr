@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- **Needs you** lists every question that waits for you, from every machine and session, and you answer it there. Open it with `Cmd+Shift+Y` (`Ctrl+Shift+Y` on Linux and Windows) or from the command palette. `Up` and `Down` pick a question, a number picks an answer and `Enter` sends it. A question whose session is gone is still there. Under the questions, agents that wait on something else have a row that opens them. Agents use `needs_you.open`.
+- A question from `ktrl ask` shows the text and links the agent sent with it, and marks the answer it recommends. **Add a note** sends words with your answer, and **Reply** sends words back without one.
+- For the iPhone app only; it comes with the app's next build, not on the dev channel. You can answer an ask of several questions, add a note and send a reply. A question card in a feed takes your answer too.
+
+### Notifications
+
+#### Improvements
+
+- The bell opens a question in **Needs you** when it has more than its answers: text, links, or room for a note or a reply. An ask of several questions opens there too. **Skip** is now **Decline**, as on the question card.
+
+### Inbox
+
+#### Features
+
+- A session's own inbox shows beside the session: **Split right with** > **Inbox** > **This session's inbox** in a pane's menu. Each question the session asks is a card there that you answer in place, and it says afterwards what was answered and by whom. To read or archive a card answers nothing. Agents use `pane.split` with `props.session`.
+
 ## [0.1.350] - 2026-12-28
 
 ### Notifications

@@ -210,7 +210,7 @@ Codex and the ACP agents show their plan as a checklist.
 
 When the agent asks a question with options, the turn waits on a question card with **Needs you** in the header.
 
-1. Press a number key, or click an option. The last number is **Reply in your own words**, where you type your own answer.
+1. Press a number key, or click an option. The last number is the field **Answer in your own words**.
 2. Press <kbd>Enter</kbd> or click **Answer**.
 
 For several questions, the card shows them one at a time, with **Back** and **Next**. **Answer** on the last one sends them all. Three ways out stay apart:
@@ -231,10 +231,10 @@ Any agent, in a terminal or a conversation, can ask you a question through `ktrl
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column" --header Storage
 ```
 
-The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it.
+The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. The [**Needs you** view](#answer-every-open-question-in-one-place) lists the asks of every session.
 
 - `ktrl ask create` waits until the ask settles and prints it. `--wait 0` returns at once.
-- Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Reply in your own words**.
+- Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Answer in your own words**.
 - Several questions go in one ask. See below.
 - `ktrl ask list` lists pending asks on every machine.
 - `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it, and `ktrl ask withdraw <id>` takes it back.
@@ -244,11 +244,26 @@ The `status` of an ask says how it ended. Only `answered` is an answer. `replied
 
 A pending ask stays over a daemon restart, and after `/clear`, `/new` or `/resume`. A settled ask is kept for 90 days. When the pending asks on a machine take 4 MiB together, a new one is refused until you answer or skip some. Each ask of a session is also a [card in the session's inbox](inbox.md#questions-as-cards).
 
+### Answer every open question in one place
+
+Press <kbd>Cmd+Shift+Y</kbd>, or <kbd>Ctrl+Shift+Y</kbd> on Linux and Windows, or pick **Needs you** in the command palette. The view lists every ask that waits, from every machine, oldest first.
+
+- <kbd>Up</kbd> and <kbd>Down</kbd>, or <kbd>K</kbd> and <kbd>J</kbd>, pick a question. A number picks an answer, and <kbd>Enter</kbd> sends it. <kbd>S</kbd> skips one question of several.
+- Click **Open** on a row under the questions to go to an agent that waits on its own question tool or a permission.
+- An ask whose session is gone still shows the session's name, and you can still answer it.
+
+To close the view answers nothing.
+
 ### Reply and add context
 
-These are on the command line and for agents. The app and the iPhone app do not show replies, notes, links, the body or recommended options yet. Read them with `ktrl ask list --all`.
+The card of an ask shows what the agent added: text, links and **Recommended** on the option it would take.
 
-To send words back without an answer, run this, where `<id>` is the id of the ask:
+- **Add a note** opens a field. Its words go with your answer.
+- **Reply** sends words back without an answer. The agent reads that you chose nothing.
+
+In **Needs you** and on a card in an inbox, <kbd>N</kbd> and <kbd>R</kbd> open them.
+
+To reply from a script, run this, where `<id>` is the id of the ask:
 
 ```sh
 ktrl ask reply <id> "Which database do you mean?"
@@ -288,7 +303,7 @@ EOF
 - An ask takes 1 to 8 questions. Each has its own options, and may have a `header`, `multi` and `other`.
 - The ask lists its questions in `questions`. The answered ask has `answers`, with the picked labels and any typed text of each question. A question you skipped has neither.
 - `ktrl ask answer <id> --to q1="Join table" --to q2=Unit --to q3=Yes` answers one from a script. The questions are `q1`, `q2` and so on.
-- On the iPhone app an ask of several questions shows its first question and opens the session. Answer it on the desktop.
+- The iPhone app steps through the questions in the same way.
 
 ## Follow subagents
 
