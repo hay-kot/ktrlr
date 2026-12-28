@@ -6,23 +6,23 @@
 
 #### Improvements
 
-- The answers to a question are a list everywhere: the question card, the bell's popup and the iPhone app. Each answer has a full-width row of its own that looks like a button, says **Recommended** in words, and the reply in your own words comes last. In the bell's popup a number key answers the first question.
+- The answers to a question are a list on the question card and in the bell's popup. Each answer is a full-width row that looks like a button, it says **Recommended** in words, and the reply in your own words comes last. In the bell's popup a number key answers the first question. The iPhone app gets the same with its next build, not on the dev channel.
 
 ### Inbox
 
 #### Features
 
-- You read a feed in its list now. A card shows its whole text, with its chart or picture, and a very long note ends in **Show all**, which opens the rest in place. **Feed settings** has **Full** and **Short** for each feed, on every device: a short feed has two lines a card and shows the selected card in the side panel, as before. In a narrow pane, and on the iPhone, a card's icon, label and time sit on a small line over its title, and an opened card takes the whole pane.
-- A card is read on its own: once it went off the top of the list, or when you select, open or archive it. **Mark as read** on a day marks that day's cards, and `U` or a card's ⋮ marks one card read or unread. A card that is in two feeds is read in both. What you had read stays read.
-- In the iPhone app, swipe a card right to mark it read or unread and left to archive it. **Undo** brings an archived card back.
-- [CLI only] `ktrl inbox item mark <id>` marks one card read, and `--read false` marks it unread. `ktrl inbox update <inbox> --cards short` changes how a feed shows its cards.
+- You read a feed in its list now. A card shows its whole text with its chart or picture, and a very long note ends in **Show all**, which opens the rest in place. **Feed settings** has **Full** and **Short** for each feed, the same on every device: a short feed shows two lines a card and the selected card in the side panel, as before. In a narrow pane a card's icon, label and time sit on a small line over its title, and an opened card takes the whole pane.
+- A card is read on its own: once it goes off the top of the list, or when you select, open or archive it. **Mark as read** on a day's heading reads that day's cards, and `U` or a card's ⋮ marks one card read or unread. A card that is in two feeds is read in both. What you had read stays read.
+- For the iPhone app only; it comes with the app's next build, not on the dev channel. A feed reads in its list, **Full** or **Short** as its **Feed settings** say, and a card is read once you scroll past it. Swipe a card right to mark it read or unread and left to archive it, and **Undo** brings it back.
+- [CLI only] `ktrl inbox item mark <id>` marks one card read, and `--read false` marks it unread. `ktrl inbox update <inbox> --cards short` sets how a feed shows its cards. Try it: `ktrl inbox item mark <id> --read false`
 
 #### Improvements
 
 - The Inbox section draws its folders as Drive draws files: Drive's folder icons, indent lines and row spacing. It also uses fewer levels. A folder that holds only one folder or one inbox shares that row (**Personal / scaffold**), the machine heading shows only when more than one machine has inboxes, and a folded folder shows the unread count of everything in it. Your folders stay where they are.
-- A feed's day row stands out from the cards and stays at the top while its cards scroll.
+- A feed's day heading stands out from the cards and stays at the top while its cards scroll.
 - Enter opens the selected card, and `O` opens its link.
-- The daemon keeps one read mark for each card instead of one for each feed, and moves the marks you have on the first start. Update Ktrlr on all your machines and the iPhone together. After this update, an older `ktrl` cannot open the inbox. `inbox.seen` no longer answers `seen_up_to` and no longer turns cards unread with an earlier `up_to` (use `inbox_item.mark` with `read: false`), `inbox.list` always has `cards`, archiving a card reads it, and `workflow.migrate` no longer answers `marks`.
+- Update every machine and the iPhone app together. On its first start, v0.1.349 moves the inbox to a new schema with one read mark for each card. After that, an older ktrl does not start on that machine: it stops with "database is newer than this ktrl". A machine that still runs an older ktrl cannot mark one card read or unread. For scripts and agents: `inbox.seen` no longer answers `seen_up_to` and no longer turns cards unread with an earlier `up_to` (use `inbox_item.mark` with `read: false`), `inbox.list` always has `cards`, archiving a card reads it, and `workflow.migrate` no longer answers `marks`.
 
 ## [0.1.348] - 2026-12-28
 
