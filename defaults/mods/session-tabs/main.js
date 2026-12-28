@@ -75,7 +75,9 @@ export default class SessionTabs extends View {
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))
         .when(shared, el => el.child(svg("icons/ui/share.svg").size(11).flex_none().text_color(t.dim).tooltip("Shared")))
         .when(c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(SPIN)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS[c.status].token])))
+        // As wide as the dot, so a tab keeps its width when its agent asks and when it finishes.
+        .when(c.status === "blocked", el => el.child(h_flex().w(6).flex_none().justify_center().font_bold().text_color(t[STATUS.blocked.token]).child("!")))
+        .when(c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .child(close(`stab-close-${c.id}`, shown || this.hovered === c.id, "Close tab", "tab.close", { id: c.id }));
     };

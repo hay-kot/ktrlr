@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- A tab whose agent needs you shows a "!" where it showed a dot, so it no longer differs from a finished one only by color.
+
 #### Fixes
 
 - A group of steps in a pi conversation no longer keeps its spinner after its work is done. It happened when the model thought without showing any words. Such a thought no longer leaves an empty row in the open group, and a group with only such thoughts is a plain **Thought 4s** with nothing to open.

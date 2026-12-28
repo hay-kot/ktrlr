@@ -1473,6 +1473,24 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
 }
 
 /// No tab row has a Diff button (Hayden, t-eygv6tnh): the session status bar under the panes opens the diff.
+/// t-ybmusves: the color alone does not tell "needs you" from "done", so the mark differs in shape too.
+#[gpui::test]
+fn a_tab_that_needs_you_shows_an_exclamation_mark_and_a_done_one_a_dot(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for module in ["mods/session-tabs", "mods/sheet-tabs"] {
+        let mut render = |status: &str| {
+            let mut values = fixture(true, props(), updates("current", "current"));
+            let tab = json!({"id":"tab1","index":1,"name":"Docs","label":"Docs","named":true,"active":true,"status":status,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null});
+            values.insert("spaces".into(), json!([{"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":null,"active":true,"status":status,"tabs":[tab]}]));
+            values.insert("panes".into(), json!([]));
+            describe_with_values(cx, &staged, module, values, None).unwrap()
+        };
+        assert!(render("blocked").contains("\"!\""), "{module}");
+        assert!(!render("done").contains("\"!\""), "{module}");
+    }
+}
+
 #[gpui::test]
 fn tab_rows_leave_the_diff_to_the_status_bar(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
