@@ -11,8 +11,6 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const CLIENT_NAME: &str = "ktrlr-ios";
-
 type Reply = Result<Value, RpcError>;
 
 /// A message the daemon sent without an id: `event`, `missed`, `snapshot` or `heartbeat`.
@@ -80,7 +78,12 @@ impl RpcClient {
     }
 
     pub async fn hello(&self) -> Result<HelloResult, RpcError> {
-        let params = HelloParams { generation: Some(GENERATION), client: Some(CLIENT_NAME.to_owned()), ..HelloParams::default() };
+        self.hello_from(None).await
+    }
+
+    /// As `hello`, naming the phone for the records of what the person does on it.
+    pub async fn hello_from(&self, device: Option<String>) -> Result<HelloResult, RpcError> {
+        let params = HelloParams { generation: Some(GENERATION), client: Some(ktrlr_proto::PHONE_CLIENT.to_owned()), device, ..HelloParams::default() };
         let reply = self.call("hello", serde_json::to_value(params).expect("hello params serialize")).await?;
         serde_json::from_value(reply).map_err(|e| unavailable(format!("bad hello reply: {e}")))
     }

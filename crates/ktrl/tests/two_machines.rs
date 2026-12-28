@@ -8034,7 +8034,7 @@ fn two_machines_ask_create() {
     assert_eq!((made["machine"].as_str(), made["session"].as_str(), made["status"].as_str()), (Some(REMOTE), Some(Fixture::qualified().as_str()), Some("pending")), "{made}");
     assert!(made["id"].as_str().unwrap().starts_with("box/ask-"), "{made}");
     let there = remote.json(&["ask", "list"]);
-    assert_eq!(there["asks"][0]["question"], "Which store?", "the ask lives on the session's machine: {there}");
+    assert_eq!(there["asks"][0]["questions"][0]["question"], "Which store?", "the ask lives on the session's machine: {there}");
     assert!(local.json(&["ask", "list", "--machine", "local"])["asks"].as_array().unwrap().is_empty());
     // The hub raises its own needs row from the machine's event, so the bell of the app on this side shows it.
     wait_for("the hub's needs row for box's ask", || {
@@ -8050,7 +8050,7 @@ fn two_machines_ask_wait() {
     assert_eq!((pending["id"].as_str(), pending["status"].as_str()), (Some(id.as_str()), Some("pending")), "{pending}");
     f.machines.remote.json(&["ask", "answer", id.strip_prefix("box/").unwrap(), "Yes"]);
     let answered = f.machines.local.json(&["ask", "wait", &id, "--wait", "10"]);
-    assert_eq!((answered["status"].as_str(), answered["answer"].clone()), (Some("answered"), json!(["Yes"])), "{answered}");
+    assert_eq!((answered["status"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), json!(["Yes"])), "{answered}");
 }
 
 #[test]
@@ -8060,7 +8060,7 @@ fn two_machines_ask_answer() {
     let answered = f.machines.local.json(&["ask", "answer", &id, "No"]);
     assert_eq!((answered["id"].as_str(), answered["status"].as_str()), (Some(id.as_str()), Some("answered")), "{answered}");
     let there = f.machines.remote.json(&["ask", "list", "--all"]);
-    assert_eq!(there["asks"][0]["answer"], json!(["No"]), "{there}");
+    assert_eq!(there["asks"][0]["answers"][0]["picked"], json!(["No"]), "{there}");
     wait_for("the hub's row for the answered ask is read", || {
         f.machines.local.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().all(|row| row["source"] != "ask")
     });
@@ -8076,12 +8076,36 @@ fn two_machines_ask_cancel() {
 }
 
 #[test]
+fn two_machines_ask_withdraw() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let withdrawn = f.machines.local.json(&["ask", "withdraw", &id, "--note", "found it myself"]);
+    assert_eq!((withdrawn["id"].as_str(), withdrawn["status"].as_str(), withdrawn["note"].as_str()), (Some(id.as_str()), Some("withdrawn"), Some("found it myself")), "{withdrawn}");
+    assert_eq!(f.machines.remote.json(&["ask", "list", "--all"])["asks"][0]["status"], "withdrawn");
+    wait_for("the hub's row for the withdrawn ask is read", || {
+        f.machines.local.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().all(|row| row["source"] != "ask")
+    });
+}
+
+#[test]
+fn two_machines_ask_answer_by_a_person_at_the_hub_names_the_person() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let local = &f.machines.local;
+    let paths = ktrlr_proto::Paths { config_home: local.path("config"), data_home: local.path("data"), run_dir: local.path("data"), socket: local.path("s.sock") };
+    let mut app = ktrlr_client::connect_existing(&paths, ktrlr_proto::APP_CLIENT).unwrap();
+    app.call("ask.answer", json!({"id": id, "answer": ["Yes"]})).unwrap();
+    let there = f.machines.remote.json(&["ask", "list", "--all"]);
+    assert_eq!(there["asks"][0]["settled_by"], json!({"kind": "person", "device": ktrlr_proto::host_name()}), "{there}");
+}
+
+#[test]
 fn two_machines_ask_list() {
     let f = Fixture::new(State::Active, State::Active);
     let id = remote_ask(&f);
     f.machines.local.json(&["ask", "create", "Here?", "--option", "Yes", "--option", "No", "--session", &format!("local/{SAME_ID}"), "--wait", "0"]);
     let both = f.machines.local.json(&["ask", "list"]);
-    let rows: Vec<(&str, &str)> = both["asks"].as_array().unwrap().iter().map(|a| (a["machine"].as_str().unwrap(), a["question"].as_str().unwrap())).collect();
+    let rows: Vec<(&str, &str)> = both["asks"].as_array().unwrap().iter().map(|a| (a["machine"].as_str().unwrap(), a["questions"][0]["question"].as_str().unwrap())).collect();
     assert_eq!(rows, [("local", "Here?"), (REMOTE, "Ship it?")], "{both}");
     let only_box = f.machines.local.json(&["ask", "list", "--session", &Fixture::qualified()]);
     assert_eq!(only_box["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), [id.as_str()]);

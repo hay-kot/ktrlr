@@ -132,8 +132,8 @@ fn answer_of(question: &Question, answers: &Answers) -> Vec<String> {
 }
 
 /// The `ask.answer` call for what the person chose, or None when they chose nothing. An ask of one question sends
-/// `answer`, which every daemon takes; an ask of several sends `answers` with each answered question, and the daemon
-/// keeps a question that is left out (Skip question) as not answered.
+/// `answer`; an ask of several sends `answers` with each answered question, and the daemon keeps a question that is left
+/// out (Skip question) as not answered.
 fn answer_call(ask: &str, questions: &[Question], answers: &Answers) -> Option<Value> {
     if let [only] = questions {
         let answer = answer_of(only, answers);
@@ -178,7 +178,7 @@ mod tests {
                 "agents": [agent("claude", "2026-12-10T17:00:00.000000000Z"), agent("pi", "2026-12-10T17:30:00.000000000Z")]}}));
         let ask = |id: &str, agent: Option<&str>, at: &str| {
             crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
-                "data": {"id": id, "machine": "local", "session": session, "agent": agent, "question": "Which repo?", "options": [], "other": true, "status": "pending", "created_at": at}}));
+                "data": {"id": id, "machine": "local", "session": session, "agent": agent, "questions": [{"id": "q1", "question": "Which repo?", "options": [], "other": true}], "status": "pending", "created_at": at}}));
         };
         ask("ask-rw4h-pi", Some("pi"), "2026-12-10T18:00:00Z");
         ask("ask-rw4h-claude", Some("claude"), "2026-12-10T18:00:01Z");
@@ -194,7 +194,7 @@ mod tests {
         let session = "s-y9ui-ask";
         let ask = |id: &str, agent: Option<&str>| {
             crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
-                "data": {"id": id, "machine": "local", "session": session, "agent": agent, "question": "Which repo?", "options": [], "other": true, "status": "pending", "created_at": "2026-12-10T18:00:00Z"}}));
+                "data": {"id": id, "machine": "local", "session": session, "agent": agent, "questions": [{"id": "q1", "question": "Which repo?", "options": [], "other": true}], "status": "pending", "created_at": "2026-12-10T18:00:00Z"}}));
         };
         ask("ask-y9ui-pi", Some("pi"));
         ask("ask-y9ui-claude", Some("claude"));
@@ -212,7 +212,7 @@ mod tests {
         let session = "s-gap-ask";
         let ask = |id: &str, status: &str| {
             crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
-                "data": {"id": id, "machine": "local", "session": session, "agent": "claude", "question": "Which repo?", "options": [], "other": true, "status": status, "created_at": "2026-12-10T18:00:00Z"}}));
+                "data": {"id": id, "machine": "local", "session": session, "agent": "claude", "questions": [{"id": "q1", "question": "Which repo?", "options": [], "other": true}], "status": status, "created_at": "2026-12-10T18:00:00Z"}}));
         };
         ask("ask-gap-1", "pending");
         let owner = Owner { session: session.into(), agent: "claude".into() };
@@ -239,22 +239,15 @@ mod tests {
     #[test]
     fn an_ask_of_one_question_sends_answer_and_an_ask_of_several_sends_every_answer_at_once() {
         let option = |label: &str| json!({ "label": label });
-        let one = json!({"id": "ask-1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true,
-            "questions": [{"id": "q1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true}]});
+        let one = json!({"id": "ask-1", "questions": [{"id": "q1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true}]});
         let picked = |picks: &[(&str, &[&str])], typed: &[(&str, &str)]| Answers {
             picked: picks.iter().map(|(q, labels)| ((*q).to_owned(), labels.iter().map(|l| (*l).to_owned()).collect())).collect(),
             typed: typed.iter().map(|(q, text)| ((*q).to_owned(), (*text).to_owned())).collect(),
         };
-        assert_eq!(
-            answer_call("ask-1", &from_ask_record(&one), &picked(&[("q1", &["Join table"])], &[])),
-            Some(json!({"id": "ask-1", "answer": ["Join table"]})),
-            "the call an older daemon takes too"
-        );
-        let old = json!({"id": "ask-0", "question": "Go?", "options": [option("Yes"), option("No")]});
-        assert_eq!(answer_call("ask-0", &from_ask_record(&old), &picked(&[("q1", &["Yes"])], &[])), Some(json!({"id": "ask-0", "answer": ["Yes"]})), "a record without questions");
+        assert_eq!(answer_call("ask-1", &from_ask_record(&one), &picked(&[("q1", &["Join table"])], &[])), Some(json!({"id": "ask-1", "answer": ["Join table"]})), "one question takes the short form");
         assert_eq!(answer_call("ask-1", &from_ask_record(&one), &picked(&[], &[])), None);
 
-        let three = json!({"id": "ask-3", "question": "Which store?", "options": [], "questions": [
+        let three = json!({"id": "ask-3", "questions": [
             {"id": "q1", "question": "Which store?", "options": [option("Join table"), option("JSON column")], "other": true},
             {"id": "q2", "question": "Which checks?", "multi": true, "options": [option("Unit"), option("Box"), option("iOS")], "other": true},
             {"id": "q3", "question": "Ship today?", "options": [option("Yes"), option("No")], "other": false}]});

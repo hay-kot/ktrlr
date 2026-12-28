@@ -663,6 +663,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "ask.wait",
     "ask.answer",
     "ask.cancel",
+    "ask.withdraw",
     "ask.list",
     "share.create",
     "share.list",

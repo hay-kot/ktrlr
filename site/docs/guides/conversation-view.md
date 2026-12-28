@@ -233,13 +233,16 @@ ktrl ask create "How should tags be stored?" --option "Join table::easy to filte
 
 The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it.
 
-- `ktrl ask create` waits for your answer and prints it. `--wait 0` returns at once.
+- `ktrl ask create` waits until the ask settles and prints it. `--wait 0` returns at once.
 - Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Reply in your own words**.
 - Several questions go in one ask. See below.
 - `ktrl ask list` lists pending asks on every machine.
-- `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it.
+- `ktrl ask answer <id> "JSON column"` answers one. `ktrl ask cancel <id>` skips it, and `ktrl ask withdraw <id>` takes it back.
+- `--expires <seconds>` ends an ask that nobody answers, from 60 seconds to 7 days. An ask with no session expires after 24 hours. One with a session never expires without this flag.
 
-A daemon restart drops pending asks. When the pending asks on a machine take 4 MiB together, a new one is refused until you answer or skip some.
+The `status` of an ask says how it ended. Only `answered` is an answer. `cancelled` (you skipped it, the session stopped or the agent closed), `expired` and `withdrawn` are never a yes. `settled_by` says who answered, skipped or withdrew it: a person, an agent or unknown, with a name and a device when known.
+
+A pending ask stays over a daemon restart, and after `/clear`, `/new` or `/resume`. When the pending asks on a machine take 4 MiB together, a new one is refused until you answer or skip some.
 
 An agent that has several questions sends them in one ask. You get one card that steps through them, as above, and **Answer** on the last one sends every answer together. The agent gives the questions as JSON, in a file or on stdin:
 
@@ -257,7 +260,7 @@ EOF
 ```
 
 - An ask takes 1 to 8 questions. Each has its own options, and may have a `header`, `multi` and `other`.
-- The answer lists each question with its picked labels and any typed text. A question you skipped has neither.
+- The ask lists its questions in `questions`. The answered ask has `answers`, with the picked labels and any typed text of each question. A question you skipped has neither.
 - `ktrl ask answer <id> --to q1="Join table" --to q2=Unit --to q3=Yes` answers one from a script. The questions are `q1`, `q2` and so on.
 - On the iPhone app an ask of several questions shows its first question and opens the session. Answer it on the desktop.
 

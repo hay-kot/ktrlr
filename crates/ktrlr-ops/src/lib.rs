@@ -273,6 +273,7 @@ impl Catalog {
                 info::<agent::asks::AskWait>(),
                 info::<agent::asks::AskAnswer>(),
                 info::<agent::asks::AskCancel>(),
+                info::<agent::asks::AskWithdraw>(),
                 info::<agent::asks::AskList>(),
                 info::<agent::conversation::ConversationShow>(),
                 info::<agent::conversation::ConversationSwitch>(),

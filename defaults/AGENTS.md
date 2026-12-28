@@ -4157,32 +4157,39 @@ unavailable (exit 5) with the reason and both paths.
 - Asks: a question an agent puts to the person, with options, from any agent
   and any view. `ktrl ask create "How should tags be stored?" --option "Join
   table::easy to filter" --option "JSON column" [--header Storage] [--multi]
-  [--other false] [--session <id>] [--wait <s>]` (2 to 8 options, a
-  description of at most 4000 characters; the caller's own session by default)
-  waits until the person answers and prints the ask:
-  `status` answered, with `answer` (the picked labels, then any typed text), or
-  cancelled when the person skipped it or the session stopped. Several
+  [--other false] [--session <id>] [--wait <s>] [--expires <s>]` (2 to 8
+  options, a description of at most 4000 characters; the caller's own session by
+  default) waits until the ask settles and prints it. Read `status`: only
+  `answered` is an answer. `cancelled` (skipped, or the session stopped or the
+  agent closed), `expired` (nobody answered in time) and `withdrawn` (taken
+  back) are never a yes. Several
   questions go in one ask, never one ask each: `ktrl ask create --input
   questions.json` (or `-` for stdin) reads `{"questions": [{"question": ...,
   "header": ..., "options": [{"label": ..., "description": ...}], "multi":
   ..., "other": ...}]}` or the bare array, 1 to 8 questions, and the MCP tool
   takes the same `questions`. The person steps through them on one card and
-  answers all at once. The answered ask has `answers`, one entry per question
-  in the order asked (`id` q1, q2..., `question`, `picked` labels, `other`
-  typed text; a question the person skipped has neither), and `answer` holds
-  the same as one flat list. With `--wait`,
+  answers all at once. The ask lists them in `questions` (`id` q1, q2...). The
+  answered ask has `answers`, one entry per question in the order asked (`id`,
+  `question`, `picked` labels, `other` typed text; a question the person
+  skipped has neither). `settled_by` says who answered, skipped or withdrew it
+  (`kind` person, agent or unknown, with `name` and `device` when known). It is a
+  record, not a permission. With `--wait`,
   or as the MCP tool `ask_create` (default 50 s, under codex's tool timeout), it
   answers `status` pending after that long: `ktrl ask wait <id> [--wait <s>]`
-  (or `ask_wait`) keeps waiting. `ktrl ask answer <id> <label>...` and
+  (or `ask_wait`) keeps waiting. `--expires` takes 60 to 604800 seconds; an ask
+  with no session expires after 24 hours, one with a session never does unless
+  you say so. `ktrl ask answer <id> <label>...` and
   `ktrl ask cancel <id>` settle one, from a script or another agent; an ask of
   several questions takes `ktrl ask answer <id> --to q1="Join table" --to
-  q2=Yes` (`answers` in the op), all in one call. `ktrl ask
+  q2=Yes` (`answers` in the op), all in one call. `ktrl ask withdraw <id>
+  [--note <why>]` takes back a question that no longer needs an answer. `ktrl ask
   list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last hour). The person sees
   each pending ask as a card in the conversation view, a strip over the
   session's agent terminal and a `needs` row in the bell (source `ask`), and
-  can answer from any of them; an answer marks the row read. A daemon keeps
-  asks in memory, so a restart drops them. When the asks that wait take 4 MiB,
+  can answer from any of them; an answer marks the row read. A pending ask stays
+  over a daemon restart, a `/clear` and a `/new`, and a waiting `ktrl` waits for
+  the daemon to come back. When the asks that wait take 4 MiB,
   a new one fails with `conflict` until some are settled. Event: `ask.changed` (the ask).
 - The new-session dialog (`session.new`) is the person's way to make one. It is
   part of the app, not a mod. Its Chats segment starts a chat instead (see "Chats"). A closed select shows the repository (owner/repo,

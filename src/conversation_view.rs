@@ -6552,7 +6552,7 @@ mod tests {
         daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "pi", "status": "working", "items": [{"id": "u1", "kind": "user", "text": "Add limits"}]}));
         let asked = |id: &str, text: &str, multi: bool| json!({"id": id, "question": text, "multi": multi, "other": true, "options": [{"label": format!("{text} A")}, {"label": format!("{text} B")}]});
         daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "ask.changed", "data": {
-            "id": "ask-steps", "machine": "local", "session": session, "agent": "claude", "question": "Store", "options": [{"label": "Store A"}, {"label": "Store B"}], "other": true, "status": "pending",
+            "id": "ask-steps", "machine": "local", "session": session, "agent": "claude", "status": "pending",
             "created_at": "2026-12-13T18:00:00Z", "questions": [asked("q1", "Store", false), asked("q2", "Window", false), asked("q3", "Scope", true)]}}));
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "claude"}), window, cx));
@@ -6582,7 +6582,8 @@ mod tests {
         cx.update(gpui_base::init);
         let session = "s-ask-by-agent-test";
         daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed", "data": {
-            "id": "ask-pi", "machine": "local", "session": session, "agent": "pi", "question": "Which repo?", "options": [{"label": "api"}, {"label": "web"}], "other": true, "status": "pending",
+            "id": "ask-pi", "machine": "local", "session": session, "agent": "pi", "status": "pending",
+            "questions": [{"id": "q1", "question": "Which repo?", "options": [{"label": "api"}, {"label": "web"}], "other": true}],
             "created_at": "2026-12-13T18:00:00Z"}}));
         let pane_of = |cx: &mut gpui::TestAppContext, props: serde_json::Value| {
             daemon::set_conversation(

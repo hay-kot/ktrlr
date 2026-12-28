@@ -12,12 +12,14 @@ use std::io::{self, BufRead, Write};
 pub mod fuzzy;
 pub mod glob;
 pub mod glossary;
+mod host;
 pub mod icons;
 pub mod log;
 mod paths;
 pub mod slug;
 pub mod surface;
 pub mod version;
+pub use host::host_name;
 pub use paths::Paths;
 
 /// The protocol generation. The API only grows inside a generation; a
@@ -276,6 +278,8 @@ pub const HUB_CLIENT: &str = "ktrl hub ";
 
 /// The start of `client` in the hello of the ktrlr app, followed by its version. The daemon finds the apps it serves by it.
 pub const APP_CLIENT: &str = "ktrlr ";
+/// The `client` of the phone app's hello.
+pub const PHONE_CLIENT: &str = "ktrlr-ios";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HelloParams {
@@ -299,6 +303,9 @@ pub struct HelloParams {
     /// build from source, from `ktrl` and from a hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// From an app or a phone: the name of the computer or phone the person sits at, for records of what they did there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// Who installs and updates a daemon's ktrl: an installed ktrlr app on its machine, or `ktrl` alone (a hub's

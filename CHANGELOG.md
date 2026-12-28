@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Fixes
+
+- The bell could not answer an agent that asked several questions at once. Its row now opens the session, where you can answer them all.
+
+### CLI
+
+#### Features
+
+- `ktrl ask withdraw <id>` takes a question back, and `ktrl ask create --expires <seconds>` ends one that nobody answers.
+
+#### Improvements
+
+- A question from `ktrl ask` now stays over a daemon restart, and a settled ask says who answered, skipped or withdrew it.
+- Breaking change: an ask no longer has `question`, `header`, `options`, `multi`, `other` and `answer`. Read `questions` and `answers`. Update Ktrlr on all your machines together.
+
 ## [0.1.349] - 2026-12-28
 
 ### Notifications

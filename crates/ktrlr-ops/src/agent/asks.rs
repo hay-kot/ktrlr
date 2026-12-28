@@ -1,4 +1,4 @@
-//! Asks: a question an agent puts to the person, with options to pick, held by the daemon of the session's machine.
+//! Asks: a question an agent puts to the person, with options to pick, kept by the daemon of the session's machine.
 //! Every surface answers the same record: the conversation view's card, the strip over an agent's terminal, the bell.
 
 use clap::Args;
@@ -32,6 +32,11 @@ pub const MAX_DESCRIPTION: usize = 4000;
 pub const MAX_ANSWERS: usize = MAX_QUESTIONS * (MAX_OPTIONS + 1);
 /// The longest terminal address, in characters.
 const MAX_TERMINAL: usize = 200;
+/// The shortest and longest time an ask may give before it expires, in seconds.
+pub const MIN_EXPIRES_S: u64 = 60;
+pub const MAX_EXPIRES_S: u64 = 7 * 24 * 3600;
+/// When an ask with no session expires if the call does not say: nothing else would end it.
+pub const DEFAULT_EXPIRES_S: u64 = 24 * 3600;
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
@@ -104,9 +109,46 @@ pub enum AskStatus {
     /// Waiting for the person.
     #[default]
     Pending,
+    /// The only status that is an answer.
     Answered,
-    /// Skipped by the person, or its agent closed or its session stopped.
+    /// Skipped by whoever cancelled it, or its agent closed or its session stopped.
     Cancelled,
+    /// Nobody answered before `expires_at`.
+    Expired,
+    /// Taken back with `ask.withdraw`.
+    Withdrawn,
+}
+
+impl AskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AskStatus::Pending => "pending",
+            AskStatus::Answered => "answered",
+            AskStatus::Cancelled => "cancelled",
+            AskStatus::Expired => "expired",
+            AskStatus::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskActorKind {
+    Person,
+    Agent,
+    /// A claimed session, `ktrl` in a plain shell or a script.
+    #[default]
+    Unknown,
+}
+
+/// Who answered, skipped or withdrew an ask. A record for people to read, not a permission.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskActor {
+    pub kind: AskActorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// An ask as the daemon keeps it.
@@ -125,33 +167,21 @@ pub struct Ask {
     /// The core terminal that asks, when its agent runs in one: its address (`t1a`, `box/t1a` off this machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
-    /// The first question. An ask of several keeps all of them in `questions`; this and `header`, `options`, `multi`
-    /// and `other` repeat the first one for a reader that knows one question.
-    pub question: String,
-    /// A short tag the card and the strip show before the question.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header: Option<String>,
-    pub options: Vec<AskOption>,
-    /// The person may pick several options.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub multi: bool,
-    /// The person may type an answer of their own.
-    pub other: bool,
-    /// Every question of the ask, in the order asked: one or more. Empty from a daemon older than this field, whose
-    /// asks hold the one question above.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Every question of the ask, in the order asked: one or more.
     pub questions: Vec<AskQuestion>,
     pub status: AskStatus,
-    /// The picked labels and any typed text, in that order, of every question in turn. Empty until answered.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub answer: Vec<String>,
     /// The answer to each question, in the order asked. Empty until answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<AskAnswered>,
-    /// Why it was cancelled.
+    /// Who answered, skipped or withdrew it. None when it expired or its agent or session ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_by: Option<AskActor>,
+    /// Why it was cancelled or withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<Timestamp>,
 }
@@ -212,6 +242,10 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, hide = true)]
     pub terminal: Option<String>,
+    /// Seconds until it expires unanswered, 60 to 604800. Default: 24 h with no session, else never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub expires: Option<u64>,
 }
 
 fn check_wait(wait: Option<f64>) -> Result<(), RpcError> {
@@ -267,6 +301,9 @@ impl Validate for AskCreateIn {
         if self.terminal.as_ref().is_some_and(|t| t.chars().count() > MAX_TERMINAL) {
             return Err(invalid(format!("terminal is at most {MAX_TERMINAL} characters")));
         }
+        if self.expires.is_some_and(|s| !(MIN_EXPIRES_S..=MAX_EXPIRES_S).contains(&s)) {
+            return Err(invalid(format!("expires is {MIN_EXPIRES_S} to {MAX_EXPIRES_S} seconds")));
+        }
         if self.questions.is_empty() {
             let Some(question) = &self.question else { return Err(invalid("give a question").hint("one question with its options, or questions with several")) };
             check_question("", question, self.header.as_deref(), &self.options)?;
@@ -297,16 +334,15 @@ impl Op for AskCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Ask the person a question with options to pick, and wait for the answer",
-        guidance: "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. \
+        guidance: "Use it when the person must choose before you go on: a design choice, an approval (Yes and No), anything you would stop and ask in text. \
                    When you have several questions, put them all in one ask: questions takes 1 to 8, each with its question, header, 2 to 8 options, multi and other, \
-                   and the person steps through them on one card and answers all at once. Never make one ask per question: they pile up. \
+                   answered together on one card. Never make one ask per question: they pile up. \
                    On the command line, `ktrl ask create --input -` reads the JSON from stdin: `{\"questions\": [{\"question\": \"How should tags be stored?\", \"header\": \"Storage\", \"options\": [{\"label\": \"Join table\", \"description\": \"easy to filter\"}, {\"label\": \"JSON column\"}]}, {\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}`. \
-                   The person sees it in your own agent's conversation or over your own terminal, and in the notification bell: no other agent shows it. \
-                   The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in the order asked, with its question, the picked labels and other, the text the person typed; \
-                   a question the person left out has no picks and no other. answer has the same labels and text as one flat list. \
-                   Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. \
-                   Status cancelled: the person skipped it; go on without it or ask in text. \
-                   ktrl ask create keeps waiting by itself until the person answers.",
+                   The reply holds up to wait seconds (default 50) for the answer. Status answered: answers has one entry per question, in order, with the picked labels and other, the typed text; \
+                   a skipped question has neither. \
+                   Status pending: no answer yet; call ask.wait with the id (ask_wait) and do not ask again. \
+                   Only answered is an answer: cancelled, expired and withdrawn are never a yes, so go on without it or ask in text. \
+                   ktrl ask create keeps waiting by itself until the ask settles.",
     };
     type In = AskCreateIn;
     type Out = AskOut;
@@ -338,8 +374,9 @@ impl Op for AskWait {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Wait for the answer to an ask",
-        guidance: "Answers the ask once the person answers or skips it, or after wait seconds (default 50) with status pending: call it again then. \
-                   An ask the daemon no longer knows (it restarted, or the ask settled over an hour ago) fails with kind not_found.",
+        guidance: "Answers the ask once it settles, or after wait seconds (default 50) with status pending: call it again then. \
+                   Only status answered is an answer: cancelled, expired and withdrawn are never a yes. \
+                   A settled ask is kept an hour, then it is kind not_found.",
     };
     type In = AskWaitIn;
     type Out = AskOut;
@@ -359,6 +396,10 @@ pub struct AskAnswerIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "to", value_name = "QUESTION=ANSWER", value_parser = parse_answer_to)]
     pub answers: Vec<AskAnswerTo>,
+    /// Who answers. The daemon the caller talks to writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub by: Option<AskActor>,
 }
 
 /// The answer to one question in `ask.answer`.
@@ -406,7 +447,7 @@ impl Op for AskAnswer {
         guidance: "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. \
                    A single-pick ask takes one label. An ask of several questions takes answers, one entry per question with its id (q1, q2) and answer, all in one call: \
                    a question left out counts as not answered, and answer alone is refused. \
-                   An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
+                   An ask that is already settled (answered, cancelled, expired or withdrawn) fails with kind conflict. Marks its notification read.",
     };
     type In = AskAnswerIn;
     type Out = Ask;
@@ -417,6 +458,10 @@ pub struct AskCancelIn {
     /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
     #[arg(index = 1)]
     pub id: String,
+    /// Who skips. The daemon the caller talks to writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub by: Option<AskActor>,
 }
 
 impl Validate for AskCancelIn {}
@@ -433,6 +478,45 @@ impl Op for AskCancel {
         guidance: "An ask that is already settled fails with kind conflict. Marks its notification read.",
     };
     type In = AskCancelIn;
+    type Out = Ask;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskWithdrawIn {
+    /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub id: String,
+    /// Why the question no longer needs an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub note: Option<String>,
+    /// Who withdraws. The daemon the caller talks to writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub by: Option<AskActor>,
+}
+
+impl Validate for AskWithdrawIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.note.as_ref().is_some_and(|note| note.chars().count() > MAX_QUESTION) {
+            return Err(invalid(format!("note is at most {MAX_QUESTION} characters")));
+        }
+        Ok(())
+    }
+}
+
+pub struct AskWithdraw;
+
+impl Op for AskWithdraw {
+    const SPEC: Spec = Spec {
+        name: "ask.withdraw",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Take an ask back: the agent's wait ends with status withdrawn",
+        guidance: "Use it when your question no longer needs an answer. An ask that is already settled fails with kind conflict. Marks its notification read.",
+    };
+    type In = AskWithdrawIn;
     type Out = Ask;
 }
 
@@ -483,7 +567,7 @@ impl Op for AskList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List the asks waiting for the person",
-        guidance: "Pending asks of every machine, oldest first; all adds the ones settled in the last hour. A daemon keeps asks in memory: a restart drops them, and the agent's wait ends with it.",
+        guidance: "Pending asks of every machine, oldest first; all adds the ones settled in the last hour, and drops the oldest of those that do not fit the reply.",
     };
     type In = AskListIn;
     type Out = AskListOut;

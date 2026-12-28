@@ -1,39 +1,45 @@
-//! Asks: questions an agent puts to the person. Each daemon keeps the asks of its own machine's sessions in memory: a
-//! pending ask belongs to a live call, which a restart ends anyway. Every change goes out as `ask.changed` on the
-//! sessions topic. A pending ask raises a `needs` notification here; the hub raises its own for a linked machine's ask
+//! Asks: questions an agent puts to the person. Each daemon keeps the asks of its own machine's sessions in its sessions
+//! database, so one that waits outlives a restart: its agent's process does too. Every change goes out as `ask.changed` on
+//! the sessions topic. A pending ask raises a `needs` notification here; the hub raises its own for a linked machine's ask
 //! when the event comes in (`remote_event`), so the bell of the app the person sits at shows it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
 use ktrlr_kernel::notifications::KEEP;
 use ktrlr_ops::agent::asks::{
-    Ask, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait, DEFAULT_WAIT_S,
-    question_id,
+    Ask, AskActor, AskActorKind, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait,
+    AskWithdraw, AskWithdrawIn, DEFAULT_EXPIRES_S, DEFAULT_WAIT_S, question_id,
 };
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sessions::asks::{AskFilter, AskRow};
 use sessions::view::SessionAgent;
-use sessions::{AgentState, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich, Session};
+use sessions::{AgentState, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich, Session, SessionError};
 
+use crate::errors::store_error;
 use crate::{Caller, Inner, Router, State};
 
 /// How long a settled ask stays for `ask.wait` and `ask.list --all`.
 const KEEP_SETTLED: Duration = Duration::from_secs(3600);
+/// The longest the expiry thread sleeps: its wait does not count the time the computer slept.
+const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 pub(crate) const SOURCE: &str = "ask";
 /// What the asks that wait may take together. An ask past it is refused: dropping one that waits would leave its agent without an answer.
 const MAX_WAITING_BYTES: usize = 4 << 20;
-/// What all kept asks may take together, so that `ask.list` stays under half of `ktrlr_proto::MAX_LINE`: 8 MiB less room for the reply around them.
-const MAX_KEPT_BYTES: usize = (8 << 20) - (64 << 10);
+/// What one `ask.list` reply may hold, so that it stays under half of `ktrlr_proto::MAX_LINE`: 8 MiB less room for the reply around them.
+const MAX_LIST_BYTES: usize = (8 << 20) - (64 << 10);
 /// What a reply adds to an ask at most: the machine's name before its ids.
 const QUALIFIED_BYTES: usize = 128;
 
-/// Wakes every `ask.wait` when any ask changes: a generation, so a waiter that read it before a change never misses it.
+/// Wakes every `ask.wait` and the expiry thread when any ask changes: a generation, so a waiter that read it before a change never misses it.
 #[derive(Default)]
-struct Wake {
+pub(crate) struct Wake {
     generation: Mutex<u64>,
     condvar: Condvar,
 }
@@ -43,7 +49,7 @@ impl Wake {
         *crate::lock(&self.generation)
     }
 
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         *crate::lock(&self.generation) += 1;
         self.condvar.notify_all();
     }
@@ -57,52 +63,93 @@ impl Wake {
     }
 }
 
-struct Entry {
-    ask: Ask,
-    /// The `needs` row this daemon raised for it.
-    notification: Option<i64>,
-    /// What the ask takes of a line.
-    bytes: usize,
+#[derive(Default)]
+pub(crate) struct Asks {
+    pub(crate) wake: Arc<Wake>,
 }
 
 fn bytes_of(ask: &Ask) -> usize {
-    serde_json::to_string(ask).expect("an ask is JSON").len() + QUALIFIED_BYTES
+    json_of(ask).len() + QUALIFIED_BYTES
 }
 
-#[derive(Default)]
-pub(crate) struct Asks {
-    by_id: BTreeMap<String, Entry>,
-    wake: Arc<Wake>,
+fn json_of(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("an ask is JSON")
 }
 
-impl Asks {
-    fn prune(&mut self) {
-        let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(KEEP_SETTLED.as_nanos()).unwrap_or(i64::MAX));
-        self.by_id.retain(|_, entry| entry.ask.settled_at.is_none_or(|at| at.0 > cutoff));
-        let mut kept: usize = self.by_id.values().map(|entry| entry.bytes).sum();
-        if kept <= MAX_KEPT_BYTES {
-            return;
-        }
-        let mut settled: Vec<(Timestamp, String)> = self.by_id.iter().filter_map(|(id, entry)| Some((entry.ask.settled_at?, id.clone()))).collect();
-        settled.sort_by_key(|(at, _)| at.0);
-        for (_, id) in settled {
-            if kept <= MAX_KEPT_BYTES {
-                break;
-            }
-            kept -= self.by_id.remove(&id).map_or(0, |entry| entry.bytes);
-        }
-    }
+fn read_json<T: DeserializeOwned>(id: &str, text: &str) -> Result<T, RpcError> {
+    serde_json::from_str(text).map_err(|e| RpcError::new(ErrorKind::Internal, format!("ask {id} is stored as bad JSON: {e}")))
+}
 
-    /// Whether an ask of `bytes` more may wait.
-    fn check_room(&self, bytes: usize) -> Result<(), RpcError> {
-        let waiting = self.by_id.values().filter(|entry| entry.ask.status == AskStatus::Pending);
-        let (count, held) = waiting.fold((0, 0), |(count, held), entry| (count + 1, held + entry.bytes));
-        if held + bytes <= MAX_WAITING_BYTES {
-            return Ok(());
-        }
-        Err(RpcError::new(ErrorKind::Conflict, format!("no room for this ask: {count} asks wait already, and together they may take {} MiB", MAX_WAITING_BYTES >> 20))
-            .hint("the person has to answer some first: ask again later, or put the question in your message. Asks of other agents are not yours to cancel"))
+fn row_of(ask: &Ask) -> AskRow {
+    AskRow {
+        id: ask.id.clone(),
+        machine: ask.machine.clone(),
+        session: ask.session.clone(),
+        agent: ask.agent.clone(),
+        terminal: ask.terminal.clone(),
+        questions: json_of(&ask.questions),
+        status: ask.status.as_str().to_owned(),
+        answers: json_of(&ask.answers),
+        settled_by: ask.settled_by.as_ref().map(json_of),
+        note: ask.note.clone(),
+        created_at: ask.created_at,
+        expires_at: ask.expires_at,
+        settled_at: ask.settled_at,
     }
+}
+
+fn ask_of(row: AskRow) -> Result<Ask, RpcError> {
+    Ok(Ask {
+        status: read_json(&row.id, &json_of(&row.status))?,
+        questions: read_json(&row.id, &row.questions)?,
+        answers: read_json(&row.id, &row.answers)?,
+        settled_by: row.settled_by.as_deref().map(|by| read_json(&row.id, by)).transpose()?,
+        id: row.id,
+        machine: row.machine,
+        session: row.session,
+        agent: row.agent,
+        terminal: row.terminal,
+        note: row.note,
+        created_at: row.created_at,
+        expires_at: row.expires_at,
+        settled_at: row.settled_at,
+    })
+}
+
+fn load(state: &State, id: &str) -> Result<Ask, RpcError> {
+    state.sessions.ask(id).map_err(store_error)?.map(ask_of).transpose()?.ok_or_else(|| not_found(id))
+}
+
+/// Oldest first. A row this build cannot read is left out, so it does not hide the others.
+fn stored(state: &State, filter: AskFilter<'_>) -> Result<Vec<Ask>, RpcError> {
+    let rows = state.sessions.asks(filter).map_err(store_error)?;
+    let read = |row| ask_of(row).map_err(|e| tracing::warn!(error = %e.message, "cannot read an ask")).ok();
+    Ok(rows.into_iter().filter_map(read).collect())
+}
+
+fn before(now: Timestamp, age: Duration) -> Timestamp {
+    Timestamp(now.0.saturating_sub(i64::try_from(age.as_nanos()).unwrap_or(i64::MAX)))
+}
+
+fn after(now: Timestamp, wait: Duration) -> Timestamp {
+    Timestamp(now.0.saturating_add(i64::try_from(wait.as_nanos()).unwrap_or(i64::MAX)))
+}
+
+fn prune(state: &mut State, now: Timestamp) {
+    if let Err(error) = state.sessions.prune_asks(before(now, KEEP_SETTLED)) {
+        tracing::warn!(%error, "cannot drop old asks");
+    }
+}
+
+/// Whether an ask of `bytes` more may wait.
+fn check_room(state: &State, bytes: usize) -> Result<(), RpcError> {
+    let waiting = stored(state, AskFilter { pending: true, ..AskFilter::default() })?;
+    let held: usize = waiting.iter().map(bytes_of).sum();
+    if held + bytes <= MAX_WAITING_BYTES {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Conflict, format!("no room for this ask: {} asks wait already, and together they may take {} MiB", waiting.len(), MAX_WAITING_BYTES >> 20))
+        .hint("the person has to answer some first: ask again later, or put the question in your message. Asks of other agents are not yours to cancel"))
 }
 
 /// An ask's id as this daemon keeps it: a hub forwards `local/<id>`.
@@ -111,27 +158,24 @@ fn own_id(id: &str) -> &str {
 }
 
 fn not_found(id: &str) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept an hour after it settles, less when many large ones do, and a daemon restart drops every ask")
+    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept an hour after it settles")
 }
 
 fn publish(state: &mut State, ask: &Ask) {
     state.hub.publish(Topic::Sessions, "ask.changed", serde_json::to_value(ask).expect("an ask is JSON"));
 }
 
-fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) -> Option<i64> {
+fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) {
+    let Some(first) = ask.questions.first() else { return };
     let title = match ask.questions.len() {
-        0 | 1 => format!("{asker} asks: {}", ask.header.as_deref().unwrap_or("a question")),
+        1 => format!("{asker} asks: {}", first.header.as_deref().unwrap_or("a question")),
         several => format!("{asker} asks {several} questions"),
     };
     let target = NotificationTarget { agent: ask.agent.clone().filter(|_| ask.session.is_some()), ..ask.session.clone().map(NotificationTarget::session).unwrap_or_default() };
-    let mut new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(ask.question.clone()), Some(SOURCE.to_owned()), target);
+    let mut new = NewNotification::raised(machine, NotificationKind::Agent, NotificationLevel::Needs, title, Some(first.question.clone()), Some(SOURCE.to_owned()), target);
     new.wait = Some(ask.id.clone());
-    match crate::notifications::append(state, &new) {
-        Ok(row) => Some(row.id),
-        Err(e) => {
-            tracing::warn!(ask = %ask.id, error = %e.message, "cannot raise the notification of an ask");
-            None
-        }
+    if let Err(e) = crate::notifications::append(state, &new) {
+        tracing::warn!(ask = %ask.id, error = %e.message, "cannot raise the notification of an ask");
     }
 }
 
@@ -149,10 +193,39 @@ fn rows_of(state: &State, machine: &str) -> Vec<(i64, String, bool)> {
     })
 }
 
-/// Marks the rows of this machine's asks read when the daemon starts: the asks ended with the last daemon.
-pub(crate) fn end_lost(state: &mut State) {
-    let lost: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, _, unread)| *unread).map(|(row, ..)| row).collect();
+/// Catches up on what ended while no daemon ran: asks that expired, asks whose agent no longer waits, and the unread rows of asks
+/// that wait no more. An end found later comes through `session_ended` and `agent_closed`.
+pub(crate) fn at_start(state: &mut State) {
+    let now = Timestamp::now();
+    prune(state, now);
+    expire_due(state, now);
+    for ask in waiting(state) {
+        if let Some(note) = gone(state, &ask) {
+            cancel_ended(state, &ask.id, note, now);
+        }
+    }
+    let waiting: HashSet<String> = waiting(state).into_iter().map(|ask| ask.id).collect();
+    let lost: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, id, unread)| *unread && !waiting.contains(id)).map(|(row, ..)| row).collect();
     mark_read(state, &lost);
+}
+
+fn waiting(state: &State) -> Vec<Ask> {
+    stored(state, AskFilter { pending: true, ..AskFilter::default() }).unwrap_or_else(|error| {
+        tracing::warn!(error = %error.message, "cannot read the asks that wait");
+        Vec::new()
+    })
+}
+
+/// Why nobody waits on the ask any more, going by the stored session and agent.
+fn gone(state: &State, ask: &Ask) -> Option<&'static str> {
+    let session = ask.session.as_deref()?;
+    match state.sessions.get(session) {
+        Err(SessionError::NotFound(_)) => return Some(SESSION_STOPPED),
+        Ok(session) if !matches!(session.state, sessions::State::Active | sessions::State::Creating) => return Some(SESSION_STOPPED),
+        _ => {}
+    }
+    let closed = ask.agent.as_deref().is_some_and(|name| state.sessions.agent(session, name).is_ok_and(|agent| agent.state == AgentState::Closed));
+    closed.then_some(AGENT_CLOSED)
 }
 
 /// What the waiting asks may take of a snapshot, which carries sessions, runs and more in the same line. A line over the protocol's limit ends the link.
@@ -163,13 +236,13 @@ fn shortened(ask: &Ask) -> Ask {
     let start = |text: &str| text.chars().take(200).collect::<String>();
     let header = |text: &Option<String>| text.as_deref().map(start);
     let questions = ask.questions.iter().map(|q| AskQuestion { id: q.id.clone(), question: start(&q.question), header: header(&q.header), options: Vec::new(), multi: q.multi, other: q.other });
-    Ask { question: start(&ask.question), header: header(&ask.header), options: Vec::new(), questions: questions.collect(), ..ask.clone() }
+    Ask { questions: questions.collect(), ..ask.clone() }
 }
 
 /// This machine's asks that still wait, oldest first, for a hub that did not hear of them. The newest go in first. One that no longer fits
 /// goes in short (`shortened`), since a hub takes an ask that is not listed for ended.
 pub(crate) fn pending(state: &State) -> Vec<Value> {
-    let mut asks: Vec<&Ask> = state.asks.by_id.values().map(|entry| &entry.ask).filter(|ask| ask.status == AskStatus::Pending).collect();
+    let mut asks = waiting(state);
     asks.sort_by_key(|ask| std::cmp::Reverse(ask.created_at.0));
     let mut left = MAX_SNAPSHOT_BYTES;
     let listed = |ask: &Ask| {
@@ -181,7 +254,7 @@ pub(crate) fn pending(state: &State) -> Vec<Value> {
         left -= size;
         row
     };
-    let mut rows: Vec<Value> = asks.into_iter().map(listed).collect();
+    let mut rows: Vec<Value> = asks.iter().map(listed).collect();
     rows.reverse();
     rows
 }
@@ -287,7 +360,9 @@ fn asking_terminal(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Sessio
 fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Result<Ask, RpcError> {
     let wait = input.wait;
     let questions: Vec<AskQuestion> = input.asked().into_iter().enumerate().map(|(n, asked)| kept_question(n, asked)).collect();
-    let first = questions.first().cloned().ok_or_else(|| RpcError::new(ErrorKind::Invalid, "give a question"))?;
+    if questions.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "give a question"));
+    }
     // An agent asks for its own session; a person's shell or an outside client may name one, or none.
     let session = {
         let state = inner.state();
@@ -307,34 +382,30 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
     let id = {
         let mut state = inner.state();
         let asker = session.as_ref().map_or_else(|| "An agent".to_owned(), |s| s.name.clone());
+        let now = Timestamp::now();
+        let expires = input.expires.or_else(|| session.is_none().then_some(DEFAULT_EXPIRES_S));
         let ask = Ask {
             id: ktrlr_kernel::random_id("ask-"),
             machine: LOCAL_MACHINE.to_owned(),
             session: session.map(|s| s.id),
             agent: agent.map(|a| a.name),
             terminal,
-            question: first.question,
-            header: first.header,
-            options: first.options,
-            multi: first.multi,
-            other: first.other,
             questions,
             status: AskStatus::Pending,
-            answer: Vec::new(),
             answers: Vec::new(),
+            settled_by: None,
             note: None,
-            created_at: Timestamp::now(),
+            created_at: now,
+            expires_at: expires.map(|seconds| after(now, Duration::from_secs(seconds))),
             settled_at: None,
         };
-        state.asks.prune();
-        let bytes = bytes_of(&ask);
-        state.asks.check_room(bytes)?;
-        let notification = raise(&mut state, LOCAL_MACHINE, &ask, &asker);
+        prune(&mut state, now);
+        check_room(&state, bytes_of(&ask))?;
+        state.sessions.put_ask(&row_of(&ask)).map_err(store_error)?;
+        raise(&mut state, LOCAL_MACHINE, &ask, &asker);
         publish(&mut state, &ask);
-        let id = ask.id.clone();
-        state.asks.by_id.insert(id.clone(), Entry { ask, notification, bytes });
         state.asks.wake.notify();
-        id
+        ask.id
     };
     wait_for(inner, &id, wait)
 }
@@ -346,7 +417,7 @@ fn wait_for(inner: &Arc<Inner>, id: &str, wait: Option<f64>) -> Result<Ask, RpcE
     loop {
         // The generation before the ask: a change made after this read makes `wait_past` return at once.
         let seen = wake.generation();
-        let ask = inner.state().asks.by_id.get(id).map(|entry| entry.ask.clone()).ok_or_else(|| not_found(id))?;
+        let ask = load(&inner.state(), id)?;
         if ask.status != AskStatus::Pending || Instant::now() >= until {
             return Ok(ask);
         }
@@ -354,29 +425,99 @@ fn wait_for(inner: &Arc<Inner>, id: &str, wait: Option<f64>) -> Result<Ask, RpcE
     }
 }
 
-/// Settles a pending ask and tells everyone who waits on it.
-fn settle(state: &mut State, id: &str, change: impl FnOnce(&mut Ask) -> Result<(), RpcError>) -> Result<Ask, RpcError> {
-    let entry = state.asks.by_id.get_mut(id).ok_or_else(|| not_found(id))?;
-    if entry.ask.status != AskStatus::Pending {
-        let status = serde_json::to_value(entry.ask.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        return Err(RpcError::new(ErrorKind::Conflict, format!("ask {id} is {status} already")));
+fn is_due(ask: &Ask, now: Timestamp) -> bool {
+    ask.status == AskStatus::Pending && ask.expires_at.is_some_and(|at| at.0 <= now.0)
+}
+
+/// Settles a pending ask and tells everyone who waits on it: the only way an ask ends. The first end stays, and an ask past its
+/// time ends as expired, whatever the call wanted to do with it.
+fn settle(state: &mut State, id: &str, now: Timestamp, change: impl FnOnce(&mut Ask) -> Result<(), RpcError>) -> Result<Ask, RpcError> {
+    let mut ask = load(state, id)?;
+    if is_due(&ask, now) {
+        ask.status = AskStatus::Expired;
+        let expired = end(state, ask, now)?;
+        return Err(already(&expired));
     }
-    change(&mut entry.ask)?;
-    entry.ask.settled_at = Some(Timestamp::now());
-    entry.bytes = bytes_of(&entry.ask);
-    let (ask, row) = (entry.ask.clone(), entry.notification.take());
-    mark_read(state, row.as_slice());
+    if ask.status != AskStatus::Pending {
+        return Err(already(&ask));
+    }
+    change(&mut ask)?;
+    end(state, ask, now)
+}
+
+fn end(state: &mut State, mut ask: Ask, now: Timestamp) -> Result<Ask, RpcError> {
+    ask.settled_at = Some(now);
+    if !state.sessions.settle_ask(&row_of(&ask)).map_err(store_error)? {
+        return Err(already(&load(state, &ask.id)?));
+    }
+    let rows: Vec<i64> = rows_of(state, LOCAL_MACHINE).into_iter().filter(|(_, id, unread)| *unread && *id == ask.id).map(|(row, ..)| row).collect();
+    mark_read(state, &rows);
     publish(state, &ask);
     state.asks.wake.notify();
     Ok(ask)
 }
 
-/// The questions of an ask. One a linked daemon older than `questions` made holds only the first.
-fn questions_of(ask: &Ask) -> Vec<AskQuestion> {
-    if !ask.questions.is_empty() {
-        return ask.questions.clone();
+fn already(ask: &Ask) -> RpcError {
+    let by = ask.settled_by.as_ref().and_then(who).map(|who| format!(", by {who}")).unwrap_or_default();
+    RpcError::new(ErrorKind::Conflict, format!("ask {} is {} already{by}", ask.id, ask.status.as_str()))
+}
+
+/// Who `actor` is in words, or None when nothing is known of them.
+fn who(actor: &AskActor) -> Option<String> {
+    let on = actor.device.as_ref().map(|device| format!(" on {device}")).unwrap_or_default();
+    match (actor.kind, &actor.name) {
+        (AskActorKind::Person, _) => Some(format!("a person{on}")),
+        (AskActorKind::Agent, Some(name)) => Some(format!("agent {name}{on}")),
+        (AskActorKind::Agent, None) => Some(format!("an agent{on}")),
+        (AskActorKind::Unknown, Some(name)) => Some(format!("{name}{on}")),
+        (AskActorKind::Unknown, None) => actor.device.as_ref().map(|device| format!("someone on {device}")),
     }
-    vec![AskQuestion { id: question_id(0), question: ask.question.clone(), header: ask.header.clone(), options: ask.options.clone(), multi: ask.multi, other: ask.other }]
+}
+
+/// Ends every waiting ask whose time has passed by `now`.
+pub(crate) fn expire_due(state: &mut State, now: Timestamp) {
+    let due = state.sessions.due_asks(now).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the asks that expire");
+        Vec::new()
+    });
+    for id in due {
+        let expired = load(state, &id).and_then(|mut ask| {
+            ask.status = AskStatus::Expired;
+            end(state, ask, now)
+        });
+        if let Err(e) = expired {
+            tracing::warn!(ask = %id, error = %e.message, "cannot expire an ask");
+        }
+    }
+}
+
+/// Runs the thread that expires asks: it sleeps until the next one is due or an ask changes, and ends when the daemon stops.
+pub(crate) fn start(inner: &Arc<Inner>) {
+    let reach = Arc::downgrade(inner);
+    let wake = Arc::clone(&inner.asks_wake);
+    let spawned = std::thread::Builder::new().name("ask-expiry".into()).spawn(move || {
+        loop {
+            let seen = wake.generation();
+            let next = {
+                let Some(inner) = reach.upgrade() else { return };
+                if inner.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let mut state = inner.state();
+                expire_due(&mut state, Timestamp::now());
+                state.sessions.next_ask_expiry().unwrap_or_else(|error| {
+                    tracing::warn!(%error, "cannot read when the next ask expires");
+                    None
+                })
+            };
+            let left = next.map_or(EXPIRY_CHECK, |at| Duration::from_nanos(u64::try_from(at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0)));
+            // A due ask that could not be ended must not spin the thread.
+            wake.wait_past(seen, Instant::now() + left.clamp(Duration::from_millis(100), EXPIRY_CHECK));
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("asks will not expire on their own: {e}");
+    }
 }
 
 /// Splits the answer to one question into picked labels and typed text, and checks it against the question. `place`
@@ -396,7 +537,7 @@ fn checked_answer(place: &str, question: &AskQuestion, answer: &[String]) -> Res
 /// The answer to every question of `ask`, in the order asked, from either shape of `ask.answer`: `answer` for the one
 /// question of an ask, `answers` by question id. A question `answers` leaves out has no picks and no typed text.
 fn checked_answers(ask: &Ask, input: &AskAnswerIn) -> Result<Vec<AskAnswered>, RpcError> {
-    let questions = questions_of(ask);
+    let questions = &ask.questions;
     let mut given: Vec<Vec<String>> = vec![Vec::new(); questions.len()];
     if input.answers.is_empty() {
         if questions.len() > 1 {
@@ -413,12 +554,12 @@ fn checked_answers(ask: &Ask, input: &AskAnswerIn) -> Result<Vec<AskAnswered>, R
         given[index].extend(to.answer.iter().cloned());
     }
     questions
-        .into_iter()
+        .iter()
         .zip(given)
         .map(|(question, answer)| {
             let place = if ask.questions.len() > 1 { format!("question {} of ask {}", question.id, ask.id) } else { format!("ask {}", ask.id) };
-            let (picked, typed) = checked_answer(&place, &question, &answer)?;
-            Ok(AskAnswered { id: question.id, question: question.question, header: question.header, picked, other: Some(typed.join("\n")).filter(|t| !t.is_empty()) })
+            let (picked, typed) = checked_answer(&place, question, &answer)?;
+            Ok(AskAnswered { id: question.id.clone(), question: question.question.clone(), header: question.header.clone(), picked, other: Some(typed.join("\n")).filter(|t| !t.is_empty()) })
         })
         .collect()
 }
@@ -426,70 +567,95 @@ fn checked_answers(ask: &Ask, input: &AskAnswerIn) -> Result<Vec<AskAnswered>, R
 fn answer(inner: &Arc<Inner>, input: AskAnswerIn) -> Result<Ask, RpcError> {
     let id = own_id(&input.id).to_owned();
     let mut state = inner.state();
-    settle(&mut state, &id, |ask| {
-        let answers = checked_answers(ask, &input)?;
-        ask.answer = answers.iter().flat_map(|a| a.picked.iter().cloned().chain(a.other.clone())).collect();
-        ask.answers = answers;
+    settle(&mut state, &id, Timestamp::now(), |ask| {
+        ask.answers = checked_answers(ask, &input)?;
         ask.status = AskStatus::Answered;
+        ask.settled_by = input.by.clone();
         Ok(())
     })
 }
 
-fn cancel(inner: &Arc<Inner>, input: AskCancelIn, note: &str) -> Result<Ask, RpcError> {
-    let id = own_id(&input.id).to_owned();
+fn cancel(inner: &Arc<Inner>, input: AskCancelIn) -> Result<Ask, RpcError> {
     let mut state = inner.state();
-    settle(&mut state, &id, |ask| {
+    settle(&mut state, own_id(&input.id), Timestamp::now(), |ask| {
         ask.status = AskStatus::Cancelled;
-        ask.note = Some(note.to_owned());
+        ask.note = Some("skipped".to_owned());
+        ask.settled_by = input.by.clone();
+        Ok(())
+    })
+}
+
+fn withdraw(inner: &Arc<Inner>, input: AskWithdrawIn) -> Result<Ask, RpcError> {
+    let mut state = inner.state();
+    settle(&mut state, own_id(&input.id), Timestamp::now(), |ask| {
+        ask.status = AskStatus::Withdrawn;
+        ask.note = input.note.as_deref().map(str::trim).filter(|note| !note.is_empty()).map(str::to_owned);
+        ask.settled_by = input.by.clone();
         Ok(())
     })
 }
 
 fn list(inner: &Arc<Inner>, input: AskListIn) -> Result<AskListOut, RpcError> {
     let mut state = inner.state();
-    state.asks.prune();
-    let session = input.session.as_deref().map(own_id);
-    let agent = input.agent.as_deref().map(str::trim);
-    let asks = state
-        .asks
-        .by_id
-        .values()
-        .map(|entry| &entry.ask)
-        .filter(|ask| input.all || ask.status == AskStatus::Pending)
-        .filter(|ask| session.is_none_or(|s| ask.session.as_deref() == Some(s)))
-        .filter(|ask| agent.is_none_or(|a| ask.agent.as_deref() == Some(a)))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut asks = asks;
-    asks.sort_by_key(|ask| ask.created_at.0);
+    prune(&mut state, Timestamp::now());
+    let filter = AskFilter { pending: !input.all, session: input.session.as_deref().map(own_id), agent: input.agent.as_deref().map(str::trim) };
+    let mut asks = stored(&state, filter)?;
+    drop_oldest_settled(&mut asks);
     Ok(AskListOut { asks })
 }
 
+/// Keeps a reply under the line limit. The waiting ones always fit (`MAX_WAITING_BYTES`).
+fn drop_oldest_settled(asks: &mut Vec<Ask>) {
+    let mut held: usize = asks.iter().map(bytes_of).sum();
+    if held <= MAX_LIST_BYTES {
+        return;
+    }
+    let mut settled: Vec<(i64, String, usize)> = asks.iter().filter_map(|ask| Some((ask.settled_at?.0, ask.id.clone(), bytes_of(ask)))).collect();
+    settled.sort();
+    let mut dropped = HashSet::new();
+    for (_, id, bytes) in settled {
+        if held <= MAX_LIST_BYTES {
+            break;
+        }
+        held -= bytes;
+        dropped.insert(id);
+    }
+    asks.retain(|ask| !dropped.contains(&ask.id));
+}
+
+const SESSION_STOPPED: &str = "the session stopped";
+const AGENT_CLOSED: &str = "the agent closed";
 /// Cancels the pending asks of a session that stopped or went away: no agent waits on them any more.
 pub(crate) fn session_ended(inner: &Inner, session: &str) {
-    cancel_pending(inner, session, None, "the session stopped");
+    cancel_pending(inner, AskFilter { session: Some(session), ..AskFilter::default() }, SESSION_STOPPED);
 }
 
 /// Cancels the pending asks of one agent that closed. The other agents of its session wait on theirs still.
 pub(crate) fn agent_closed(inner: &Inner, session: &str, agent: &str) {
-    cancel_pending(inner, session, Some(agent), "the agent closed");
+    cancel_pending(inner, AskFilter { session: Some(session), agent: Some(agent), ..AskFilter::default() }, AGENT_CLOSED);
 }
 
-fn cancel_pending(inner: &Inner, session: &str, agent: Option<&str>, note: &str) {
+fn cancel_pending(inner: &Inner, filter: AskFilter<'_>, note: &str) {
     let mut state = inner.state();
-    let ids: Vec<String> = state
-        .asks
-        .by_id
-        .values()
-        .filter(|e| e.ask.status == AskStatus::Pending && e.ask.session.as_deref() == Some(session) && agent.is_none_or(|a| e.ask.agent.as_deref() == Some(a)))
-        .map(|e| e.ask.id.clone())
-        .collect();
-    for id in ids {
-        let _ = settle(&mut state, &id, |ask| {
-            ask.status = AskStatus::Cancelled;
-            ask.note = Some(note.to_owned());
-            Ok(())
-        });
+    let found = stored(&state, AskFilter { pending: true, ..filter }).unwrap_or_else(|error| {
+        tracing::warn!(error = %error.message, "cannot read the asks to cancel");
+        Vec::new()
+    });
+    for ask in found {
+        cancel_ended(&mut state, &ask.id, note, Timestamp::now());
+    }
+}
+
+fn cancel_ended(state: &mut State, id: &str, note: &str, now: Timestamp) {
+    let cancelled = settle(state, id, now, |ask| {
+        ask.status = AskStatus::Cancelled;
+        ask.note = Some(note.to_owned());
+        Ok(())
+    });
+    if let Err(e) = cancelled
+        && e.kind() != ErrorKind::Conflict
+    {
+        tracing::warn!(ask = %id, error = %e.message, "cannot cancel an ask");
     }
 }
 
@@ -508,7 +674,7 @@ fn take_remote(state: &mut State, machine: &str, data: &Value, row: Option<i64>)
         // The machine names the ids, so what the hub remembers of them has an end.
         AskStatus::Pending if raised.len() < KEEP as usize => !raised.insert(ask.id.clone()),
         AskStatus::Pending => raised.contains(&ask.id),
-        AskStatus::Answered | AskStatus::Cancelled => raised.remove(&ask.id),
+        AskStatus::Answered | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => raised.remove(&ask.id),
     };
     match ask.status {
         AskStatus::Pending if row.is_none() && !known => {
@@ -516,7 +682,7 @@ fn take_remote(state: &mut State, machine: &str, data: &Value, row: Option<i64>)
             raise(state, machine, &ask, &asker);
         }
         AskStatus::Pending => {}
-        AskStatus::Answered | AskStatus::Cancelled => mark_read(state, row.as_slice()),
+        AskStatus::Answered | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => mark_read(state, row.as_slice()),
     }
 }
 
@@ -524,7 +690,8 @@ pub fn ask_handlers(router: &mut Router) {
     router.bind_free::<AskCreate>(create);
     router.bind_free::<AskWait>(|inner, _, input| wait_for(inner, own_id(&input.id), input.wait));
     router.bind_free::<AskAnswer>(|inner, _, input| answer(inner, input));
-    router.bind_free::<AskCancel>(|inner, _, input| cancel(inner, input, "skipped"));
+    router.bind_free::<AskCancel>(|inner, _, input| cancel(inner, input));
+    router.bind_free::<AskWithdraw>(|inner, _, input| withdraw(inner, input));
     router.bind_free::<AskList>(|inner, _, input| list(inner, input));
 }
 
@@ -554,35 +721,30 @@ mod tests {
         AskQuestion { id: id.into(), question: text.into(), header: None, options: labels.iter().map(|label| AskOption { label: (*label).into(), description: None }).collect(), multi, other }
     }
 
-    fn ask_of(questions: Vec<AskQuestion>) -> Ask {
-        let first = questions[0].clone();
+    fn ask_with_questions(questions: Vec<AskQuestion>) -> Ask {
         Ask {
             id: "ask-1".into(),
             machine: "local".into(),
             session: None,
             agent: None,
             terminal: None,
-            question: first.question,
-            header: first.header,
-            options: first.options,
-            multi: first.multi,
-            other: first.other,
             questions,
             status: AskStatus::Pending,
-            answer: Vec::new(),
             answers: Vec::new(),
+            settled_by: None,
             note: None,
             created_at: Timestamp(0),
+            expires_at: None,
             settled_at: None,
         }
     }
 
     fn ask(multi: bool, other: bool) -> Ask {
-        ask_of(vec![question("q1", "Which store?", &["Join table", "JSON column"], multi, other)])
+        ask_with_questions(vec![question("q1", "Which store?", &["Join table", "JSON column"], multi, other)])
     }
 
     fn three() -> Ask {
-        ask_of(vec![
+        ask_with_questions(vec![
             question("q1", "Which store?", &["Join table", "JSON column"], false, true),
             question("q2", "Which checks?", &["Unit", "Box", "iOS"], true, true),
             question("q3", "Ship today?", &["Yes", "No"], false, false),
@@ -590,7 +752,7 @@ mod tests {
     }
 
     fn flat(answer: &[&str]) -> AskAnswerIn {
-        AskAnswerIn { id: "ask-1".into(), answer: answer.iter().map(|a| (*a).to_owned()).collect(), answers: Vec::new() }
+        AskAnswerIn { id: "ask-1".into(), answer: answer.iter().map(|a| (*a).to_owned()).collect(), answers: Vec::new(), by: None }
     }
 
     fn each(answers: &[(&str, &[&str])]) -> AskAnswerIn {
@@ -598,6 +760,7 @@ mod tests {
             id: "ask-1".into(),
             answer: Vec::new(),
             answers: answers.iter().map(|(id, answer)| AskAnswerTo { id: (*id).into(), answer: answer.iter().map(|a| (*a).to_owned()).collect() }).collect(),
+            by: None,
         }
     }
 
@@ -641,9 +804,6 @@ mod tests {
     fn an_ask_of_one_question_takes_either_answer_shape() {
         assert_eq!(flat_of(&checked_answers(&ask(false, true), &each(&[("q1", &["Join table"])])).unwrap()), ["Join table"]);
         assert_eq!(flat_of(&checked_answers(&ask(false, true), &flat(&["Join table"])).unwrap()), ["Join table"]);
-        let mut old = ask(false, true);
-        old.questions.clear();
-        assert_eq!(flat_of(&checked_answers(&old, &flat(&["JSON column"])).unwrap()), ["JSON column"], "an ask from a daemon without questions");
     }
 
     #[test]
@@ -669,6 +829,106 @@ mod tests {
             invalid(json!({"questions": [{"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]}, {"question": "Sure?", "options": [{"label": "Yes"}]}]}))
                 .starts_with("question 2: give 2 to")
         );
+    }
+
+    fn put(daemon: &crate::Daemon, extra: serde_json::Value) -> Ask {
+        let mut input = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0});
+        input.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        create(&daemon.inner, None, serde_json::from_value(input).unwrap()).unwrap()
+    }
+
+    fn status_of(daemon: &crate::Daemon, id: &str) -> AskStatus {
+        load(&daemon.inner.state(), id).unwrap().status
+    }
+
+    fn yes(id: &str) -> AskAnswerIn {
+        AskAnswerIn { id: id.into(), answer: vec!["Yes".into()], answers: Vec::new(), by: None }
+    }
+
+    #[test]
+    fn an_ask_expires_at_its_time_and_an_answer_that_comes_later_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({"expires": 60}));
+        let due = ask.expires_at.unwrap();
+        assert_eq!(due, after(ask.created_at, Duration::from_secs(60)));
+        expire_due(&mut daemon.inner.state(), Timestamp(due.0 - 1));
+        assert_eq!(status_of(&daemon, &ask.id), AskStatus::Pending);
+        let late = settle(&mut daemon.inner.state(), &ask.id, due, |_| panic!("an ask past its time takes no answer")).unwrap_err();
+        assert_eq!((late.kind(), late.message.contains("expired")), (ErrorKind::Conflict, true), "{}", late.message);
+        let ended = load(&daemon.inner.state(), &ask.id).unwrap();
+        assert_eq!((ended.status, ended.answers.len(), ended.settled_by), (AskStatus::Expired, 0, None));
+        assert_eq!(answer(&daemon.inner, yes(&ask.id)).unwrap_err().kind(), ErrorKind::Conflict);
+    }
+
+    #[test]
+    fn only_an_ask_with_no_session_expires_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({}));
+        assert_eq!(ask.expires_at, Some(after(ask.created_at, Duration::from_secs(DEFAULT_EXPIRES_S))));
+    }
+
+    #[test]
+    fn a_conflict_names_who_settled_the_ask_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({}));
+        let by = AskActor { kind: AskActorKind::Person, name: None, device: Some("demo-phone".into()) };
+        answer(&daemon.inner, AskAnswerIn { by: Some(by.clone()), ..yes(&ask.id) }).unwrap();
+        let second = withdraw(&daemon.inner, AskWithdrawIn { id: ask.id.clone(), note: None, by: None }).unwrap_err();
+        assert_eq!(second.message, format!("ask {} is answered already, by a person on demo-phone", ask.id));
+        assert_eq!(load(&daemon.inner.state(), &ask.id).unwrap().settled_by, Some(by));
+    }
+
+    #[test]
+    fn a_withdrawn_ask_keeps_its_note_and_takes_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({}));
+        let ended = withdraw(&daemon.inner, AskWithdrawIn { id: format!("local/{}", ask.id), note: Some("shipped already".into()), by: None }).unwrap();
+        assert_eq!((ended.status, ended.note.as_deref()), (AskStatus::Withdrawn, Some("shipped already")));
+        assert!(answer(&daemon.inner, yes(&ask.id)).is_err());
+        let listed = list(&daemon.inner, AskListIn { all: true, ..AskListIn::default() }).unwrap();
+        assert_eq!(listed.asks, [ended]);
+        assert!(list(&daemon.inner, AskListIn::default()).unwrap().asks.is_empty());
+    }
+
+    #[test]
+    fn a_closed_agent_and_a_stopped_session_cancel_their_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ids = ["claude", "pi"].map(|agent| {
+            let ask = Ask { id: format!("ask-{agent}"), session: Some("s-1".into()), agent: Some(agent.into()), ..ask(false, true) };
+            daemon.inner.state().sessions.put_ask(&row_of(&ask)).unwrap();
+            ask.id
+        });
+        agent_closed(&daemon.inner, "s-1", "claude");
+        assert_eq!(ids.clone().map(|id| status_of(&daemon, &id)), [AskStatus::Cancelled, AskStatus::Pending]);
+        session_ended(&daemon.inner, "s-1");
+        let ended = load(&daemon.inner.state(), &ids[1]).unwrap();
+        assert_eq!((ended.status, ended.note.as_deref(), ended.settled_by), (AskStatus::Cancelled, Some(SESSION_STOPPED), None));
+    }
+
+    /// The daemon that stopped left an ask of a session that is gone, one that ran out and the unread row of one it no longer has.
+    #[test]
+    fn a_start_ends_what_nobody_waits_on_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let kept = put(&daemon, json!({}));
+        let mut state = daemon.inner.state();
+        let lost = Ask { id: "ask-lost".into(), session: Some("s-gone".into()), ..ask(false, true) };
+        let due = Ask { id: "ask-due".into(), expires_at: Some(Timestamp(1)), ..ask(false, true) };
+        for ask in [&lost, &due] {
+            state.sessions.put_ask(&row_of(ask)).unwrap();
+            raise(&mut state, LOCAL_MACHINE, ask, "claude");
+        }
+        raise(&mut state, LOCAL_MACHINE, &Ask { id: "ask-unknown".into(), ..ask(false, true) }, "claude");
+        at_start(&mut state);
+        let ends = [&lost.id, &due.id, &kept.id].map(|id| load(&state, id).unwrap().status);
+        assert_eq!(ends, [AskStatus::Cancelled, AskStatus::Expired, AskStatus::Pending]);
+        let unread: Vec<String> = rows_of(&state, LOCAL_MACHINE).into_iter().filter(|row| row.2).map(|row| row.1).collect();
+        assert_eq!(unread, [kept.id]);
     }
 
     #[test]
@@ -737,7 +997,7 @@ mod tests {
         let listed = pending(&daemon.inner.state());
         assert!(serde_json::to_string(&listed).unwrap().len() < MAX_SNAPSHOT_BYTES + 8192);
         assert_eq!(listed.iter().map(|ask| ask["id"].as_str().unwrap()).collect::<Vec<_>>(), ids, "oldest first");
-        let whole: Vec<bool> = listed.iter().map(|ask| ask["options"].as_array().is_some_and(|options| !options.is_empty())).collect();
+        let whole: Vec<bool> = listed.iter().map(|ask| ask["questions"][0]["options"].as_array().is_some_and(|options| !options.is_empty())).collect();
         assert!(!whole[0] && whole[9], "{whole:?}");
     }
 }

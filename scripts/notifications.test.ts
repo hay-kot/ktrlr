@@ -115,8 +115,8 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   view.init({}, cx0);
   view.rows = [askRow];
   view.asks = [
-    { id: "box/ask-2", machine: "box", session: "box/s-1", question: "Other?", options: [{ label: "No" }] },
-    { id: "box/ask-1", machine: "box", session: "box/s-1", question: "How?", options: [{ label: "Join table" }, { label: "JSON column" }] },
+    { id: "box/ask-2", machine: "box", session: "box/s-1", questions: [{ question: "Other?", options: [{ label: "No" }] }] },
+    { id: "box/ask-1", machine: "box", session: "box/s-1", questions: [{ question: "How?", options: [{ label: "Join table" }, { label: "JSON column" }] }] },
   ];
   const tree = view.render({ notify() {} });
   const choices = find(tree, "ask-box/ask-1");
@@ -145,6 +145,19 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
   view.rows = [{ ...askRow, read_at: "2026-12-08T12:01:00Z" }];
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
+});
+
+test("an ask of several questions is not answered from its row, which opens the session instead", () => {
+  const view = new Notifications();
+  view.init({}, cx0);
+  view.rows = [{ id: "4", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks asks 2 questions", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null }];
+  view.asks = [{ id: "box/ask-3", machine: "box", session: "box/s-1", questions: [{ question: "How?", options: [{ label: "A" }] }, { question: "When?", options: [{ label: "B" }] }] }];
+  const choices = find(view.render({ notify() {} }), "ask-box/ask-3");
+  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-3-open", "ask-box/ask-3-foot"]);
+  ran.length = 0;
+  view.key({ key: "1" }, { stop_propagation() {}, notify() {}, spawn() { throw new Error("a number key answered one of several questions"); } });
+  choices.nodes[0].calls.on_click[0](null, { stop_propagation() {}, notify() {} });
+  expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
 });
 
 test("a bell row goes to its agent or session through nav.go, which picks the page tab", () => {

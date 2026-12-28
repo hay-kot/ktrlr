@@ -742,17 +742,18 @@ pub fn decode_asks(reply: &Value) -> Vec<Ask> {
         .into_iter()
         .flatten()
         .filter(|a| a["status"].as_str().is_none_or(|s| s == "pending"))
-        .map(|a| Ask {
+        .map(|a| (a, &a["questions"][0]))
+        .map(|(a, first)| Ask {
             id: text(&a["id"]),
             machine: a["machine"].as_str().unwrap_or("local").to_owned(),
             session: a["session"].as_str().map(str::to_owned),
             agent: a["agent"].as_str().filter(|n| !n.is_empty()).map(str::to_owned),
             terminal: a["terminal"].as_str().map(str::to_owned),
-            header: a["header"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
-            question: text(&a["question"]),
-            options: options_of(a),
-            multi: a["multi"] == true,
-            other: a["other"] == true,
+            header: first["header"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
+            question: text(&first["question"]),
+            options: options_of(first),
+            multi: first["multi"] == true,
+            other: first["other"] == true,
             questions: a["questions"].as_array().map_or(1, Vec::len).max(1),
             at_ms: a["created_at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
         })
@@ -951,9 +952,9 @@ mod tests {
     #[test]
     fn an_ask_answers_with_its_label_and_names_its_session_and_machine() {
         let reply = json!({"asks": [
-            {"id": "box/ask-1", "machine": "box", "session": "s-9", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No", "description": "wait"}], "status": "pending", "created_at": "2026-12-11T09:41:00Z", "multi": false},
-            {"id": "ask-2", "machine": "local", "question": "Old", "options": [], "status": "answered", "created_at": "2026-12-11T09:00:00Z"},
-            {"id": "ask-3", "machine": "local", "question": "Pick some", "options": [{"label": "a"}], "status": "pending", "multi": true, "created_at": "2026-12-11T09:42:00Z"}]});
+            {"id": "box/ask-1", "machine": "box", "session": "s-9", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No", "description": "wait"}]}], "status": "pending", "created_at": "2026-12-11T09:41:00Z"},
+            {"id": "ask-2", "machine": "local", "questions": [{"id": "q1", "question": "Old", "options": []}], "status": "answered", "created_at": "2026-12-11T09:00:00Z"},
+            {"id": "ask-3", "machine": "local", "questions": [{"id": "q1", "question": "Pick some", "options": [{"label": "a"}], "multi": true}], "status": "pending", "created_at": "2026-12-11T09:42:00Z"}]});
         let asks = decode_asks(&reply);
         assert_eq!(asks.len(), 2, "an answered ask is not pending");
         let snap = snapshot(vec![session("box/s-9", "deploy", "idle", vec![], 1)]);
@@ -966,10 +967,10 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_list_reply_of_ktrl_0_1_290_becomes_one_item() {
-        let reply = json!({"asks": [{"id": "local/ask-pymnguol", "machine": "local", "session": "local/s-imafz9qr", "question": "Test from the orchestrator: did this question card reach your phone?",
-            "header": "Test", "options": [{"label": "Yes, it shows", "description": "The card arrived and answering works"}, {"label": "Shows, but looks off", "description": "It arrived"}],
-            "other": true, "status": "pending", "created_at": "2026-12-12T18:37:31.780418000Z"}],
+    fn an_ask_list_reply_becomes_one_item() {
+        let reply = json!({"asks": [{"id": "local/ask-pymnguol", "machine": "local", "session": "local/s-imafz9qr", "questions": [{"id": "q1", "question": "Test from the orchestrator: did this question card reach your phone?",
+            "header": "Test", "options": [{"label": "Yes, it shows", "description": "The card arrived and answering works"}, {"label": "Shows, but looks off", "description": "It arrived"}], "other": true}],
+            "status": "pending", "created_at": "2026-12-12T18:37:31.780418000Z"}],
             "machines": [{"name": "local", "state": "connected"}]});
         let asks = decode_asks(&reply);
         assert_eq!(asks.len(), 1);
@@ -981,9 +982,16 @@ mod tests {
         assert_eq!(item.options[0].answer, Some(Answer::Ask { id: "local/ask-pymnguol".into(), options: vec!["Yes, it shows".into()] }));
     }
 
+    /// An ask of one question with `extra` on it, or the questions `extra` gives.
     fn ask_item_of(extra: Value) -> NeedsYouItem {
-        let mut ask = json!({"id": "local/ask-1", "machine": "local", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
-        ask.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut question = json!({"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}]});
+        let mut ask = json!({"id": "local/ask-1", "machine": "local", "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+        if extra.get("questions").is_some() {
+            ask["questions"] = extra["questions"].clone();
+        } else {
+            question.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ask["questions"] = json!([question]);
+        }
         derive(&snapshot(vec![]), &Evidence { asks: decode_asks(&json!({"asks": [ask]})), ..Evidence::default() }).remove(0)
     }
 
@@ -1000,7 +1008,7 @@ mod tests {
         let questions = json!([
             {"id": "q1", "question": "Pick?", "header": "Test", "options": [{"label": "A"}, {"label": "B"}], "other": true},
             {"id": "q2", "question": "And then?", "multi": true, "options": [{"label": "C"}, {"label": "D"}], "other": true}]);
-        let item = ask_item_of(json!({"other": true, "questions": questions}));
+        let item = ask_item_of(json!({"questions": questions}));
         assert_eq!((item.question.as_str(), item.header.as_deref(), item.multi, item.other), ("Pick?", Some("2 questions"), false, false));
         assert!(item.options.iter().all(|o| o.answer.is_none()), "one tap would answer one question of two");
         assert_eq!(item_answer(item.clone(), vec![0], None), None);
@@ -1194,7 +1202,7 @@ mod tests {
         }]);
         let item = &derive(&snap, &Evidence::default())[0];
         assert_eq!((item.title.as_str(), item.agent.as_deref(), item.id.as_str()), ("api", Some("claude"), "terminal:t1"));
-        let asking = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "claude", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let asking = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "claude", "questions": [{"id": "q1", "question": "Q?", "options": [{"label": "A"}]}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
         let with_ask = derive(&snap, &Evidence { asks: decode_asks(&asking), ..Evidence::default() });
         let ask = with_ask.iter().find(|i| i.source == NeedsYouSource::Ask).unwrap();
         assert_eq!((ask.title.as_str(), ask.agent.as_deref()), ("api", Some("claude")));
@@ -1206,8 +1214,8 @@ mod tests {
             agents: vec![agent("claude", "terminal", "running", None, Some("t1")), agent("pi", "conversation", "running", None, None)],
             ..session("local/s-1", "api", "idle", vec![terminal("t1", "idle", None)], 1)
         }]);
-        let by_name = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "pi", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
-        let by_terminal = json!({"asks": [{"id": "ask-2", "machine": "local", "session": "local/s-1", "terminal": "t1", "question": "Q?", "options": [{"label": "A"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let by_name = json!({"asks": [{"id": "ask-1", "machine": "local", "session": "local/s-1", "agent": "pi", "questions": [{"id": "q1", "question": "Q?", "options": [{"label": "A"}]}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
+        let by_terminal = json!({"asks": [{"id": "ask-2", "machine": "local", "session": "local/s-1", "terminal": "t1", "questions": [{"id": "q1", "question": "Q?", "options": [{"label": "A"}]}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"}]});
         let titles = |asks: &Value| derive(&snap, &Evidence { asks: decode_asks(asks), ..Evidence::default() }).iter().map(|i| (i.title.clone(), i.agent.clone())).collect::<Vec<_>>();
         assert_eq!(titles(&by_name), [("api \u{b7} pi".to_owned(), Some("pi".to_owned()))]);
         assert_eq!(titles(&by_terminal), [("api \u{b7} claude".to_owned(), Some("claude".to_owned()))], "an older ask names its terminal only");

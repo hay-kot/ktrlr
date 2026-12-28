@@ -320,3 +320,11 @@ ALTER TABLE notifications ADD COLUMN push_owed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE notifications ADD COLUMN target_inbox TEXT;
 ALTER TABLE notifications ADD COLUMN target_item TEXT;
 
+-- ktrlr migration 34
+
+CREATE TABLE asks (
+  id TEXT PRIMARY KEY, machine TEXT NOT NULL, session TEXT, agent TEXT, terminal TEXT,
+  questions TEXT NOT NULL, status TEXT NOT NULL, answers TEXT NOT NULL, settled_by TEXT, note TEXT,
+  created_at INTEGER NOT NULL, expires_at INTEGER, settled_at INTEGER);
+CREATE INDEX asks_by_status ON asks (status, expires_at);
+

@@ -54,7 +54,10 @@ impl Client {
     }
 
     fn greet(&mut self, params: HelloParams) -> Result<(), RpcError> {
-        let params = HelloParams { generation: Some(GENERATION), ..params };
+        // Every connection of the app names the computer the person sits at, the pooled ones that answer asks too.
+        let at_screen = params.client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::APP_CLIENT));
+        let device = params.device.clone().or_else(|| at_screen.then(ktrlr_proto::host_name));
+        let params = HelloParams { generation: Some(GENERATION), device, ..params };
         let result = self.call("hello", serde_json::to_value(params).expect("hello params serialize"))?;
         self.hello = Some(serde_json::from_value(result).map_err(|e| unavailable(format!("bad hello reply: {e}")))?);
         Ok(())

@@ -759,8 +759,7 @@ async fn an_ask_event_reads_the_asks_again_and_a_conversation_answer_goes_to_con
     daemon.events.event("ask.changed", json!({"id": "ask-1"})).await;
     let request = daemon.calls.request().await;
     assert_eq!(request["method"], "ask.list");
-    let ask =
-        json!({"id": "ask-1", "machine": "local", "session": "s-1", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "status": "pending", "created_at": "2026-12-11T09:41:00Z"});
+    let ask = json!({"id": "ask-1", "machine": "local", "session": "s-1", "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}], "status": "pending", "created_at": "2026-12-11T09:41:00Z"});
     daemon.calls.send(reply(request["id"].clone(), Ok(json!({"asks": [ask]})))).await;
     let snapshot = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
     assert_eq!((snapshot.needs_you[0].title.as_str(), snapshot.needs_you[0].session.as_deref()), ("api", Some("local/s-1")));
@@ -777,7 +776,7 @@ async fn an_ask_event_reads_the_asks_again_and_a_conversation_answer_goes_to_con
 #[tokio::test]
 async fn an_ask_that_exists_at_connect_shows_and_one_that_arrives_by_event_joins_it() {
     let ask = |id: &str, question: &str| {
-        json!({"id": id, "machine": "local", "session": "local/s-1", "question": question, "header": "Test", "options": [{"label": "Yes", "description": "d"}], "other": true,
+        json!({"id": id, "machine": "local", "session": "local/s-1", "questions": [{"id": "q1", "question": question, "header": "Test", "options": [{"label": "Yes", "description": "d"}], "other": true}],
             "status": "pending", "created_at": "2026-12-12T18:37:31.780418000Z"})
     };
     let mut rig = Rig::new(None);
@@ -801,7 +800,7 @@ async fn an_ask_that_exists_at_connect_shows_and_one_that_arrives_by_event_joins
 /// `ask.list` as the hub merges it: a machine that does not answer in time adds no asks, only an `error`.
 #[tokio::test(start_paused = true)]
 async fn the_asks_of_a_machine_that_does_not_answer_stay_until_it_does() {
-    let ask = |id: &str, machine: &str| json!({"id": id, "machine": machine, "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
+    let ask = |id: &str, machine: &str| json!({"id": id, "machine": machine, "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}], "status": "pending", "created_at": "2026-12-12T18:37:31Z"});
     let answered = json!([{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}]);
     let slow = json!([{"name": "local", "state": "connected"}, {"name": "box", "state": "connected", "error": "box did not answer in time"}]);
     let ids = |snapshot: &Snapshot| {

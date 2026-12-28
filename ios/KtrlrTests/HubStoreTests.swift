@@ -37,6 +37,9 @@ final class FakeHub: HubClient, @unchecked Sendable {
         state = link
     }
 
+    @Guarded private(set) var deviceName: String? = nil
+
+    func setDeviceName(name: String) { deviceName = name }
     func snapshot() -> Snapshot { current }
     /// The time the hub confirmed last, when it is later than its snapshot's.
     @Guarded var confirmed: Int64? = nil
@@ -338,6 +341,14 @@ func session(_ id: String, name: String, status: String? = nil, repo: String = "
 final class HubStoreTests: XCTestCase {
     private func store(_ hub: FakeHub) -> HubStore {
         hub.makeStore()
+    }
+
+    func testEveryHubLearnsThePhonesNameBeforeItConnects() {
+        let (first, second) = (FakeHub(), FakeHub())
+        let store = HubStore(factory: { _ in first })
+        XCTAssertEqual(first.deviceName, UIDevice.current.name)
+        store.attach(ssh: false) { _ in second }
+        XCTAssertEqual(second.deviceName, UIDevice.current.name)
     }
 
     func testAnSshHubThatCannotConnectShowsOfflineWithWhyAndTriesAgainOnWake() async {

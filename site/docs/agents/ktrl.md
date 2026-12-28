@@ -206,7 +206,11 @@ To have the person pick before you go on, ask with 2 to 8 options:
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column"
 ```
 
-`ktrl ask create` waits for the answer and prints the picked labels and any typed text. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting.
+`ktrl ask create` waits until the ask settles and prints it. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting.
+
+Read `status`. Only `answered` is an answer. `cancelled` (skipped, or your session stopped or your agent closed), `expired` (nobody answered in time) and `withdrawn` (taken back) are never a yes. `settled_by` says who answered, skipped or withdrew the ask, when known.
+
+A pending ask stays over a daemon restart, and a waiting `ktrl` waits for the daemon to come back. `--expires 3600` ends an ask that nobody answers within an hour. An ask with a session never expires without it. `ktrl ask withdraw <id>` takes back a question you no longer need answered.
 
 Put several questions in one ask, not one ask each. The person gets one card that steps through them and answers all at once:
 

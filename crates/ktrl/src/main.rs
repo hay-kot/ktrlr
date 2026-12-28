@@ -2,8 +2,10 @@
 //! subcommand; `daemon` runs and inspects the daemon itself.
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Arg, Command, error::ErrorKind as ClapKind};
+use ktrlr_ops::agent::asks::MAX_WAIT_S;
 use ktrlr_ops::agent::terminals::TerminalHcIn;
 use ktrlr_ops::{Catalog, Effect, Validate, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
@@ -350,7 +352,8 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         && let Some(source) = create.get_one::<String>("input")
     {
         let input = input::ask_create(create, source)?;
-        return call_and_wait_for_answer(&mut connect(&paths, caller)?, "ask.create", input, matches).map(Some);
+        let client = connect(&paths, caller.clone())?;
+        return call_and_wait_for_answer(client, &paths, caller, "ask.create", input, matches).map(Some);
     }
     if let Some(("inbox", inbox)) = matches.subcommand()
         && let Some(("item", item)) = inbox.subcommand()
@@ -371,8 +374,8 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         input["cwd"] = json!(cwd.to_string_lossy());
     }
-    let mut client = connect(&paths, caller)?;
-    let reply = call_and_wait_for_answer(&mut client, op.spec.name, input, matches)?;
+    let client = connect(&paths, caller.clone())?;
+    let reply = call_and_wait_for_answer(client, &paths, caller, op.spec.name, input, matches)?;
     // `$(ktrl drive path)` wants the bare path, not a JSON string.
     if op.spec.name == "drive.path" && !leaf_flag(matches, "json") {
         println!("{}", reply["root"].as_str().unwrap_or_default());
@@ -381,16 +384,81 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     Ok(Some(reply))
 }
 
-/// Calls `method`. A shell has no tool timeout, so `ktrl ask create` and `ktrl ask wait` keep waiting until the person
-/// answers, as `--wait` alone would not.
-fn call_and_wait_for_answer(client: &mut ktrlr_client::Client, method: &str, mut input: Value, matches: &clap::ArgMatches) -> Result<Value, RpcError> {
+/// Calls `method`. A shell has no tool timeout, so `ktrl ask create` and `ktrl ask wait` keep waiting until the ask
+/// settles, as `--wait` alone would not.
+fn call_and_wait_for_answer(mut client: ktrlr_client::Client, paths: &Paths, caller: Option<String>, method: &str, mut input: Value, matches: &clap::ArgMatches) -> Result<Value, RpcError> {
     with_asking_terminal(method, &mut input, std::env::var("HC_TERMINAL_ID").ok());
-    let waits_for_answer = matches!(method, "ask.create" | "ask.wait") && input.get("wait").is_none_or(Value::is_null);
-    let mut reply = client.call(method, with_key(input, matches))?;
-    while waits_for_answer && reply["status"] == "pending" {
-        reply = client.call("ask.wait", json!({ "id": reply["id"] }))?;
+    if !waits_on_an_ask(method, &input) {
+        return client.call(method, with_key(input, matches));
     }
-    Ok(reply)
+    let wait = input["wait"].as_f64();
+    let asked = Instant::now();
+    let pending = match method {
+        "ask.create" => {
+            input["wait"] = json!(0);
+            let made = client.call(method, with_key(input, matches))?;
+            if made["status"] != "pending" || wait == Some(0.0) {
+                return Ok(made);
+            }
+            AskWaited { id: made["id"].clone(), last: Some(made) }
+        }
+        _ => AskWaited { id: input["id"].clone(), last: None },
+    };
+    wait_on_ask(&mut Some(client), paths, caller, pending, wait.map(|seconds| asked + Duration::from_secs_f64(seconds)))
+}
+
+/// Whether `ktrl` does the waiting of this call itself. A `wait` the daemon would refuse goes to it as it is.
+pub(crate) fn waits_on_an_ask(method: &str, input: &Value) -> bool {
+    matches!(method, "ask.create" | "ask.wait") && input["wait"].as_f64().is_none_or(|wait| (0.0..=MAX_WAIT_S).contains(&wait))
+}
+
+/// The ask a call waits on, and what the daemon last said of it.
+pub(crate) struct AskWaited {
+    pub id: Value,
+    pub last: Option<Value>,
+}
+
+/// How long a waiting `ktrl` goes on with no daemon that answers: a restart takes seconds.
+const ASK_LOST_LIMIT: Duration = Duration::from_secs(60);
+const ASK_RECONNECT_PAUSE: Duration = Duration::from_millis(200);
+
+/// Waits by id until the ask settles, or until `deadline`, when it answers the ask as it stands. An ask outlives a daemon
+/// restart, so a lost daemon is waited for. This never starts one: somebody may have stopped it on purpose.
+pub(crate) fn wait_on_ask(client: &mut Option<ktrlr_client::Client>, paths: &Paths, caller: Option<String>, mut waited: AskWaited, deadline: Option<Instant>) -> Result<Value, RpcError> {
+    let mut lost: Option<Instant> = None;
+    loop {
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let out_of_time = left.is_some_and(|left| left.is_zero());
+        if let (true, Some(last)) = (out_of_time, &waited.last) {
+            return Ok(last.clone());
+        }
+        let mut params = json!({ "id": waited.id });
+        if let Some(left) = left {
+            params["wait"] = json!(left.as_secs_f64().min(ktrlr_proto::ASK_WAIT_DEFAULT_S));
+        }
+        let reply = match client {
+            Some(client) => client.call("ask.wait", params),
+            None => ktrlr_client::connect_with(paths, None, agent_hello(caller.clone())).and_then(|(connected, _)| client.insert(connected).call("ask.wait", params)),
+        };
+        match reply {
+            Ok(reply) if reply["status"] == "pending" => {
+                lost = None;
+                waited.last = Some(reply);
+            }
+            Ok(reply) => return Ok(reply),
+            Err(e) if e.kind() == ErrorKind::Unavailable => {
+                *client = None;
+                if out_of_time {
+                    return Err(e);
+                }
+                if lost.get_or_insert_with(Instant::now).elapsed() >= ASK_LOST_LIMIT {
+                    return Err(e.hint("the ask stays: `ktrl ask wait <id>` waits for it again"));
+                }
+                std::thread::sleep(ASK_RECONNECT_PAUSE);
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Names the terminal an `ask.create` comes from, so the app shows the card over that terminal only, and the agent

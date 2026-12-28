@@ -70,7 +70,31 @@ fn a_daemon_with_an_open_question_stops_when_told() {
     let stop = s.run(&["daemon", "stop"]);
     assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
     test_support::wait_for("the daemon to exit", || daemon.try_wait().unwrap().is_some());
+    asker.kill().unwrap();
     asker.wait().unwrap();
+}
+
+#[test]
+fn a_waiting_ask_survives_a_daemon_restart_and_its_ktrl_gets_the_later_answer() {
+    let s = Scratch::new();
+    let mut first = daemon(&s);
+    let out = s.path("answer.json");
+    let mut asker = spawn::spawn(s.command(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No"]).stdout(std::fs::File::create(&out).unwrap()).stderr(Stdio::null())).unwrap();
+    test_support::wait_for("the question to be open", || s.json(&["ask", "list"])["asks"].as_array().is_some_and(|asks| asks.len() == 1));
+    let id = s.json(&["ask", "list"])["asks"][0]["id"].as_str().unwrap().to_owned();
+
+    assert!(s.run(&["daemon", "stop"]).status.success());
+    test_support::wait_for("the daemon to exit", || first.try_wait().unwrap().is_some());
+    let mut second = daemon(&s);
+    assert_eq!(s.json(&["ask", "list"])["asks"][0]["id"], id.as_str(), "the ask is still there");
+    s.json(&["ask", "answer", &id, "Yes"]);
+
+    test_support::wait_for("ktrl to get the answer", || asker.try_wait().unwrap().is_some());
+    assert!(asker.wait().unwrap().success());
+    let got: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!((got["status"].as_str(), got["answers"][0]["picked"][0].as_str()), (Some("answered"), Some("Yes")), "{got}");
+    assert!(s.run(&["daemon", "stop"]).status.success());
+    test_support::wait_for("the daemon to exit", || second.try_wait().unwrap().is_some());
 }
 
 #[test]

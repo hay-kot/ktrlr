@@ -1,6 +1,7 @@
 //! `ktrl mcp`: an MCP server on stdio that proxies tool calls to the daemon.
 
 use std::io::{BufRead, Write};
+use std::time::{Duration, Instant};
 
 use ktrlr_client::Client;
 use ktrlr_ops::{Catalog, mcp};
@@ -124,7 +125,8 @@ impl Server {
     /// A listed tool and `op_call` both land here, so they answer alike.
     fn call_op(&mut self, method: &str, mut arguments: Value) -> Value {
         crate::with_asking_terminal(method, &mut arguments, std::env::var("HC_TERMINAL_ID").ok());
-        match self.call_daemon(method, arguments) {
+        let result = if crate::waits_on_an_ask(method, &arguments) { self.call_ask(method, arguments) } else { self.call_daemon(method, arguments) };
+        match result {
             Ok(result) => self.success(result),
             Err(e) => {
                 let mut text = format!("{}: {}", e.kind().as_str(), e.message);
@@ -134,6 +136,27 @@ impl Server {
                 json!({ "content": [{ "type": "text", "text": text }], "isError": true })
             }
         }
+    }
+
+    /// `ask.create` and `ask.wait` with the wait done here, so that a daemon restart under it does not lose the ask. The reply
+    /// still says pending after the wait, as the agent's tool timeout needs.
+    fn call_ask(&mut self, method: &str, mut arguments: Value) -> Result<Value, RpcError> {
+        let wait = arguments["wait"].as_f64().unwrap_or(ktrlr_proto::ASK_WAIT_DEFAULT_S);
+        let asked = Instant::now();
+        let waited = if method == "ask.create" {
+            arguments["wait"] = json!(0);
+            let made = self.call_daemon(method, arguments)?;
+            if made["status"] != "pending" || wait == 0.0 {
+                return Ok(made);
+            }
+            crate::AskWaited { id: made["id"].clone(), last: Some(made) }
+        } else {
+            if self.client.is_none() {
+                self.client = Some(crate::connect(&self.paths, self.caller.clone())?);
+            }
+            crate::AskWaited { id: arguments["id"].clone(), last: None }
+        };
+        crate::wait_on_ask(&mut self.client, &self.paths, self.caller.clone(), waited, Some(asked + Duration::from_secs_f64(wait)))
     }
 
     /// A broken connection (daemon replaced or stopped between calls) shows up

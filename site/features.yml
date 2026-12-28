@@ -60,6 +60,7 @@ features:
   - { id: conversation-pi-extension-ui, area: Chats, title: "Notices, status texts and widgets of pi extensions", page: guides/conversation-view.md#what-pi-extensions-show, status: page, media: none, since: 0.1.340 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
+  - { id: ask-withdraw, area: Sessions, title: Take a question back or let it expire (ktrl ask withdraw and --expires), page: guides/conversation-view.md#questions-from-any-agent, status: page, media: none, since: 0.1.348 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
   - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: page, media: shot, since: 0.1.68 }
   - { id: diff-commits, area: Sessions, title: Step through a branch's commits in the diff pane, page: guides/diff-and-reviews.md#step-through-the-commits, status: page, media: none, since: 0.1.315 }

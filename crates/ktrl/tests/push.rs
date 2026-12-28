@@ -1020,15 +1020,15 @@ impl Hub {
 }
 
 #[test]
-fn a_held_note_of_an_ask_that_the_restart_dropped_sends_nothing() {
+fn a_held_note_of_an_ask_that_waits_over_a_restart_is_still_sent() {
     let mut h = Hub::new(Core::default(), Core::default(), json!({}));
     let session = h.session("local", &h.path());
     h.held_ask(&session, "Which store?");
     let config = json!({"push": {"relay": h.relay.url}});
     h.hub.restart(NO_MACHINES, &config);
-    assert_eq!(h.hub.call("ask.list", json!({}))["asks"], json!([]), "nobody waits on the ask any more");
-    h.sends_nothing_once_the_desktop_is_quiet();
-    assert_eq!(h.badge(), 0);
+    assert_eq!(h.hub.call("ask.list", json!({}))["asks"].as_array().unwrap().len(), 1, "the ask still waits");
+    h.hub.push_clock.advance(121_000);
+    wait_until("the note of the waiting ask", || h.relay.sends().len() == 1);
 }
 
 #[test]

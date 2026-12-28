@@ -301,7 +301,7 @@ fn template_context(subject: &Subject, inputs: &std::collections::BTreeMap<Strin
         Subject::Item(facts) => (None, Some(facts.message.clone())),
         Subject::Session(session) => (Some(session.clone()), None),
     };
-    Context { machine: MachineContext { name: crate::cloud::host_name() }, session, item, inputs: inputs.clone() }.to_value()
+    Context { machine: MachineContext { name: ktrlr_proto::host_name() }, session, item, inputs: inputs.clone() }.to_value()
 }
 
 fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<ActionRunOut, RpcError> {

@@ -515,7 +515,7 @@ mod tests {
         };
         let row = |title: &str, unread: bool| (title.to_owned(), unread);
         let listed = |id: i64, title: &str| json!({"machine": "local", "title": title, "level": "info", "notification": id});
-        let ask = json!({"id": "local/ask-1", "machine": "local", "question": "Ship it?", "options": [], "multi": false, "other": true, "status": "pending", "created_at": "2026-12-24T10:00:00Z"});
+        let ask = json!({"id": "local/ask-1", "machine": "local", "questions": [{"id": "q1", "question": "Ship it?", "options": [], "other": true}], "status": "pending", "created_at": "2026-12-24T10:00:00Z"});
 
         // The machine ran a ktrl that lists them before it went back to the older one.
         missed(json!({"machine": "local", "inbox_notify": []}));
@@ -567,7 +567,7 @@ mod tests {
     }
 
     fn ask_of_box(id: &str) -> Value {
-        json!({"id": id, "machine": "local", "question": "Ship it?", "options": [], "multi": false, "other": true, "status": "pending", "created_at": "2026-12-24T10:00:00Z"})
+        json!({"id": id, "machine": "local", "questions": [{"id": "q1", "question": "Ship it?", "options": [], "other": true}], "status": "pending", "created_at": "2026-12-24T10:00:00Z"})
     }
 
     #[test]

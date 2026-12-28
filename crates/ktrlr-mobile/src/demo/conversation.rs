@@ -128,7 +128,7 @@ pub(super) fn ask_answer(demo: &Arc<Demo>, world: &mut World, params: &Value) ->
     let picked: Vec<&str> = params["answer"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let picked = picked.join(", ");
     ask["status"] = json!("answered");
-    ask["answer"] = params["answer"].clone();
+    ask["answers"] = json!([{"id": "q1", "question": ask["questions"][0]["question"], "picked": params["answer"]}]);
     world.publish(LOCAL, "ask.changed", ask.clone());
     let (session, agent) = (text(&ask, "session"), text(&ask, "agent"));
     let waiting = world.agent(session, agent)?.items.iter().find(|item| item["tool"]["status"] == "running").and_then(|item| item["id"].as_str().map(str::to_owned));

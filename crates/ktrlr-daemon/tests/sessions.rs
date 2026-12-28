@@ -12146,6 +12146,54 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     assert_eq!(kind(&h.conn().call("conversation.adopt", json!({"id": "c-x", "terminal": "t1"})).unwrap_err()), "invalid", "no caller");
 }
 
+/// The agent's process still waits on its question after `/clear`, `/new` or `/resume`.
+#[test]
+fn an_ask_keeps_waiting_when_its_agent_moves_to_another_conversation() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "cleared", "path": h.folder("cleared"), "agent": claude.to_string_lossy()}));
+    let terminal = live_agents(&h, "claude").pop().unwrap().address;
+    let mut caller = conn_as(&h, Some(&id), Some(&token_of(&h, &id)));
+    let ask = ask_of(&mut caller, "Ship it?", json!({}));
+
+    caller.call("conversation.adopt", json!({"id": "c-next", "terminal": terminal.rsplit('/').next().unwrap()})).unwrap();
+
+    assert_eq!(held_conversation(&mut conn, &id), "c-next");
+    assert_eq!(pending_ask_ids(&mut conn, json!({})), [ask["id"].as_str().unwrap()]);
+}
+
+#[test]
+fn a_deleted_or_recycled_session_cancels_its_asks() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    for (method, name) in [("session.delete", "deleted"), ("session.recycle", "recycled")] {
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name)}));
+        let ask = ask_of(&mut conn, name, json!({"session": id}));
+        conn.call(method, json!({"session": id, "force": true})).unwrap();
+        let ended = conn.call("ask.wait", json!({"id": ask["id"], "wait": 0})).unwrap();
+        assert_eq!((ended["status"].as_str(), ended["note"].as_str(), ended.get("settled_by")), (Some("cancelled"), Some("the session stopped"), None), "{method}: {ended}");
+    }
+}
+
+#[test]
+fn an_ask_says_who_settled_it_by_how_the_client_connected() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "actors", "path": h.folder("actors")}));
+    let mut app = Conn::connect(&h.paths.socket);
+    app.call("hello", json!({"client": ktrlr_proto::APP_CLIENT, "device": "demo-mac"})).unwrap();
+    let mut agent = conn_as_agent(&h, &id, Some(&token_of(&h, &id)), Some("claude"));
+    let settled_by = |settler: &mut Conn, conn: &mut Conn| {
+        let ask = ask_of(conn, "Who?", json!({}));
+        settler.call("ask.cancel", json!({"id": ask["id"], "by": {"kind": "person", "device": "forged"}})).unwrap()["settled_by"].clone()
+    };
+    assert_eq!(settled_by(&mut app, &mut conn), json!({"kind": "person", "device": "demo-mac"}));
+    assert_eq!(settled_by(&mut agent, &mut conn), json!({"kind": "agent", "name": "claude"}));
+    assert_eq!(settled_by(&mut h.conn(), &mut conn), json!({"kind": "unknown"}));
+}
+
 /// herdr-core runs a lost agent terminal's reported resume command in its place: its holder died, the core stopped or
 /// the computer restarted (t-bzq3blkn). Every agent terminal starts through `ktrl hook agent-launch`, which reports
 /// `ktrl hook agent-revive`, and `session.revive` answers the line that continues the conversation the place holds
@@ -18383,7 +18431,7 @@ fn an_agents_ask_waits_for_the_persons_answer_and_raises_a_needs_row_that_the_an
     assert_eq!(kind(&refused), "invalid", "a single-pick ask takes one answer");
     conn.call("ask.answer", json!({"id": ask, "answer": ["Join table"]})).unwrap();
     let answered = waiter.join().unwrap();
-    assert_eq!((answered["status"].as_str(), answered["answer"].clone()), (Some("answered"), json!(["Join table"])), "{answered}");
+    assert_eq!((answered["status"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), json!(["Join table"])), "{answered}");
     assert_eq!(kind(&conn.call("ask.cancel", json!({"id": ask})).unwrap_err()), "conflict", "a settled ask stays settled");
     let rows = conn.call("notification.list", json!({"unread": true})).unwrap();
     assert!(rows["notifications"].as_array().unwrap().iter().all(|r| r["source"] != "ask"), "the answer read the row: {rows}");
@@ -22300,7 +22348,7 @@ fn an_ask_in_a_chat_of_two_conversation_views_belongs_to_the_agent_that_asked() 
     };
     conn.call("ask.answer", json!({"id": &pi_ask, "answer": ["Yes"]})).unwrap();
     let answered = waiter.join().unwrap();
-    assert_eq!((answered["status"].as_str(), answered["agent"].as_str(), answered["answer"].clone()), (Some("answered"), Some("pi"), json!(["Yes"])), "{answered}");
+    assert_eq!((answered["status"].as_str(), answered["agent"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), Some("pi"), json!(["Yes"])), "{answered}");
     assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})), [claude_ask.clone()], "claude's ask is still pending");
 
     // A call may name the asking agent, and it must be one of the session's.

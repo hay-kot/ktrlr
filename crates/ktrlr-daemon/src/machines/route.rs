@@ -224,7 +224,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         // An ask goes to its session's machine; one with no session to the machine it names.
         "ask.create" if params.get("session").and_then(Value::as_str).is_some() => by_reference(inner, method, "session", params),
         "ask.create" => by_machine(inner, method, params),
-        "ask.wait" | "ask.answer" | "ask.cancel" => by_reference(inner, method, "id", params),
+        "ask.wait" | "ask.answer" | "ask.cancel" | "ask.withdraw" => by_reference(inner, method, "id", params),
         "run.list" => list_runs(inner, caller, params),
         "share.list" => list_shares(inner, caller, params),
         "share.decisions" => share_decisions(inner, params),
@@ -355,7 +355,7 @@ fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut
     if let Some(machine) = remote
         && inner.machines.conn(&machine).is_some_and(|conn| conn.takes(method, "on_behalf_of"))
     {
-        name_hub_caller(&inner.state(), caller, &crate::cloud::host_name(), &mut params);
+        name_hub_caller(&inner.state(), caller, &ktrlr_proto::host_name(), &mut params);
     }
     by_reference(inner, method, "share", params)
 }

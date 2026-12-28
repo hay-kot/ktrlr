@@ -3,6 +3,7 @@ import KtrlrCore
 
 /// What the stores need of the Rust hub, so tests and previews can use a fake. The UniFFI `Hub` conforms.
 protocol HubClient: AnyObject, Sendable {
+    func setDeviceName(name: String)
     func snapshot() -> Snapshot
     func asOfMs() -> Int64
     func saveCache()

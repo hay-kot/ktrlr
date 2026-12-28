@@ -31,9 +31,6 @@ mod space {
 /// `ktrlr_ops::agent::conversation::QUESTION_TOOL`: the app does not link ktrlr-ops, so the name is repeated here.
 const ASK_PERSON: &str = "ask_person";
 
-/// `ktrlr_ops::agent::asks::question_id(0)`: the id of an ask's first question.
-const ASK_FIRST_QUESTION: &str = "q1";
-
 /// One question, as every source puts it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
@@ -94,16 +91,12 @@ pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
         .collect()
 }
 
-/// The questions of a `ktrl ask` record (`ask.create`), keyed by their ids (`q1`, `q2`). A record without
-/// `questions`, from a daemon older than the field, holds one question, keyed `q1` as that daemon would name it. A
-/// question takes typed text unless it says `other: false`.
+/// The questions of a `ktrl ask` record (`ask.create`), keyed by their ids (`q1`, `q2`). A question takes typed text
+/// unless it says `other: false`.
 pub fn from_ask_record(ask: &Value) -> Vec<Question> {
     let question =
         |id: String, q: &Value| Question { id, header: text(&q["header"]), question: text(&q["question"]), options: options_of(q), multi: q["multi"] == true, other: q["other"] != false, long: None };
-    match ask["questions"].as_array().filter(|questions| !questions.is_empty()) {
-        Some(questions) => questions.iter().map(|q| question(text(&q["id"]), q)).collect(),
-        None => vec![question(ASK_FIRST_QUESTION.to_owned(), ask)],
-    }
+    ask["questions"].as_array().into_iter().flatten().map(|q| question(text(&q["id"]), q)).collect()
 }
 
 /// What the person chose, by question id. Picks and typed text stay apart, because the sources take them differently.
@@ -633,25 +626,6 @@ mod tests {
         assert_eq!((long(json!({"multiline": true})).as_deref(), long(json!({}))), (Some(""), None));
     }
 
-    #[test]
-    fn an_ask_record_without_questions_reads_as_one_question() {
-        let ask =
-            json!({"id": "a-1", "question": "Which store?", "header": "Storage", "multi": true, "options": [{"label": "Join table", "description": "one row per tag"}, {"label": "JSON column"}]});
-        assert_eq!(
-            from_ask_record(&ask),
-            [Question {
-                id: "q1".into(),
-                header: "Storage".into(),
-                question: "Which store?".into(),
-                options: vec![QuestionOption { label: "Join table".into(), description: "one row per tag".into() }, QuestionOption { label: "JSON column".into(), description: String::new() }],
-                multi: true,
-                other: true,
-                long: None
-            }]
-        );
-        assert!(!from_ask_record(&json!({"id": "a-2", "question": "Go?", "other": false}))[0].other, "other: false takes no typed text");
-    }
-
     /// An editor's answer is its whole text: untouched, with its own spaces and lines, or emptied.
     #[gpui::test]
     fn a_text_to_edit_answers_as_it_stands(cx: &mut gpui::TestAppContext) {
@@ -698,7 +672,7 @@ mod tests {
 
     #[test]
     fn an_ask_record_of_several_questions_reads_each_with_its_own_id_and_options() {
-        let ask = json!({"id": "a-3", "question": "Which store?", "header": "Storage", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true, "questions": [
+        let ask = json!({"id": "a-3", "questions": [
             {"id": "q1", "question": "Which store?", "header": "Storage", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true},
             {"id": "q2", "question": "Which checks?", "multi": true, "options": [{"label": "Unit"}, {"label": "Box"}, {"label": "iOS"}], "other": true},
             {"id": "q3", "question": "Ship today?", "header": "Release", "options": [{"label": "Yes"}, {"label": "No"}], "other": false}]});

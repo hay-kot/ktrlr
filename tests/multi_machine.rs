@@ -166,6 +166,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("ask.answer", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("ask.cancel", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("ask.wait", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
+    ("ask.withdraw", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("share.create", "the session id carries the machine (`box/s-1a2b`); the share lives on that machine and the hub routes it"),
     ("share.show", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.allow", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),

@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ktrlr_ops::agent::asks::{AskActor, AskActorKind};
 use ktrlr_ops::{Catalog, Effect};
 use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
 use serde_json::{Value, json};
@@ -135,6 +136,7 @@ impl Daemon {
         inner.forwards.close_all();
         inner.conversation_groups.kill_all();
         crate::scheduler::wake(inner);
+        inner.asks_wake.notify();
         crate::inbox::wake(inner);
         inner.push_signal.stop();
         crate::run_service::cancel_all(inner);
@@ -220,6 +222,7 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
     let mut greeted = false;
     let mut from_hub = false;
     let mut client: Option<String> = None;
+    let mut device: Option<String> = None;
     let mut buf = Vec::new();
     loop {
         match read_line(&mut reader, &mut buf) {
@@ -249,6 +252,7 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
                 greeted = true;
                 from_hub = hello.client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::HUB_CLIENT));
                 client = hello.client.clone();
+                device = hello.device.clone().filter(|device| !device.trim().is_empty());
                 if client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::APP_CLIENT))
                     && let Some(pid) = peer_pid(stream)
                 {
@@ -273,6 +277,15 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
             let started = Instant::now();
             call.changes.store(!only_reads(&method), Ordering::SeqCst);
             let running = inner.running_ops.begin(&method, &params, &id, client.as_deref());
+            let mut params = params;
+            // A hub passes on what its own edge wrote: it alone saw who called.
+            if !from_hub
+                && SETTLES_ASK.contains(&method.as_str())
+                && let Some(fields) = params.as_object_mut()
+            {
+                let by = asked_by(caller.as_ref(), client.as_deref(), device.as_deref());
+                fields.insert("by".to_owned(), json!(by));
+            }
             let outcome = dispatch(inner, caller.as_ref(), from_hub, &method, params);
             drop(running);
             if !matches!(outcome, Outcome::Stop) {
@@ -371,6 +384,22 @@ fn log_op(op: &OpLog, result: &Result<Value, RpcError>) {
         (_, Err(e)) => tracing::debug!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op refused"),
         (_, Ok(_)) => tracing::trace!(op = method, %request, client, caller, took_ms, "op"),
     }
+}
+
+/// The ops whose `by` this edge writes, over anything the caller put there.
+const SETTLES_ASK: &[&str] = &["ask.answer", "ask.cancel", "ask.withdraw"];
+
+/// Who a call that settles an ask comes from: the app and the phone act for a person, a caller that proved its session is its
+/// agent, and everything else is unknown.
+fn asked_by(caller: Option<&Caller>, client: Option<&str>, device: Option<&str>) -> AskActor {
+    let at_screen = client.is_some_and(|client| client.starts_with(ktrlr_proto::APP_CLIENT) || client == ktrlr_proto::PHONE_CLIENT);
+    let (kind, name) = match caller {
+        Some(caller) if caller.verified => (AskActorKind::Agent, Some(caller.agent.clone().unwrap_or_else(|| caller.id.clone()))),
+        Some(caller) => (AskActorKind::Unknown, Some(caller.id.clone())),
+        None if at_screen => (AskActorKind::Person, None),
+        None => (AskActorKind::Unknown, None),
+    };
+    AskActor { kind, name, device: device.map(str::to_owned) }
 }
 
 fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, from_hub: bool, method: &str, params: Value) -> Outcome {
@@ -508,6 +537,28 @@ mod op_log_tests {
         assert_eq!(op_level(&Ok(json!({})), SLOW_OP, false), OpLevel::Warn, "slow");
         assert_eq!(op_level(&Ok(json!({})), SLOW_OP * 10, true), OpLevel::Trace, "a held reply is slow on purpose");
         assert_eq!(op_level(&Ok(json!({})), quick, false), OpLevel::Trace);
+    }
+}
+
+#[cfg(test)]
+mod actor_tests {
+    use super::*;
+
+    #[test]
+    fn who_settles_an_ask_goes_by_the_client_and_what_its_caller_proved() {
+        let caller = |verified| {
+            let mut caller = Caller::from_hello("m-1", "s-1".to_owned());
+            caller.verified = verified;
+            caller.agent = Some("claude".into());
+            caller
+        };
+        let actor = |kind, name: Option<&str>, device: Option<&str>| AskActor { kind, name: name.map(str::to_owned), device: device.map(str::to_owned) };
+        let app = format!("{}1.0", ktrlr_proto::APP_CLIENT);
+        assert_eq!(asked_by(None, Some(&app), Some("demo-mac")), actor(AskActorKind::Person, None, Some("demo-mac")));
+        assert_eq!(asked_by(None, Some(ktrlr_proto::PHONE_CLIENT), None), actor(AskActorKind::Person, None, None));
+        assert_eq!(asked_by(Some(&caller(true)), Some("ktrl 1.0"), None), actor(AskActorKind::Agent, Some("claude"), None));
+        assert_eq!(asked_by(Some(&caller(false)), Some("ktrl 1.0"), None), actor(AskActorKind::Unknown, Some("s-1"), None));
+        assert_eq!(asked_by(None, Some("ktrl 1.0"), None), actor(AskActorKind::Unknown, None, None));
     }
 }
 

@@ -37,12 +37,19 @@ final class HubStore {
     init(factory: Factory, network: NetworkContext = NetworkContext.standard()) {
         networkContext = network
         let relay = HubRelay()
-        let client = factory(relay)
+        let client = Self.makeClient(factory, relay)
         self.relay = relay
         self.client = client
         snapshot = client?.snapshot() ?? Self.emptySnapshotValue
         link = client?.link() ?? .offline(reason: "no hub")
         relay.store = self
+    }
+
+    /// The hub says the name when it connects, so it has to know it before that.
+    private static func makeClient(_ factory: Factory, _ relay: HubRelay) -> HubClient? {
+        let client = factory(relay)
+        client?.setDeviceName(name: UIDevice.current.name)
+        return client
     }
 
     var hasHub: Bool { client != nil }
@@ -95,7 +102,7 @@ final class HubStore {
         givenAnswers = [:]
         lastAnswers = [:]
         viaSsh = ssh
-        let client = factory(relay)
+        let client = Self.makeClient(factory, relay)
         self.client = client
         snapshot = client?.snapshot() ?? Self.emptySnapshotValue
         link = client?.link() ?? .offline(reason: "no hub")

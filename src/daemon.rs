@@ -3659,7 +3659,7 @@ mod tests {
                 std::thread::yield_now();
             }
         };
-        let ask = |id: &str, session: &str, status: &str| json!({ "id": id, "session": session, "agent": "claude", "question": "Ship it?", "status": status, "created_at": "2026-12-24T10:00:00Z" });
+        let ask = |id: &str, session: &str, status: &str| json!({ "id": id, "session": session, "agent": "claude", "questions": [{ "id": "q1", "question": "Ship it?", "options": [] }], "status": status, "created_at": "2026-12-24T10:00:00Z" });
         let local = |status: &str| ask("local/ask-1", "local/s-1", status);
         let remote = ask("box/ask-1", "box/s-1", "pending");
         let gap = |seq: u64, machine: &str| json!({ "seq": seq, "snapshot": { "machine": machine } });

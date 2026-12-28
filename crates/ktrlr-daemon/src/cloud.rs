@@ -196,7 +196,7 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     let client = Client::new(&base, &token);
     let recorded = inner.cloud_uploads.get(&base, &machine, &project, &path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
     // The server keeps sources from every hub of the account, where `local` would mean a different computer each time.
-    let source = if machine == LOCAL { host_name() } else { machine.clone() };
+    let source = if machine == LOCAL { ktrlr_proto::host_name() } else { machine.clone() };
     // The record says what this hub sent, not what the server still holds: a delete on the web leaves the record behind,
     // and a skip then would keep the document off the server for good. So a skip asks first, and a failed ask pushes.
     let still_held = |upload: &Upload| client.held(&source, &project, &path).ok().flatten().is_some_and(|d| d.id == upload.document && d.sha256 == upload.sha256);
@@ -490,29 +490,6 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<CloudPullComments>(pull_comments);
     router.bind_free::<CloudReply>(reply);
     router.bind_free::<CloudResolve>(resolve);
-}
-
-/// The name of this computer, for people to read.
-/// `KTRLR_HOST_NAME` replaces it, so screenshots and recordings never show the real computer's name.
-pub(crate) fn host_name() -> String {
-    if let Some(name) = std::env::var("KTRLR_HOST_NAME").ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
-        return name;
-    }
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: the buffer is valid for its length, and gethostname writes at most that many bytes.
-        let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-        if ok {
-            let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-            let name = String::from_utf8_lossy(&buf[..end]).trim().to_owned();
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    // Windows has no gethostname in std; COMPUTERNAME is the NetBIOS name Windows sets for the computer.
-    std::env::var("COMPUTERNAME").ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "unknown".to_owned())
 }
 
 #[cfg(test)]

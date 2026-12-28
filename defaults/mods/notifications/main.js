@@ -87,7 +87,7 @@ function askOf(n, asks) {
   if (n.source !== "ask" || n.read_at || !n.session) return null;
   const bare = id => String(id ?? "").split("/").pop();
   const mine = asks.filter(a => (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
-  return mine.find(a => a.question === n.body) ?? mine[0] ?? null;
+  return mine.find(a => a.questions[0].question === n.body) ?? mine[0] ?? null;
 }
 
 const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell" };
@@ -160,7 +160,7 @@ export default class Notifications extends View {
   }
   // One click on an option answers a pick-one ask; a pick-several ask toggles it and sends the picks with Answer.
   choose(ask, label, cx) {
-    if (ask.multi !== true) return this.answer(ask, [label], cx);
+    if (ask.questions[0].multi !== true) return this.answer(ask, [label], cx);
     const picks = this.askPicks.get(ask.id) ?? [];
     this.askPicks.set(ask.id, picks.includes(label) ? picks.filter(p => p !== label) : [...picks, label]);
     cx.notify();
@@ -169,19 +169,23 @@ export default class Notifications extends View {
     const m = e.modifiers ?? {};
     if (this.searching || !this.keyed || !/^[1-9]$/.test(e.key) || m.platform || m.control || m.alt) return;
     const { ask, entry } = this.keyed;
-    const options = ask.options ?? [];
+    const [question] = ask.questions;
+    const options = question.options ?? [];
     const at = Number(e.key) - 1;
     if (at < options.length) this.choose(ask, options[at].label, cx);
-    else if (at === options.length && ask.other !== false) this.open(entry);
+    else if (at === options.length && question.other !== false) this.open(entry);
     else return;
     cx.stop_propagation();
   }
-  // The ask's answers under its row, one full-width row each. Reply goes to the session, where an answer is typed.
+  // The ask's answers under its row, one full-width row each. Reply goes to the session, where an answer is typed,
+  // and so does an ask of several questions, which one row has no room for.
   askChoices(t, ask, entry) {
-    const multi = ask.multi === true;
+    const [question] = ask.questions;
+    const several = ask.questions.length > 1;
+    const multi = !several && question.multi === true;
     const picks = this.askPicks.get(ask.id) ?? [];
-    this.keyed ??= { ask, entry };
-    const keys = this.keyed.ask.id === ask.id;
+    if (!several) this.keyed ??= { ask, entry };
+    const keys = this.keyed?.ask.id === ask.id;
     const press = onClick => (_e, cx) => { cx.stop_propagation(); onClick(cx); };
     const stay = (_e, cx) => cx.stop_propagation();
     const row = (id, at, on, onClick, words) => h_flex().id(id).w_full().min_h(28).px(8).py(4).gap(8).items_start().rounded(RADIUS.md)
@@ -193,7 +197,7 @@ export default class Notifications extends View {
         .bg(tint("foreground", "fill")).text_size(TEXT.caption).text_color(t.muted).child(String(at + 1))))
       .child(words)
       .when(on, el => el.child(svg("icons/ui/check.svg").size(14).flex_none().mt(2).text_color(t.foreground)));
-    const options = ask.options ?? [];
+    const options = several ? [] : question.options ?? [];
     const rows = options.map((o, i) => {
       const recommended = o.label.endsWith(RECOMMENDED);
       const label = recommended ? o.label.slice(0, -RECOMMENDED.length) : o.label;
@@ -202,7 +206,8 @@ export default class Notifications extends View {
           .when(recommended, el => el.child(div().flex_none().text_size(TEXT.detail).font_semibold().text_color(t.muted).child("Recommended"))))
         .when(Boolean(o.description), el => el.child(div().text_size(TEXT.detail).text_color(t.muted).child(o.description))));
     });
-    if (ask.other !== false) rows.push(row(`ask-${ask.id}-reply`, options.length, false, () => this.open(entry), div().flex_1().min_w(0).child("Reply in the session")));
+    if (several && ask.session) rows.push(row(`ask-${ask.id}-open`, 0, false, () => this.open(entry), div().flex_1().min_w(0).child(`Answer ${ask.questions.length} questions`)));
+    if (!several && question.other !== false) rows.push(row(`ask-${ask.id}-reply`, options.length, false, () => this.open(entry), div().flex_1().min_w(0).child("Reply in the session")));
     const quiet = (id, label, usable, onClick) => div().id(id).h(24).px(8).flex().items_center().flex_none().rounded(RADIUS.md).text_size(TEXT.detail)
       .text_color(t.muted).opacity(usable ? 1 : shell().fade.disabled).on_mouse_down("left", stay)
       .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))

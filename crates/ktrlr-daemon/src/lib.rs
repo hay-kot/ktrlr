@@ -478,6 +478,8 @@ struct Inner {
     drive_watch: drive::DriveWatch,
     /// The same as `State::push`'s, for a stop that must not wait for the state.
     push_signal: Arc<push::Signal>,
+    /// `State::asks`' wake, for a stop that must not wait for the state lock.
+    asks_wake: Arc<asks::Wake>,
     file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
     /// Open CSV and TSV tables for `drive.table`.
@@ -621,6 +623,7 @@ impl Daemon {
         state.shares = share::Shares::new(options.share_clock.clone());
         let inner = Inner {
             push_signal: Arc::clone(&state.push.signal),
+            asks_wake: Arc::clone(&state.asks.wake),
             state: Mutex::new(state),
             router,
             config: live_config,
@@ -691,7 +694,8 @@ impl Daemon {
         *lock(&inner.config_watcher) = Some(watcher);
         // Before anything raises a notification: a new one replaces a held one about the same thing. The asks end first, so that
         // no note about one comes back.
-        asks::end_lost(&mut inner.state());
+        asks::at_start(&mut inner.state());
+        asks::start(&inner);
         push::restore(&inner);
         machines::start_manager(&inner);
         inner.forwards.open_ledger(&inner.options.paths.run_dir);

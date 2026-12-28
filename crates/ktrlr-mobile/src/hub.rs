@@ -174,6 +174,7 @@ pub(crate) struct Inner {
     evidence: Mutex<Evidence>,
     /// Held while the keys of one answer go to a terminal.
     answering: tokio::sync::Mutex<()>,
+    device_name: Mutex<Option<String>>,
     ask_retry: watch::Sender<AskRetry>,
     names: Mutex<crate::parts::Names>,
     /// Asks the connection's task to read the names again.
@@ -210,6 +211,7 @@ impl Hub {
             wake: Notify::new(),
             evidence: Mutex::new(Evidence::default()),
             answering: tokio::sync::Mutex::new(()),
+            device_name: Mutex::default(),
             ask_retry: watch::Sender::default(),
             names: Mutex::default(),
             unnamed: Notify::new(),
@@ -309,6 +311,12 @@ impl Hub {
 
     pub fn link(&self) -> LinkState {
         self.inner.state.lock().unwrap().link.clone()
+    }
+
+    /// The phone's name, which the daemon records with what the person answers. Call it before `start`: a link already open keeps the
+    /// name it said hello with.
+    pub fn set_device_name(&self, name: String) {
+        *self.inner.device_name.lock().unwrap() = Some(name).filter(|name| !name.trim().is_empty());
     }
 
     /// Writes the cache now. For an app that goes to the background, where the system can end it at any time.
@@ -662,7 +670,8 @@ impl Inner {
     async fn open_client(&self, what: &str) -> Result<(RpcClient, Notices), String> {
         let link = self.links.open().await.map_err(|e| format!("cannot reach the hub: {e}"))?;
         let (client, notices) = RpcClient::over(link);
-        client.hello().await.map_err(|e| format!("the hub did not say hello on the {what} connection: {}", e.message))?;
+        let device = self.device_name.lock().unwrap().clone();
+        client.hello_from(device).await.map_err(|e| format!("the hub did not say hello on the {what} connection: {}", e.message))?;
         Ok((client, notices))
     }
 

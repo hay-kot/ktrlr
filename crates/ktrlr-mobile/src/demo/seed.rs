@@ -139,10 +139,12 @@ fn pricing_page(world: &mut World) {
     let option = |label: &str, description: &str| json!({"label": label, "description": description});
     let ask = format!("{LOCAL}/ask-{}", world.next_id());
     world.asks.push(json!({
-        "id": ask, "machine": LOCAL, "session": id, "agent": "claude", "header": "Pricing",
-        "question": "Which plan should the page highlight?",
-        "options": [option("Home", "One cook, free"), option("Family", "Shared lists and meal plans"), option("Kitchen", "For supper clubs and classes")],
-        "status": "pending", "multi": false, "other": false, "created_at": rfc3339(now_ms() - 6 * MINUTE),
+        "id": ask, "machine": LOCAL, "session": id, "agent": "claude",
+        "questions": [{
+            "id": "q1", "header": "Pricing", "question": "Which plan should the page highlight?", "other": false,
+            "options": [option("Home", "One cook, free"), option("Family", "Shared lists and meal plans"), option("Kitchen", "For supper clubs and classes")],
+        }],
+        "status": "pending", "created_at": rfc3339(now_ms() - 6 * MINUTE),
     }));
 }
 

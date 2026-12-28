@@ -141,7 +141,6 @@ fn an_ask_of_several_questions_is_one_ask_with_one_answer_for_all_of_them() {
     assert_eq!(made["status"], "pending", "{made}");
     let asked: Vec<(&str, &str)> = made["questions"].as_array().unwrap().iter().map(|q| (q["id"].as_str().unwrap(), q["question"].as_str().unwrap())).collect();
     assert_eq!(asked, [("q1", "How should tags be stored?"), ("q2", "Which checks should run?"), ("q3", "Add a migration?")], "{made}");
-    assert_eq!((made["question"].as_str(), made["header"].as_str()), (Some("How should tags be stored?"), Some("Storage")), "the first question stays where a reader of one question looks");
     assert_eq!(s.json(&["ask", "list"])["asks"].as_array().unwrap().len(), 1, "three questions are one ask");
     let row = s.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().find(|row| row["source"] == "ask").cloned().expect("the ask's needs row");
     assert_eq!(row["title"], "An agent asks 3 questions", "{row}");
@@ -162,17 +161,15 @@ fn an_ask_of_several_questions_is_one_ask_with_one_answer_for_all_of_them() {
             {"id": "q2", "question": "Which checks should run?", "picked": ["Unit", "iOS"]},
             {"id": "q3", "question": "Add a migration?", "picked": ["No"]}])
     );
-    assert_eq!(answered["answer"], json!(["a view", "Unit", "iOS", "No"]));
 }
 
 #[test]
 fn an_ask_of_one_question_keeps_its_input_and_its_answer() {
     let s = Scratch::new();
     let made = s.json(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No::wait a day", "--header", "Release", "--wait", "0"]);
-    assert_eq!((made["question"].as_str(), made["header"].as_str(), made["other"].as_bool()), (Some("Ship it?"), Some("Release"), Some(true)), "{made}");
-    assert_eq!(made["options"], json!([{"label": "Yes"}, {"label": "No", "description": "wait a day"}]));
-    assert_eq!(made["questions"], json!([{"id": "q1", "question": "Ship it?", "header": "Release", "options": made["options"], "other": true}]), "{made}");
+    let options = json!([{"label": "Yes"}, {"label": "No", "description": "wait a day"}]);
+    assert_eq!(made["questions"], json!([{"id": "q1", "question": "Ship it?", "header": "Release", "options": options, "other": true}]), "{made}");
     let answered = s.json(&["ask", "answer", made["id"].as_str().unwrap(), "No"]);
-    assert_eq!((answered["status"].as_str(), answered["answer"].clone()), (Some("answered"), json!(["No"])), "{answered}");
+    assert_eq!((answered["status"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), json!(["No"])), "{answered}");
     assert_eq!(answered["answers"], json!([{"id": "q1", "question": "Ship it?", "header": "Release", "picked": ["No"]}]));
 }
