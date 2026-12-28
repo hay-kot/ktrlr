@@ -3125,24 +3125,31 @@ fn replaces_an_approved_message(inner: &Arc<Inner>, session: &str, agent: Option
 /// (`plain_for_agent`, `Attachments::verbatim`). This is the one place a guest's words reach an agent.
 /// Answers the id of the user row the message became, or none when it was queued: its row appears when it goes to the agent.
 ///
-/// `through` says who let the message through. An Editor's message, which no person approved, is written at once or refused, never queued:
-/// a queued one would go later, after the host may have lowered the guest. `LetThrough::Brake` is written only while the brake still holds,
-/// checked under the same state lock hold that puts the message in the agent's pipe. codex takes its approval policy and sandbox when its
-/// process starts, and a mode switch ends that process under the same lock, so a message in the pipe went to the process the brake judged.
-/// `LetThrough::Yes` skips the brake: a person at the host said yes to every mode for this share.
+/// `through` says who let the message through. An Editor's message, which no person approved, goes only while its ticket holds, checked
+/// under the same state lock hold that puts the message in the agent's pipe, also when it waited in the queue. `LetThrough::Brake` is
+/// written at once or refused, and only while the brake still holds: codex takes its approval policy and sandbox when its process starts,
+/// and a mode switch ends that process under the same lock, so a message in the pipe went to the process the brake judged.
+/// `LetThrough::Yes` skips the brake and may wait in the queue: a person at the host said yes to every mode for this share.
 ///
 /// `conversation` is the one the share is about. The approval ran off the state lock, so the slot may have moved to another conversation
 /// since (`/new`, `/resume`); the text then does not go there. A move between this check and the send is not caught.
-pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str, through: LetThrough) -> Result<Option<String>, RpcError> {
+pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conversation: Option<&str>, text: &str, through: &LetThrough) -> Result<Option<String>, RpcError> {
     still_holds(&inner.state(), session, agent, conversation)?;
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
-    if through == LetThrough::Person && queue::hold_until_turn_ends(inner, &input, true)?.is_some() {
+    let queued_as = match through {
+        LetThrough::Person => Some(None),
+        LetThrough::Yes(ticket) => Some(Some(ticket.as_str())),
+        LetThrough::Brake(_) => None,
+    };
+    if let Some(id) = queued_as
+        && queue::hold_until_turn_ends(inner, &input, true, id)?.is_some()
+    {
         return Ok(None);
     }
     let sender = match through {
         LetThrough::Person => Sender::Person,
-        LetThrough::Brake => Sender::Editor { brake: true },
-        LetThrough::Yes => Sender::Editor { brake: false },
+        LetThrough::Brake(ticket) => Sender::Editor { brake: true, ticket },
+        LetThrough::Yes(ticket) => Sender::Editor { brake: false, ticket },
     };
     send_item(inner, input, true, sender).map(|(_, became)| match became {
         Became::Item(id) => Some(id),
@@ -3150,8 +3157,8 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     })
 }
 
-/// Whether a message sent to conversation `key` now would wait in the queue instead of reaching the agent. A message that skips the
-/// host's approval never waits: the host's mode may change before it goes.
+/// Whether a message sent to conversation `key` now would wait in the queue instead of reaching the agent. A message the brake lets through
+/// never waits: the host's mode may change before it goes.
 pub(crate) fn send_would_wait(state: &State, key: &ConvKey) -> bool {
     queue::waits_for_turn_end(state, key) || queue::goes_before_a_message(state, key)
 }
@@ -3179,26 +3186,38 @@ pub(crate) fn can_take_message(inner: &Arc<Inner>, session: &str, agent: &str) -
     conversation_session(inner, session, Some(agent)).map(|_| ())
 }
 
-/// Who let a guest's message through to the agent (`send_approved`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who let a guest's message through to the agent (`send_approved`). An Editor's carries its ticket, which the share holds
+/// (`share::editor_may_write`): it goes only while the ticket does.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LetThrough {
     /// The host approved it.
     Person,
-    /// An Editor's, while the agent asks before it changes anything.
-    Brake,
-    /// An Editor's, after a person at the host said yes for the share.
-    Yes,
+    /// An Editor's, while the agent asks before it changes anything: written now or refused, never queued.
+    Brake(String),
+    /// An Editor's, after a person at the host said yes for the share: it goes as the host's own would, through the queue when the agent
+    /// holds it.
+    Yes(String),
+}
+
+impl LetThrough {
+    pub(crate) fn ticket(&self) -> Option<&str> {
+        match self {
+            LetThrough::Person => None,
+            LetThrough::Brake(ticket) | LetThrough::Yes(ticket) => Some(ticket),
+        }
+    }
 }
 
 /// Who a message comes from, which says what it waits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Sender {
+enum Sender<'a> {
     /// Goes behind the prompts that wait when the agent is about to take those.
     Person,
-    /// A guest's message that no person approved: written now or refused, and with `brake` only while the brake holds.
-    Editor { brake: bool },
+    /// A guest's message that no person approved, which goes only while its ticket holds. With `brake` it is written now or refused, and only
+    /// while the brake holds; without, a person said yes for the share and it waits behind the queue as `Person` does.
+    Editor { brake: bool, ticket: &'a str },
     /// A prompt whose turn in the queue has come.
-    Queue,
+    Queue { prompt: &'a str },
 }
 
 fn send_with(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool) -> Result<ConversationView, RpcError> {
@@ -3213,30 +3232,28 @@ enum Became {
 }
 
 /// `send_with`, and what the message became.
-fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, sender: Sender) -> Result<(ConversationView, Became), RpcError> {
-    let editor = match sender {
-        Sender::Editor { brake } => Some(brake),
-        Sender::Person | Sender::Queue => None,
+fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, sender: Sender<'_>) -> Result<(ConversationView, Became), RpcError> {
+    let braked = matches!(sender, Sender::Editor { brake: true, .. });
+    let ticket = match sender {
+        Sender::Editor { ticket, .. } => Some(ticket),
+        Sender::Queue { prompt } if crate::share::is_editor_prompt(prompt) => Some(prompt),
+        Sender::Person | Sender::Queue { .. } => None,
     };
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
     }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     // Before the agent starts for a message that cannot go: the check under the lock below is the one that counts.
-    if let Some(brake) = editor {
-        still_braked(&inner.state(), &slot.key, brake)?;
-    }
+    may_go(&inner.state(), &slot.key, braked, ticket)?;
     let attachments = Attachments { verbatim, ..Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())? };
     load(inner, &slot, agent)?;
     let from = turn_changes::before_send(inner, &slot.key);
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot)?;
-        if let Some(brake) = editor {
-            still_braked(&state, &slot.key, brake)?;
-        }
-        if sender == Sender::Person
+        may_go(&state, &slot.key, braked, ticket)?;
+        if matches!(sender, Sender::Person | Sender::Editor { brake: false, .. })
             && queue::goes_before_a_message(&state, &slot.key)
-            && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim)?
+            && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim, ticket)?
         {
             drop(state);
             end_unless_ready(inner, &slot.key);
@@ -3247,6 +3264,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
         // a replayed one, and the transcript kept the old item in its place.
         let id = format!("{MESSAGE_ID}{}", sessions::new_uuid());
+        if let Some(ticket) = ticket {
+            crate::share::editor_wrote(&mut state, ticket, &id);
+        }
         let conversation = entry(&mut state, &slot.key, agent);
         if verbatim {
             conversation.approved_items.insert(id.clone());
@@ -3381,16 +3401,25 @@ pub(crate) fn install_a_braked_conversation_that_cannot_steer(state: &mut State,
     conversation.host_check = Some(Ok(()));
 }
 
-/// Refuses an Editor's message when the message would wait in the queue, and with `brake` when the brake no longer holds.
-fn still_braked(state: &State, key: &ConvKey, brake: bool) -> Result<(), RpcError> {
+/// Refuses an Editor's message when its ticket no longer holds, and with `brake` when the brake no longer holds or the message would wait in
+/// the queue.
+fn may_go(state: &State, key: &ConvKey, brake: bool, ticket: Option<&str>) -> Result<(), RpcError> {
     let not_sent = |why: String| RpcError::new(ErrorKind::Conflict, format!("{why}, so the message was not sent"));
+    if let Some(ticket) = ticket {
+        crate::share::editor_may_write(state, ticket).map_err(not_sent)?;
+    }
     if brake {
         braking::brake(state, key).map_err(not_sent)?;
-    }
-    if send_would_wait(state, key) {
-        return Err(not_sent("the agent would hold the message until its turn ends".to_owned()));
+        if send_would_wait(state, key) {
+            return Err(not_sent("the agent would hold the message until its turn ends".to_owned()));
+        }
     }
     Ok(())
+}
+
+/// The queue of conversation `key` changed outside it: a share took back an Editor's message that waited there.
+pub(crate) fn queue_changed(state: &mut State, key: &ConvKey) {
+    publish_changed(state, key);
 }
 
 /// The process's stdin, starting it when none runs, with the state locked while that process still is the conversation's.
@@ -5849,7 +5878,7 @@ pub fn conversation_handlers(router: &mut Router) {
         if approved {
             input.text = plain_for_agent(&input.text);
         }
-        if let Some(view) = queue::hold_until_turn_ends(inner, &input, approved)? {
+        if let Some(view) = queue::hold_until_turn_ends(inner, &input, approved, None)? {
             return Ok(view);
         }
         send_with(inner, input, approved)
@@ -5950,12 +5979,12 @@ mod tests {
         install_a_braked_conversation_that_cannot_steer(&mut state, &key, true);
         assert_eq!(braking::brake(&state, &key), Ok(()), "the brake alone holds, so only the turn check can refuse");
         assert!(send_would_wait(&state, &key));
-        let refused = still_braked(&state, &key, true).unwrap_err();
+        let refused = may_go(&state, &key, true, None).unwrap_err();
         assert!(refused.message.contains("hold the message until its turn ends"), "{refused}");
 
         install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
         assert!(!send_would_wait(&state, &key));
-        assert!(still_braked(&state, &key, true).is_ok(), "with no turn running the message is written at once");
+        assert!(may_go(&state, &key, true, None).is_ok(), "with no turn running the message is written at once");
     }
 
     #[test]

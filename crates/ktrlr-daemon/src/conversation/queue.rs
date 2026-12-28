@@ -27,7 +27,12 @@ fn stamp() -> Timestamp {
 /// The waiting prompts of conversation `key`, as clients see them.
 pub(super) fn waiting(state: &crate::State, key: &ConvKey) -> Vec<QueuedMessage> {
     match state.sessions.queue(&key.session, &key.agent) {
-        Ok(rows) => rows.into_iter().filter(|row| row.state == QueueState::Waiting).map(message).collect(),
+        // An Editor's message whose ticket the share took back goes nowhere, so it is not shown either (`deliver_next` drops it).
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|row| row.state == QueueState::Waiting && (!crate::share::is_editor_prompt(&row.id) || crate::share::editor_may_write(state, &row.id).is_ok()))
+            .map(message)
+            .collect(),
         Err(e) => {
             tracing::warn!(conversation = %key.address(), "cannot read the queued prompts: {e}");
             Vec::new()
@@ -116,13 +121,17 @@ pub(super) fn put_back_first(inner: &Arc<Inner>, state: &mut crate::State, key: 
 /// front of the queue, so it is the next prompt written when the turn ends. A message that replaces an unsent one takes
 /// that item out of the conversation, as `send` does. None when `send` writes it as usual: the agent can steer, no turn
 /// runs, or the item it replaces is not there (`send` then fails with not_found).
-pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool) -> Result<Option<ConversationView>, RpcError> {
+/// `id` is an Editor's ticket (`share::editor_may_write`), which the row takes as its id; none for any other message.
+pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool, id: Option<&str>) -> Result<Option<ConversationView>, RpcError> {
     let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
-    let new = held(&key, machine, input, verbatim);
+    let new = held(&key, machine, input, verbatim, id);
     let mut state = inner.state();
     // The turn's end writes the head of the queue under the same lock, so a turn that ends after this check finds the row.
     if !waits_for_turn_end(&state, &key) || !replaced_is_there(&state, &key, input) {
         return Ok(None);
+    }
+    if let Some(id) = id {
+        crate::share::editor_may_write(&state, id).map_err(|why| RpcError::new(ErrorKind::Conflict, format!("{why}, so the message was not sent")))?;
     }
     state.sessions.queue_add(&new).map_err(store_error)?;
     put_first(&mut state, &key, &new.id)?;
@@ -132,9 +141,9 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
 }
 
 /// `input` as a row of the queue.
-fn held(key: &ConvKey, machine: String, input: &ConversationSendIn, verbatim: bool) -> QueuedPrompt {
+fn held(key: &ConvKey, machine: String, input: &ConversationSendIn, verbatim: bool, id: Option<&str>) -> QueuedPrompt {
     QueuedPrompt {
-        id: format!("{STEER_PREFIX}{}", sessions::new_uuid()),
+        id: id.map_or_else(|| format!("{STEER_PREFIX}{}", sessions::new_uuid()), str::to_owned),
         machine,
         session: key.session.clone(),
         agent: key.agent.clone(),
@@ -172,11 +181,11 @@ pub(super) fn goes_before_a_message(state: &crate::State, key: &ConvKey) -> bool
 
 /// Puts a sent message behind the prompts that wait, and answers its id there. None when the unsent message it replaces is not there:
 /// `send` then says so.
-pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Slot, input: &ConversationSendIn, verbatim: bool) -> Result<Option<String>, RpcError> {
+pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Slot, input: &ConversationSendIn, verbatim: bool, id: Option<&str>) -> Result<Option<String>, RpcError> {
     if !replaced_is_there(state, &slot.key, input) {
         return Ok(None);
     }
-    let new = held(&slot.key, slot.session.machine.clone(), input, verbatim);
+    let new = held(&slot.key, slot.session.machine.clone(), input, verbatim, id);
     state.sessions.queue_add(&new).map_err(store_error)?;
     take_replaced(inner, state, &slot.key, input)?;
     publish_changed(state, &slot.key);
@@ -353,8 +362,11 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
         conversation.queue_writing = false;
     }
     finish(&mut state, key, &prompt.id, item_of(prompt, &outcome));
+    // An Editor's message whose ticket the share took back is a card again, or dropped: it is no message the host failed to send.
+    let taken_back = crate::share::is_editor_prompt(&prompt.id) && crate::share::editor_may_write(&state, &prompt.id).is_err();
     if let Err(error) = outcome
         && not_sent_item(&error).is_none()
+        && !taken_back
     {
         park_as_not_sent(inner, &mut state, key, prompt, &error.message);
     }
@@ -376,7 +388,7 @@ fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<Str
         start: false,
         replaces: None,
     };
-    super::send_item(inner, input, prompt.verbatim, super::Sender::Queue).map(|(_, became)| match became {
+    super::send_item(inner, input, prompt.verbatim, super::Sender::Queue { prompt: &prompt.id }).map(|(_, became)| match became {
         super::Became::Item(id) | super::Became::Queued(id) => id,
     })
 }

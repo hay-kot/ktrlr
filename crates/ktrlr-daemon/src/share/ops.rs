@@ -297,6 +297,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             working: working(conversation.status),
             brake,
             editor_yes: None,
+            tickets: std::collections::BTreeMap::new(),
+            queue_moved: false,
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
@@ -521,6 +523,14 @@ fn role_of_word(word: &str) -> ShareRole {
 
 /// Writes the decision just made on proposal `proposal` to the sessions store. A failed write is logged and does not undo the decision: the
 /// proposal is approved in memory already, and a refused approval would leave the host unable to act on a guest's words.
+/// Logs an Editor's message that reached the agent as row `item` (`super::editor_wrote`).
+pub(super) fn log_written(state: &mut State, id: &str, proposal: &str, item: &str) {
+    log_decision(state, id, proposal, None);
+    if let Err(e) = state.sessions.set_share_decision_item(LOCAL, id, proposal, item) {
+        tracing::warn!("cannot log the row proposal {proposal} became: {e}");
+    }
+}
+
 fn log_decision(state: &mut State, id: &str, proposal: &str, on_behalf_of: Option<&str>) {
     let Some(row) = state.shares.hosted.get(id).and_then(|hosted| hosted.decision_row(proposal, on_behalf_of)) else { return };
     if let Err(e) = state.sessions.record_share_decision(&row) {
@@ -912,22 +922,22 @@ fn stop_by_role(inner: &Arc<Inner>, share: &str, guest: u8) {
 }
 
 /// What the role worker may send for proposal `proposal`, checked under the state lock: the Editor is still allowed in, and either a person
-/// at the host said yes for the share or the agent asks before it changes anything, and the agent would take the message now. A message
-/// that waited in a queue would go later, after the host may have lowered the guest or switched the mode, so it stays a card instead. The
-/// second answer says which of the two let it through, for the same checks again at the write.
-pub(super) fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<(ShareDecider, crate::conversation::LetThrough), RpcError> {
+/// at the host said yes for the share, or the agent asks before it changes anything and would take the message now. Without the yes a
+/// message that waited in a queue could go after a mode switch, so it stays a card instead. With it the message queues like the host's own,
+/// under a ticket that a lowered role takes back (`Hosted::take_back_tickets`). The second answer says whether the yes let it through.
+pub(super) fn role_may_send(state: &State, id: &str, proposal: &str, key: &ConvKey) -> Result<(ShareDecider, bool), RpcError> {
     let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
     let by = hosted.role_decider(proposal)?;
-    let through = if hosted.has_editor_yes() { crate::conversation::LetThrough::Yes } else { crate::conversation::LetThrough::Brake };
-    if through == crate::conversation::LetThrough::Brake
-        && let Err(why) = crate::conversation::brake(state, key)
-    {
+    if hosted.has_editor_yes() {
+        return Ok((by, true));
+    }
+    if let Err(why) = crate::conversation::brake(state, key) {
         return Err(conflict(why));
     }
     if crate::conversation::send_would_wait(state, key) {
         return Err(conflict("the agent would hold the message until its turn ends"));
     }
-    Ok((by, through))
+    Ok((by, false))
 }
 
 fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, digest: Option<&str>) -> Result<ShareView, RpcError> {
@@ -944,14 +954,14 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
     {
         hook();
     }
-    let mut through = crate::conversation::LetThrough::Person;
-    let text = {
+    let mut straight = None;
+    let (text, through) = {
         let mut state = inner.state();
         let (decided_by, on_behalf_of) = match by {
             Decide::Host { caller, on_behalf_of } => decider(&state, caller, on_behalf_of),
             Decide::Role => {
-                let (by, let_through) = role_may_send(&state, &id, proposal, &ConvKey::new(&session, &agent))?;
-                through = let_through;
+                let (by, yes) = role_may_send(&state, &id, proposal, &ConvKey::new(&session, &agent))?;
+                straight = Some(yes);
                 (by, None)
             }
         };
@@ -959,19 +969,42 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         let now = state.shares.now();
         let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
         let text = hosted.decide_checked(&id, proposal, digest, now, ProposalState::Approved, decided_by)?;
-        log_decision(&mut state, &id, proposal, on_behalf_of.as_deref());
-        text
+        // An Editor's message is logged when it reaches the agent (`editor_wrote`): until then a lowered role takes it back.
+        let through = match straight {
+            None => crate::conversation::LetThrough::Person,
+            Some(yes) => {
+                let ticket = hosted.new_ticket(proposal).ok_or_else(|| not_found(&id))?;
+                if yes { crate::conversation::LetThrough::Yes(ticket) } else { crate::conversation::LetThrough::Brake(ticket) }
+            }
+        };
+        if through.ticket().is_none() {
+            log_decision(&mut state, &id, proposal, on_behalf_of.as_deref());
+        }
+        (text, through)
     };
     let by_role = matches!(by, Decide::Role);
     if by_role && let Some(hook) = &inner.options.before_role_write {
         hook();
     }
-    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text, through);
+    let sent = crate::conversation::send_approved(inner, &session, &agent, conversation.as_deref(), &text, &through);
     let mut state = inner.state();
-    let finished = match state.shares.hosted.get_mut(&id) {
-        Some(hosted) => hosted.finish_approval(proposal, sent),
-        None => sent.map(|_| ()),
+    let mut failed_to_log = false;
+    let finished = match (state.shares.hosted.get_mut(&id), through.ticket()) {
+        (Some(hosted), None) => hosted.finish_approval(proposal, sent),
+        // Written (`editor_wrote` did the rest) or waiting in the queue under its ticket.
+        (Some(_), Some(_)) if sent.is_ok() => Ok(()),
+        // The ticket was taken back: the proposal is a card again, or dropped.
+        (Some(hosted), Some(ticket)) if !hosted.holds_ticket(ticket) => sent.map(|_| ()),
+        (Some(hosted), Some(ticket)) => {
+            hosted.drop_ticket(ticket);
+            failed_to_log = true;
+            hosted.finish_approval(proposal, sent)
+        }
+        (None, _) => sent.map(|_| ()),
     };
+    if failed_to_log {
+        log_decision(&mut state, &id, proposal, None);
+    }
     let item = state.shares.hosted.get(&id).and_then(|hosted| hosted.item_of(proposal));
     if let Some(item) = item
         && let Err(e) = state.sessions.set_share_decision_item(LOCAL, &id, proposal, &item)

@@ -351,6 +351,11 @@ struct Hosted {
     /// The person at the host who said yes to editors' messages going straight to the agent in every mode. It lives and ends with this
     /// share, so a new share asks again; only `share.role` sets it, and never back to none.
     editor_yes: Option<ShareDecider>,
+    /// Editors' messages on their way to the agent, by ticket: the guest and the proposal (`ticket_holds`). A message goes only while its
+    /// ticket is here, checked under the lock that writes it; lowering the guest, removing it or ending the share takes the ticket back.
+    tickets: BTreeMap<String, (u8, String)>,
+    /// A ticket of a message in the conversation's queue was taken back, so the host's queue has a row less (`publish_all`).
+    queue_moved: bool,
     ended: Option<(ShareEndReason, u64)>,
     /// The messages guests proposed, oldest first.
     proposals: Vec<Proposed>,
@@ -1250,10 +1255,19 @@ impl Shares {
 
 fn publish_all(state: &mut State, ids: impl IntoIterator<Item = String>) {
     let mut seen = HashSet::new();
+    let mut queues = Vec::new();
     for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
+        if let Some(hosted) = state.shares.hosted.get_mut(&id)
+            && std::mem::take(&mut hosted.queue_moved)
+        {
+            queues.push(ConvKey::new(&hosted.session, &hosted.agent));
+        }
         if let Some(view) = state.shares.view(&id) {
             state.hub.publish(Topic::Shares, "share.changed", json!({ "machine": sessions::LOCAL_MACHINE, "share": view }));
         }
+    }
+    for key in queues {
+        crate::conversation::queue_changed(state, &key);
     }
 }
 
@@ -1289,6 +1303,31 @@ pub(crate) fn conversation_closed(state: &mut State, key: Option<&ConvKey>) {
     let Some(key) = key else { return };
     let ids = state.shares.end_for(key.session(), Some(key.agent()), ShareEndReason::ConversationClosed);
     changed(state, ids);
+}
+
+/// The id prefix of an Editor's message on its way to the agent. The id is its ticket (`Hosted::tickets`), and a row of the conversation's
+/// queue with this prefix goes only while its ticket holds. A restart forgets every share, so no such row goes after one.
+const EDITOR_PROMPT: &str = "editor-";
+
+pub(crate) fn is_editor_prompt(id: &str) -> bool {
+    id.starts_with(EDITOR_PROMPT)
+}
+
+/// Whether the Editor's message with ticket `ticket` may reach the agent now. The conversation asks under the state lock hold that writes
+/// the message to the agent, so a guest lowered or removed, or a share that ended, before that write sends nothing.
+pub(crate) fn editor_may_write(state: &State, ticket: &str) -> Result<(), String> {
+    state.shares.hosted.values().find_map(|hosted| hosted.ticket_holds(ticket)).unwrap_or_else(|| Err("the share no longer lets this message through".to_owned()))
+}
+
+/// The Editor's message with ticket `ticket` became the conversation's row `item`, under the lock that wrote it. The decision is logged
+/// here, so the log holds each message that reached the agent and none that the share took back while it waited.
+pub(crate) fn editor_wrote(state: &mut State, ticket: &str, item: &str) {
+    let Some((id, proposal)) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.tickets.remove(ticket).map(|(_, proposal)| (id.clone(), proposal))) else { return };
+    if let Some(hosted) = state.shares.hosted.get_mut(&id) {
+        let _ = hosted.finish_approval(&proposal, Ok(Some(item.to_owned())));
+    }
+    ops::log_written(state, &id, &proposal, item);
+    changed(state, vec![id]);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1535,6 +1574,8 @@ mod tests {
             working: false,
             brake: Err("the test agent does not ask".to_owned()),
             editor_yes: None,
+            tickets: BTreeMap::new(),
+            queue_moved: false,
             ended: None,
             proposals: Vec::new(),
             next_proposal: 0,
@@ -2504,8 +2545,8 @@ mod tests {
         assert!(refused.message.contains("hold the message until its turn ends"), "{refused}");
 
         crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
-        let (by, through) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
-        assert_eq!((by.name.as_str(), through), ("Editor Alex", crate::conversation::LetThrough::Brake), "without the yes the send leans on the agent asking");
+        let (by, yes) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
+        assert_eq!((by.name.as_str(), yes), ("Editor Alex", false), "without the yes the send leans on the agent asking");
     }
 
     #[test]
@@ -2517,23 +2558,108 @@ mod tests {
         assert!(ops::role_may_send(&state, "sh-1", "p1", &key).is_err(), "the agent is not running, so it does not ask, and no person said yes");
     }
 
-    #[test]
-    fn with_the_yes_an_editors_message_goes_in_any_mode_but_never_waits_in_a_queue() {
+    /// An Editor's proposal that the role worker approved under a ticket, in a share with the yes, while a turn runs that cannot steer.
+    fn an_editors_message_with_a_ticket() -> (crate::State, ConvKey, String, u8) {
         let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
         shares.apply(propose_report("p1", "one"));
         shares.hosted.get_mut("sh-1").unwrap().editor_yes = Some(by("hayden"));
         let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
         state.shares = shares;
-        let (by, through) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
-        assert_eq!((by.name.as_str(), through), ("Editor Alex", crate::conversation::LetThrough::Yes), "the agent is not running, so it does not ask, and the yes lets it through");
-
         crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, true);
-        let refused = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap_err();
-        assert!(refused.message.contains("hold the message until its turn ends"), "a queued message would go after the host could lower the guest: {refused}");
-        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+        let (decider, yes) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
+        assert_eq!((decider.name.as_str(), yes), ("Editor Alex", true), "with the yes a message the agent would hold goes to the queue, as the host's own");
+        let now = state.shares.now();
+        let hosted = state.shares.hosted.get_mut("sh-1").unwrap();
+        hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, decider).unwrap();
+        let ticket = hosted.new_ticket("p1").unwrap();
+        let guest = hosted.guests[0].id;
+        assert!(is_editor_prompt(&ticket));
+        assert_eq!(editor_may_write(&state, &ticket), Ok(()));
+        (state, key, ticket, guest)
+    }
 
+    fn proposal_state(state: &crate::State) -> (ProposalState, bool) {
+        let view = &state.shares.hosted["sh-1"].proposals[0].view;
+        (view.state, view.decided_by.is_some())
+    }
+
+    #[test]
+    fn a_lowered_editors_queued_message_is_a_card_again_and_its_ticket_never_holds_again() {
+        let (mut state, _key, ticket, guest) = an_editors_message_with_a_ticket();
+        let now = state.shares.now();
+        let hosted = state.shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(guest, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
+        assert_eq!(proposal_state(&state), (ProposalState::Waiting, false), "the host decides it as a card");
+        assert_eq!(editor_may_write(&state, &ticket), Err("the share no longer lets this message through".to_owned()), "the write that comes later sends nothing");
+        assert!(state.shares.hosted["sh-1"].queue_moved, "the host's queue shows a row less");
+
+        let hosted = state.shares.hosted.get_mut("sh-1").unwrap();
+        hosted.set_role(guest, ShareRole::Editor, by("hayden"), None, now, "Priya").unwrap();
+        assert!(editor_may_write(&state, &ticket).is_err(), "raising the guest again gives no taken ticket back");
+    }
+
+    #[test]
+    fn a_viewer_a_removed_guest_or_an_ended_share_drops_the_queued_message() {
+        let removals: [(&str, fn(&mut crate::State, u8)); 3] = [
+            ("viewer", |state, guest| {
+                let now = state.shares.now();
+                state.shares.hosted.get_mut("sh-1").unwrap().set_role(guest, ShareRole::Viewer, by("hayden"), None, now, "Priya").unwrap();
+            }),
+            ("removed", |state, guest| {
+                let now = state.shares.now();
+                state.shares.hosted.get_mut("sh-1").unwrap().settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
+            }),
+            ("ended", |state, _| {
+                state.shares.end("sh-1", ShareEndReason::Stopped);
+            }),
+        ];
+        for (how, remove) in removals {
+            let (mut state, _key, ticket, guest) = an_editors_message_with_a_ticket();
+            remove(&mut state, guest);
+            assert_eq!(proposal_state(&state).0, ProposalState::Dropped, "{how}");
+            assert!(editor_may_write(&state, &ticket).is_err(), "{how}: the write that comes later sends nothing");
+        }
+    }
+
+    #[test]
+    fn a_ticket_does_not_hold_for_a_guest_that_is_no_editor_even_when_no_path_took_it_back() {
+        let (mut state, _key, ticket, _guest) = an_editors_message_with_a_ticket();
         state.shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Participant;
-        assert!(ops::role_may_send(&state, "sh-1", "p1", &key).unwrap_err().message.contains("no longer an Editor"), "lowering the role still stops it at once");
+        assert_eq!(editor_may_write(&state, &ticket), Err("the guest is no longer an Editor".to_owned()));
+        assert!(editor_may_write(&state, "editor-unknown").is_err(), "a ticket no share holds, as after a restart, never holds");
+        state.shares.hosted.get_mut("sh-1").unwrap().guests[0].role = ShareRole::Editor;
+        state.shares.end("sh-1", ShareEndReason::Stopped);
+        assert!(editor_may_write(&state, &ticket).is_err());
+    }
+
+    #[test]
+    fn the_written_message_logs_the_decision_once_with_its_row_and_takes_the_ticket() {
+        let (mut state, _key, ticket, _guest) = an_editors_message_with_a_ticket();
+        assert!(state.sessions.share_decisions(sessions::LOCAL_MACHINE, Some("sh-1"), None, 10).unwrap().is_empty(), "nothing is logged while it waits");
+        editor_wrote(&mut state, &ticket, "m-1");
+        let logged = state.sessions.share_decisions(sessions::LOCAL_MACHINE, Some("sh-1"), None, 10).unwrap();
+        assert_eq!(logged.iter().map(|row| (row.decided_kind.as_str(), row.decided_by.as_str(), row.item.as_deref())).collect::<Vec<_>>(), [("role", "Editor Alex", Some("m-1"))]);
+        assert_eq!(state.shares.hosted["sh-1"].proposals[0].view.item.as_deref(), Some("m-1"));
+        assert!(editor_may_write(&state, &ticket).is_err(), "a ticket writes once");
+    }
+
+    #[test]
+    fn without_the_yes_lowering_takes_the_ticket_back_too() {
+        let (mut shares, key, _queue) = shares_with_an_editor(Ok(()));
+        shares.apply(propose_report("p1", "one"));
+        let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        state.shares = shares;
+        crate::conversation::install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+        let (decider, yes) = ops::role_may_send(&state, "sh-1", "p1", &key).unwrap();
+        assert!(!yes);
+        let now = state.shares.now();
+        let hosted = state.shares.hosted.get_mut("sh-1").unwrap();
+        hosted.decide_checked("sh-1", "p1", None, now, ProposalState::Approved, decider).unwrap();
+        let ticket = hosted.new_ticket("p1").unwrap();
+        let guest = hosted.guests[0].id;
+        hosted.set_role(guest, ShareRole::Participant, by("hayden"), None, now, "Priya").unwrap();
+        assert!(editor_may_write(&state, &ticket).is_err(), "a lowering between the decision and the write sends nothing");
+        assert_eq!(proposal_state(&state), (ProposalState::Waiting, false));
     }
 
     #[test]
@@ -3297,10 +3423,10 @@ mod tests {
             "the queue is entered from `conversation.send` and from send_approved alone"
         );
         let queue = non_test_code(include_str!("../conversation/queue.rs"));
-        assert!(queue.contains("send_item(inner, input, prompt.verbatim, super::Sender::Queue)"), "a queued prompt is written with the mark it was queued with");
+        assert!(queue.contains("send_item(inner, input, prompt.verbatim, super::Sender::Queue { prompt: &prompt.id })"), "a queued prompt is written with the mark it was queued with");
         assert_eq!(queue.matches("verbatim: false").count(), 1, "only the person's own queued prompt is not verbatim");
         let conversation = non_test_code(include_str!("../conversation/mod.rs"));
-        assert!(conversation.contains("hold_until_turn_ends(inner, &input, true)"), "an approved message is queued as verbatim");
+        assert!(conversation.contains("hold_until_turn_ends(inner, &input, true, id)"), "an approved message is queued as verbatim");
     }
 
     /// If `chars[at..]` starts a comment, a string or a character literal, the index after it.
@@ -3888,7 +4014,7 @@ mod tests {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" | "chat.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
-                "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images"],
+                "mod.rs" => &["ConvKey", "items_and_status", "image_sources", "images", "queue_changed"],
                 _ => &[
                     "ConvKey",
                     "items_and_status",

@@ -215,6 +215,32 @@ impl Hosted {
         }
     }
 
+    /// A ticket for the Editor's proposal `proposal`, which the role worker approved (`super::editor_may_write`).
+    pub(super) fn new_ticket(&mut self, proposal: &str) -> Option<String> {
+        let guest = self.proposals.iter().find(|p| p.view.id == proposal)?.view.guest;
+        let ticket = format!("{}{}", super::EDITOR_PROMPT, sessions::new_uuid());
+        self.tickets.insert(ticket.clone(), (guest, proposal.to_owned()));
+        Some(ticket)
+    }
+
+    pub(super) fn holds_ticket(&self, ticket: &str) -> bool {
+        self.tickets.contains_key(ticket)
+    }
+
+    pub(super) fn drop_ticket(&mut self, ticket: &str) {
+        self.tickets.remove(ticket);
+    }
+
+    /// None when `ticket` is not this share's.
+    pub(super) fn ticket_holds(&self, ticket: &str) -> Option<Result<(), String>> {
+        let (guest, _) = self.tickets.get(ticket)?;
+        if self.ended.is_some() {
+            return Some(Err("the share has ended".to_owned()));
+        }
+        let editor = self.guests.iter().any(|g| g.id == *guest && g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor);
+        Some(if editor { Ok(()) } else { Err("the guest is no longer an Editor".to_owned()) })
+    }
+
     /// Sets the role of guest `guest` and tells it. The caller holds the state lock, so a proposal that arrives after this is judged by
     /// the new role. Lowering to viewer drops what the guest has waiting and says so; raising a role releases nothing that waits. A guest
     /// that is only requesting has no welcome yet and reads its role from the welcome that `share.allow` sends, so it gets no frame.
@@ -244,6 +270,9 @@ impl Hosted {
             && let Some(out) = &found.out
         {
             out.push(HostMsg::Role { role: wire_role(role), can, by: host.to_owned() });
+        }
+        if role != ShareRole::Editor {
+            self.take_back_tickets(|p| p.guest == guest);
         }
         if role == ShareRole::Viewer {
             self.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);

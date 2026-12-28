@@ -247,6 +247,10 @@ impl Hosted {
 
     /// Moves every waiting proposal that `pick` takes to `state`. `announce` tells the guests. Answers whether any moved.
     pub(super) fn settle_waiting(&mut self, now: u64, pick: impl Fn(&ShareProposal) -> bool, state: ProposalState, announce: bool) -> bool {
+        // A dropped guest's or share's messages that wait for the agent under a ticket are dropped with the cards.
+        if state == ProposalState::Dropped {
+            self.take_back_tickets(&pick);
+        }
         let mut moved = false;
         for at in 0..self.proposals.len() {
             let settled = self.next_settled();
@@ -266,6 +270,26 @@ impl Hosted {
             self.trim_decided();
         }
         moved
+    }
+
+    /// Takes back the tickets of the proposals `pick` names. Each message that has not reached the agent is a card again, waiting for the
+    /// host, and its author hears it. Answers whether a ticket was taken.
+    pub(super) fn take_back_tickets(&mut self, pick: impl Fn(&ShareProposal) -> bool) -> bool {
+        let taken: Vec<String> = self.tickets.iter().filter(|(_, (_, proposal))| self.proposals.iter().any(|p| p.view.id == *proposal && pick(&p.view))).map(|(ticket, _)| ticket.clone()).collect();
+        for ticket in &taken {
+            let Some((_, proposal)) = self.tickets.remove(ticket) else { continue };
+            let Some(at) = self.proposals.iter().position(|p| p.view.id == proposal && p.view.state == ProposalState::Approved && p.view.item.is_none()) else { continue };
+            let back = &mut self.proposals[at];
+            back.settled = None;
+            back.view.state = ProposalState::Waiting;
+            back.view.by_role = false;
+            back.view.decided_by = None;
+            back.view.decided_at = None;
+            back.view.not_sent = None;
+            self.tell(&self.proposals[at]);
+        }
+        self.queue_moved |= !taken.is_empty();
+        !taken.is_empty()
     }
 
     /// A guest takes back one of its own waiting proposals.

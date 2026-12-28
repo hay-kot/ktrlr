@@ -2905,6 +2905,91 @@ fn an_approved_message_queued_behind_a_turn_goes_out_once_and_behind_the_plain_t
 }
 
 #[test]
+fn with_the_yes_an_editors_message_waits_in_the_queue_and_a_lowered_role_or_an_ended_share_takes_it_back() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let agent = executable(&host.paths.config_home.join("bin/gemini"), HOLDING_ACP);
+    let shared = in_conversation_view(&host, &mut hconn, &agent.to_string_lossy());
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle");
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", agent.display())).map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    let queued = |v: &Value| v["queue"].as_array().map_or(0, Vec::len);
+    hconn.call("conversation.send", json!({"session": shared, "text": "one"})).unwrap();
+    wait_for("the agent reads the first prompt", || prompts().len() == 1);
+
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": made["code"], "name": "Alex Kim"})).unwrap();
+    let mut p = Pair { share: made["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared };
+    let (gid, _) = p.live("Alex Kim");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "editor", "straight_to_agent": true})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["can"].as_array().is_some_and(|can| can.contains(&json!("send"))));
+
+    let two = p.propose("two");
+    let approved = p.host_sees(&two, "approved");
+    assert_eq!((proposal_in(&approved, &two)["decided_by"]["kind"].as_str(), proposal_in(&approved, &two)["item"].is_null()), (Some("role"), true), "{approved}");
+    let waits = conversation_until(&mut p.hconn, &p.shared, |v| queued(v) == 1);
+    assert!(waits["queue"][0]["text"].as_str().is_some_and(|text| text.contains("Alex Kim")), "it waits in the queue under the Editor's name: {waits}");
+    let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+    assert_eq!(log["decisions"], json!([]), "nothing is logged before it reaches the agent: {log}");
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
+    let card = p.host_sees(&two, "waiting");
+    assert!(proposal_in(&card, &two)["decided_by"].is_null(), "lowering the role makes it a card for the host again: {card}");
+    conversation_until(&mut p.hconn, &p.shared, |v| queued(v) == 0);
+    std::fs::write(format!("{}.go1", agent.display()), "").unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle");
+    assert_eq!(prompts().len(), 1, "the turn ended and the agent never got it: {:?}", prompts());
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "editor"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["can"].as_array().is_some_and(|can| can.contains(&json!("send"))));
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": "four"})).unwrap();
+    wait_for("the agent reads the host's next prompt", || prompts().len() == 2);
+    let three = p.propose("three");
+    p.host_sees(&three, "approved");
+    conversation_until(&mut p.hconn, &p.shared, |v| queued(v) == 1);
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+    share_until(&mut p.hconn, &p.share, |v| listed(v).iter().any(|x| x["id"] == three.as_str() && x["state"] == "dropped"));
+    conversation_until(&mut p.hconn, &p.shared, |v| queued(v) == 0);
+    std::fs::write(format!("{}.go2", agent.display()), "").unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle");
+    assert_eq!(prompts().len(), 2, "an ended share's queued message never reaches the agent: {:?}", prompts());
+    let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+    assert_eq!(log["decisions"], json!([]), "{log}");
+}
+
+#[test]
+fn with_the_yes_an_editors_message_queued_behind_a_turn_goes_when_the_turn_ends_and_is_logged_then() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let agent = executable(&host.paths.config_home.join("bin/gemini"), HOLDING_ACP);
+    let shared = in_conversation_view(&host, &mut hconn, &agent.to_string_lossy());
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle");
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", agent.display())).map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    hconn.call("conversation.send", json!({"session": shared, "text": "one"})).unwrap();
+    wait_for("the agent reads the first prompt", || prompts().len() == 1);
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": made["code"], "name": "Alex Kim"})).unwrap();
+    let mut p = Pair { share: made["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared };
+    let (gid, _) = p.live("Alex Kim");
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "editor", "straight_to_agent": true})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["can"].as_array().is_some_and(|can| can.contains(&json!("send"))));
+    let two = p.propose("two");
+    p.host_sees(&two, "approved");
+    std::fs::write(format!("{}.go1", agent.display()), "").unwrap();
+    wait_for("the queued message goes when the turn ends", || prompts().len() == 2);
+    assert!(prompts()[1].contains(&serde_json::to_string(&from_guest("Alex Kim", "two")).unwrap().trim_matches('"').to_owned()), "{:?}", prompts());
+    let log = test_support::wait_for_some("the decision is logged with its row", || {
+        let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+        log["decisions"].as_array().filter(|rows| rows.len() == 1 && rows[0]["item"].is_string()).map(|rows| rows[0].clone())
+    });
+    assert_eq!((log["decided_by"]["kind"].as_str(), log["decided_by"]["name"].as_str(), log["guest_role"].as_str()), (Some("role"), Some("Editor Alex Kim"), Some("editor")), "{log}");
+    std::fs::write(format!("{}.go2", agent.display()), "").unwrap();
+}
+
+#[test]
 fn an_approve_with_a_digest_of_other_text_sends_nothing_and_the_digest_is_the_sha256_of_what_the_agent_gets() {
     let mut p = joined_pair("Alex Kim");
     p.live("Alex Kim");
