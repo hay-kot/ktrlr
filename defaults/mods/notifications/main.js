@@ -18,8 +18,6 @@ const UNREAD_BAR = 2;
 // How far the list fades out over its bottom edge while more rows wait below.
 const FADE_HEIGHT = 32;
 const LIMIT = 200;
-// Agents mark the answer they would pick at the end of its label.
-const RECOMMENDED = " (Recommended)";
 // The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
 const FILTER_KEY = "notifications.filter";
 const UNREAD_ONLY_KEY = "notifications.unreadOnly";
@@ -141,6 +139,11 @@ export default class Notifications extends View {
     if (ids.length > 0) daemonCall("notification.read", { ids });
     closeOverlay(props().overlay);
   }
+  // The question on its full card. The row stays unread: nobody answered yet.
+  openAsk(ask) {
+    run("needs_you.open", { ask: ask.id });
+    closeOverlay(props().overlay);
+  }
   // Marks an entry read without going anywhere: it stays in the list, read.
   dismiss(entry, cx) {
     daemonCall("notification.read", { ids: entry.rows.map(m => m.id) });
@@ -153,7 +156,7 @@ export default class Notifications extends View {
       this.load(cx);
     });
   }
-  skip(ask, cx) {
+  decline(ask, cx) {
     cx.spawn(async (cx) => {
       await daemonCall("ask.cancel", { id: ask.id });
       this.load(cx);
@@ -169,23 +172,23 @@ export default class Notifications extends View {
   key(e, cx) {
     const m = e.modifiers ?? {};
     if (this.searching || !this.keyed || !/^[1-9]$/.test(e.key) || m.platform || m.control || m.alt) return;
-    const { ask, entry } = this.keyed;
+    const { ask } = this.keyed;
     const [question] = ask.questions;
     const options = question.options ?? [];
     const at = Number(e.key) - 1;
     if (at < options.length) this.choose(ask, options[at].label, cx);
-    else if (at === options.length && question.other !== false) this.open(entry);
+    else if (at === options.length) this.openAsk(ask);
     else return;
     cx.stop_propagation();
   }
-  // The ask's answers under its row, one full-width row each. Reply goes to the session, where an answer is typed,
-  // and so does an ask of several questions, which one row has no room for.
-  askChoices(t, ask, entry) {
+  // The ask's answers under its row, one full-width row each. What needs more room is in Needs you: the details and links, typed
+  // words, a note, a reply, and an ask of several questions.
+  askChoices(t, ask) {
     const [question] = ask.questions;
     const several = ask.questions.length > 1;
     const multi = !several && question.multi === true;
     const picks = this.askPicks.get(ask.id) ?? [];
-    if (!several) this.keyed ??= { ask, entry };
+    if (!several) this.keyed ??= { ask };
     const keys = this.keyed?.ask.id === ask.id;
     const press = onClick => (_e, cx) => { cx.stop_propagation(); onClick(cx); };
     const stay = (_e, cx) => cx.stop_propagation();
@@ -200,15 +203,19 @@ export default class Notifications extends View {
       .when(on, el => el.child(svg("icons/ui/check.svg").size(14).flex_none().mt(2).text_color(t.foreground)));
     const options = several ? [] : question.options ?? [];
     const rows = options.map((o, i) => {
-      const recommended = o.label.endsWith(RECOMMENDED);
-      const label = recommended ? o.label.slice(0, -RECOMMENDED.length) : o.label;
       return row(`ask-${ask.id}-${i}`, i, picks.includes(o.label), cx => this.choose(ask, o.label, cx), v_flex().flex_1().min_w(0)
-        .child(h_flex().flex_wrap().items_baseline().gap(6).child(div().min_w(0).child(label))
-          .when(recommended, el => el.child(div().flex_none().text_size(TEXT.detail).font_semibold().text_color(t.muted).child("Recommended"))))
+        .child(h_flex().flex_wrap().items_baseline().gap(6).child(div().min_w(0).child(o.label))
+          .when(o.recommended === true, el => el.child(div().flex_none().text_size(TEXT.detail).font_semibold().text_color(t.muted).child("Recommended"))))
         .when(Boolean(o.description), el => el.child(div().text_size(TEXT.detail).text_color(t.muted).child(o.description))));
     });
-    if (several && ask.session) rows.push(row(`ask-${ask.id}-open`, 0, false, () => this.open(entry), div().flex_1().min_w(0).child(`Answer ${ask.questions.length} questions`)));
-    if (!several && question.other !== false) rows.push(row(`ask-${ask.id}-reply`, options.length, false, () => this.open(entry), div().flex_1().min_w(0).child("Reply in the session")));
+    if (several) {
+      rows.push(row(`ask-${ask.id}-open`, 0, false, () => this.openAsk(ask), div().flex_1().min_w(0).child(`Answer ${ask.questions.length} questions`)));
+    } else {
+      const links = ask.links?.length ?? 0;
+      const more = [ask.body && "details", links > 0 && (links === 1 ? "1 link" : `${links} links`), "note", "reply"].filter(Boolean).join(", ");
+      rows.push(row(`ask-${ask.id}-more`, options.length, false, () => this.openAsk(ask), v_flex().flex_1().min_w(0)
+        .child("More in Needs you").child(div().text_size(TEXT.detail).text_color(t.muted).child(more[0].toUpperCase() + more.slice(1)))));
+    }
     const quiet = (id, label, usable, onClick) => div().id(id).h(24).px(8).flex().items_center().flex_none().rounded(RADIUS.md).text_size(TEXT.detail)
       .text_color(t.muted).opacity(usable ? 1 : shell().fade.disabled).on_mouse_down("left", stay)
       .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
@@ -216,7 +223,7 @@ export default class Notifications extends View {
     return v_flex().id(`ask-${ask.id}`).pt(6).gap(4)
       .children(rows)
       .child(h_flex().id(`ask-${ask.id}-foot`).justify_end().gap(4)
-        .child(quiet(`ask-${ask.id}-skip`, "Skip", true, cx => this.skip(ask, cx)))
+        .child(quiet(`ask-${ask.id}-decline`, "Decline", true, cx => this.decline(ask, cx)))
         .when(multi, el => el.child(quiet(`ask-${ask.id}-answer`, "Answer", picks.length > 0, cx => this.answer(ask, picks, cx))
           .border_1().border_color(t.border).text_color(t.foreground))));
   }
@@ -310,7 +317,7 @@ export default class Notifications extends View {
           .when(count > 1, el => el.child(div().flex_none().px(5).rounded(RADIUS.control).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
           .child(when))
         .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail)))
-        .when(Boolean(ask), el => el.child(this.askChoices(t, ask, entry))));
+        .when(Boolean(ask), el => el.child(this.askChoices(t, ask))));
   }
   dayHeader(t, label) {
     return div().id(`notif-day-${label}`).h(24).px(INSET).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);

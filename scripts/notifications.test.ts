@@ -120,13 +120,13 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   ];
   const tree = view.render({ notify() {} });
   const choices = find(tree, "ask-box/ask-1");
-  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-reply", "ask-box/ask-1-foot"]);
+  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-more", "ask-box/ask-1-foot"]);
   for (const row of choices.nodes.slice(0, 3)) {
     expect(row.calls.w_full).toBeDefined();
     expect(row.calls.bg).toEqual(["foreground/wash"]);
     expect(row.calls.border_1).toBeDefined();
   }
-  expect(find(tree, "ask-box/ask-1-skip")).toBeDefined();
+  expect(find(tree, "ask-box/ask-1-decline")).toBeDefined();
   let spawned: any;
   choices.nodes[1].calls.on_click[0](null, { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} });
   spawned({ spawn() {}, notify() {} });
@@ -142,12 +142,13 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(calls.at(-1)).toEqual(["ask.answer", { id: "box/ask-1", answer: ["Join table"] }]);
   ran.length = 0;
   view.key({ key: "3" }, cx);
-  expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
+  expect(ran).toEqual([["needs_you.open", { ask: "box/ask-1" }]]);
+  expect(calls.some(([method]) => method === "notification.read")).toBe(false);
   view.rows = [{ ...askRow, read_at: "2026-12-08T12:01:00Z" }];
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
 });
 
-test("an ask of several questions is not answered from its row, which opens the session instead", () => {
+test("an ask of several questions is not answered from its row, which opens Needs you instead", () => {
   const view = new Notifications();
   view.init({}, cx0);
   view.rows = [{ id: "4", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks asks 2 questions", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null }];
@@ -157,7 +158,24 @@ test("an ask of several questions is not answered from its row, which opens the 
   ran.length = 0;
   view.key({ key: "1" }, { stop_propagation() {}, notify() {}, spawn() { throw new Error("a number key answered one of several questions"); } });
   choices.nodes[0].calls.on_click[0](null, { stop_propagation() {}, notify() {} });
-  expect(ran).toEqual([["nav.go", { session: "box/s-1" }]]);
+  expect(ran).toEqual([["needs_you.open", { ask: "box/ask-3" }]]);
+});
+
+const words = (el: any): string[] => typeof el === "string" ? [el] : (el?.nodes ?? []).flatMap(words);
+
+test("the flag marks the recommended answer, its label stays as it came, and the last row names what Needs you has", () => {
+  const view = new Notifications();
+  view.init({}, cx0);
+  view.rows = [{ id: "6", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null }];
+  const options = [{ label: "A", recommended: true }, { label: "B (Recommended)" }];
+  const ask = { id: "box/ask-6", machine: "box", session: "box/s-1", body: "Why", links: [{ url: "https://x" }], questions: [{ question: "How?", other: false, options }] };
+  view.asks = [ask];
+  const [first, second, more] = find(view.render({ notify() {} }), "ask-box/ask-6").nodes;
+  expect(words(first)).toEqual(["1", "A", "Recommended"]);
+  expect(words(second)).toEqual(["2", "B (Recommended)"]);
+  expect(words(more)).toEqual(["3", "More in Needs you", "Details, 1 link, note, reply"]);
+  view.asks = [{ ...ask, body: undefined, links: [] }];
+  expect(words(find(view.render({ notify() {} }), "ask-box/ask-6-more"))).toEqual(["3", "More in Needs you", "Note, reply"]);
 });
 
 test("an ask without questions, from a machine with an older ktrl, leaves the bell and the other asks working", () => {
