@@ -224,7 +224,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         // An ask goes to its session's machine; one with no session to the machine it names.
         "ask.create" if params.get("session").and_then(Value::as_str).is_some() => by_reference(inner, method, "session", params),
         "ask.create" => by_machine(inner, method, params),
-        "ask.wait" | "ask.answer" | "ask.cancel" | "ask.withdraw" => by_reference(inner, method, "id", params),
+        "ask.wait" | "ask.answer" | "ask.reply" | "ask.cancel" | "ask.withdraw" => by_reference(inner, method, "id", params),
         "run.list" => list_runs(inner, caller, params),
         "share.list" => list_shares(inner, caller, params),
         "share.decisions" => share_decisions(inner, params),
@@ -1030,7 +1030,10 @@ fn list_asks(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
     }
     let keep = |_: &Value| true;
     let how = Merge { method: "ask.list", key: "asks", qualify_row: qualify::ask_row, cached: |_, _| None, keep: &keep };
-    Routed::Done(merged(inner, caller, wanted.as_deref(), &own, &own, &how).map(|(asks, machines)| json!({ "asks": asks, "machines": machines })))
+    Routed::Done(merged(inner, caller, wanted.as_deref(), &own, &own, &how).map(|(mut asks, machines)| {
+        crate::asks::fit_merged_list(&mut asks);
+        json!({ "asks": asks, "machines": machines })
+    }))
 }
 
 /// What differs between the lists the hub merges: the rows' key in a reply, how a remote's row is qualified, where its cached rows are, and which of them a filter keeps.

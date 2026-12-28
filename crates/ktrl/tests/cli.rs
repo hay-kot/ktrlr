@@ -164,6 +164,53 @@ fn an_ask_of_several_questions_is_one_ask_with_one_answer_for_all_of_them() {
 }
 
 #[test]
+fn the_command_line_gives_an_ask_its_recommendation_links_and_body_and_sends_words_back() {
+    let s = Scratch::new();
+    let made = s.json(&[
+        "ask",
+        "create",
+        "Ship it?",
+        "--option",
+        "Yes",
+        "--option",
+        "No",
+        "--recommend",
+        "No",
+        "--body",
+        "**Friday**",
+        "--link",
+        "https://example.com/a::b::Notes",
+        "--link",
+        "http://[::1]:8/x::Local",
+        "--link",
+        "https://example.com/bare",
+        "--wait",
+        "0",
+    ]);
+    assert_eq!(made["questions"][0]["options"], json!([{"label": "Yes"}, {"label": "No", "recommended": true}]), "{made}");
+    let links = json!([{"url": "https://example.com/a", "title": "b::Notes"}, {"url": "http://[::1]:8/x", "title": "Local"}, {"url": "https://example.com/bare"}]);
+    assert_eq!((&made["links"], made["body"].as_str()), (&links, Some("**Friday**")), "{made}");
+    let id = made["id"].as_str().unwrap();
+    let replied = s.json(&["ask", "reply", id, "Which branch?"]);
+    assert_eq!((replied["status"].as_str(), replied["note"].as_str()), (Some("replied"), Some("Which branch?")), "{replied}");
+    assert_eq!(s.json(&["ask", "wait", id, "--wait", "0"]), replied);
+
+    let input = s.path("questions.json");
+    std::fs::write(&input, json!([{"question": "Go?", "options": [{"label": "Yes", "recommended": true}, {"label": "No"}]}]).to_string()).unwrap();
+    let made = s.json(&["ask", "create", "--input", input.to_str().unwrap(), "--link", "https://example.com/a", "--body", "why", "--wait", "0"]);
+    assert_eq!((made["questions"][0]["options"][0]["recommended"].as_bool(), made["body"].as_str(), made["links"].as_array().map(Vec::len)), (Some(true), Some("why"), Some(1)), "{made}");
+    let skipped = s.json(&["ask", "cancel", made["id"].as_str().unwrap(), "--note", "not now"]);
+    assert_eq!(skipped["note"], "not now", "{skipped}");
+
+    let made = s.json(&["ask", "create", "Sure?", "--option", "Yes", "--option", "No", "--wait", "0"]);
+    let answered = s.json(&["ask", "answer", made["id"].as_str().unwrap(), "Yes", "--note", "go on"]);
+    assert_eq!((answered["status"].as_str(), answered["note"].as_str()), (Some("answered"), Some("go on")), "{answered}");
+
+    let refused = s.run(&["ask", "create", "Go?", "--option", "Yes", "--option", "No", "--link", "notes.md", "--wait", "0"]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("http or https"), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn an_ask_of_one_question_keeps_its_input_and_its_answer() {
     let s = Scratch::new();
     let made = s.json(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No::wait a day", "--header", "Release", "--wait", "0"]);

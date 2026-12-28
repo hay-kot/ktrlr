@@ -164,6 +164,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("workspace.show", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("workspace.update", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("ask.answer", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
+    ("ask.reply", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("ask.cancel", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("ask.wait", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),
     ("ask.withdraw", "the id carries the machine (`box/ask-1a2b3c4d`); the hub routes it"),

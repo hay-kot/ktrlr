@@ -45,9 +45,9 @@ pub fn add_task_input_flag(create: Command) -> Command {
 }
 
 /// The flags that describe the one question of an ask. With `--input` the JSON holds the questions.
-const ASK_FLAGS: [&str; 5] = ["question", "header", "options", "multi", "other"];
-/// What the command line still says of an ask from `--input`: who asks and how long the call waits.
-const ASK_CALL_FLAGS: [&str; 4] = ["machine", "session", "wait", "terminal"];
+const ASK_FLAGS: [&str; 6] = ["question", "header", "options", "multi", "other", "recommend"];
+/// What the command line still says of an ask from `--input`: everything that is not one of its questions.
+const ASK_CALL_FLAGS: [&str; 9] = ["machine", "session", "agent", "wait", "terminal", "expires", "body", "links", "outlives_session"];
 
 /// Adds `--input` to `ask create`.
 pub fn add_ask_input_flag(create: Command) -> Command {
@@ -62,10 +62,8 @@ pub fn ask_create(create: &ArgMatches, source: &str) -> Result<Value, RpcError> 
     if let Some(flag) = ASK_FLAGS.iter().find(|id| create.value_source(id) == Some(ValueSource::CommandLine)) {
         return Err(invalid(format!("--input gives the questions: drop the {flag} argument, or put it in the JSON")));
     }
-    let mut flags = json!({ "wait": create.get_one::<f64>("wait") });
-    for key in ["machine", "session", "terminal"] {
-        flags[key] = json!(create.get_one::<String>(key));
-    }
+    let flags = AskCreateIn::from_arg_matches(create).map_err(|e| invalid(e.to_string()))?;
+    let flags = serde_json::to_value(flags).map_err(|e| invalid(e.to_string()))?;
     check_ask(&read_source(source)?, &flags)
 }
 

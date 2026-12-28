@@ -28778,3 +28778,42 @@ fn a_recycle_drops_unsent_messages_before_its_last_look_at_core() {
     wait_until("the daemon to stop serving", || h.serving.is_finished());
     assert!(!unsent.exists());
 }
+
+#[test]
+fn an_ask_that_outlives_its_session_stays_over_an_agent_close_a_stop_a_delete_and_restarts() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work"), "agent": "claude"}));
+    let ask = |conn: &mut Conn, outlives: bool| {
+        let input = json!({"session": id, "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "outlives_session": outlives, "wait": 0});
+        let made = conn.call("ask.create", input).unwrap();
+        assert_eq!((made["agent"].as_str(), made["session_name"].as_str()), (Some("claude"), Some("Fix menu")), "{made}");
+        made["id"].as_str().unwrap().to_owned()
+    };
+    let read = |conn: &mut Conn, ask: &str| conn.call("ask.wait", json!({"id": ask, "wait": 0})).unwrap();
+    let status = |conn: &mut Conn, ask: &str| read(conn, ask)["status"].as_str().unwrap().to_owned();
+    let lasting = ask(&mut conn, true);
+
+    let closed = ask(&mut conn, false);
+    conn.call("conversation.close", json!({"session": id, "agent": "claude"})).unwrap();
+    assert_eq!((status(&mut conn, &closed), status(&mut conn, &lasting)), ("cancelled".into(), "pending".into()), "an agent close");
+
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "claude"})).unwrap();
+    let stopped = ask(&mut conn, false);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!((status(&mut conn, &stopped), status(&mut conn, &lasting)), ("cancelled".into(), "pending".into()), "a stop");
+
+    h.restart();
+    let mut conn = h.conn();
+    assert_eq!(status(&mut conn, &lasting), "pending", "a start with the session stopped");
+
+    conn.call("session.delete", json!({"session": id})).unwrap();
+    assert_eq!(status(&mut conn, &lasting), "pending", "a delete");
+
+    h.restart();
+    let mut conn = h.conn();
+    assert_eq!(status(&mut conn, &lasting), "pending", "a start with the session gone");
+    conn.call("ask.answer", json!({"id": lasting, "answer": ["Yes"]})).unwrap();
+    let late = read(&mut conn, &lasting);
+    assert_eq!((late["status"].as_str(), late["answers"][0]["picked"][0].as_str(), late["session_name"].as_str()), (Some("answered"), Some("Yes"), Some("Fix menu")), "{late}");
+}

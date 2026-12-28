@@ -8067,6 +8067,19 @@ fn two_machines_ask_answer() {
 }
 
 #[test]
+fn two_machines_ask_reply() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let replied = f.machines.local.json(&["ask", "reply", &id, "Which branch?"]);
+    assert_eq!((replied["id"].as_str(), replied["status"].as_str(), replied["note"].as_str()), (Some(id.as_str()), Some("replied"), Some("Which branch?")), "{replied}");
+    let there = f.machines.remote.json(&["ask", "list", "--all"]);
+    assert_eq!(there["asks"][0]["status"], "replied", "{there}");
+    wait_for("the hub's row for the replied ask is read", || {
+        f.machines.local.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().all(|row| row["source"] != "ask")
+    });
+}
+
+#[test]
 fn two_machines_ask_cancel() {
     let f = Fixture::new(State::Active, State::Active);
     let id = remote_ask(&f);

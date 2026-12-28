@@ -329,7 +329,7 @@ mod tests {
         wanted.extend([mcp::OP_SEARCH.to_owned(), mcp::OP_CALL.to_owned()]);
         wanted.sort();
         assert_eq!(names_of(&tools), wanted);
-        for person_side in ["ask_answer", "ask_cancel", "ask_list"] {
+        for person_side in ["ask_answer", "ask_reply", "ask_cancel", "ask_list"] {
             assert!(!wanted.contains(&person_side.to_owned()), "{person_side} is the person's, not a session agent's");
         }
     }

@@ -387,7 +387,7 @@ fn log_op(op: &OpLog, result: &Result<Value, RpcError>) {
 }
 
 /// The ops whose `by` this edge writes, over anything the caller put there.
-const SETTLES_ASK: &[&str] = &["ask.answer", "ask.cancel", "ask.withdraw"];
+const SETTLES_ASK: &[&str] = &["ask.answer", "ask.reply", "ask.cancel", "ask.withdraw"];
 
 /// Who a call that settles an ask comes from: the app and the phone act for a person, a caller that proved its session is its
 /// agent, and everything else is unknown.

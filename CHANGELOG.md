@@ -13,10 +13,12 @@
 #### Features
 
 - `ktrl ask withdraw <id>` takes a question back, and `ktrl ask create --expires <seconds>` ends one that nobody answers.
+- `ktrl ask reply <id> <text>` sends words back to the agent without an answer, and `--note` adds words beside an answer, a skip or a withdraw.
+- `ktrl ask create` can mark an option with `--recommend`, add `--body` and `--link`, and keep a request open after its session ends with `--outlives-session`.
 
 #### Improvements
 
-- A question from `ktrl ask` now stays over a daemon restart, and a settled ask says who answered, skipped or withdrew it.
+- A question from `ktrl ask` now stays over a daemon restart, and a settled ask says who answered, skipped or withdrew it. It is kept for 90 days in place of an hour, so an agent that did not wait can read the answer later.
 - Breaking change: an ask no longer has `question`, `header`, `options`, `multi`, `other` and `answer`. Read `questions` and `answers`. Update Ktrlr on all your machines together.
 
 ## [0.1.349] - 2026-12-28

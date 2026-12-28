@@ -23,6 +23,7 @@ pub struct AskRow {
     pub created_at: Timestamp,
     pub expires_at: Option<Timestamp>,
     pub settled_at: Option<Timestamp>,
+    pub details: String,
 }
 
 /// Which asks to read. A field that is not set filters nothing.
@@ -33,7 +34,7 @@ pub struct AskFilter<'a> {
     pub agent: Option<&'a str>,
 }
 
-const COLUMNS: &str = "id, machine, session, agent, terminal, questions, status, answers, settled_by, note, created_at, expires_at, settled_at";
+const COLUMNS: &str = "id, machine, session, agent, terminal, questions, status, answers, settled_by, note, created_at, expires_at, settled_at, details";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<AskRow> {
     Ok(AskRow {
@@ -50,13 +51,14 @@ fn row(row: &Row<'_>) -> rusqlite::Result<AskRow> {
         created_at: Timestamp(row.get(10)?),
         expires_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
         settled_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
+        details: row.get(13)?,
     })
 }
 
 impl SessionStore {
     pub fn put_ask(&mut self, ask: &AskRow) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT INTO asks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO asks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 ask.id,
                 ask.machine,
@@ -71,6 +73,7 @@ impl SessionStore {
                 ask.created_at.0,
                 ask.expires_at.map(|at| at.0),
                 ask.settled_at.map(|at| at.0),
+                ask.details,
             ],
         )?;
         Ok(())
@@ -151,6 +154,7 @@ mod tests {
             created_at: Timestamp(created_at),
             expires_at: None,
             settled_at: None,
+            details: "{}".into(),
         }
     }
 

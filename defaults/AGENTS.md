@@ -2225,7 +2225,7 @@ doesn't show.
   shell or an outside client that names no agent goes to the session's only agent. In a session
   with several agents it names none, and shows in the bell and in the pane of the agent that was active last. `ask.list {session, agent}` lists one agent's asks. When
   an agent closes, its asks are cancelled and the other agents' stay; a stopped session
-  cancels them all.
+  cancels them all. An ask made with `--outlives-session` stays in both cases.
   `conversation.question {pane?, key?, other?}` sends
   one of those keys, or sets the shown question's Other text.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
@@ -4181,10 +4181,18 @@ unavailable (exit 5) with the reason and both paths.
   you say so. `ktrl ask answer <id> <label>...` and
   `ktrl ask cancel <id>` settle one, from a script or another agent; an ask of
   several questions takes `ktrl ask answer <id> --to q1="Join table" --to
-  q2=Yes` (`answers` in the op), all in one call. `ktrl ask withdraw <id>
-  [--note <why>]` takes back a question that no longer needs an answer. `ktrl ask
+  q2=Yes` (`answers` in the op), all in one call. `ktrl ask reply <id> <text>`
+  sends words back without an answer: `status` `replied`, the words in `note`.
+  Only `answered` is an answer. `ktrl ask withdraw <id>` takes back a question
+  that no longer needs an answer. `answer`, `cancel` and `withdraw` take
+  `--note <words>`. `create` takes `--recommend <label>`, `--body <markdown>`,
+  up to 8 `--link <url>[::<title>]` (http, https or an absolute path on the
+  ask's machine) and `--outlives-session`, for a request somebody else acts on
+  after the session. An agent that can go on asks with `--wait 0` and reads
+  later with `ktrl ask wait <id> --wait 0`. `ktrl ask
   list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
-  every machine (`--all` adds those settled in the last hour). The person sees
+  every machine (`--all` adds those settled in the last 90 days, which is how
+  long a settled ask is kept). The person sees
   each pending ask as a card in the conversation view, a strip over the
   session's agent terminal and a `needs` row in the bell (source `ask`), and
   can answer from any of them; an answer marks the row read. A pending ask stays

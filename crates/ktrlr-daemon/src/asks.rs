@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use ktrlr_kernel::Timestamp;
 use ktrlr_kernel::notifications::KEEP;
 use ktrlr_ops::agent::asks::{
-    Ask, AskActor, AskActorKind, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskStatus, AskWait,
-    AskWithdraw, AskWithdrawIn, DEFAULT_EXPIRES_S, DEFAULT_WAIT_S, question_id,
+    Ask, AskActor, AskActorKind, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskLink, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskReply,
+    AskReplyIn, AskStatus, AskWait, AskWithdraw, AskWithdrawIn, DEFAULT_EXPIRES_S, DEFAULT_WAIT_S, bad_link, is_web_link, question_id,
 };
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sessions::asks::{AskFilter, AskRow};
 use sessions::view::SessionAgent;
@@ -25,8 +25,8 @@ use sessions::{AgentState, LOCAL_MACHINE, NewNotification, NotificationKind, Not
 use crate::errors::store_error;
 use crate::{Caller, Inner, Router, State};
 
-/// How long a settled ask stays for `ask.wait` and `ask.list --all`.
-const KEEP_SETTLED: Duration = Duration::from_secs(3600);
+/// How long a settled ask stays for `ask.wait` and `ask.list --all`: an agent that did not wait may read the answer days later.
+const KEEP_SETTLED: Duration = Duration::from_secs(90 * 24 * 3600);
 /// The longest the expiry thread sleeps: its wait does not count the time the computer slept.
 const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 pub(crate) const SOURCE: &str = "ask";
@@ -80,6 +80,15 @@ fn read_json<T: DeserializeOwned>(id: &str, text: &str) -> Result<T, RpcError> {
     serde_json::from_str(text).map_err(|e| RpcError::new(ErrorKind::Internal, format!("ask {id} is stored as bad JSON: {e}")))
 }
 
+/// The fields of an ask that have no column of their own.
+#[derive(Serialize, Deserialize)]
+struct Details {
+    session_name: Option<String>,
+    body: Option<String>,
+    links: Vec<AskLink>,
+    outlives_session: bool,
+}
+
 fn row_of(ask: &Ask) -> AskRow {
     AskRow {
         id: ask.id.clone(),
@@ -95,11 +104,17 @@ fn row_of(ask: &Ask) -> AskRow {
         created_at: ask.created_at,
         expires_at: ask.expires_at,
         settled_at: ask.settled_at,
+        details: json_of(&Details { session_name: ask.session_name.clone(), body: ask.body.clone(), links: ask.links.clone(), outlives_session: ask.outlives_session }),
     }
 }
 
 fn ask_of(row: AskRow) -> Result<Ask, RpcError> {
+    let Details { session_name, body, links, outlives_session } = read_json(&row.id, &row.details)?;
     Ok(Ask {
+        session_name,
+        body,
+        links,
+        outlives_session,
         status: read_json(&row.id, &json_of(&row.status))?,
         questions: read_json(&row.id, &row.questions)?,
         answers: read_json(&row.id, &row.answers)?,
@@ -158,7 +173,7 @@ fn own_id(id: &str) -> &str {
 }
 
 fn not_found(id: &str) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept an hour after it settles")
+    RpcError::new(ErrorKind::NotFound, format!("no ask {id}")).hint("an ask is kept 90 days after it settles")
 }
 
 fn publish(state: &mut State, ask: &Ask) {
@@ -218,7 +233,7 @@ fn waiting(state: &State) -> Vec<Ask> {
 
 /// Why nobody waits on the ask any more, going by the stored session and agent.
 fn gone(state: &State, ask: &Ask) -> Option<&'static str> {
-    let session = ask.session.as_deref()?;
+    let session = ask.session.as_deref().filter(|_| !ask.outlives_session)?;
     match state.sessions.get(session) {
         Err(SessionError::NotFound(_)) => return Some(SESSION_STOPPED),
         Ok(session) if !matches!(session.state, sessions::State::Active | sessions::State::Creating) => return Some(SESSION_STOPPED),
@@ -236,7 +251,7 @@ fn shortened(ask: &Ask) -> Ask {
     let start = |text: &str| text.chars().take(200).collect::<String>();
     let header = |text: &Option<String>| text.as_deref().map(start);
     let questions = ask.questions.iter().map(|q| AskQuestion { id: q.id.clone(), question: start(&q.question), header: header(&q.header), options: Vec::new(), multi: q.multi, other: q.other });
-    Ask { questions: questions.collect(), ..ask.clone() }
+    Ask { questions: questions.collect(), body: None, links: Vec::new(), ..ask.clone() }
 }
 
 /// This machine's asks that still wait, oldest first, for a hub that did not hear of them. The newest go in first. One that no longer fits
@@ -321,6 +336,24 @@ fn kept_question(index: usize, asked: AskQuestionIn) -> AskQuestion {
     }
 }
 
+/// Whether a path is absolute is this machine's to say: the call was checked where it was made.
+fn kept_links(links: Vec<AskLink>) -> Result<Vec<AskLink>, RpcError> {
+    links
+        .into_iter()
+        .map(|link| {
+            let url = link.url.trim().to_owned();
+            if !is_web_link(&url) && !std::path::Path::new(&url).is_absolute() {
+                return Err(bad_link(&url));
+            }
+            Ok(AskLink { url, title: trimmed(link.title.as_deref()) })
+        })
+        .collect()
+}
+
+fn trimmed(text: Option<&str>) -> Option<String> {
+    text.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
 /// The agent that puts a question: the one the call names, else the one `agent_address` takes when a call names none (the caller itself when it
 /// is an agent of the session, else the session's only agent). A session with no agent that is not closed has no asking agent.
 fn asking_agent(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, given: Option<&str>) -> Result<Option<SessionAgent>, RpcError> {
@@ -379,9 +412,14 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
     };
     // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
     let terminal = session.as_ref().and_then(|session| asking_terminal(inner, caller, session, agent.as_ref(), &input));
+    if input.outlives_session && session.is_none() {
+        return Err(RpcError::new(ErrorKind::Invalid, "an ask that outlives its session needs one").hint("give the session too"));
+    }
+    let links = kept_links(input.links)?;
     let id = {
         let mut state = inner.state();
-        let asker = session.as_ref().map_or_else(|| "An agent".to_owned(), |s| s.name.clone());
+        let session_name = session.as_ref().map(|s| s.name.clone());
+        let asker = session_name.clone().unwrap_or_else(|| "An agent".to_owned());
         let now = Timestamp::now();
         let expires = input.expires.or_else(|| session.is_none().then_some(DEFAULT_EXPIRES_S));
         let ask = Ask {
@@ -398,6 +436,10 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             created_at: now,
             expires_at: expires.map(|seconds| after(now, Duration::from_secs(seconds))),
             settled_at: None,
+            session_name,
+            body: input.body.filter(|body| !body.trim().is_empty()),
+            links,
+            outlives_session: input.outlives_session,
         };
         prune(&mut state, now);
         check_room(&state, bytes_of(&ask))?;
@@ -570,6 +612,17 @@ fn answer(inner: &Arc<Inner>, input: AskAnswerIn) -> Result<Ask, RpcError> {
     settle(&mut state, &id, Timestamp::now(), |ask| {
         ask.answers = checked_answers(ask, &input)?;
         ask.status = AskStatus::Answered;
+        ask.note = trimmed(input.note.as_deref());
+        ask.settled_by = input.by.clone();
+        Ok(())
+    })
+}
+
+fn reply(inner: &Arc<Inner>, input: AskReplyIn) -> Result<Ask, RpcError> {
+    let mut state = inner.state();
+    settle(&mut state, own_id(&input.id), Timestamp::now(), |ask| {
+        ask.status = AskStatus::Replied;
+        ask.note = trimmed(Some(&input.text));
         ask.settled_by = input.by.clone();
         Ok(())
     })
@@ -579,7 +632,7 @@ fn cancel(inner: &Arc<Inner>, input: AskCancelIn) -> Result<Ask, RpcError> {
     let mut state = inner.state();
     settle(&mut state, own_id(&input.id), Timestamp::now(), |ask| {
         ask.status = AskStatus::Cancelled;
-        ask.note = Some("skipped".to_owned());
+        ask.note = trimmed(input.note.as_deref()).or_else(|| Some("skipped".to_owned()));
         ask.settled_by = input.by.clone();
         Ok(())
     })
@@ -589,7 +642,7 @@ fn withdraw(inner: &Arc<Inner>, input: AskWithdrawIn) -> Result<Ask, RpcError> {
     let mut state = inner.state();
     settle(&mut state, own_id(&input.id), Timestamp::now(), |ask| {
         ask.status = AskStatus::Withdrawn;
-        ask.note = input.note.as_deref().map(str::trim).filter(|note| !note.is_empty()).map(str::to_owned);
+        ask.note = trimmed(input.note.as_deref());
         ask.settled_by = input.by.clone();
         Ok(())
     })
@@ -600,32 +653,43 @@ fn list(inner: &Arc<Inner>, input: AskListIn) -> Result<AskListOut, RpcError> {
     prune(&mut state, Timestamp::now());
     let filter = AskFilter { pending: !input.all, session: input.session.as_deref().map(own_id), agent: input.agent.as_deref().map(str::trim) };
     let mut asks = stored(&state, filter)?;
-    drop_oldest_settled(&mut asks);
+    drop_oldest_settled(&mut asks, |ask| ask.settled_at.map(|at| at.0), bytes_of);
     Ok(AskListOut { asks })
 }
 
 /// Keeps a reply under the line limit. The waiting ones always fit (`MAX_WAITING_BYTES`).
-fn drop_oldest_settled(asks: &mut Vec<Ask>) {
-    let mut held: usize = asks.iter().map(bytes_of).sum();
+fn drop_oldest_settled<T>(rows: &mut Vec<T>, settled_at: impl Fn(&T) -> Option<i64>, bytes: impl Fn(&T) -> usize) {
+    let sizes: Vec<usize> = rows.iter().map(bytes).collect();
+    let mut held: usize = sizes.iter().sum();
     if held <= MAX_LIST_BYTES {
         return;
     }
-    let mut settled: Vec<(i64, String, usize)> = asks.iter().filter_map(|ask| Some((ask.settled_at?.0, ask.id.clone(), bytes_of(ask)))).collect();
-    settled.sort();
+    let mut settled: Vec<(i64, usize)> = rows.iter().enumerate().filter_map(|(n, row)| Some((settled_at(row)?, n))).collect();
+    settled.sort_unstable();
     let mut dropped = HashSet::new();
-    for (_, id, bytes) in settled {
+    for (_, n) in settled {
         if held <= MAX_LIST_BYTES {
             break;
         }
-        held -= bytes;
-        dropped.insert(id);
+        held -= sizes[n];
+        dropped.insert(n);
     }
-    asks.retain(|ask| !dropped.contains(&ask.id));
+    let mut n = 0;
+    rows.retain(|_| {
+        n += 1;
+        !dropped.contains(&(n - 1))
+    });
+}
+
+/// The same limit for the list a hub joins from several machines, which each kept to it on their own.
+pub(crate) fn fit_merged_list(rows: &mut Vec<Value>) {
+    let settled_at = |row: &Value| Timestamp::deserialize(&row["settled_at"]).ok().map(|at| at.0);
+    drop_oldest_settled(rows, settled_at, |row| row.to_string().len());
 }
 
 const SESSION_STOPPED: &str = "the session stopped";
 const AGENT_CLOSED: &str = "the agent closed";
-/// Cancels the pending asks of a session that stopped or went away: no agent waits on them any more.
+/// Cancels the pending asks of a session that stopped or went away: no agent waits on them any more. One that outlives its session stays.
 pub(crate) fn session_ended(inner: &Inner, session: &str) {
     cancel_pending(inner, AskFilter { session: Some(session), ..AskFilter::default() }, SESSION_STOPPED);
 }
@@ -641,7 +705,7 @@ fn cancel_pending(inner: &Inner, filter: AskFilter<'_>, note: &str) {
         tracing::warn!(error = %error.message, "cannot read the asks to cancel");
         Vec::new()
     });
-    for ask in found {
+    for ask in found.into_iter().filter(|ask| !ask.outlives_session) {
         cancel_ended(&mut state, &ask.id, note, Timestamp::now());
     }
 }
@@ -674,15 +738,15 @@ fn take_remote(state: &mut State, machine: &str, data: &Value, row: Option<i64>)
         // The machine names the ids, so what the hub remembers of them has an end.
         AskStatus::Pending if raised.len() < KEEP as usize => !raised.insert(ask.id.clone()),
         AskStatus::Pending => raised.contains(&ask.id),
-        AskStatus::Answered | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => raised.remove(&ask.id),
+        AskStatus::Answered | AskStatus::Replied | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => raised.remove(&ask.id),
     };
     match ask.status {
         AskStatus::Pending if row.is_none() && !known => {
-            let asker = ask.session.as_deref().and_then(|id| crate::machines::cached_session_name(state, machine, id)).unwrap_or_else(|| "An agent".to_owned());
+            let asker = ask.session_name.clone().unwrap_or_else(|| "An agent".to_owned());
             raise(state, machine, &ask, &asker);
         }
         AskStatus::Pending => {}
-        AskStatus::Answered | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => mark_read(state, row.as_slice()),
+        AskStatus::Answered | AskStatus::Replied | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => mark_read(state, row.as_slice()),
     }
 }
 
@@ -690,6 +754,7 @@ pub fn ask_handlers(router: &mut Router) {
     router.bind_free::<AskCreate>(create);
     router.bind_free::<AskWait>(|inner, _, input| wait_for(inner, own_id(&input.id), input.wait));
     router.bind_free::<AskAnswer>(|inner, _, input| answer(inner, input));
+    router.bind_free::<AskReply>(|inner, _, input| reply(inner, input));
     router.bind_free::<AskCancel>(|inner, _, input| cancel(inner, input));
     router.bind_free::<AskWithdraw>(|inner, _, input| withdraw(inner, input));
     router.bind_free::<AskList>(|inner, _, input| list(inner, input));
@@ -699,7 +764,7 @@ pub fn ask_handlers(router: &mut Router) {
 mod tests {
     use super::*;
     use ktrlr_ops::Validate;
-    use ktrlr_ops::agent::asks::{AskAnswerTo, AskOption};
+    use ktrlr_ops::agent::asks::{AskAnswerTo, AskOption, MAX_TEXT};
     use serde_json::json;
 
     /// An agent that cancels another agent's ask makes it read as one that the person skipped.
@@ -718,7 +783,14 @@ mod tests {
     }
 
     fn question(id: &str, text: &str, labels: &[&str], multi: bool, other: bool) -> AskQuestion {
-        AskQuestion { id: id.into(), question: text.into(), header: None, options: labels.iter().map(|label| AskOption { label: (*label).into(), description: None }).collect(), multi, other }
+        AskQuestion {
+            id: id.into(),
+            question: text.into(),
+            header: None,
+            options: labels.iter().map(|label| AskOption { label: (*label).into(), description: None, recommended: false }).collect(),
+            multi,
+            other,
+        }
     }
 
     fn ask_with_questions(questions: Vec<AskQuestion>) -> Ask {
@@ -736,6 +808,10 @@ mod tests {
             created_at: Timestamp(0),
             expires_at: None,
             settled_at: None,
+            session_name: None,
+            body: None,
+            links: Vec::new(),
+            outlives_session: false,
         }
     }
 
@@ -752,7 +828,7 @@ mod tests {
     }
 
     fn flat(answer: &[&str]) -> AskAnswerIn {
-        AskAnswerIn { id: "ask-1".into(), answer: answer.iter().map(|a| (*a).to_owned()).collect(), answers: Vec::new(), by: None }
+        AskAnswerIn { id: "ask-1".into(), answer: answer.iter().map(|a| (*a).to_owned()).collect(), answers: Vec::new(), note: None, by: None }
     }
 
     fn each(answers: &[(&str, &[&str])]) -> AskAnswerIn {
@@ -760,6 +836,7 @@ mod tests {
             id: "ask-1".into(),
             answer: Vec::new(),
             answers: answers.iter().map(|(id, answer)| AskAnswerTo { id: (*id).into(), answer: answer.iter().map(|a| (*a).to_owned()).collect() }).collect(),
+            note: None,
             by: None,
         }
     }
@@ -842,7 +919,7 @@ mod tests {
     }
 
     fn yes(id: &str) -> AskAnswerIn {
-        AskAnswerIn { id: id.into(), answer: vec!["Yes".into()], answers: Vec::new(), by: None }
+        AskAnswerIn { id: id.into(), answer: vec!["Yes".into()], answers: Vec::new(), note: None, by: None }
     }
 
     #[test]
@@ -892,6 +969,124 @@ mod tests {
         let listed = list(&daemon.inner, AskListIn { all: true, ..AskListIn::default() }).unwrap();
         assert_eq!(listed.asks, [ended]);
         assert!(list(&daemon.inner, AskListIn::default()).unwrap().asks.is_empty());
+    }
+
+    fn settled(daemon: &crate::Daemon, id: &str) -> (AskStatus, Option<String>) {
+        let ask = load(&daemon.inner.state(), id).unwrap();
+        (ask.status, ask.note)
+    }
+
+    #[test]
+    fn a_reply_ends_an_ask_with_the_words_and_no_answer_and_the_first_end_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({}));
+        let by = AskActor { kind: AskActorKind::Person, name: None, device: None };
+        let ended = reply(&daemon.inner, AskReplyIn { id: format!("local/{}", ask.id), text: " Which branch? ".into(), by: Some(by.clone()) }).unwrap();
+        assert_eq!((ended.status, ended.note.as_deref(), ended.answers.len(), ended.settled_by.clone()), (AskStatus::Replied, Some("Which branch?"), 0, Some(by)));
+        let second = answer(&daemon.inner, yes(&ask.id)).unwrap_err();
+        assert_eq!((second.kind(), second.message.contains("is replied already")), (ErrorKind::Conflict, true), "{}", second.message);
+        assert_eq!(wait_for(&daemon.inner, &ask.id, Some(0.0)).unwrap(), ended);
+    }
+
+    #[test]
+    fn a_note_goes_with_an_answer_and_with_a_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let [answered, skipped, bare] = [(); 3].map(|()| put(&daemon, json!({})).id);
+        answer(&daemon.inner, AskAnswerIn { note: Some("after lunch".into()), ..yes(&answered) }).unwrap();
+        cancel(&daemon.inner, AskCancelIn { id: skipped.clone(), note: Some("not now".into()), by: None }).unwrap();
+        cancel(&daemon.inner, AskCancelIn { id: bare.clone(), note: Some("  ".into()), by: None }).unwrap();
+        assert_eq!(settled(&daemon, &answered), (AskStatus::Answered, Some("after lunch".into())));
+        assert_eq!(settled(&daemon, &skipped), (AskStatus::Cancelled, Some("not now".into())));
+        assert_eq!(settled(&daemon, &bare), (AskStatus::Cancelled, Some("skipped".into())));
+        let long = "ä".repeat(MAX_TEXT / 2 + 1);
+        assert!(AskAnswerIn { note: Some(long.clone()), ..yes(&answered) }.validate().is_err());
+        assert!(AskCancelIn { id: skipped.clone(), note: Some(long.clone()), by: None }.validate().is_err());
+        assert!(AskWithdrawIn { id: skipped.clone(), note: Some(long.clone()), by: None }.validate().is_err());
+        assert!(AskReplyIn { id: skipped.clone(), text: long, by: None }.validate().is_err());
+        assert!(AskReplyIn { id: skipped, text: " \n".into(), by: None }.validate().is_err());
+    }
+
+    #[test]
+    fn a_pick_one_question_takes_one_recommendation_and_it_names_an_option() {
+        let checked = |input: serde_json::Value| serde_json::from_value::<AskCreateIn>(input).unwrap().validate().map_err(|e| e.message);
+        let base = |extra: serde_json::Value| {
+            let mut input = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]});
+            input.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            input
+        };
+        assert_eq!(checked(base(json!({"recommend": ["Yes"]}))), Ok(()));
+        assert_eq!(checked(base(json!({"recommend": ["Yes", "No"], "multi": true}))), Ok(()));
+        assert!(checked(base(json!({"recommend": ["Maybe"]}))).unwrap_err().contains("no option \"Maybe\""));
+        assert!(checked(base(json!({"recommend": ["Yes", "No"]}))).unwrap_err().contains("only one option"));
+        let both = json!({"questions": [{"question": "Go?", "options": [{"label": "Yes", "recommended": true}, {"label": "No", "recommended": true}]}]});
+        assert!(checked(both).unwrap_err().starts_with("question 1: only one option"));
+        assert!(checked(json!({"recommend": ["Yes"], "questions": [{"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]}]})).unwrap_err().contains("not both"));
+
+        let asked: AskCreateIn = serde_json::from_value(base(json!({"recommend": [" No "]}))).unwrap();
+        assert_eq!(asked.asked()[0].options.iter().map(|o| o.recommended).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(serde_json::to_value(&asked.asked()[0].options[0]).unwrap(), json!({"label": "Yes"}), "an option that is not recommended does not say so");
+    }
+
+    #[test]
+    fn a_link_is_a_web_address_or_an_absolute_path_and_at_most_eight_go_with_an_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let file = dir.path().join("plan.md").to_string_lossy().into_owned();
+        let kept = put(&daemon, json!({"body": "**Read** this", "links": [{"url": " https://example.com/a ", "title": " "}, {"url": file, "title": "Plan"}]}));
+        assert_eq!(kept.links, [AskLink { url: "https://example.com/a".into(), title: None }, AskLink { url: file, title: Some("Plan".into()) }]);
+        assert_eq!(load(&daemon.inner.state(), &kept.id).unwrap(), kept, "body and links are stored");
+
+        let checked = |links: serde_json::Value| {
+            let input = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}], "links": links});
+            serde_json::from_value::<AskCreateIn>(input).unwrap().validate()
+        };
+        for url in ["notes.md", "./notes.md", "~/notes.md", "file:///etc/hosts", "javascript:alert(1)", "ftp://example.com", "https://", "", "/a\nb"] {
+            let refused = checked(json!([{"url": url}])).unwrap_err();
+            assert!(refused.data.hint.contains("http or https"), "{url:?}: {}", refused.message);
+        }
+        let many: Vec<serde_json::Value> = (0..9).map(|n| json!({"url": format!("https://example.com/{n}")})).collect();
+        assert!(checked(json!(many)).is_err());
+        assert!(checked(json!(many[..8])).is_ok());
+        let long_body = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}], "body": "x".repeat(MAX_TEXT + 1)});
+        assert!(serde_json::from_value::<AskCreateIn>(long_body).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn only_an_ask_of_a_session_can_outlive_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let input = json!({"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}], "outlives_session": true, "wait": 0});
+        let refused = create(&daemon.inner, None, serde_json::from_value(input).unwrap()).unwrap_err();
+        assert_eq!(refused.message, "an ask that outlives its session needs one");
+    }
+
+    #[test]
+    fn a_settled_ask_is_kept_for_ninety_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let ask = put(&daemon, json!({}));
+        let at = answer(&daemon.inner, yes(&ask.id)).unwrap().settled_at.unwrap();
+        let day = Duration::from_secs(24 * 3600);
+        prune(&mut daemon.inner.state(), after(at, day * 89));
+        assert_eq!(status_of(&daemon, &ask.id), AskStatus::Answered);
+        prune(&mut daemon.inner.state(), after(at, day * 91));
+        assert_eq!(load(&daemon.inner.state(), &ask.id).unwrap_err().kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_list_joined_from_machines_drops_the_oldest_settled_and_no_waiting_one() {
+        let row = |id: &str, settled_at: Option<i64>| {
+            let mut row = json!({"id": id, "body": "x".repeat(3 << 20)});
+            if let Some(at) = settled_at {
+                row["settled_at"] = json!(Timestamp(at));
+            }
+            row
+        };
+        let mut rows = vec![row("waits", None), row("newer", Some(20)), row("older", Some(10))];
+        fit_merged_list(&mut rows);
+        assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["waits", "newer"]);
     }
 
     #[test]
@@ -957,6 +1152,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
         let huge = ask_with(&daemon, &format!("Go? {}", "ä".repeat(1 << 19)), 1 << 19);
+        let detailed = Ask { body: Some("why".into()), links: vec![AskLink { url: "/notes".into(), title: None }], ..huge.clone() };
+        assert_eq!((shortened(&detailed).body, shortened(&detailed).links), (None, Vec::new()));
         let later = ask_with(&daemon, "And?", 1);
         let listed = pending(&daemon.inner.state());
         let size = serde_json::to_string(&listed).unwrap().len();

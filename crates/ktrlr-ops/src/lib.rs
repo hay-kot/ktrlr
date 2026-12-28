@@ -272,6 +272,7 @@ impl Catalog {
                 info::<agent::asks::AskCreate>(),
                 info::<agent::asks::AskWait>(),
                 info::<agent::asks::AskAnswer>(),
+                info::<agent::asks::AskReply>(),
                 info::<agent::asks::AskCancel>(),
                 info::<agent::asks::AskWithdraw>(),
                 info::<agent::asks::AskList>(),
