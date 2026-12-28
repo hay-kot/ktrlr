@@ -579,6 +579,16 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_inbox_of_a_machine_leaves_its_cached_counts() {
+        let (_dir, daemon) = hub_of_box();
+        let row = |id: &str| json!({"machine": "local", "inbox": id, "unread": 1, "open": 2});
+        from_box(&daemon, "snapshot", json!({"inbox": [row("in-1"), row("in-2")]}));
+        apply_line(&daemon.inner, "box", &notification("event", json!({"seq": 2, "machine": "local", "type": "inbox.deleted", "data": {"machine": "local", "inbox": "in-1"}})).to_string());
+        let left: Vec<Value> = cached_rows(&daemon.inner.state(), "box", INBOX).unwrap().1.iter().map(|row| row["inbox"].clone()).collect();
+        assert_eq!(left, [json!("in-2")]);
+    }
+
+    #[test]
     fn a_link_that_comes_back_brings_what_was_raised_while_it_was_down() {
         let (_dir, daemon) = hub_of_box();
         from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(1, "Old")], "asks": []}));

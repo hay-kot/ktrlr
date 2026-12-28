@@ -837,12 +837,19 @@ fn post(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InboxItemPostIn) ->
     let held = |inbox: Option<&str>| inbox.map(|inbox| store.posted_card(inbox, &key)).transpose().map(Option::flatten).map_err(store_error);
     let in_named = held(named)?;
     let in_own = held(own_before.as_ref().map(|inbox| inbox.id.as_str()))?;
-    // Both hold a card with the key: the named inbox's wins, and the session lets go of its own.
-    let displaced = match (&in_named, &in_own) {
-        (Some(wins), Some(loses)) if wins.id != loses.id => Some(loses.id.clone()),
-        _ => None,
+    let own_id = own_before.as_ref().map(|inbox| inbox.id.as_str());
+    let (before, displaced) = match (in_named, in_own) {
+        (Some(card), own_card) => {
+            let displaced = own_card.filter(|own_card| own_card.id != card.id).map(|own_card| own_card.id);
+            (Some(card), displaced)
+        }
+        // A card that is also in an inbox this post does not name stays as it is there: a key like `status` can name one card per inbox.
+        (None, Some(own_card)) => {
+            let elsewhere = store.inboxes_of(&own_card.id).map_err(store_error)?.iter().any(|inbox| Some(inbox.as_str()) != own_id);
+            if elsewhere { (None, Some(own_card.id)) } else { (Some(own_card), None) }
+        }
+        (None, None) => (None, None),
     };
-    let before = in_named.or(in_own);
     if card.kind == Kind::Pr {
         (card.state, card.data) = match (facts, &before) {
             (Some(facts), _) => facts,
@@ -873,7 +880,8 @@ fn post(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InboxItemPostIn) ->
             new_in.push(inbox.to_owned());
         }
     }
-    let arrived = before.is_some() && !new_in.is_empty();
+    // The session's inbox does not count: a card the person archived or read in the named inbox stays so when a session repeats it.
+    let arrived = before.is_some() && new_in.iter().any(|inbox| named == Some(inbox.as_str()));
     // Whoever archived it, also GitHub's answer to this very post: "Merged and deployed" is there to be read.
     if arrived || before.as_ref().is_some_and(|before| says_something_new(&before.card, &observation.card)) {
         store.set_archived(&id, false, now).map_err(store_error)?;

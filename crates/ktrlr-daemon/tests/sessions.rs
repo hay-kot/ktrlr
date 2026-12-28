@@ -8263,6 +8263,50 @@ fn a_post_from_a_session_goes_to_its_own_muted_inbox_and_to_the_named_one() {
 }
 
 #[test]
+fn a_session_that_posts_one_key_to_two_inboxes_leaves_a_card_in_each() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (builds, deploys) = (new_inbox(&mut conn, "Builds"), new_inbox(&mut conn, "Deploys"));
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work")}));
+    let mut agent = conn_as(&h, Some(bare(&id)), None);
+    let mut post = |inbox: Option<&str>, title: &str| agent.call("inbox_item.post", json!({"inbox": inbox, "title": title, "key": "status"})).unwrap();
+
+    let first = post(Some(&builds), "Build 41 passed");
+    let own = session_inbox_of(&mut conn, &id);
+    let second = post(Some(&deploys), "Deploy failed");
+    assert_eq!((second["created"].as_bool(), second["inboxes"].clone()), (Some(true), json!([format!("local/{own}"), format!("local/{deploys}")])), "{second}");
+    assert_ne!(first["id"], second["id"]);
+    let titles = |conn: &mut Conn| [&builds, &deploys, &own].map(|inbox| item_titles(conn, inbox).join(", "));
+    assert_eq!(titles(&mut conn), ["Build 41 passed", "Deploy failed", "Deploy failed"]);
+
+    post(None, "Only for the session");
+    assert_eq!(titles(&mut conn), ["Build 41 passed", "Deploy failed", "Only for the session"], "a post that names no inbox changes none");
+    let back = post(Some(&builds), "Build 42 passed");
+    assert_eq!((back["id"].clone(), back["created"].as_bool()), (first["id"].clone(), Some(false)));
+    assert_eq!(titles(&mut conn), ["Build 42 passed", "Deploy failed", "Build 42 passed"], "the session holds one card per key");
+}
+
+#[test]
+fn a_session_that_repeats_an_archived_card_leaves_it_archived_and_read_in_the_named_inbox() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let named = new_inbox(&mut conn, "Nightly");
+    let post = json!({"inbox": named, "title": "All green", "key": "status"});
+    let card = conn.call("inbox_item.post", post.clone()).unwrap();
+    conn.call("inbox.seen", json!({"inbox": named})).unwrap();
+    conn.call("inbox_item.archive", json!({"item": card["id"]})).unwrap();
+
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work")}));
+    let mut agent = conn_as(&h, Some(bare(&id)), None);
+    let again = agent.call("inbox_item.post", post).unwrap();
+    assert_eq!((again["id"].clone(), again["inboxes"].as_array().unwrap().len()), (card["id"].clone(), 2), "{again}");
+    assert_eq!((archived_titles(&mut conn, &named), item_titles(&mut conn, &named)), (vec!["All green".to_owned()], vec![]));
+
+    agent.call("inbox_item.post", json!({"inbox": named, "title": "Two failed", "key": "status"})).unwrap();
+    assert_eq!(item_titles(&mut conn, &named), ["Two failed"], "new words bring it back");
+}
+
+#[test]
 fn an_ask_of_a_session_has_a_question_card_that_says_how_the_ask_stands() {
     let mut h = Harness::start();
     let mut conn = h.conn();
@@ -22396,6 +22440,20 @@ fn chat_with_claude_and_pi_in_views() -> (Harness, String) {
     conn.call("session.open", json!({"session": &id, "terminal": "agent", "agent": "pi"})).unwrap();
     assert_eq!(agent_rows(&mut conn, &id), [row("claude", "running", "conversation"), row("pi", "running", "conversation")]);
     (h, id)
+}
+
+#[test]
+fn an_ask_expires_while_the_daemon_runs() {
+    let mut h = Harness::start();
+    let ask = ask_of(&mut h.conn(), "Ship it?", json!({}));
+    h.restart_after(|paths| {
+        // Longer than a start takes, so the running daemon ends it and not its start.
+        let due = sessions::Timestamp::now().0 + 5_000_000_000;
+        let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();
+        assert_eq!(db.execute("UPDATE asks SET expires_at = ? WHERE id = ?", rusqlite::params![due, bare(ask["id"].as_str().unwrap())]).unwrap(), 1);
+    });
+    let ended = h.conn().call("ask.wait", json!({"id": ask["id"], "wait": 50})).unwrap();
+    assert_eq!((ended["status"].as_str(), ended.get("settled_by")), (Some("expired"), None), "{ended}");
 }
 
 fn ask_of(conn: &mut Conn, question: &str, extra: Value) -> Value {

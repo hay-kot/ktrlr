@@ -131,6 +131,48 @@ fn ktrl_mcp_serves_the_default_set_unless_told_otherwise() {
     assert_eq!(all.len(), ktrlr_ops::Catalog::all().iter().count() + 2, "{all:?}");
 }
 
+fn daemon(s: &Scratch) -> Child {
+    let daemon = spawn::spawn(s.command(&["daemon", "run"]).stdout(Stdio::null()).stderr(Stdio::null())).unwrap();
+    test_support::wait_for("the daemon to answer", || s.run(&["daemon", "status"]).status.success());
+    daemon
+}
+
+fn stop(s: &Scratch, mut daemon: Child) {
+    assert!(s.run(&["daemon", "stop"]).status.success());
+    test_support::wait_for("the daemon to exit", || daemon.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn an_ask_over_mcp_goes_on_after_a_daemon_restart() {
+    let s = Scratch::new();
+    let first = daemon(&s);
+    let mut mcp = McpSession::spawn(&s, &["mcp"]);
+    mcp.request(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
+    let tool = |name: &str, arguments: Value| json!({"name": name, "arguments": arguments});
+    let ask = json!({"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]});
+    let mut later = ask.clone();
+    later["wait"] = json!(0);
+    let made = mcp.request(2, "tools/call", tool("ask_create", later));
+    let id = made["result"]["structuredContent"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["result"]["structuredContent"]["status"], "pending", "{made}");
+
+    stop(&s, first);
+    let second = daemon(&s);
+    s.json(&["ask", "answer", &id, "Yes"]);
+    let read = mcp.request(3, "tools/call", tool("ask_wait", json!({"id": id, "wait": 0})));
+    assert_eq!(read["result"]["structuredContent"]["status"], "answered", "the first read after the restart: {read}");
+
+    mcp.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": tool("ask_create", ask)}));
+    test_support::wait_for("the second question to be open", || s.json(&["ask", "list"])["asks"].as_array().is_some_and(|asks| asks.len() == 1));
+    let id = s.json(&["ask", "list"])["asks"][0]["id"].as_str().unwrap().to_owned();
+    stop(&s, second);
+    let third = daemon(&s);
+    s.json(&["ask", "answer", &id, "No"]);
+    let waited = mcp.read();
+    assert_eq!((waited["id"].as_u64(), waited["result"]["structuredContent"]["answers"][0]["picked"][0].as_str()), (Some(4), Some("No")), "{waited}");
+    stop(&s, third);
+}
+
 /// A git checkout with one commit, for a seeded session the review tools can read.
 fn one_commit_checkout(s: &Scratch) -> String {
     let dir = common::canonical(&s.dir.path()).join("checkout");

@@ -316,7 +316,7 @@ pub struct AskCreateIn {
     pub body: Option<String>,
     /// Up to 8 things to read first: http, https or an absolute path on the ask's machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[arg(long = "link", value_name = "URL[::TITLE]", value_parser = parse_link)]
+    #[arg(long = "link", help = "Something to read first: http, https or an absolute path on the ask's machine, up to 8 times. The title starts at the first `::`, so write one inside an address as %3A%3A", value_name = "URL[::TITLE]", value_parser = parse_link)]
     pub links: Vec<AskLink>,
     /// Keep the ask open when the session or its agent ends.
     #[serde(default, skip_serializing_if = "is_false")]

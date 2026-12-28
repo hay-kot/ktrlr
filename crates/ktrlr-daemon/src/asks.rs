@@ -480,8 +480,7 @@ fn is_due(ask: &Ask, now: Timestamp) -> bool {
     ask.status == AskStatus::Pending && ask.expires_at.is_some_and(|at| at.0 <= now.0)
 }
 
-/// Settles a pending ask and tells everyone who waits on it: the only way an ask ends. The first end stays, and an ask past its
-/// time ends as expired, whatever the call wanted to do with it.
+/// Settles a pending ask. The first end stays, and an ask past its time ends as expired, whatever the call wanted to do with it.
 fn settle(state: &mut State, id: &str, now: Timestamp, change: impl FnOnce(&mut Ask) -> Result<(), RpcError>) -> Result<Ask, RpcError> {
     let mut ask = load(state, id)?;
     if is_due(&ask, now) {
@@ -496,6 +495,7 @@ fn settle(state: &mut State, id: &str, now: Timestamp, change: impl FnOnce(&mut 
     end(state, ask, now)
 }
 
+/// Stores how an ask ended and tells everyone who waits on it: the only way an ask ends.
 fn end(state: &mut State, mut ask: Ask, now: Timestamp) -> Result<Ask, RpcError> {
     ask.settled_at = Some(now);
     if !state.sessions.settle_ask(&row_of(&ask)).map_err(store_error)? {

@@ -5174,8 +5174,9 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   most cards are not urgent. Keep one card per thing: a post with a `--key` that the named inbox
   or your session's inbox holds replaces that whole card, moves it to the top and makes it unread
   when something changed, and brings it back when it was archived. The same card again changes
-  nothing. When the two hold different cards with the key, the named inbox's card wins and the
-  session's goes. A card that reaches an inbox it was not in is new there. Without a key every
+  nothing. A post changes only the named inbox and your session's: a card that is also in another
+  inbox stays there as it is, and yours is a new one. Your session holds one card per key, the last
+  you posted. A card that reaches a named inbox it was not in is new there. Without a key every
   post adds a card. The answer has `id`, `inboxes`, `key`, `created` (false for an update) and
   sometimes `copy`. The kinds:
   - `note` (the default) takes no `--data`.

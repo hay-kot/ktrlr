@@ -440,6 +440,8 @@ pub(crate) fn wait_on_ask(client: &mut Option<ktrlr_client::Client>, paths: &Pat
         if let Some(left) = left {
             params["wait"] = json!(left.as_secs_f64().min(ktrlr_proto::ASK_WAIT_DEFAULT_S));
         }
+        // A connection from before this call can belong to a daemon that is gone, which says nothing of the one that runs now.
+        let reused = client.is_some();
         let reply = match client {
             Some(client) => client.call("ask.wait", params),
             None => ktrlr_client::connect_with(paths, None, agent_hello(caller.clone())).and_then(|(connected, _)| client.insert(connected).call("ask.wait", params)),
@@ -452,6 +454,9 @@ pub(crate) fn wait_on_ask(client: &mut Option<ktrlr_client::Client>, paths: &Pat
             Ok(reply) => return Ok(reply),
             Err(e) if e.kind() == ErrorKind::Unavailable => {
                 *client = None;
+                if out_of_time && reused {
+                    continue;
+                }
                 if out_of_time {
                     return Err(e);
                 }

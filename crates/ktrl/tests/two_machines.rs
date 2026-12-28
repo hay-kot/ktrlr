@@ -4902,6 +4902,34 @@ fn two_machines_inbox_item_post_from_a_session_to_an_inbox_on_the_other_machine_
 }
 
 #[test]
+fn two_machines_a_post_to_the_other_machine_leaves_the_card_of_an_inbox_here() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = remote.json(&["inbox", "create", "Deploys"])["id"].as_str().unwrap().strip_prefix("local/").unwrap().to_owned();
+    let here = local.json(&["inbox", "create", "Builds"])["id"].as_str().unwrap().to_owned();
+    let session = format!("local/{SAME_ID}");
+    local.json(&["inbox", "item", "post", &here, "Build 41 passed", "--session", &session, "--key", "status"]);
+    let posted = local.json(&["inbox", "item", "post", &format!("{REMOTE}/{there}"), "Deploy failed", "--session", &session, "--key", "status"]);
+    assert_eq!(item_titles(&local.json(&["inbox", "item", "list", &here])), ["Build 41 passed"], "{posted}");
+    assert_eq!(item_titles(&local.json(&["inbox", "item", "list", posted["copy"]["inbox"].as_str().unwrap()])), ["Deploy failed"]);
+}
+
+#[test]
+fn two_machines_a_question_card_read_through_the_hub_answers_its_ask() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let local = &f.machines.local;
+    let inbox = local.json(&["inbox", "list", "--session", &Fixture::qualified()])["inboxes"][0]["id"].as_str().unwrap().to_owned();
+    let listed = local.json(&["inbox", "item", "list", &inbox])["items"][0].clone();
+    let shown = local.json(&["inbox", "item", "show", listed["id"].as_str().unwrap()]);
+    for card in [&listed, &shown] {
+        assert_eq!((card["ask"]["id"].as_str(), card["ask"]["machine"].as_str()), (Some(id.as_str()), Some(REMOTE)), "{card}");
+    }
+    local.json(&["ask", "answer", listed["ask"]["id"].as_str().unwrap(), "Yes"]);
+    assert_eq!(f.machines.remote.json(&["ask", "list", "--all"])["asks"][0]["status"], "answered");
+}
+
+#[test]
 fn two_machines_inbox_item_post_that_cannot_reach_a_machine_says_what_happened() {
     let f = Fixture::new(State::Active, State::Active);
     let (local, remote) = (&f.machines.local, &f.machines.remote);

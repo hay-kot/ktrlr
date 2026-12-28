@@ -227,6 +227,16 @@ fn scratch(name: &str) -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn it_says_which_phone_it_is_on_both_connections() {
+    let rig = Rig::new(None);
+    rig.hub.set_device_name("Demo iPhone".to_owned());
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let (calls, events) = daemon.handshake(&replies(vec![])).await;
+    assert_eq!((calls[0]["params"]["device"].as_str(), events[0]["params"]["device"].as_str()), (Some("Demo iPhone"), Some("Demo iPhone")));
+}
+
+#[tokio::test]
 async fn it_connects_reads_everything_and_pushes_the_first_snapshot() {
     let mut rig = Rig::new(None);
     let mut daemon = rig.pipe();
