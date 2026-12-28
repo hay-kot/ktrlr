@@ -128,7 +128,9 @@ pub mod size {
     /// (`ROW_BUTTON`) fits in it, so a heading with Mark as read is as tall as one without.
     pub const LIST_HEADING: f32 = 28.0;
     /// A guest's tile: their initials in a disc, in a share's chip and in the rows under it.
-    pub const GUEST_TILE: f32 = 20.0;
+    pub const GUEST_TILE: f32 = 22.0;
+    /// The initials in that disc. Under the text scale on purpose: at a caption's size two wide letters ("WM") touch the edge.
+    pub const GUEST_INITIALS: f32 = 9.0;
     /// A section's header inside a detail pane (a memory's Feedback, Uses and History), and a row of a table there.
     pub const DETAIL_ROW: f32 = 28.0;
     /// Under a sidebar section's last row: the row's own 4 px gap above the first, mirrored, so a

@@ -35,7 +35,7 @@ pub fn guest_avatar(initials: impl Into<SharedString>, guest: Option<u8>, id: (&
         .size(z(tokens::size::GUEST_TILE))
         .rounded_full()
         .bg(fill)
-        .text_size(z(tokens::text::CAPTION))
+        .text_size(z(tokens::size::GUEST_INITIALS))
         .line_height(z(tokens::size::GUEST_TILE))
         .whitespace_nowrap()
         .font_weight(FontWeight::SEMIBOLD)

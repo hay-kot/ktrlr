@@ -20,7 +20,7 @@ const TILES: usize = 3;
 /// The room the chip keeps for its guests: three tiles and the gaps between them. "Waiting" and one guest take the same room, so the
 /// chip never changes width when a guest comes or goes.
 fn tiles_room() -> f32 {
-    TILES as f32 * tokens::size::GUEST_TILE + (TILES - 1) as f32 * space::TIGHT
+    TILES as f32 * tokens::size::GUEST_TILE + (TILES - 1) as f32 * space::ROW
 }
 
 impl ConversationView {
@@ -93,7 +93,7 @@ impl ConversationView {
             .tooltip(ui::tip(tip))
             .aria_label(label)
             .child(div().flex_none().debug_selector(|| "conversation-share-mark".into()).child(ui::icon(Icon::Share, sidebar_icons::ROW_ICON, c("dim"))))
-            .child(div().flex().items_center().justify_start().gap(z(space::TIGHT)).min_w(z(tiles_room())).map(|d| {
+            .child(div().flex().items_center().justify_start().gap(z(space::ROW)).min_w(z(tiles_room())).map(|d| {
                 match typing {
                     Some(_) => d.w(z(tiles_room())).child(div().id("conversation-share-typing").debug_selector(|| "conversation-share-typing".into()).child(CHIP_TYPING)),
                     None => d
@@ -251,18 +251,27 @@ mod tests {
 
     #[gpui::test]
     fn initials_sit_centred_inside_their_disc(cx: &mut TestAppContext) {
-        let guests = json!([{ "id": 1, "name": "Hayden Work", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Wu Wu", "state": "allowed", "words": ["c", "d"] }]);
+        let guests = json!([{ "id": 1, "name": "Hayden Work", "state": "allowed", "words": ["a", "b"] }, { "id": 2, "name": "Wu Ma", "state": "allowed", "words": ["c", "d"] }]);
         let (_host, cx) = open_shared(cx, "disc-s", share_of("disc-s", "sh-disc", guests));
         for disc in ["conversation-share-tile-1", "conversation-share-tile-2"] {
             let outer = cx.debug_bounds(disc).unwrap_or_else(|| panic!("{disc} is not drawn"));
             let text: &'static str = Box::leak(format!("{disc}-initials").into_boxed_str());
             let inner = cx.debug_bounds(text).unwrap_or_else(|| panic!("{text} is not drawn"));
-            assert!(
-                inner.left() >= outer.left() && inner.right() <= outer.right() && inner.top() >= outer.top() && inner.bottom() <= outer.bottom(),
-                "{disc}: the initials fit in the disc: {outer:?} {inner:?}"
-            );
+            let air = gpui::px(2.0);
+            assert!(inner.left() - outer.left() >= air && outer.right() - inner.right() >= air, "{disc}: also the widest letters keep off the edge: {outer:?} {inner:?}");
+            assert!(inner.top() >= outer.top() && inner.bottom() <= outer.bottom(), "{disc}: {outer:?} {inner:?}");
             assert!((center_x(outer) - center_x(inner)).abs() <= 1.0 && (center_y(outer) - center_y(inner)).abs() <= 1.0, "{disc}: the initials are centred: {outer:?} {inner:?}");
         }
+    }
+
+    #[gpui::test]
+    fn the_mark_the_discs_and_the_count_of_the_chip_have_even_space_between_them(cx: &mut TestAppContext) {
+        let guests: Vec<_> = (1..=4).map(|id| json!({ "id": id, "name": "Wu Ma", "state": "allowed", "words": ["a", "b"] })).collect();
+        let (_host, cx) = open_shared(cx, "even-s", share_of("even-s", "sh-even", json!(guests)));
+        let bounds = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"));
+        let parts = ["conversation-share-mark", "conversation-share-tile-1", "conversation-share-tile-2", "conversation-share-tile-3", "conversation-share-more"].map(|id| bounds(cx, id));
+        let gaps: Vec<f32> = parts.windows(2).map(|pair| f32::from(pair[1].left() - pair[0].right())).collect();
+        assert!(gaps.iter().all(|gap| (gap - gaps[0]).abs() <= 0.5 && *gap >= 6.0), "{gaps:?}");
     }
 
     fn type_words(host: &Entity<Host>, cx: &mut VisualTestContext, text: &str) {
