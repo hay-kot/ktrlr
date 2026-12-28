@@ -530,6 +530,8 @@ pub struct AgentPatience {
     pub stops: Duration,
     /// How long ktrlr waits for an agent terminal it just started to take its first message.
     pub terminal_ready: Duration,
+    /// How long a read of past conversations waits in all for the agent process it starts: the start and every answer.
+    pub history: Duration,
 }
 
 impl Default for AgentPatience {
@@ -542,6 +544,7 @@ impl Default for AgentPatience {
             takes_stop: Duration::from_secs(3),
             stops: Duration::from_secs(10),
             terminal_ready: Duration::from_secs(30),
+            history: Duration::from_secs(15),
         }
     }
 }
@@ -2298,9 +2301,6 @@ fn agent_env(inner: &Inner, session: &Session, agent: Option<&str>) -> Vec<(&'st
     env
 }
 
-/// How long a read waits for codex to start and answer `thread/read`.
-const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
-
 /// The session's codex thread as codex itself answers it, from a `codex app-server` that lives for this one read: the
 /// same command, flags and login as the session's agent, with no turn and no model call. It pages `thread/turns/list`,
 /// and asks `thread/read` for the whole thread when codex has no such method. A session with no thread on disk yet
@@ -2329,7 +2329,7 @@ fn codex_history(inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> 
             }
         }
     });
-    let mut call = OneShot { name: "codex", stdin, replies: rx, next: 0, deadline: Instant::now() + HISTORY_DEADLINE };
+    let mut call = OneShot { name: "codex", stdin, replies: rx, next: 0, deadline: Instant::now() + inner.options.agent_patience.history };
     let read = (|| {
         call.ask("initialize", codex::initialize_params())?.map_err(|e| format!("codex refused initialize: {e}"))?;
         call.tell("initialized")?;

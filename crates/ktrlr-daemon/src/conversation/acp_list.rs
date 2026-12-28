@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use sessions::Session;
@@ -20,8 +20,6 @@ use super::{OneShot, agent_env, group};
 use crate::Inner;
 use crate::agent_sessions;
 
-/// How long a probe waits for the agent in all: its start, `initialize` and every page.
-const PROBE_DEADLINE: Duration = Duration::from_secs(15);
 /// The most conversations one probe collects, so a long list stops somewhere.
 const COLLECT_LIMIT: usize = 400;
 const UNTITLED: &str = "Untitled conversation";
@@ -139,7 +137,7 @@ pub(crate) fn probe(inner: &Arc<Inner>, session: &Session, program: &str, line: 
         }
     });
     let static_name: &'static str = crate::conversation::acp::named(program).map_or("the agent", |p| p.name);
-    let mut call = OneShot { name: static_name, stdin, replies, next: 0, deadline: Instant::now() + PROBE_DEADLINE };
+    let mut call = OneShot { name: static_name, stdin, replies, next: 0, deadline: Instant::now() + inner.options.agent_patience.history };
     let probed = (|| {
         let answer = call.ask("initialize", super::acp::initialize_params())?.map_err(|e| format!("{program} refused initialize: {e}"))?;
         let capabilities = Capabilities::from_initialize(&answer);

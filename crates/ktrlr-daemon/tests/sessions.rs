@@ -564,6 +564,8 @@ impl Harness {
         if paths.data_home.join("compact-at-once").exists() {
             options.conversation_compact_after = 1;
         }
+        // Each read of past conversations starts a shell and an agent, which takes long on a busy machine.
+        options.agent_patience.history = Duration::from_secs(50);
         // A test of an agent that does not react writes how long the daemon waits for it (`patience`).
         if let Ok(text) = std::fs::read_to_string(paths.data_home.join("agent-patience")) {
             let ms: Vec<Duration> = text.split(' ').map(|n| Duration::from_millis(n.parse().unwrap())).collect();
@@ -11130,6 +11132,7 @@ fn a_wrapped_agents_history_reads_go_through_the_wrapper() {
     std::fs::write(bin.join("gemini.list"), "").unwrap();
     let id = create_id(&mut conn, json!({"name": "acp", "path": h.folder("jailacp"), "agent": gemini.to_string_lossy(), "wrap": "jail"}));
     let before = jail_lines(&h.paths).len();
+    conn.set_read_timeout(Duration::from_secs(60));
     let listed = conn.call("conversation.history", json!({"session": id})).unwrap();
     assert!(!listed["conversations"].as_array().unwrap().is_empty(), "{listed}");
     assert_eq!(jail_lines(&h.paths).len(), before + 1, "the ACP probe ran inside the wrapper");
@@ -14093,7 +14096,8 @@ fn a_short_message_that_any_end_gave_back_is_never_read_by_an_agent_that_wakes_u
 #[cfg(unix)]
 #[test]
 fn a_short_message_that_a_failed_start_gave_back_is_never_read_by_an_agent_that_wakes_up() {
-    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, 1500, NEVER, NEVER));
+    // The limit counts from the start of the process, and the pi must write its pid within it, also on a busy machine.
+    let h = Harness::start_seeded(|paths, _| patience(paths, NEVER, 10_000, NEVER, NEVER));
     let (id, pi, _) = cold_pi_from(&h, "wakes-up-cold", &that_wakes_up(DEAF_PI));
     let mut conn = h.conn();
     conn.call("conversation.send", json!({"session": id, "text": "look"})).unwrap();
