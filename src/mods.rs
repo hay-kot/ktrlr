@@ -3417,7 +3417,9 @@ mod tests {
             core
         };
         crate::core_bin::use_core(core);
-        let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
+        // The first run of a script just written can take 5 s on a Mac that is building, while macOS checks the new file
+        // (the gate of 2026-12-28 failed on it). The limit only stops a hang: the test is about which program runs.
+        let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(60)).unwrap();
         assert_eq!((code, stdout.trim()), (0, "the chosen core: ls"), "{stderr}");
     }
 
