@@ -400,6 +400,10 @@ fn call_and_wait_for_answer(mut client: ktrlr_client::Client, paths: &Paths, cal
             if made["status"] != "pending" || wait == Some(0.0) {
                 return Ok(made);
             }
+            // An agent's shell tool can stop this command before the answer comes, and the reply is printed only then.
+            if let Some(id) = made["id"].as_str() {
+                eprintln!("asked as {id}, waiting for the answer. If this command stops first, go on with: ktrl ask wait {id}");
+            }
             AskWaited { id: made["id"].clone(), last: Some(made) }
         }
         _ => AskWaited { id: input["id"].clone(), last: None },

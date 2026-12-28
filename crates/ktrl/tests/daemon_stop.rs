@@ -79,9 +79,14 @@ fn a_waiting_ask_survives_a_daemon_restart_and_its_ktrl_gets_the_later_answer() 
     let s = Scratch::new();
     let mut first = daemon(&s);
     let out = s.path("answer.json");
-    let mut asker = spawn::spawn(s.command(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No"]).stdout(std::fs::File::create(&out).unwrap()).stderr(Stdio::null())).unwrap();
+    let told = s.path("told.txt");
+    let mut asker =
+        spawn::spawn(s.command(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No"]).stdout(std::fs::File::create(&out).unwrap()).stderr(std::fs::File::create(&told).unwrap()))
+            .unwrap();
     test_support::wait_for("the question to be open", || s.json(&["ask", "list"])["asks"].as_array().is_some_and(|asks| asks.len() == 1));
     let id = s.json(&["ask", "list"])["asks"][0]["id"].as_str().unwrap().to_owned();
+    let go_on = format!("ktrl ask wait {id}");
+    test_support::wait_for("ktrl to say how to go on when it is stopped", || std::fs::read_to_string(&told).unwrap().contains(&go_on));
 
     assert!(s.run(&["daemon", "stop"]).status.success());
     test_support::wait_for("the daemon to exit", || first.try_wait().unwrap().is_some());
