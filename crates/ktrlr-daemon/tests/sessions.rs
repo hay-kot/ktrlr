@@ -13258,6 +13258,84 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A `pi --mode rpc` with a model that hides its reasoning: its thought starts, and ends with no words or not at all. `hidden` thinks,
+/// runs a command and settles. `failed` loses the model call in the middle of the thought, and tries again once `$0.go` exists.
+/// `stopped` thinks until the abort. `dies` ends in the middle of the thought.
+#[cfg(unix)]
+const HIDDEN_THOUGHT_PI: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+thinks() {
+  say "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[],\"timestamp\":$1}}"
+  say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}'
+}
+runs() {
+  thinks "$1"
+  say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":""}}'
+  say "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"toolCall\",\"id\":\"call_1\",\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}],\"stopReason\":\"toolUse\",\"timestamp\":$1}}"
+  say '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"bash","args":{"command":"ls"}}'
+  say '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"bash","result":{"content":[{"type":"text","text":"a.txt"}]},"isError":false}'
+}
+say '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"shells"}'
+while IFS= read -r line; do
+  case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+  say '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+  say '{"type":"agent_start"}'
+  aborted=false
+  case "$line" in
+    *hidden*) runs 11 ;;
+    *failed*)
+      thinks 11
+      say '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"overloaded","timestamp":11}}'
+      say '{"type":"auto_retry_start","attempt":1,"maxAttempts":3}'
+      while [ ! -e "$0.go" ]; do sleep 0.05; done
+      say '{"type":"auto_retry_end","success":true}'
+      runs 12 ;;
+    *stopped*)
+      thinks 11
+      while IFS= read -r line; do case "$line" in *'"type":"abort"'*) break ;; esac; done
+      say '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}],"stopReason":"aborted","timestamp":11}}'
+      aborted=true ;;
+    *dies*) thinks 11; exit 1 ;;
+  esac
+  say "{\"type\":\"agent_settled\",\"aborted\":$aborted}"
+  if [ $aborted = true ]; then say '{"type":"response","command":"abort","success":true}'; fi
+done
+"#;
+
+/// Hayden (t-tvvcx0ek): a window that had seen a thought start kept its group spinning, because the end of a thought with no words was
+/// not sent. Every row a client saw streaming gets its end, however the thought ends.
+#[cfg(unix)]
+#[test]
+fn a_thought_with_no_words_ends_for_a_client_that_saw_it_start() {
+    let thought = |feed: &[Value], id: &str| feed.iter().find(|i| i["id"] == id).cloned().unwrap_or_default();
+    for (prompt, ends) in [("hidden", "idle"), ("failed", "idle"), ("stopped", "idle"), ("dies", "stopped")] {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        let pi = executable(&h.dir.path().join("bin/pi"), HIDDEN_THOUGHT_PI);
+        let id = create_id(&mut conn, json!({"name": prompt, "path": h.folder(prompt), "agent": pi.to_string_lossy()}));
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": prompt})).unwrap();
+
+        let mut feed = Vec::new();
+        follow(&mut sub, &id, &mut feed, |feed| thought(feed, "m11:0")["streaming"] == true);
+        if prompt == "failed" {
+            follow(&mut sub, &id, &mut feed, |feed| thought(feed, "m11:0")["streaming"].is_null());
+            std::fs::write(format!("{}.go", pi.display()), "").unwrap();
+        }
+        if prompt == "stopped" {
+            conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        }
+        follow(&mut sub, &id, &mut feed, |feed| feed.iter().all(|i| i["streaming"].is_null()) && (ends == "stopped" || prompt == "stopped" || feed.iter().any(|i| i["tool"]["status"] == "done")));
+        let shown = conversation_until(&mut conn, &id, |v| v["status"] == ends);
+        assert!(thought(&feed, "m11:0")["ended_at"].is_u64(), "{prompt}: {feed:?}");
+        let rows = |items: &[Value]| items.iter().map(|i| (i["id"].clone(), i["streaming"].clone(), i["tool"]["status"].clone())).collect::<Vec<_>>();
+        follow(&mut sub, &id, &mut feed, |feed| rows(feed) == rows(shown["items"].as_array().unwrap()));
+    }
+}
+
 /// A `pi --mode rpc` whose extensions use the screen. It keeps every record it reads in `$0.in`. A prompt with a word of these in it
 /// starts a run that: `show` sets statuses and widgets and gives a notice, `clear` takes them away, `two` asks an editor and a select
 /// at once and waits for both answers, `brief` asks with a time of 300 ms and runs on until the file `$0.go` exists.

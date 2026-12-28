@@ -656,6 +656,13 @@ fn is_run_item(item: &Value) -> bool {
     (matches!(item["kind"].as_str(), Some("tool" | "thinking")) && !is_person_shell(item)) || is_subagents(item)
 }
 
+/// A reply, or a thought that is over, with no words: a model that hides its reasoning sends such thoughts. There is nothing to read, so it
+/// draws no row of its own.
+fn is_wordless(item: &Value) -> bool {
+    let silent = item["kind"] == "assistant" || item["kind"] == "thinking" && item["streaming"] != true;
+    silent && item["text"].as_str().unwrap_or_default().trim().is_empty()
+}
+
 fn is_subagents(item: &Value) -> bool {
     item["parent"].is_string()
 }
@@ -1406,46 +1413,49 @@ impl ConversationView {
     }
 
     fn render_item_at_shown(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((item, prev, run, line, depth)) = daemon::with_conversation(&self.session, &self.agent, |c| {
+        let Some((item, prev, run, line, fold, depth)) = daemon::with_conversation(&self.session, &self.agent, |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
-            let prev = ix.checked_sub(1).and_then(|p| c.items[p]["kind"].as_str().map(str::to_owned));
+            let prev = c.items[..ix].iter().rev().find(|i| is_run_item(i) || !is_wordless(i)).and_then(|i| i["kind"].as_str().map(str::to_owned));
             if !is_run_item(&item) {
-                return Some((item, prev, ix..ix + 1, None, None));
+                return Some((item, prev, ix..ix + 1, None, None, None));
             }
             let run = run_bounds(&c.items, ix);
             let open = self.open.contains(&run_key(c.items[run.start]["id"].as_str().unwrap_or_default())) || c.items[run.clone()].iter().any(is_asking);
             let line = (ix == run.start && !is_subagents(&item)).then(|| summarize_run(&c.items[run.clone()]));
-            let depth = depth_in_run(&c.items[run.clone()], ix - run.start, |id| self.open.contains(id)).filter(|_| open);
-            Some((item, prev, run, line, depth))
+            let fold = c.items[run.clone()].iter().any(|i| !is_wordless(i)).then_some(open);
+            let depth = depth_in_run(&c.items[run.clone()], ix - run.start, |id| self.open.contains(id)).filter(|_| open && !is_wordless(&item));
+            Some((item, prev, run, line, fold, depth))
         }) else {
             return div().h(z(space::TURN)).into_any_element();
         };
         let in_run = is_run_item(&item);
-        if in_run && line.is_none() && depth.is_none() {
-            // A row that is folded away draws nothing and takes no room, but the last one carries the turn's card under the run's line.
+        if in_run && line.is_none() && depth.is_none() || !in_run && is_wordless(&item) {
+            // A row that is folded away or has no words draws nothing and takes no room, but the last one carries the turn's card under the run's line.
             let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
             return div().px(self.lane_padding()).children(card).into_any_element();
         }
         let kind = item["kind"].as_str().unwrap_or_default();
         let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);
-        let body = if in_run { self.render_run_row(line, &item, depth, window, cx) } else { self.render_item(&item, window, cx) };
+        let body = if in_run { self.render_run_row(line, fold, &item, depth, window, cx) } else { self.render_item(&item, window, cx) };
         let card = self.facts.turn_cards.get(ix).cloned().map(|turn| self.turn_card(&turn, cx));
         div().px(self.lane_padding()).pt(z(top)).child(body).children(card).into_any_element()
     }
 
-    /// A row of a run: the first row draws the run's `line`, a row that shows its card, `depth` levels under the run's.
-    fn render_run_row(&mut self, line: Option<RunLine>, item: &Value, depth: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A row of a run: the first row draws the run's `line`, a row that shows its card, `depth` levels under the run's. `fold` says whether the
+    /// run is open, and is None for one with nothing to open.
+    fn render_run_row(&mut self, line: Option<RunLine>, fold: Option<bool>, item: &Value, depth: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let card = depth.map(|depth| div().pl(z(RUN_INSET * (depth + 1) as f32)).child(self.render_card(item, window, cx)));
-        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), depth.is_some(), window, cx));
+        let line = line.map(|line| self.run_line(line, text_owned(item, "id"), fold, window, cx));
         div().flex().flex_col().gap(z(space::TIGHT)).children(line).children(card).into_any_element()
     }
 
     /// The run as one dim line with a chevron, flush with the reply's text. A failed call tones the line, at its own
     /// size, rather than adding a badge. While a turn runs, its activity line says so and moves; a run moves by itself
     /// only when it outlives the turn (subagents in the background).
-    fn run_line(&self, line: RunLine, first_id: String, open: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn run_line(&self, line: RunLine, first_id: String, fold: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let toggle_id = first_id.clone();
+        let chevron = format!("conversation-run-fold-{first_id}");
         let outlives_turn = line.live && !self.seen_live;
         let words = if outlives_turn { running_light(line.text, tokens::text::DETAIL, None, c("dim"), window, cx) } else { div().min_w_0().truncate().child(line.text).into_any_element() };
         div()
@@ -1454,12 +1464,15 @@ impl ConversationView {
             .items_center()
             .gap(z(space::ROW))
             .min_h(z(DIM_ROW))
-            .cursor_pointer()
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
-            .hover(|s| s.text_color(c("foreground")))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&toggle_id, cx)))
-            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+            .when(fold.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&toggle_id, cx))))
+            // The chevron keeps its room, so the words stay where they were while the run was live.
+            .child(div().debug_selector(move || chevron).flex_none().when(fold.is_none(), |d| d.invisible()).child(ui::icon(
+                if fold == Some(true) { Icon::ChevronDown } else { Icon::ChevronRight },
+                sidebar_icons::CHEVRON,
+                c("dim"),
+            )))
             .when(outlives_turn, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
             .child(words)
             .when(line.failed > 0, |d| d.child(div().flex_none().text_color(ui::danger()).child(format!("{} failed", line.failed))))
@@ -2577,6 +2590,10 @@ impl ConversationView {
             .child(
                 div()
                     .id(SharedString::from(format!("conversation-thought-{id}")))
+                    .debug_selector({
+                        let selector = format!("conversation-thought-{id}");
+                        move || selector
+                    })
                     .flex()
                     .items_center()
                     .gap(z(space::ROW))
@@ -4902,6 +4919,55 @@ mod tests {
         assert_eq!(run_bounds(&list, 5), 5..6);
         assert_eq!(run_bounds(&list, 0), 0..1);
         assert_eq!(run_bounds(&list, 4), 4..5);
+    }
+
+    /// t-tvvcx0ek: a model that hides its reasoning sends thoughts with no words.
+    #[gpui::test]
+    fn a_finished_thought_with_no_words_draws_no_row_and_a_run_of_only_those_does_not_open(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-wordless-test";
+        let thought = |id: &str, more: serde_json::Value| {
+            let mut item = json!({"id": id, "kind": "thinking", "text": "", "started_at": 1_000, "ended_at": 5_000});
+            item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            item
+        };
+        let call = json!({"id": "call", "kind": "tool", "tool": {"name": "bash", "status": "done", "input": {"command": "ls"}}, "started_at": 5_000, "ended_at": 6_000});
+        let show = |streams: bool| {
+            let first = if streams { thought("t1", json!({"streaming": true, "ended_at": null})) } else { thought("t1", json!({})) };
+            let user = json!({"id": "u1", "kind": "user", "text": "Look"});
+            let items = json!([user, first, call, {"id": "a1", "kind": "assistant", "text": "Then"}, thought("t2", json!({})), {"id": "a2", "kind": "assistant", "text": ""}]);
+            daemon::set_conversation(session, "pi", json!({"view": "conversation", "agent": "pi", "status": "idle", "items": items}));
+        };
+        show(true);
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane(cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "pi"}), window, cx))));
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        view.update(cx, |v, cx| v.toggle_run("t1", cx));
+        view.update(cx, |v, cx| v.toggle_run("t2", cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-thought-t1").is_some(), "it shows while the agent thinks");
+
+        show(false);
+        view.update(cx, |v, cx| {
+            v.list.remeasure();
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-run-fold-t1").is_some(), "the run keeps its line, although its first row draws nothing");
+        assert!(cx.debug_bounds("conversation-thought-t1").is_none() && cx.debug_bounds("conversation-thought-t2").is_none());
+        assert!(cx.debug_bounds("conversation-answer-a1").is_some() && cx.debug_bounds("conversation-answer-a2").is_none(), "nor does a reply with no words");
+        for (run, opens) in [("t1", true), ("t2", false)] {
+            let line = cx.debug_bounds(if opens { "conversation-run-fold-t1" } else { "conversation-run-fold-t2" }).unwrap();
+            let is_open = |v: &super::ConversationView, _: &gpui::App| v.open.contains(&super::run_key(run));
+            let before = view.read_with(cx, is_open);
+            cx.simulate_click(line.center(), gpui::Modifiers::default());
+            redraw(cx);
+            assert_eq!(view.read_with(cx, is_open) != before, opens, "a click on {run}");
+        }
+        let line = daemon::with_conversation(session, "pi", |c| summarize_run(&c.unwrap().items[1..3]));
+        assert_eq!(line, RunLine { live: false, failed: 0, text: "Ran 1 command \u{b7} 5s".into() });
     }
 
     #[test]

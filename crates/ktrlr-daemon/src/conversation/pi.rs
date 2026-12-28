@@ -471,6 +471,12 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool, aborted
                     _ => {}
                 }
             }
+            // Clients saw these start, and a message that failed or was cut off can leave a block out.
+            let own = message["timestamp"].as_u64().map(|at| format!("m{at}:"));
+            for item in items.items.iter_mut().filter(|item| item.streaming && own.as_ref().is_some_and(|own| item.id.starts_with(own))) {
+                item.streaming = false;
+                changed.push(item.id.clone());
+            }
             changed
         }
         "toolResult" => {
@@ -815,10 +821,6 @@ impl Fold {
                 item.streaming = false;
             }
             _ => {}
-        }
-        // A thinking block that stays empty (a provider that hides its reasoning) is not worth a row.
-        if kind == ItemKind::Thinking && !item.streaming && item.text.trim().is_empty() {
-            return Vec::new();
         }
         vec![id]
     }

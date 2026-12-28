@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A group of steps in a pi conversation no longer keeps its spinner after its work is done. It happened when the model thought without showing any words. Such a thought no longer leaves an empty row in the open group, and a group with only such thoughts is a plain **Thought 4s** with nothing to open.
+
 ## [0.1.353] - 2026-12-28
 
 ### Sessions
