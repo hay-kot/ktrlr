@@ -3,7 +3,7 @@ import SwiftUI
 
 enum Markdown {
     /// Styled runs from the core's parse as one string. Links take the theme's accent, inline code its code colours; a link whose url has no
-    /// scheme (a relative path) shows as plain text because there is nothing for the system browser to open.
+    /// scheme (a relative path) shows as plain text because there is nothing for the system browser to open, and so does one of Ktrlr's own.
     static func inline(_ runs: [MdRun], link: Color? = nil, code: Color? = nil, codeBackground: Color? = nil) -> AttributedString {
         var result = AttributedString()
         for run in runs {
@@ -19,7 +19,7 @@ enum Markdown {
                 if let code { piece.foregroundColor = code }
                 if let codeBackground { piece.backgroundColor = codeBackground }
             }
-            if let text = run.link, let url = URL(string: text), url.scheme != nil {
+            if let url = run.link.flatMap(URL.init(written:)) {
                 piece.link = url
                 piece.underlineStyle = .single
                 if let link { piece.foregroundColor = link }

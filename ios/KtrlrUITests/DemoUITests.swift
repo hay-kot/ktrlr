@@ -185,6 +185,27 @@ final class DemoUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [quiet], timeout: 30), .completed, "the choice comes back from the hub")
     }
 
+    func testAPairingLinkFromOutsideAsksBeforeItConnects() throws {
+        let app = launch(Self.dark)
+        let hub = #"{"v":1,"name":"Studio","user":"demo","host":"studio.example.net","host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}"#
+        let code = Data(hub.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "ktrlr://pair#" + code)))
+        // iOS asks first when another app opens the link.
+        let confirm = app.buttons["trust-confirm"]
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        let either = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in confirm.exists || open.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [either], timeout: 30), .completed, "the link opens the app")
+        if !confirm.exists { open.tap() }
+        XCTAssertTrue(confirm.waitForExistence(timeout: 30), "the sheet asks whether to trust the hub")
+        XCTAssertTrue(confirm.isEnabled, "and nothing connects yet")
+        XCTAssertTrue(text(app, containing: "This key is from a link that opened Ktrlr").exists)
+        try save(app, "pairing-link-outside.png")
+        app.buttons["trust-cancel"].tap()
+        XCTAssertTrue(app.buttons["add-device-by-hand"].waitForExistence(timeout: 30), "Cancel forgets the hub")
+        app.buttons["add-device-cancel"].tap()
+        XCTAssertTrue(app.buttons["empty-add-device"].waitForExistence(timeout: 30), "and none was added")
+    }
+
     func testACardsSwipesAndUndo() throws {
         for (look, name) in [(Self.dark, "dark"), (Self.light, "light")] {
             let app = launch(look)

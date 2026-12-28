@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Fixes
+
+- iPhone app only, in its next build (the dev channel does not deliver it): a link in a card, a question or a reply can no longer open **Add a device**. A pairing link from the Camera app, Messages or another app still does.
+
 ## [0.1.352] - 2026-12-28
 
 ### Sessions

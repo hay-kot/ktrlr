@@ -80,7 +80,7 @@ struct AskQuestions: View {
 
     @ViewBuilder
     private func link(_ link: AskLink) -> some View {
-        if let url = link.url.flatMap(URL.init(string:)) {
+        if let url = link.url.flatMap(URL.init(written:)) {
             Button { openURL(url) } label: {
                 Label(link.words, systemImage: "arrow.up.right").font(.subheadline).foregroundStyle(theme.color("accent")).lineLimit(1).frame(minHeight: 44)
             }

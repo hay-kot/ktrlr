@@ -116,7 +116,7 @@ struct ChartCardView: View {
     @ViewBuilder
     private func links(_ links: [ChartLink]) -> some View {
         ForEach(Array(links.enumerated()), id: \.offset) { _, link in
-            if let url = URL(string: link.url) {
+            if let url = URL(written: link.url) {
                 Button { openURL(url) } label: {
                     Label(link.label, systemImage: "arrow.up.right").font(.subheadline).foregroundStyle(theme.color("accent")).frame(minHeight: 44)
                 }

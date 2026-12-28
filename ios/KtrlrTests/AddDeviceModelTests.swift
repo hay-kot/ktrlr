@@ -163,6 +163,21 @@ final class AddDeviceModelTests: XCTestCase {
         XCTAssertTrue(probe.pinned.isEmpty, "nothing was trusted on first use")
     }
 
+    func testALinkThatOpenedTheAppDialsAndSavesNothingUntilThePersonConfirms() async {
+        let hostKey = HostKey(algorithm: "ssh-ed25519", openssh: codeKey, sha256: "SHA256:demo")
+        let probe = FakeProbe([.connected(kex: "k", postQuantum: true, hostKey: hostKey)])
+        var dialled = 0
+        let model = pairedModel(probe) { _ in dialled += 1 }
+        model.apply(code: code(), from: .link)
+        // Whatever the link started would run before this task goes on.
+        for _ in 0..<100 { await Task.yield() }
+        guard case .code = model.screen else { return XCTFail("the sheet asks first, got \(model.screen)") }
+        XCTAssertEqual([dialled, probe.connects, probe.pinned.count, committed.count], [0, 0, 0, 0])
+        // Trust and connect, the sheet's button.
+        await model.connect()
+        XCTAssertEqual([dialled, probe.connects, committed.count], [1, 1, 1])
+    }
+
     func testACodeWithAnExtraAddressFillsBothAndBothAreDialledOnAnyNetwork() {
         let model = pairedModel(FakeProbe([]))
         model.apply(code: code(extra: "studio.tail1234.ts.net"), from: .scanned)

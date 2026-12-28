@@ -67,6 +67,7 @@ struct KtrlrApp: App {
                 .environment(lock)
                 .environment(push)
                 .appearanceRoot()
+                .refusesKtrlrLinks()
                 .onAppear { lock.showCover() }
                 .task { store.start() }
         }
@@ -153,8 +154,8 @@ struct RootView: View {
         }
         .feedFailure(feedActions)
         .onOpenURL { url in
-            guard url.scheme == "ktrlr", url.host() == "pair" else { return }
-            devices.pairingCode = url.absoluteString
+            guard let code = url.pairingCode else { return }
+            devices.pairingCode = code
             devices.isAdding = true
         }
         .sheet(isPresented: $devices.isAdding) {

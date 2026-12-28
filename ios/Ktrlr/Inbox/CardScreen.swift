@@ -16,7 +16,7 @@ struct CardScreen: View {
             PageHeader(title: model.view.card.map(\.kindName) ?? "Card") {
                 PageMark()
                 if let card = model.view.card {
-                    if let url = card.url.flatMap(URL.init(string:)) {
+                    if let url = card.url.flatMap(URL.init(written:)) {
                         button("Open in browser", symbol: "safari", identifier: "card-open-link") { openURL(url) }
                     }
                     button(card.archived == nil ? "Archive" : "Bring back", symbol: card.archived == nil ? "archivebox" : "tray.and.arrow.up", identifier: "card-archive") {
@@ -199,7 +199,7 @@ private struct CardPullSections: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        if let url = check.url.flatMap(URL.init(string:)) {
+        if let url = check.url.flatMap(URL.init(written:)) {
             Button { openURL(url) } label: { label }.buttonStyle(.plain).accessibilityHint("Opens it in the browser")
         } else {
             label
