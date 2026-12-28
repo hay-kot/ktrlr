@@ -8459,7 +8459,7 @@ fn the_notify_setting_of_an_inbox_decides_which_cards_reach_the_bell() {
     let bare = |id: &Value| id.as_str().unwrap().rsplit('/').next().unwrap().to_owned();
     assert_eq!(
         (rows.len(), rows[0]["title"].as_str(), rows[0]["body"].as_str(), rows[0]["level"].as_str(), rows[0]["source"].as_str()),
-        (1, Some("Disk full"), Some("**/srv** has 1 GB left."), Some("error"), Some("Lab")),
+        (1, Some("Disk full"), Some("/srv has 1 GB left."), Some("error"), Some("Lab")),
         "{rows:?}"
     );
     assert_eq!((bare(&rows[0]["item"]), bare(&rows[0]["inbox"])), (bare(&urgent["id"]), feed.clone()), "{rows:?}");

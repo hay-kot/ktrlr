@@ -4979,12 +4979,13 @@ fn two_machines_a_card_notifies_the_hub_and_seeing_its_inbox_reads_the_row() {
     let machines = inbox_machines();
     let set = machines.local.json(&["inbox", "update", "box/in-same0001", "--notify", "every"]);
     assert_eq!((set["id"].as_str(), set["notify"].as_str()), (Some("box/in-same0001"), Some("every")), "{set}");
-    let posted = machines.local.json(&["inbox", "item", "post", "box/in-same0001", "Backup failed", "--level", "error"]);
+    let posted = machines.local.json(&["inbox", "item", "post", "box/in-same0001", "Backup failed", "--level", "error", "--body", "**212 GB** in `/srv`"]);
     let rows = || machines.local.json(&["notification", "list", "--kind", "inbox"])["notifications"].as_array().unwrap().clone();
     let row = test_support::poll("the card's row on the hub", Duration::from_millis(100), || rows().into_iter().next());
     let bare = |id: &Value| id.as_str().unwrap().rsplit('/').next().unwrap().to_owned();
     assert_eq!((row["machine"].as_str(), row["title"].as_str(), row["level"].as_str(), row["source"].as_str()), (Some(REMOTE), Some("Backup failed"), Some("error"), Some("My PRs")), "{row}");
     assert_eq!((bare(&row["inbox"]), bare(&row["item"])), ("in-same0001".to_owned(), bare(&posted["id"])), "{row}");
+    assert_eq!(row["body"], "212 GB in /srv", "{row}");
     machines.local.json(&["inbox", "seen", "box/in-same0001"]);
     assert!(rows()[0]["read_at"].is_string(), "{:?}", rows());
 }

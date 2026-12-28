@@ -4997,7 +4997,8 @@ wires:
   `true` or `false`, and a list or map as JSON. Nothing is escaped. A template
   that does not parse refuses the workflow file when it loads. A title that
   renders blank becomes the message `id`; a template that fails when it renders
-  still raises, with the error as the body.
+  still raises, with the error as the body. Markdown in the `body` goes out as plain
+  words on its own lines, without tables and code blocks.
 - A message is new to the node by its occurrence, `"{id}:{state}:{updatedAt}"`
   (a missing `state` or `updatedAt` is empty), the same for every source. An
   item that changes state or updates again is a new occurrence.

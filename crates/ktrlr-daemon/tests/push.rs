@@ -204,6 +204,28 @@ fn an_ask_sends_one_note_and_only_a_phone_that_shows_questions_gets_its_text() {
 }
 
 #[test]
+fn a_note_about_a_workflows_item_says_its_markdown_body_in_plain_words() {
+    let h = Harness::start();
+    h.register("shown", true);
+    let listing = h.paths.data_home.join("list.json");
+    let listed = |items: Value| std::fs::write(&listing, items.to_string()).unwrap();
+    listed(json!([]));
+    let folder = h.paths.config_home.join("plugins/personal/personal/workflows");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(h.paths.config_home.join("plugins.json"), json!({"plugins": {"personal": {"jobs": {"workflow:personal:disk": true}}}}).to_string()).unwrap();
+    let command = json!(format!("cat '{}'", listing.display()));
+    let nodes = format!("  - {{ id: disk, type: exec, timeout: 5s, command: {command} }}\n  - {{ id: ping, type: notify, body: \"{{{{ body }}}}\", level: needs }}\n");
+    std::fs::write(folder.join("disk.yaml"), format!("name: Disk\nnodes:\n{nodes}wires:\n  - {{ from: disk, to: ping }}\n")).unwrap();
+    wait_until("the first poll, which only records", || h.call("workflow.list", json!({}))["sources"].as_array().unwrap().iter().any(|row| row["kind"] == "exec" && !row["last_poll_at"].is_null()));
+
+    listed(json!([{"id": "d1", "title": "Disk full", "body": "**212 GB** in `/srv/my_backup`, see [the log](https://example.com/log)"}]));
+    h.call("workflow.refresh", json!({}));
+    h.wait_rows(1);
+    h.settle();
+    assert_eq!(h.relay.notes()[0]["body"], "212 GB in /srv/my_backup, see the log", "{:?}", h.relay.notes());
+}
+
+#[test]
 fn a_note_waits_until_two_minutes_pass_with_no_desktop_input() {
     let h = Harness::start();
     h.register("d1", false);

@@ -97,9 +97,18 @@ pub fn http_url(text: &str) -> Option<String> {
     ((scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && has_host && !url.contains(char::is_whitespace)).then(|| url.to_owned())
 }
 
+/// The characters of a card's body its notification shows.
+const CARD_BODY_CHARS: usize = 200;
+
+/// What the notification of a card says of its body, a Markdown text: the first line in plain words, since no notification draws Markdown.
+pub fn card_body(body: &str) -> Option<String> {
+    ktrlr_card::first_plain_line(body, CARD_BODY_CHARS)
+}
+
 /// The notifications for the messages that fired: one each, or one summary when there are more than `MAX_SEPARATE`. A title that
 /// renders blank falls back to the message's `id`. A template that fails to render still raises, with the error as its body, so
-/// the person sees the mistake in the workflow instead of losing the notification.
+/// the person sees the mistake in the workflow instead of losing the notification. The body goes out in plain words, as a card's does
+/// (`card_body`); the error keeps its characters.
 pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Raise> {
     let id_of = |message: &Value| message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
     let title_of = |message: &Value| match template::render(&node.title, message) {
@@ -119,7 +128,7 @@ pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Rais
                 Err(error) => (id_of(message), Some(error)),
             };
             let body = match node.body.as_ref().map(|body| template::render(body, message)) {
-                Some(Ok(body)) => Some(body).filter(|body| !body.trim().is_empty()),
+                Some(Ok(body)) => Some(ktrlr_card::plain_lines(&body)).filter(|body| !body.is_empty()),
                 Some(Err(error)) => Some(format!("body template: {error}")),
                 None => None,
             };
@@ -214,6 +223,23 @@ mod tests {
         assert_eq!(compose(&node("{{title}}", Some("{{repo}}")), "W", &[&message]), [Raise { title: "x#1".into(), body: None, url: None }]);
         let untitled = json!({"id": "x#2"});
         assert_eq!(compose(&node(crate::workflow::DEFAULT_NOTIFY_TITLE, None), "W", &[&untitled])[0].title, "x#2");
+    }
+
+    #[test]
+    fn a_message_body_reads_in_plain_words_on_its_own_lines() {
+        let message = json!({"id": "x#1", "title": "T", "repo": "acme/my_app", "num": 4, "body": "**212 GB** in `/var/my_app`\n\n- see [the log](https://x/1)"});
+        let [raised] = &compose(&node("{{title}}", Some("{{repo}} #{{num}}\n{{body}}")), "W", &[&message])[..] else { panic!() };
+        assert_eq!(raised.body.as_deref(), Some("acme/my_app #4\n212 GB in /var/my_app\nsee the log"));
+        let table = json!({"id": "x#2", "title": "T", "body": "| a |\n| - |"});
+        assert_eq!(compose(&node("{{title}}", Some("{{body}}")), "W", &[&table])[0].body, None, "nothing left to say");
+    }
+
+    #[test]
+    fn a_cards_notification_says_its_first_line_cut_at_a_word() {
+        assert_eq!(card_body("\n**/srv** has 1 GB left.\nMore.").as_deref(), Some("/srv has 1 GB left."));
+        let long = card_body(&"word ".repeat(100)).unwrap();
+        assert!(long.ends_with("word\u{2026}") && long.chars().count() <= CARD_BODY_CHARS + 1, "{long}");
+        assert_eq!(card_body(""), None);
     }
 
     #[test]

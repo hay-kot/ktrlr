@@ -5561,6 +5561,7 @@ name = "ktrlr-inbox"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "ktrlr-card",
  "ktrlr-chart",
  "ktrlr-flows",
  "ktrlr-kernel",

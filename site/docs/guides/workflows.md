@@ -104,6 +104,7 @@ The `code` of a `script` node is the body of `function (msg, node, state, kv) { 
 A `notify` node raises a notification for each new item, and for an item whose state or update time changed. Its first poll only records what is there.
 
 - `title` and `body` are Jinja templates over the message, such as `"{{ title or id }}"`.
+- Markdown in the `body` shows as plain words: `**212 GB**` shows as 212 GB. Tables and code blocks are left out.
 - More than 3 at once become one notification.
 - A click on the toast opens the item's `url`.
 - The notification shows only in the app you used last. See [Notifications](notifications.md#notifications-from-workflows).

@@ -67,8 +67,6 @@ const SHORTEST_NAP: Duration = Duration::from_millis(50);
 const RETENTION_EVERY_MS: i64 = 5 * 60 * 1000;
 /// How often the daemon asks GitHub about the pull request cards that were posted.
 const PULLS_EVERY: Duration = Duration::from_secs(5 * 60);
-/// The characters of a card's body its notification shows.
-const NOTIFY_BODY_CHARS: usize = 200;
 /// The events `inbox_item.show` returns.
 const SHOWN_EVENTS: usize = 100;
 
@@ -1033,7 +1031,7 @@ fn notify_cards(state: &mut State, changes: &[CardChange]) -> Result<(), String>
                 card::Level::Success => NotificationLevel::Success,
                 card::Level::Error => NotificationLevel::Error,
             };
-            let body = now.body.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| crate::conversation::clip_words(line, NOTIFY_BODY_CHARS));
+            let body = rules::card_body(&now.body);
             raise_inbox(state, NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &now.title, body, Some(source.clone()), target(Some(item))))?;
         }
     }

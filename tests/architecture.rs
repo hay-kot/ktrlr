@@ -173,7 +173,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-kernel", &[]),
     ("ktrlr-tasks", &["ktrlr-kernel"]),
     ("ktrlr-flows", &[]),
-    // How a card of an inbox reads: the Mac app and the iPhone app draw cards with it.
+    // How a card of an inbox reads: the Mac app and the iPhone app draw cards with it, and the inbox words their notifications.
     ("ktrlr-card", &[]),
     // What a chart says, checked: the app draws it and the inbox checks a chart card with it.
     ("ktrlr-chart", &[]),
@@ -187,7 +187,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-runs", DOMAIN),
     ("ktrlr-sessions", DOMAIN),
     // Inbox items come from flows: the one domain-to-domain edge.
-    ("ktrlr-inbox", &["ktrlr-chart", "ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
+    ("ktrlr-inbox", &["ktrlr-card", "ktrlr-chart", "ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
     // Ktrlr Cloud: a separate server the daemon calls over HTTP. It may link shared leaf crates, never the daemon,
     // ops or a domain store (.hive/design-docs/2026-12-07-ktrlr-cloud.md, "Crate placement").
     ("ktrlr-cloud-proto", &[]),

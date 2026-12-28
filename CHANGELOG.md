@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Fixes
+
+- The notification of an inbox card showed raw Markdown, such as `**212 GB**`. The toast, the bell and the desktop notification now show plain words. The `body` of a workflow's `notify` node does too, also on the iPhone.
+
 ## [0.1.351] - 2026-12-28
 
 ### Sessions
