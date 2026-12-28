@@ -33,7 +33,7 @@ const ASKING_MODES: &[AskingMode] = &[AskingMode {
     program: "codex",
     mode: "read-only",
     label: "Read only",
-    unasked: "can run commands and read any file on this computer without asking, and {guest} sees what it reads. It cannot change files or reach the network.",
+    unasked: "can run commands and read any file on this computer without asking, and {guest} sees what it reads. Its commands cannot change files or reach the network, but its web search can look things up online.",
 }];
 
 /// What an Editor's words do in a share of `program`, with `guest`'s name put in so the app shows the text as it is. `unasked` is why the
@@ -281,7 +281,7 @@ mod tests {
     fn the_editor_effect_says_what_an_editor_gets_from_the_same_table_that_decides_it() {
         assert_eq!(
             editor_effect("codex", "Sam Ortiz", None),
-            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. It cannot change files or reach the network. In a mode that does not ask, Sam Ortiz's messages wait for your approval until you say yes."
+            "What Sam Ortiz writes goes straight to codex on this computer, without your approval, while codex is in Read only. codex can run commands and read any file on this computer without asking, and Sam Ortiz sees what it reads. Its commands cannot change files or reach the network, but its web search can look things up online. In a mode that does not ask, Sam Ortiz's messages wait for your approval until you say yes."
         );
         for asking in ASKING_MODES {
             assert!(asks_before_changes(asking.program, asking.mode) && editor_effect(asking.program, "G", None).contains(asking.label), "{}", asking.program);

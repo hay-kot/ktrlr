@@ -1,6 +1,9 @@
 //! Whether codex on this machine asks the host before it runs a command. An Editor's message may skip the host's approval only while it
 //! does (the brake, `conversation::brake`). The mode word alone does not say it: codex's own config can approve commands, tools or whole
 //! rules without asking, and its command line can turn approval off. Anything this module cannot read or does not know counts as "does not ask".
+//!
+//! Any MCP server fails the check, ktrlr's own `ktrl` wiring included: codex runs MCP tools outside its sandbox, and one whose server calls
+//! it read-only runs without asking (research t-bq2abl8h, section 1). So an Editor of codex needs the host's yes like everywhere else.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -160,13 +163,19 @@ pub(crate) fn check_command(command: &str) -> HostCheck {
     Ok(())
 }
 
-/// The `-c key=value` overrides ktrlr adds (its MCP server's wiring, the update check) and the effort a session picks.
+/// The `-c key=value` overrides that leave codex asking: the update check and the effort a session picks. An MCP server's wiring, ktrlr's
+/// own too, fails (module doc).
 fn check_override(pair: &str) -> HostCheck {
-    let key = pair.split('=').next().unwrap_or_default();
+    let key = pair.split('=').next().unwrap_or_default().trim();
     match key {
-        "model_reasoning_effort" | "check_for_update_on_startup" | "mcp_servers.ktrl.command" | "mcp_servers.ktrl.args" | "mcp_servers.ktrl.env_vars" => Ok(()),
+        "model_reasoning_effort" | "check_for_update_on_startup" => Ok(()),
+        _ if key == "mcp_servers" || key.starts_with("mcp_servers.") => Err(mcp_runs_unasked()),
         _ => Err(format!("codex starts with the setting {key}, which can change its approvals")),
     }
+}
+
+fn mcp_runs_unasked() -> String {
+    "codex has an MCP server, whose tools run outside its sandbox and some without asking".to_owned()
 }
 
 /// Splits a shell line into words, taking quotes and backslashes the way a POSIX shell does.
@@ -258,6 +267,7 @@ fn check_config(value: &toml::Value) -> HostCheck {
         toml::Value::Table(table) => {
             for (key, value) in table {
                 match key.as_str() {
+                    "mcp_servers" if value.as_table().is_none_or(|servers| !servers.is_empty()) => return Err(mcp_runs_unasked()),
                     "approvals_reviewer" if value.as_str() != Some("user") => return Err("codex hands its approvals to a reviewer other than you".to_owned()),
                     "approval_mode" | "default_tools_approval_mode" if value.as_str() != Some("prompt") => return Err("codex approves some tool calls without asking".to_owned()),
                     "hooks" => return Err("codex has hooks, which can approve commands unasked".to_owned()),
@@ -309,7 +319,10 @@ mod tests {
 
     use super::*;
 
+    /// The line ktrlr builds, with its own MCP server.
     const KTRLR_LINE: &str = r#"codex --no-daemon --config=check_for_update_on_startup=false -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN","KTRLR_AGENT"]' --ask-for-approval on-request --sandbox read-only --model gpt-6 -c model_reasoning_effort=high app-server"#;
+    /// The same line without an MCP server: the one that can pass.
+    const LINE: &str = r#"codex --no-daemon --config=check_for_update_on_startup=false --ask-for-approval on-request --sandbox read-only --model gpt-6 -c model_reasoning_effort=high app-server"#;
 
     fn write(root: &Path, name: &str, text: &str) {
         let path = root.join(name);
@@ -329,7 +342,7 @@ mod tests {
         }
 
         fn verdict(&self) -> HostCheck {
-            check(KTRLR_LINE, &Places { home: Some(self.home.path()), cwd: self.project.path(), system: self.system.path(), ceiling: None })
+            check(LINE, &Places { home: Some(self.home.path()), cwd: self.project.path(), system: self.system.path(), ceiling: None })
         }
 
         fn refused(&self) -> String {
@@ -338,16 +351,37 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_home_and_the_line_ktrlr_builds_pass() {
+    fn a_plain_home_and_a_line_without_mcp_pass() {
         let fixture = Fixture::new();
-        write(fixture.home.path(), "config.toml", "model = \"gpt-6\"\n[mcp_servers.docs]\ncommand = \"docs\"\n[mcp_servers.docs.tools.search]\napproval_mode = \"prompt\"\n");
-        assert_eq!(fixture.verdict(), Ok(()));
+        write(fixture.home.path(), "config.toml", "model = \"gpt-6\"\n[mcp_servers]\n");
+        assert_eq!(fixture.verdict(), Ok(()), "an empty mcp_servers table holds no server");
+    }
+
+    #[test]
+    fn any_mcp_server_fails_also_ktrlrs_own_and_one_whose_tools_ask() {
+        assert_eq!(check_command(KTRLR_LINE), Err(mcp_runs_unasked()), "ktrlr's own ktrl server");
+        for flag in ["-c 'mcp_servers.docs.command=\"docs\"'", "--config=mcp_servers={}", "-c ' mcp_servers.x.args=[]'"] {
+            assert_eq!(check_command(&format!("{LINE} {flag}")), Err(mcp_runs_unasked()), "{flag}");
+        }
+        for text in [
+            "[mcp_servers.docs]\ncommand = \"docs\"\n[mcp_servers.docs.tools.search]\napproval_mode = \"prompt\"\n",
+            "[mcp_servers.t]\ncommand = \"x\"\ndefault_tools_approval_mode = \"prompt\"\n",
+            "[profiles.wide.mcp_servers.t]\ncommand = \"x\"\n",
+            "mcp_servers = 3\n",
+        ] {
+            let fixture = Fixture::new();
+            write(fixture.home.path(), "config.toml", text);
+            assert_eq!(fixture.verdict(), Err(mcp_runs_unasked()), "{text}");
+            let fixture = Fixture::new();
+            write(fixture.project.path(), ".codex/config.toml", text);
+            assert_eq!(fixture.verdict(), Err(mcp_runs_unasked()), "a project's {text}");
+        }
     }
 
     #[test]
     fn the_line_the_codex_driver_builds_passes_and_each_flag_that_widens_approval_fails() {
         assert_eq!(check_command(&super::super::codex::line("codex --ask-for-approval on-request --sandbox read-only")), Ok(()));
-        assert_eq!(check_command(KTRLR_LINE), Ok(()));
+        assert_eq!(check_command(LINE), Ok(()));
         for flag in [
             "--approve-for-me",
             "--dangerously-bypass-approvals-and-sandbox",
@@ -366,7 +400,7 @@ mod tests {
             "--something-new",
             "resume",
         ] {
-            assert!(check_command(&format!("{KTRLR_LINE} {flag}")).is_err(), "{flag}");
+            assert!(check_command(&format!("{LINE} {flag}")).is_err(), "{flag}");
         }
         for line in ["CODEX_HOME=/elsewhere codex app-server", "node codex.js app-server", "", "env codex app-server"] {
             assert!(check_command(line).is_err(), "{line:?}");
@@ -387,19 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_server_that_approves_its_tools_fails_and_the_default_passes() {
-        for text in [
-            "[mcp_servers.t]\ncommand = \"x\"\ndefault_tools_approval_mode = \"approve\"\n",
-            "[mcp_servers.t]\ncommand = \"x\"\napproval_mode = \"approve\"\n",
-            "[mcp_servers.t.tools.run]\napproval_mode = \"writes\"\n",
-            "[mcp_servers.t]\ndefault_tools_approval_mode = true\n",
-        ] {
+    fn a_tool_approval_mode_outside_an_mcp_server_fails_and_prompt_passes() {
+        for text in ["[apps.t]\ndefault_tools_approval_mode = \"approve\"\n", "[apps.t.tools.run]\napproval_mode = \"writes\"\n", "[apps.t]\ndefault_tools_approval_mode = true\n"] {
             let fixture = Fixture::new();
             write(fixture.home.path(), "config.toml", text);
             assert!(fixture.refused().contains("tool calls"), "{text}");
         }
         let fixture = Fixture::new();
-        write(fixture.home.path(), "config.toml", "[mcp_servers.t]\ncommand = \"x\"\ndefault_tools_approval_mode = \"prompt\"\n");
+        write(fixture.home.path(), "config.toml", "[apps.t]\ndefault_tools_approval_mode = \"prompt\"\n");
         assert_eq!(fixture.verdict(), Ok(()));
     }
 
@@ -421,14 +450,14 @@ mod tests {
     #[test]
     fn a_project_config_counts_like_the_home_and_so_does_a_parent_folder() {
         let fixture = Fixture::new();
-        write(fixture.project.path(), ".codex/config.toml", "[mcp_servers.t]\ndefault_tools_approval_mode = \"approve\"\n");
+        write(fixture.project.path(), ".codex/config.toml", "[apps.t]\ndefault_tools_approval_mode = \"approve\"\n");
         assert!(fixture.refused().contains("tool calls"));
 
         let fixture = Fixture::new();
         write(fixture.project.path(), ".codex/config.toml", "approvals_reviewer = \"auto\"\n");
         let nested = fixture.project.path().join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
-        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: &nested, system: fixture.system.path(), ceiling: None });
+        let verdict = check(LINE, &Places { home: Some(fixture.home.path()), cwd: &nested, system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("reviewer"), "codex reads the `.codex` of each parent of its folder");
     }
 
@@ -470,7 +499,7 @@ mod tests {
             assert!(fixture.verdict().is_err(), "{name}");
         }
         let fixture = Fixture::new();
-        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there"), ceiling: None });
+        let verdict = check(LINE, &Places { home: Some(fixture.home.path()), cwd: fixture.project.path(), system: &fixture.system.path().join("not-there"), ceiling: None });
         assert_eq!(verdict, Ok(()), "no such folder is no rules");
     }
 
@@ -485,7 +514,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root_path = std::fs::canonicalize(root.path()).unwrap();
         let (home, system) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let run = |cwd: &Path, ceiling: Option<&Path>| check(KTRLR_LINE, &Places { home: Some(home.path()), cwd, system: system.path(), ceiling });
+        let run = |cwd: &Path, ceiling: Option<&Path>| check(LINE, &Places { home: Some(home.path()), cwd, system: system.path(), ceiling });
 
         let real_parent = root_path.join("real");
         let project = real_parent.join("project");
@@ -511,7 +540,7 @@ mod tests {
         write(&outside, ".codex/config.toml", "approvals_reviewer = \"auto\"\n");
         let via_link = inside.join("link");
         link(&project, &via_link);
-        let verdict = check(KTRLR_LINE, &Places { home: Some(home.path()), cwd: &via_link, system: system.path(), ceiling: Some(&inside) });
+        let verdict = check(LINE, &Places { home: Some(home.path()), cwd: &via_link, system: system.path(), ceiling: Some(&inside) });
         assert!(verdict.unwrap_err().contains("reviewer"));
     }
 
@@ -519,7 +548,7 @@ mod tests {
     fn a_folder_that_cannot_be_resolved_fails() {
         let fixture = Fixture::new();
         let missing = fixture.project.path().join("gone");
-        let verdict = check(KTRLR_LINE, &Places { home: Some(fixture.home.path()), cwd: &missing, system: fixture.system.path(), ceiling: None });
+        let verdict = check(LINE, &Places { home: Some(fixture.home.path()), cwd: &missing, system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("cannot be resolved"));
     }
 
@@ -531,7 +560,7 @@ mod tests {
         let holder = tempfile::tempdir().unwrap();
         let via_link = holder.path().join("home");
         link(fixture.home.path(), &via_link);
-        let verdict = check(KTRLR_LINE, &Places { home: Some(&via_link), cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
+        let verdict = check(LINE, &Places { home: Some(&via_link), cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("rules"));
     }
 
@@ -566,7 +595,7 @@ mod tests {
     #[test]
     fn a_home_that_is_not_known_fails() {
         let fixture = Fixture::new();
-        let verdict = check(KTRLR_LINE, &Places { home: None, cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
+        let verdict = check(LINE, &Places { home: None, cwd: fixture.project.path(), system: fixture.system.path(), ceiling: None });
         assert!(verdict.unwrap_err().contains("home folder"));
     }
 
@@ -636,7 +665,7 @@ mod tests {
             "-c 'mcp_servers.ktrl.command=\"x\"' -c approval_policy=never",
             "-c ' approvals_reviewer=auto'",
         ] {
-            assert!(check_command(&format!("{KTRLR_LINE} {flag}")).is_err(), "{flag}");
+            assert!(check_command(&format!("{LINE} {flag}")).is_err(), "{flag}");
         }
     }
 }
