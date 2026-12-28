@@ -104,7 +104,6 @@ final class DemoUITests: XCTestCase {
                 let field = askField(app, beside)
                 XCTAssertTrue(field.waitForExistence(timeout: 30))
                 let lowest = askElement(app, last)
-                checkAboveKeyboard(app, lowest, "\(last) as its field opens, \(name)")
                 field.typeText(words)
                 checkAboveKeyboard(app, field, "the \(beside) field, \(name)")
                 checkAboveKeyboard(app, lowest, "\(last) with words in its field, \(name)")
@@ -119,7 +118,20 @@ final class DemoUITests: XCTestCase {
             XCTAssertTrue(typed.waitForExistence(timeout: 30))
             typed.typeText(line + line)
             checkAboveKeyboard(app, typed, "an answer in your own words, \(name)")
+            checkAboveKeyboard(app, askElement(app, "send"), "its button, \(name)")
             try save(app, "demo-needs-you-own-words-\(name).png")
+
+            askElement(app, "send").tap()
+            let submit = askElement(app, "submit")
+            XCTAssertTrue(submit.waitForExistence(timeout: 30), "the next question takes several picks")
+            app.waitUntilGone(typed, "the first answer's field goes with its question")
+            for _ in 0..<6 where !own.isHittable { app.swipeUp() }
+            app.waitUntilStill(own)
+            own.tap()
+            XCTAssertTrue(typed.waitForExistence(timeout: 30))
+            typed.typeText(line + line)
+            checkAboveKeyboard(app, submit, "Submit under an answer in your own words, \(name)")
+            try save(app, "demo-needs-you-submit-\(name).png")
             app.terminate()
         }
     }
@@ -129,7 +141,11 @@ final class DemoUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: 30), "the keyboard is up", file: file, line: line)
         // The keyboard's frame leaves out the row of suggestions over its keys.
         let suggestions: CGFloat = 44
-        let above = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in element.exists && element.frame.maxY <= keyboard.frame.minY - suggestions }, object: nil)
+        // The simulator keeps it under the screen until the first letter is typed.
+        let above = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                element.exists && keyboard.exists && keyboard.frame.maxY <= app.frame.maxY && element.frame.maxY <= keyboard.frame.minY - suggestions
+            }, object: nil)
         let result = XCTWaiter().wait(for: [above], timeout: 15)
         XCTAssertEqual(result, .completed, "\(what) is above the keyboard: \(element.exists ? element.frame : .null) and \(keyboard.frame)", file: file, line: line)
     }

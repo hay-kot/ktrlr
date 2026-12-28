@@ -153,7 +153,7 @@ fn pricing_page(world: &mut World) {
         "id": ask, "machine": LOCAL, "session": format!("{LOCAL}/s-gone"), "session_name": "old-photos", "agent": "claude", "outlives_session": true,
         "questions": [
             {"id": "q1", "question": "What should happen to the photos nobody opened for a year?", "other": true, "options": [option("Keep them", ""), option("Make them smaller", "Saves about 60 GB"), option("Delete them", "They cannot come back")]},
-            {"id": "q2", "question": "Which folders are in it?", "multi": true, "other": false, "options": [option("Recipes", ""), option("Members", ""), option("Drafts", "")]},
+            {"id": "q2", "question": "Which folders are in it?", "multi": true, "other": true, "options": [option("Recipes", ""), option("Members", ""), option("Drafts", "")]},
         ],
         "status": "pending", "created_at": rfc3339(now_ms() - 170 * MINUTE),
     }));
