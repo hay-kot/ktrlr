@@ -17,8 +17,8 @@ pub fn who_asks(ask: &Value) -> String {
 /// What a settled ask says.
 #[derive(Debug, PartialEq)]
 pub struct Settled {
-    /// Each question with what was picked or typed. None for an ask that nobody answered.
-    pub questions: Vec<(String, Option<String>)>,
+    /// Each question with what was picked and typed, none for a question that was skipped. None for an ask that nobody answered.
+    pub questions: Vec<(String, Option<Vec<String>>)>,
     /// The note, the reply or the reason, with its name.
     pub words: Option<(&'static str, String)>,
     /// What happened, who did it and where.
@@ -27,13 +27,15 @@ pub struct Settled {
     pub at: Option<String>,
 }
 
+/// What a skipped question of an answered ask says in place of an answer.
+pub const NOT_ANSWERED: &str = "Not answered";
+
 pub fn settled(ask: &Value) -> Settled {
     let status = ask["status"].as_str().unwrap_or_default();
     let answered = status == "answered";
     let answer = |id: &Value| {
         let given = ask["answers"].as_array().into_iter().flatten().find(|a| &a["id"] == id);
-        let parts: Vec<&str> = given.into_iter().flat_map(|a| a["picked"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(a["other"].as_str())).collect();
-        if parts.is_empty() { "Not answered".to_owned() } else { parts.join(", ") }
+        given.into_iter().flat_map(|a| a["picked"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(a["other"].as_str())).map(str::to_owned).collect::<Vec<_>>()
     };
     let questions = ask["questions"].as_array().into_iter().flatten().map(|q| (q["question"].as_str().unwrap_or_default().to_owned(), answered.then(|| answer(&q["id"])))).collect();
     let by = &ask["settled_by"];
@@ -93,15 +95,15 @@ mod tests {
         assert_eq!(
             answered,
             Settled {
-                questions: vec![("Which store?".into(), Some("a view".into())), ("Which checks?".into(), Some("Not answered".into()))],
+                questions: vec![("Which store?".into(), Some(vec!["a view".into()])), ("Which checks?".into(), Some(vec![]))],
                 words: Some(("Note", "later".into())),
                 line: "Answered by sam on phone".into(),
                 at: Some(at.into()),
             }
         );
         let picked = ask("answered", json!({"answers": [{"id": "q1", "picked": ["Join table"]}, {"id": "q2", "picked": ["Unit", "Box"], "other": "iOS"}]}));
-        assert_eq!(picked.questions[0].1.as_deref(), Some("Join table"));
-        assert_eq!(picked.questions[1].1.as_deref(), Some("Unit, Box, iOS"));
+        assert_eq!(picked.questions[0].1, Some(vec!["Join table".to_owned()]));
+        assert_eq!(picked.questions[1].1, Some(["Unit", "Box", "iOS"].map(str::to_owned).to_vec()));
         assert_eq!(ask("replied", by("person")), says(Some("Reply"), "Replied by you", Some(at)));
         assert_eq!(ask("cancelled", by("agent")), says(Some("Reason"), "Cancelled by an agent, nobody answered", Some(at)));
         assert_eq!(ask("cancelled", json!({})), says(None, "Cancelled, nobody answered", None));

@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::question_card::{self, Answers, AskContext, Place, Question, QuestionCard, QuestionCardEvent, from_ask_record};
 use crate::settings::{color as c, z};
-use crate::ui::{self, tokens};
+use crate::status::Level;
+use crate::ui::{self, Icon, sidebar_icons, tokens};
 
 const ROW_GAP: f32 = 8.0;
 
@@ -229,7 +230,7 @@ fn answer_of(question: &Question, answers: &Answers) -> Vec<String> {
 
 /// The `ask.answer` call for what the person chose, or None when they chose nothing. An ask of one question sends
 /// `answer`; an ask of several sends `answers` with each answered question, and the daemon keeps a question that is left
-/// out (Skip question) as not answered.
+/// out (Skip) as not answered.
 fn answer_call(ask: &str, questions: &[Question], answers: &Answers) -> Option<Value> {
     if let [only] = questions {
         let answer = answer_of(only, answers);
@@ -246,20 +247,38 @@ fn with_note(mut params: Value, note: Option<&str>) -> Value {
     params
 }
 
-/// A settled ask on the question card's panel, with nothing to press.
+/// A settled ask on the question card's panel, with nothing to press: each question, its answers with a tick, the words, then who and when.
 pub fn settled_card(ask: &Value) -> Div {
     let Settled { questions, words, line, at } = ktrlr_card::settled(ask);
     let line = at.map_or_else(|| line.clone(), |at| format!("{line} \u{b7} {}", ui::time::local_date_time(&at)));
     let id = ask["id"].as_str().unwrap_or_default().to_owned();
-    let detail = || div().min_w_0().text_size(z(tokens::text::DETAIL));
-    let questions = questions.into_iter().map(|(question, answer)| {
-        div().flex().flex_col().min_w_0().child(detail().text_color(c("muted")).child(question)).when_some(answer, |d, answer| d.child(div().min_w_0().text_size(z(tokens::text::BODY)).child(answer)))
+    let quiet = |text: String| div().min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(text);
+    let answered = |selector: String, answer: String| {
+        let tick = ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c(Level::Success.token()));
+        // The tick stays on the first line of an answer that wraps.
+        let tick = div().flex_none().pt(z(ROW_GAP / 2.0)).child(tick);
+        let words = div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(answer);
+        div().flex().debug_selector(move || selector).items_start().gap(z(ROW_GAP)).child(tick).child(words)
+    };
+    let selector = format!("ask-settled-{id}");
+    let questions = questions.into_iter().enumerate().map(|(q, (question, answers))| {
+        let skipped = answers.as_ref().is_some_and(Vec::is_empty);
+        question_card::inset()
+            .flex()
+            .flex_col()
+            .child(div().min_w_0().text_size(z(tokens::text::BODY)).child(question))
+            .children(answers.unwrap_or_default().into_iter().enumerate().map(|(a, answer)| answered(format!("ask-settled-answer-{id}-{q}-{a}"), answer)))
+            .when(skipped, |d| d.child(quiet(ktrlr_card::NOT_ANSWERED.to_owned())))
     });
     question_card::panel(Place::Transcript)
-        .debug_selector(move || format!("ask-settled-{id}"))
+        .debug_selector(move || selector)
         .children(questions)
-        .when_some(words, |d, (name, words)| d.child(detail().child(format!("{name}: {words}"))))
-        .child(detail().text_color(c("dim")).child(line))
+        .when_some(words, |d, (name, words)| {
+            let name = quiet(name.to_owned()).flex_none();
+            let words = div().flex_1().min_w_0().child(words);
+            d.child(question_card::inset().flex().items_baseline().gap(z(ROW_GAP)).text_size(z(tokens::text::BODY)).child(name).child(words))
+        })
+        .child(question_card::inset().child(quiet(line)))
 }
 
 impl Render for AskCards {

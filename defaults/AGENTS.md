@@ -2228,7 +2228,7 @@ doesn't show.
   request_user_input, an ACP agent's form elicitation, a pi extension's
   select, confirm, input or editor dialog) waits as a compact numbered list. Number keys pick, the
   number after the last option types an Other answer, Enter goes on or
-  answers, Shift+Tab goes back. Three ways out stay apart: Skip question (S)
+  answers, Shift+Tab goes back. Three ways out stay apart: Skip (S)
   leaves one question of several unanswered, Decline answers none and the
   turn goes on, Stop ends the turn. A `ktrl ask` of the session shows as the
   same card, with Decline as `ask.cancel`, and takes the same keys when no

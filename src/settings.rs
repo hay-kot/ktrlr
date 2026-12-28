@@ -1377,10 +1377,10 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
     }
 }
 
-/// #18: the question card in a conversation is a `raised` panel. Its picked row (a `foreground` fill tint) and its key
-/// chips (a `foreground` wash) must stand apart from that fill in every theme, light and dark.
+/// t-aoxmeqhk: the question card has the page's fill and only thin lines, on `surface` in a view and on `popover` over a terminal. The
+/// lines between its answers (a `foreground` fill tint) and an answer's empty mark (`dim`) must show there in every theme.
 #[test]
-fn every_theme_shows_the_question_cards_picked_row_and_key_chips_on_raised() {
+fn every_theme_shows_the_question_cards_lines_and_marks() {
     use crate::ui::tokens::Tint;
     let luminance = |c: Hsla| {
         let c = c.to_rgb();
@@ -1398,14 +1398,22 @@ fn every_theme_shows_the_question_cards_picked_row_and_key_chips_on_raised() {
     };
     let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
     let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let mut faint = Vec::new();
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
-        let (raised, fg) = (parse_hex(&t["raised"]).unwrap(), parse_hex(&t["foreground"]).unwrap());
-        for (what, tint, least) in [("picked row", Tint::Fill, 1.15), ("key chip", Tint::Wash, 1.08)] {
-            let ratio = contrast(raised, over(raised, fg, tint.alpha()));
-            assert!(ratio >= least, "{name}: the question card's {what} is {ratio:.2}:1 on raised");
+        let color = |token: &str| parse_hex(&t[token]).unwrap();
+        for fill in ["surface", "popover"] {
+            let base = color(fill);
+            let line = over(base, color("foreground"), Tint::Fill.alpha());
+            for (what, ink, least) in [("a line", line, 1.15), ("an empty mark", color("dim"), 2.0)] {
+                let ratio = contrast(base, ink);
+                if ratio < least {
+                    faint.push(format!("{name}: {what} is {ratio:.2}:1 on {fill}"));
+                }
+            }
         }
     }
+    assert!(faint.is_empty(), "{faint:#?}");
 }
 
 /// t-t349z6ep: the conversation's message marks at rest (`guide`, the current one partway to `dim`) can be found on the page in

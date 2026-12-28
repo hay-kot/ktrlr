@@ -4,7 +4,7 @@
 
 mod ask;
 
-pub use ask::{Settled, settled, who_asks};
+pub use ask::{NOT_ANSWERED, Settled, settled, who_asks};
 use serde_json::Value;
 
 /// One choice of a feed's setting: the daemon's word, the label, and what it does.

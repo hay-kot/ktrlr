@@ -127,8 +127,8 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-more", "ask-box/ask-1-foot"]);
   for (const row of choices.nodes.slice(0, 3)) {
     expect(row.calls.w_full).toBeDefined();
-    expect(row.calls.bg).toEqual(["foreground/wash"]);
-    expect(row.calls.border_1).toBeDefined();
+    expect(row.calls.border_b_1).toBeDefined();
+    expect(row.calls.border_color).toEqual(["foreground/fill"]);
   }
   expect(find(tree, "ask-box/ask-1-decline")).toBeDefined();
   let spawned: any;
@@ -240,11 +240,11 @@ test("the flag marks the recommended answer, its label stays as it came, and the
   const ask = { id: "box/ask-6", machine: "box", session: "box/s-1", body: "Why", links: [{ url: "https://x" }], questions: [{ question: "How?", other: false, options }] };
   view.asks = [ask];
   const [first, second, more] = find(view.render({ notify() {} }), "ask-box/ask-6").nodes;
-  expect(words(first)).toEqual(["1", "A", "Recommended"]);
-  expect(words(second)).toEqual(["2", "B (Recommended)"]);
-  expect(words(more)).toEqual(["3", "More in Needs you", "Details, 1 link, note, reply"]);
+  expect(words(first)).toEqual(["A", "Recommended", "1"]);
+  expect(words(second)).toEqual(["B (Recommended)", "2"]);
+  expect(words(more)).toEqual(["More in Needs you", "Details, 1 link, note, reply", "3"]);
   view.asks = [{ ...ask, body: undefined, links: [] }];
-  expect(words(find(view.render({ notify() {} }), "ask-box/ask-6-more"))).toEqual(["3", "More in Needs you", "Note, reply"]);
+  expect(words(find(view.render({ notify() {} }), "ask-box/ask-6-more"))).toEqual(["More in Needs you", "Note, reply", "3"]);
 });
 
 test("with Needs you off, a question's last row goes to the session that asked", () => {
@@ -260,7 +260,7 @@ test("with Needs you off, a question's last row goes to the session that asked",
   try {
     ran.length = 0;
     const more = drawn(ask).nodes[1];
-    expect(words(more)).toEqual(["2", "More where it was asked", "Note, reply"]);
+    expect(words(more)).toEqual(["More where it was asked", "Note, reply", "2"]);
     more.calls.on_click[0](null, { stop_propagation() {}, notify() {} });
     drawn({ ...ask, questions: [...ask.questions, ...ask.questions] }).nodes[0].calls.on_click[0](null, { stop_propagation() {}, notify() {} });
     expect(ran).toEqual([["nav.go", { session: "s-1" }], ["nav.go", { session: "s-1" }]]);

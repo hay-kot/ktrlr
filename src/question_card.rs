@@ -1,5 +1,5 @@
 //! The one question card (Hayden, t-78n6n09z): every source that asks the person converts its questions to
-//! [`Question`]s, and [`QuestionCard`] draws them in direction A (t-uld14ueb) wherever they show, in the conversation's
+//! [`Question`]s, and [`QuestionCard`] draws them as one list (t-aoxmeqhk) wherever they show, in the conversation's
 //! transcript and in the strip over an agent's terminal. The sources today are an agent's own question tool (claude's
 //! AskUserQuestion, codex's request_user_input, and the neutral `ask_person` tool that the ACP and pi adapters make for
 //! elicitation and extension dialogs; [`from_agent_tool`]) and a `ktrl ask` record ([`from_ask_record`]).
@@ -14,20 +14,26 @@ use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use serde_json::Value;
 
 use crate::settings::{color as c, z};
-use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, tokens};
 
-/// The card's spaces, from the conversation's spacing table (t-x3z7psac).
+/// The card's spaces (t-aoxmeqhk).
 mod space {
-    /// Between a label and its detail, and between the card's rows.
+    /// Between small items of one line.
     pub const TIGHT: f32 = 4.0;
-    pub const HAIR: f32 = 2.0;
-    /// Between the items laid out on one row.
+    /// Between the footer's items.
     pub const ROW: f32 = 8.0;
-    /// Inside an option row, left and right.
-    pub const STACK: f32 = 6.0;
-    /// Around the card's edge: the compact list keeps its rows close to the rim (t-uld14ueb).
-    pub const ASK: f32 = 10.0;
+    /// Between a row's mark and its words, and above and below the words.
+    pub const OPTION: f32 = 9.0;
+    /// Between the card's parts.
+    pub const PART: f32 = 12.0;
+    /// From the rim to the words. The lines between the answers run from rim to rim.
+    pub const EDGE: f32 = 16.0;
 }
+
+/// The circle or square before an answer.
+const MARK: f32 = 16.0;
+/// The number at the end of a row, so the digits of every row are in one column.
+const NUMBER: f32 = 12.0;
 
 /// Over a terminal a long body scrolls in its own box, so the card does not cover the screen.
 const BODY_CAP: f32 = 160.0;
@@ -631,72 +637,78 @@ pub fn is_shift_tab(keystroke: &Keystroke) -> bool {
     keystroke.key == "tab" && m.shift && !(m.platform || m.control || m.alt || m.function)
 }
 
-/// The card's panel on the fills of its place, for the card and for its settled form.
+/// The card's outline on the fill of its place, for the card and for its settled form (t-aoxmeqhk): the page's own fill, and over a
+/// terminal one the screen cannot show through.
 pub fn panel(place: Place) -> Div {
-    let look = Look::of(place);
-    let card = div().flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1();
-    card.bg(look.fill)
-        .border_color(look.rim)
-        .when(look.lifted, |d| d.shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
+    let fill = match place {
+        Place::Transcript | Place::List => c("surface"),
+        Place::OverTerminal => c("popover"),
+    };
+    div().flex().flex_col().min_w_0().gap(z(space::PART)).py(z(space::EDGE - 2.0)).rounded(z(tokens::radius::XL)).border_1().bg(fill).border_color(line())
 }
 
-/// A footer's underlined words that act: quieter than a button.
-fn text_button(selector: String, label: &'static str, on: bool) -> Stateful<Div> {
+/// The card's rim and the lines between its answers. A tint, since some themes set `border` to the fill of a popover (nord, solarized-dark).
+fn line() -> Hsla {
+    tokens::tint(c("foreground"), tokens::Tint::Fill)
+}
+
+/// A part of the panel that keeps clear of its rim.
+pub fn inset() -> Div {
+    div().min_w_0().px(z(space::EDGE))
+}
+
+/// A click on `control` is its own, also while it is disabled: a row under the card opens on a click that reaches it.
+fn own_click(id: String, control: impl IntoElement) -> Stateful<Div> {
+    div().id(SharedString::from(format!("{id}-click"))).flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(control)
+}
+
+/// A footer's words that act: quieter than a button. `act` is None for one that can't act now, which fades in place.
+fn quiet_action(selector: String, label: &'static str, tip: String, on: bool, act: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>) -> Stateful<Div> {
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
+        .flex_none()
+        .text_size(z(tokens::text::BODY))
+        .text_color(if on { c("foreground") } else { c("muted") })
+        .tooltip(ui::tip(tip))
+        .map(|d| match act {
+            Some(act) => d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(act),
+            None => d.opacity(tokens::fade::DISABLED),
+        })
+        .child(label)
+}
+
+/// What is picked: a circle for one answer, a square for several.
+fn pick_mark(multi: bool, picked: bool) -> Div {
+    let fill = ui::warm();
+    div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(z(space::TIGHT))
-        .cursor_pointer()
-        .text_size(z(tokens::text::DETAIL))
-        .text_color(if on { c("foreground") } else { c("muted") })
-        .hover(|s| s.text_color(c("foreground")))
-        .child(div().underline().child(label))
+        .justify_center()
+        .size(z(MARK))
+        // The middle of the label's first line.
+        .mt(z(2.0))
+        .border_1()
+        .border_color(if picked { fill } else { c("dim") })
+        .map(|d| if multi { d.rounded(z(tokens::radius::SM)) } else { d.rounded_full() })
+        .when(picked, |d| d.bg(fill).child(ui::icon(Icon::Check, 11.0, ui::button::ink_on(fill))))
 }
 
-/// A key the card answers to, as a chip in the footer or beside a link.
-pub fn key_hint(keys: impl Into<SharedString>) -> Div {
-    ui::button::kbd(keys, c("dim"), ui::button::key_wash())
-}
-
-/// An option's number, the key that picks it: filled in `foreground` once picked.
-fn number_badge(number: usize, picked: bool) -> Div {
-    let (ink, fill) = if picked { (c("canvas"), c("foreground")) } else { (c("dim"), ui::button::key_wash()) };
-    ui::button::kbd(number.to_string(), ink, fill).justify_center().min_w(z(20.0))
-}
-
-/// The card's fills (Hayden, #18, option B of `designs/2026-12-16-question-card-contrast.html`). In the transcript the
-/// card is a raised panel like the composer. A row takes a tint of `foreground` and a border, stronger once picked, so each answer
-/// reads as a button (Hayden, t-ztxojn1x), and not `selected`: a theme may set `selected` opaque at about the `raised` step, where
-/// the row would vanish into the card.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
-    fill: Hsla,
-    rim: Hsla,
-    lifted: bool,
-    picked: Hsla,
-}
-
-impl Look {
-    fn of(place: Place) -> Look {
-        let picked = tokens::tint(c("foreground"), tokens::Tint::Fill);
-        match place {
-            Place::Transcript | Place::List => Look { fill: c("raised"), rim: c("panel_border"), lifted: true, picked },
-            Place::OverTerminal => Look { fill: c("popover"), rim: c("border"), lifted: false, picked },
-        }
-    }
+/// An answer's label, bold once picked. It has the room of the bold words from the start, so a pick never wraps or moves a line.
+fn option_label(words: &str, picked: bool) -> Div {
+    let bold = div().font_weight(FontWeight::SEMIBOLD).child(words.to_owned());
+    div().relative().min_w_0().map(|d| if picked { d.child(bold) } else { d.child(bold.invisible()).child(div().absolute().inset_0().child(words.to_owned())) })
 }
 
 impl Render for QuestionCard {
-    /// Direction A (Hayden, t-uld14ueb): a compact, keyboard-first list with no accent, on the raised fill of [`Look`]. One numbered 28 px row
-    /// per option with its description under the label, the reply in the person's own words as the last numbered row, and a footer of key hints, Decline and
-    /// Next or Answer. Three ways out stay apart: Skip question leaves one question unanswered, Decline answers none,
-    /// and Stop (the conversation's activity row, Esc) ends the agent's turn.
+    /// "One list" (Hayden, t-aoxmeqhk, option B of `design-docs/2026-12-28-question-card-options.html`): one outlined panel with thin
+    /// lines between the answers, a circle or square that shows what is picked, and one filled button. The answer in the person's own
+    /// words is the last row. A number shows at the end of a row where that key works; the other keys are in the tooltips. Three
+    /// ways out stay apart: Skip leaves one question unanswered, Decline answers none, and Stop (the conversation's activity row,
+    /// Esc) ends the agent's turn.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(question) = self.shown().cloned() else { return div().into_any_element() };
-        let look = Look::of(self.place);
         let key = self.key.clone();
         let count = self.questions.len();
         let stepped = count > 1;
@@ -704,237 +716,220 @@ impl Render for QuestionCard {
         let picked = self.picked.get(&question.id).cloned().unwrap_or_default();
         let card_selector = self.selector("card");
         let mut card = panel(self.place).debug_selector(move || card_selector);
-        let replying = self.replying;
-        let keys = self.place != Place::OverTerminal;
-        // In a list only the armed card shows its keys. The others keep their room, so arming moves nothing.
-        let hints_hidden = self.place == Place::List && !self.armed;
+        let (replying, sending) = (self.replying, self.sending);
+        // Over a terminal the terminal has the keys.
+        let numbered = self.place != Place::OverTerminal;
+        // In a list only the armed card shows its numbers, and none shows while a reply is open. They keep their room, so nothing moves.
+        let keys_work = numbered && (self.place != Place::List || self.armed);
         if self.place == Place::List && self.armed {
             card = card.border_color(c("pane_focus"));
         }
-        let hint = move |keys: &'static str| key_hint(keys).when(hints_hidden, |chip| chip.invisible());
+        let tip = move |words: &str, key: &str| if keys_work && !key.is_empty() { format!("{words} ({key})") } else { words.to_owned() };
 
-        let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        let mut about: Vec<AnyElement> = Vec::new();
         if !question.header.is_empty() {
-            top = top.child(question.header.clone());
+            about.push(div().min_w_0().child(question.header.clone()).into_any_element());
         }
         if stepped {
             let selector = self.selector("steps");
-            let place = format!("{} of {count}", step + 1);
-            top = top.when(!question.header.is_empty(), |d| d.child("\u{b7}")).child(div().debug_selector(move || selector).child(place));
+            about.push(div().flex_none().debug_selector(move || selector).child(format!("{} of {count}", step + 1)).into_any_element());
         }
-        top = top.child(div().flex_1());
+        if question.multi {
+            about.push(div().flex_none().child(if about.is_empty() { "Pick any" } else { "pick any" }).into_any_element());
+        }
+        let has_top = !about.is_empty() || self.more > 0;
+        let mut top = div().flex().items_center().gap(z(space::TIGHT)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        for (n, part) in about.into_iter().enumerate() {
+            top = top.when(n > 0, |d| d.child("\u{b7}")).child(part);
+        }
         if self.more > 0 {
-            top = top.child(div().text_color(c("dim")).child(format!("{} more waiting", self.more)));
-        }
-        if stepped {
-            let selector = self.selector("skip");
-            top = top.child(
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .gap(z(space::TIGHT))
-                    .when(replying, |d| d.opacity(tokens::fade::DISABLED))
-                    .when(!replying, |d| {
-                        d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(|this, _, _, cx| {
-                            this.skip_question(cx);
-                        }))
-                    })
-                    .child("Skip question")
-                    .when(keys, |d| d.child(hint("S"))),
-            );
+            top = top.child(div().flex_1()).child(div().flex_none().child(format!("{} more waiting", self.more)));
         }
         let question_selector = self.selector("text");
-        card = card.when(!question.header.is_empty() || stepped || self.more > 0, |d| d.child(top)).child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(z(space::TIGHT))
-                .px(z(space::HAIR))
-                .pb(z(space::TIGHT))
-                .text_size(z(tokens::text::TITLE))
-                // A bare string in a flex row lays out at its one-line width and runs past the card (t-cnjj6smh).
-                .child(div().debug_selector(move || question_selector).flex_1().min_w_0().child(question.question.clone()))
-                .when(question.multi, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("pick any"))),
-        );
+        card = card.child(inset().when(has_top, |d| d.child(top)).child(
+            div().debug_selector(move || question_selector).min_w_0().pt(z(space::TIGHT - 1.0)).text_size(z(tokens::text::TITLE)).font_weight(FontWeight::MEDIUM).child(question.question.clone()),
+        ));
         if let Some(ask) = &self.ask {
             if let Some(body) = ask.body.clone() {
                 let selector = self.selector("body");
                 let markdown = crate::markdown::Body::new(format!("question-markdown-{key}"), body).from_machine(Some(ask.machine.clone()));
-                let shown = div().id(SharedString::from(selector.clone())).debug_selector(move || selector).min_w_0().px(z(space::HAIR)).text_size(z(tokens::text::BODY)).child(markdown);
+                let shown = inset().id(SharedString::from(selector.clone())).debug_selector(move || selector).text_size(z(tokens::text::BODY)).child(markdown);
                 card = card.child(if self.place == Place::OverTerminal { shown.max_h(z(BODY_CAP)).overflow_y_scroll().occlude() } else { shown });
             }
             if !ask.links.is_empty() {
                 let links = ask.links.iter().enumerate().map(|(n, link)| {
                     let (target, machine) = (link.target(&ask.machine), ask.machine.clone());
-                    Button::new(SharedString::from(format!("question-link-{key}-{n}")), link.words(), ButtonKind::Secondary)
+                    let id = format!("question-link-{key}-{n}");
+                    let button = Button::new(SharedString::from(id.clone()), link.words(), ButtonKind::Secondary)
                         .compact()
                         .tab_stop()
                         .tip(link.url.clone())
-                        .on_click(move |_, _, cx| crate::links::open_url_from(&target, Some(&machine), cx))
+                        .on_click(move |_, _, cx| crate::links::open_url_from(&target, Some(&machine), cx));
+                    own_click(id, button)
                 });
-                card = card.child(div().flex().flex_wrap().gap(z(space::TIGHT)).px(z(space::HAIR)).children(links));
+                card = card.child(inset().flex().flex_wrap().gap(z(space::TIGHT)).children(links));
             }
         }
-        let row = |o: usize, on: bool| {
+        // A question with only a field has nothing to mark.
+        let marked = !question.options.is_empty();
+        let row = |o: usize, on: bool, words: Div| {
             let selector = format!("question-option-{key}-{step}-{o}");
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
                 .flex()
-                // Top, not centre: a label and its number stay on the first line of a description that wraps.
+                // Top, not centre: the mark and the number stay on the first line of an answer that wraps.
                 .items_start()
-                .gap(z(space::ROW))
-                .min_h(z(tokens::size::MENU_ROW))
-                // Less the border, so an answer of one line keeps the height of a menu row.
-                .py(z(space::TIGHT - 1.0))
-                .px(z(space::STACK))
-                .rounded(z(tokens::radius::MD))
-                .border_1()
-                .border_color(tokens::tint(c("foreground"), if on { tokens::Tint::Edge } else { tokens::Tint::Fill }))
-                .text_size(z(tokens::text::BODY))
-                .bg(if on { look.picked } else { tokens::tint(c("foreground"), tokens::Tint::Wash) })
+                .gap(z(space::OPTION))
+                .min_h(z(tokens::size::LIST_ROW))
+                .py(z(space::OPTION))
+                .px(z(space::EDGE))
+                .border_b_1()
+                .border_color(line())
+                .text_size(z(tokens::text::FIELD))
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .when(replying, |d| d.opacity(tokens::fade::DISABLED))
-                .when(!replying, |d| d.hover(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill))))
-                .child(number_badge(o + 1, on))
+                .when(!replying, |d| d.hover(|s| s.bg(c("row_step"))))
+                .when(marked, |d| d.child(pick_mark(question.multi, on)))
+                .child(words.flex_1().min_w_0())
+                // The number keys end at 9.
+                .when(numbered && o < 9, |d| {
+                    let selector = format!("question-number-{key}-{step}-{o}");
+                    let number = div().debug_selector(move || selector).flex_none().w(z(NUMBER)).pt(z(1.0)).text_right().text_size(z(tokens::text::DETAIL)).text_color(c("dim"));
+                    d.child(number.when(!keys_work || replying, |d| d.invisible()).child((o + 1).to_string()))
+                })
         };
+        let mut rows = div().flex().flex_col().border_t_1().border_color(line());
         for (o, option) in question.options.iter().enumerate() {
             let on = picked.contains(&option.label);
             let (qid, label, multi) = (question.id.clone(), option.label.clone(), question.multi);
-            card = card.child(
-                row(o, on)
-                    .when(!replying, |d| {
-                        d.cursor_pointer().active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Edge))).on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
-                    })
-                    // The description goes under the label, across the card after the number, so long text wraps in
-                    // whole lines instead of a ragged column beside the label (Hayden, t-ssntsrcd).
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child({
-                                let selector = format!("question-option-label-{key}-{step}-{o}");
-                                let (words, recommended) = (option.words(), option.recommended);
-                                let mark = div().flex_none().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child("Recommended");
-                                let label = div().debug_selector(move || selector).min_w_0().child(words.to_owned());
-                                div().flex().flex_wrap().items_baseline().gap_x(z(space::STACK)).child(label).when(recommended, |d| d.child(mark))
-                            })
-                            .when(!option.description.is_empty(), |d| {
-                                let selector = format!("question-option-text-{key}-{step}-{o}");
-                                d.child(div().debug_selector(move || selector).min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(option.description.clone()))
-                            }),
-                    )
-                    .when(on, |d| d.child(ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("foreground")))),
-            );
+            // The description goes under the label, so long text wraps in whole lines instead of a ragged column beside it
+            // (Hayden, t-ssntsrcd).
+            let words = div()
+                .flex()
+                .flex_col()
+                .child({
+                    let selector = format!("question-option-label-{key}-{step}-{o}");
+                    let mark = div().flex_none().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child("Recommended");
+                    let label = option_label(option.words(), on).debug_selector(move || selector);
+                    div().flex().flex_wrap().items_baseline().gap_x(z(space::ROW)).child(label).when(option.recommended, |d| d.child(mark))
+                })
+                .when(!option.description.is_empty(), |d| {
+                    let selector = format!("question-option-text-{key}-{step}-{o}");
+                    d.child(div().debug_selector(move || selector).min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(option.description.clone()))
+                });
+            rows = rows.child(row(o, on, words).when(!replying, |d| {
+                d.cursor_pointer().active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill))).on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
+            }));
         }
         if question.other {
             let field = self.other_field(&question.id, window, cx);
             let typed = question.long.is_none() && !field.value(cx).is_empty();
-            card = card.child(row(question.options.len(), typed).child(div().flex_1().min_w_0().child(field.element())));
+            rows = rows.child(row(question.options.len(), typed, div().child(field.element())));
         }
+        card = card.child(rows);
+
         let words_open = if replying { self.reply.as_ref().map(|f| ("reply", f)) } else { self.note.as_ref().filter(|_| self.note_open).map(|f| ("note", f)) };
         if let Some((part, field)) = words_open {
             let selector = self.selector(part);
             card = card.child(
-                div()
-                    .debug_selector(move || selector)
-                    .min_h(z(tokens::size::MENU_ROW))
-                    .px(z(space::STACK))
-                    .py(z(space::TIGHT - 1.0))
-                    .rounded(z(tokens::radius::MD))
-                    .border_1()
-                    .border_color(tokens::tint(c("foreground"), tokens::Tint::Edge))
-                    .text_size(z(tokens::text::BODY))
-                    .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| {
-                        if this.replying {
-                            this.toggle_reply(window, cx);
-                        } else {
-                            this.toggle_note(window, cx);
-                        }
-                    }))
-                    .child(Input::new(field)),
+                inset().child(
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .min_h(z(tokens::size::MENU_ROW))
+                        .px(z(space::ROW))
+                        .py(z(space::TIGHT))
+                        .rounded(z(tokens::radius::CONTROL))
+                        .border_1()
+                        .border_color(c("ring"))
+                        .text_size(z(tokens::text::FIELD))
+                        .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| {
+                            if this.replying {
+                                this.toggle_reply(window, cx);
+                            } else {
+                                this.toggle_note(window, cx);
+                            }
+                        }))
+                        .child(Input::new(field)),
+                ),
             );
         }
         if let Some(error) = self.error.clone() {
-            card = card.child(div().px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
+            card = card.child(inset().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
         }
 
         let last = step + 1 >= count;
-        let choices = question.options.len() + usize::from(question.other);
-        let mut hints = Vec::new();
-        if keys && replying {
-            hints = vec![key_hint("\u{21b5}").into_any_element(), "send reply".into_any_element()];
-        } else if keys {
-            hints = vec![
-                key_hint(if choices == 1 { "1".to_owned() } else { format!("1\u{2013}{choices}") }).into_any_element(),
-                if question.options.is_empty() { "type" } else { "pick" }.into_any_element(),
-                key_hint("\u{21b5}").into_any_element(),
-                if last { "answer" } else { "next" }.into_any_element(),
-            ];
-            if question.long.is_some() {
-                hints.extend([key_hint("\u{21e7}\u{21b5}").into_any_element(), "new line".into_any_element()]);
-            }
-            if stepped {
-                hints.extend([key_hint("\u{21e7}\u{21e5}").into_any_element(), "back".into_any_element()]);
-            }
-        }
-        let decline = self.selector("decline");
-        let primary = |id: String, label: &'static str| Button::new(SharedString::from(id), label, ButtonKind::Secondary).compact().when(keys, |b| b.kbd("\u{21b5}").kbd_hidden(hints_hidden));
+        let in_list = self.place == Place::List;
+        let primary = |id: String, label: &'static str| Button::new(SharedString::from(id), label, ButtonKind::Primary).compact();
         let label = match (replying, last) {
             (true, _) => "Send reply",
             (false, true) => "Answer",
             (false, false) => "Next",
         };
-        let sending = self.sending;
-        let answer =
-            primary(self.selector("answer"), label).disabled(sending || replying && Self::words_of(self.reply.as_ref(), cx).is_empty()).on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
+        let answer = primary(self.selector("answer"), label)
+            .tip(tip(if last || replying { "Send" } else { "Next question" }, "Enter"))
+            .disabled(sending || replying && Self::words_of(self.reply.as_ref(), cx).is_empty())
+            .on_click(cx.listener(|this, _, _, cx| this.primary(cx)));
         // An ask's button keeps the width of its longest words, so Reply does not move from under the pointer.
         let room = self.ask.is_some().then(|| div().h_0().overflow_hidden().invisible().child(primary(self.selector("answer-room"), "Send reply")));
-        let extras = self.ask.is_some().then(|| {
-            let note = text_button(self.selector("add-note"), "Add a note", self.note_open && !replying)
-                .when(self.place == Place::List, |d| d.child(hint("N")))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_note(window, cx)));
-            let reply = text_button(self.selector("write-reply"), "Reply", replying)
-                .when(self.place == Place::List, |d| d.child(hint("R")))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_reply(window, cx)));
-            [note, reply]
+        let note = self.ask.is_some().then(|| {
+            Button::new(SharedString::from(self.selector("add-note")), "Add a note", ButtonKind::Secondary)
+                .compact()
+                .selected(self.note_open && !replying)
+                .tip(tip("Send words with your answer", if in_list { "N" } else { "" }))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_note(window, cx)))
         });
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .items_center()
-                .gap(z(space::ROW))
-                .pt(z(space::TIGHT))
-                .px(z(space::HAIR))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .items_center()
-                        .gap(z(space::TIGHT))
-                        .text_size(z(tokens::text::CAPTION))
-                        .text_color(c("dim"))
-                        .when(hints_hidden, |d| d.invisible())
-                        .children(hints),
-                )
-                .children(extras.into_iter().flatten())
-                .child(text_button(decline, "Decline", false).when(sending, |d| d.opacity(tokens::fade::DISABLED)).on_click(cx.listener(|this, _, _, cx| this.decline(cx))))
-                // Back stays on the first question, faded, so Next and Answer never move (no layout shift).
-                .when(stepped, |d| {
-                    d.child(Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary).compact().disabled(step == 0 || replying || sending).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.step_back(cx);
-                        },
-                    )))
+        let skip = stepped.then(|| {
+            let act = (!replying).then(|| {
+                cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
+                    this.skip_question(cx);
                 })
-                .child(div().flex().flex_col().flex_none().child(answer).children(room)),
+            });
+            quiet_action(self.selector("skip"), "Skip", tip("Leave this question unanswered", "S"), false, act)
+        });
+        let decline = quiet_action(
+            self.selector("decline"),
+            "Decline",
+            if stepped { "Answer none of the questions" } else { "Give no answer" }.to_owned(),
+            false,
+            (!sending).then(|| cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.decline(cx))),
+        );
+        let reply = self.ask.is_some().then(|| {
+            let act = cx.listener(|this: &mut Self, _: &ClickEvent, window, cx| this.toggle_reply(window, cx));
+            quiet_action(self.selector("write-reply"), "Reply", tip("Send words instead of an answer", if in_list { "R" } else { "" }), replying, Some(act))
+        });
+        // Back stays on the first question, faded, so Next and Answer never move (no layout shift).
+        let back = stepped.then(|| {
+            Button::new(SharedString::from(self.selector("back")), "Back", ButtonKind::Secondary)
+                .compact()
+                .tip(tip("Previous question", "Shift+Tab"))
+                .disabled(step == 0 || replying || sending)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.step_back(cx);
+                }))
+        });
+        let new_line = (numbered && question.long.is_some()).then(|| div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child("Shift+Enter starts a new line"));
+        card.child(
+            inset().flex().items_start().gap(z(space::ROW)).children(note.map(|b| own_click(self.selector("add-note"), b))).child(
+                // In a narrow split the actions take a second line of their own, and the button stays last.
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_wrap()
+                    .min_w_0()
+                    .justify_end()
+                    .items_center()
+                    .gap_x(z(space::PART))
+                    .gap_y(z(space::ROW))
+                    .children(new_line)
+                    .children(skip.map(|b| own_click(self.selector("skip"), b)))
+                    .child(own_click(self.selector("decline"), decline))
+                    .children(reply.map(|b| own_click(self.selector("write-reply"), b)))
+                    .children(back.map(|b| own_click(self.selector("back"), b)))
+                    .child(own_click(self.selector("answer"), answer).flex().flex_col().children(room)),
+            ),
         )
         .into_any_element()
     }
@@ -944,6 +939,7 @@ impl Render for QuestionCard {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{Answers, AskContext, Link, Place, Question, QuestionCard, QuestionOption, from_agent_tool, from_ask_record};
+    use gpui::AppContext as _;
     use serde_json::json;
 
     fn show<'a>(cx: &'a mut gpui::TestAppContext, card: QuestionCard) -> (gpui::Entity<QuestionCard>, &'a mut gpui::VisualTestContext) {
@@ -990,6 +986,45 @@ mod tests {
         assert!(press(&card, cx, "r"), "R again leaves Reply");
         assert!(cx.debug_bounds("question-reply-a1").is_none());
         assert!(press(&card, cx, "1"));
+    }
+
+    struct Narrow(gpui::Entity<QuestionCard>);
+
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().flex().flex_col().w(gpui::px(340.0)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn in_a_narrow_split_a_pick_moves_nothing_and_every_action_stays_in_the_card(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let label = "One table of tags with a link table between the tags and the cards";
+        let question = json!({"id": "q1", "question": "Which store?", "options": [{"label": label, "recommended": true}, {"label": "JSON column"}], "other": true});
+        let record = json!({"machine": "local", "questions": [question, {"id": "q2", "question": "Which checks?", "options": [], "other": true}]});
+        let card = cx.new(|_| QuestionCard::new("n1", from_ask_record(&record), Place::Transcript).ask(AskContext::from_record(&record)));
+        let (_view, cx) = cx.add_window_view(|_, _| Narrow(card.clone()));
+        cx.run_until_parked();
+        let parts = ["question-card-n1", "question-option-n1-0-0", "question-option-label-n1-0-0", "question-option-n1-0-1", "question-option-n1-0-2", "question-answer-n1"];
+        let places = |cx: &mut gpui::VisualTestContext| parts.map(|part| cx.debug_bounds(part).unwrap_or_else(|| panic!("{part}")));
+        let before = places(cx);
+        assert!(press(&card, cx, "1"));
+        assert_eq!(places(cx), before);
+        let outline = before[0];
+        for part in ["add-note", "skip", "decline", "write-reply", "back", "answer"] {
+            let name: &'static str = format!("question-{part}-n1").leak();
+            let bounds = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(bounds.left() >= outline.left() && bounds.right() <= outline.right() && bounds.bottom() <= outline.bottom(), "{name}: {bounds:?} in {outline:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_number_shows_only_where_its_key_works(cx: &mut gpui::TestAppContext) {
+        let (_card, cx) = show(cx, ask_card(Place::OverTerminal, ""));
+        assert!(cx.debug_bounds("question-number-a1-0-0").is_none(), "the terminal has the keys");
+        let (_card, cx) = show(cx, ask_card(Place::Transcript, ""));
+        assert!(cx.debug_bounds("question-number-a1-0-0").is_some() && cx.debug_bounds("question-number-a1-0-2").is_some());
     }
 
     #[gpui::test]

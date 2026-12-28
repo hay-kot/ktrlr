@@ -4337,8 +4337,6 @@ fn writable(view: &Value) -> bool {
     view["view"] == "conversation" && view["agent"].as_str().is_some_and(|agent| !agent.is_empty())
 }
 
-/// A multi-question card's step row: a mark per question (the shown one a `foreground` pill, answered ones `muted`
-/// dots, the rest faint dots) and "Question n of m".
 /// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
 fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
@@ -6673,7 +6671,7 @@ mod tests {
 
     /// t-cnjj6smh: a long question wraps inside the card instead of running past its edge, and a long option
     /// description wraps instead of ending in an ellipsis. t-ssntsrcd: every description sits on its own line under the
-    /// label, starting where the label starts, and an option with no description stays one menu row.
+    /// label, starting where the label starts, and an option with no description stays one list row.
     #[gpui::test]
     fn a_long_question_and_long_descriptions_wrap_inside_the_card(cx: &mut gpui::TestAppContext) {
         let long =
@@ -6689,23 +6687,24 @@ mod tests {
 
         let row = cx.debug_bounds("question-option-q1-0-0").expect("the long option");
         let described = cx.debug_bounds("question-option-text-q1-0-0").expect("its description");
-        assert!(described.right() <= card.right() && f32::from(row.size.height) > crate::ui::tokens::size::MENU_ROW, "the description wraps in the card: {described:?} in {card:?}");
+        assert!(described.right() <= card.right() && f32::from(row.size.height) > crate::ui::tokens::size::LIST_ROW, "the description wraps in the card: {described:?} in {card:?}");
         let label = cx.debug_bounds("question-option-label-q1-0-0").expect("its label");
         assert!(described.top() >= label.bottom() && described.left() == label.left(), "the description sits under the label: {described:?} under {label:?}");
         let short_label = cx.debug_bounds("question-option-label-q1-0-1").expect("the short label");
         let short_text = cx.debug_bounds("question-option-text-q1-0-1").expect("the short description");
         assert!(short_text.top() >= short_label.bottom(), "a short description goes under its label too: {short_text:?} under {short_label:?}");
         let bare = cx.debug_bounds("question-option-q1-0-2").expect("the option with no description");
-        assert_eq!(f32::from(bare.size.height), crate::ui::tokens::size::MENU_ROW, "an option with no description is still a menu row");
+        assert_eq!(f32::from(bare.size.height), crate::ui::tokens::size::LIST_ROW, "an option with no description is one list row");
     }
 
-    /// t-uld14ueb: the compact list's rows are menu rows, and the number after the last option goes to Other.
+    /// The answers and the field for one's own words are rows of one height, and the number after the last option goes to that field.
     #[gpui::test]
-    fn options_are_menu_rows_and_the_next_number_types_other(cx: &mut gpui::TestAppContext) {
+    fn options_are_list_rows_and_the_next_number_types_other(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-rows-test", json!([question("Store", false)]));
         let row = cx.debug_bounds("question-option-q1-0-0").expect("the first option row");
-        assert_eq!(f32::from(row.size.height), crate::ui::tokens::size::MENU_ROW);
-        assert!(cx.debug_bounds("question-option-q1-0-2").is_some(), "Other is the third numbered row");
+        assert_eq!(f32::from(row.size.height), crate::ui::tokens::size::LIST_ROW);
+        let other = cx.debug_bounds("question-option-q1-0-2").expect("Other is the third numbered row");
+        assert_eq!(other.size.height, row.size.height);
         assert!(key(&view, cx, "3"), "3 goes to Other");
         cx.simulate_input("a view");
         assert_eq!(answers(&view, cx).expect("the card")["Store"], ["a view"], "the Other field has the keyboard, and 3 picks no option");

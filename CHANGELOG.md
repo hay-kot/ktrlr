@@ -4,6 +4,11 @@
 
 ### Sessions
 
+#### Improvements
+
+- A question card on the Mac is now one list: an outlined panel with a thin line between the answers, a circle or a square that shows what you picked, readable descriptions, and the number to press at the right of each answer. One button is filled, and Add a note, Skip, Decline and Reply are quiet beside it. It looks the same in a conversation, over a terminal, in Needs you and in an inbox, and the bell lists its answers the same way. Every key does what it did.
+- An answered question now lists each picked answer on a line of its own with a tick.
+
 #### Fixes
 
 - A pane beside a session on another machine now shows the same thing on every computer that opens that session. Before, an inbox, Drive, diff, run, tasks, workspace or conversation pane could show the wrong thing, or nothing, on the other computer. If the computer is not linked to the machine that the pane shows, the pane says so. Update Ktrlr on all your computers: an older version cannot open these panes.
@@ -24,6 +29,7 @@
 
 #### Fixes
 
+- On the Mac, a click on the text or the empty space of a question card does the same as a click anywhere else on its row. Before, it did nothing. Its answers, fields, links and buttons keep their own click.
 - iPhone app only, in its next build (the dev channel does not deliver it): a link in a card, a question or a reply can no longer open **Add a device**. A pairing link from the Camera app, Messages or another app still does.
 - iPhone app only, in its next build (the dev channel does not deliver it): when you bring back an archived card, or a new card comes in above, the cards you are reading in a feed stay where they are. At the very end of a feed they can still move, when the list gets shorter.
 - A feed that went from **Short** to **Full** closed the card open beside the list. The card now stays open, and a closed panel stays closed, in both directions.

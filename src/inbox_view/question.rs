@@ -1,6 +1,7 @@
 //! A question card: the daemon makes one in a session's inbox for each `ask.create`, and joins the ask as it is now. An open ask
 //! shows the one question card ([`crate::question_card`]) and is answered there, a settled one says how it ended. Only the card's own
-//! buttons and keys answer: to read, archive or close the inbox's card sends nothing.
+//! buttons and keys answer: to read, archive or close the inbox's card sends nothing. A click on its text or empty space goes on to the
+//! row, as on any other card.
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,9 +67,6 @@ impl InboxView {
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .track_focus(&focus)
-            .cursor_default()
-            // The row under it opens or selects the inbox's card on a click.
-            .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.question_key(&key, &event.keystroke, window, cx)))
             .on_action(cx.listener(move |this, _: &gpui_base::input::Escape, window, cx| this.leave_question(&escaped, window, cx)))
             .child(card)
@@ -266,12 +264,12 @@ mod tests {
         let archived = Item { archived_at: Some(9), archived_reason: Some("answered".into()), ..row(settled()) };
         view.update(cx, |v, cx| v.apply_archived(Ok(vec![archived]), cx));
         redraw(cx);
-        assert!(drawn(cx, "ask-settled-box/ask-1"), "answered elsewhere, it shows the answer the daemon has");
+        assert!(drawn(cx, "ask-settled-box/ask-1") && drawn(cx, "ask-settled-answer-box/ask-1-0-0"), "answered elsewhere, it shows the answer the daemon has");
         let list = cx.debug_bounds("inbox-cards").unwrap().center();
         cx.simulate_mouse_move(list, None, gpui::Modifiers::none());
         cx.executor().advance_clock(SETTLED_HOLD * 3);
         redraw(cx);
-        assert!(drawn(cx, "inbox-card-box/i-1"), "nothing leaves from under the pointer");
+        assert!(drawn(cx, "inbox-card-box/i-1") && drawn(cx, "ask-settled-answer-box/ask-1-0-0"), "nothing leaves from under the pointer");
         let bar = cx.debug_bounds("inbox-name").unwrap().center();
         cx.simulate_mouse_move(bar, None, gpui::Modifiers::none());
         redraw(cx);
@@ -288,6 +286,52 @@ mod tests {
         view.update(cx, |v, _| v.archived_here(&["box/i-1".to_owned()]));
         apply(&view, cx, "full", vec![note]);
         assert!(!drawn(cx, "inbox-card-box/i-1"), "a card archived here goes at once");
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_text_of_a_question_reaches_the_row_and_one_on_a_control_does_not(cx: &mut gpui::TestAppContext) {
+        let mut ask = pending();
+        ask["links"] = json!([{"title": "Plan", "url": "https://example.com/plan"}]);
+        let (view, cx) = show(cx, "full", ask.clone());
+        let selected = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.selected.is_some());
+        let clear = |cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| {
+                v.show_details(false, cx);
+                v.selected = None;
+            });
+            redraw(cx);
+        };
+        for cards in ["full", "short"] {
+            apply(&view, cx, cards, vec![row(ask.clone())]);
+            clear(cx);
+            // The last two open a field. While the reply is open, an answer and Send reply are disabled, and still no way to the row.
+            for control in [
+                "link-box/ask-1-0",
+                "option-box/ask-1-0-0",
+                "option-box/ask-1-0-2",
+                "add-note-box/ask-1",
+                "note-box/ask-1",
+                "write-reply-box/ask-1",
+                "reply-box/ask-1",
+                "option-box/ask-1-0-1",
+                "answer-box/ask-1",
+            ] {
+                click(cx, format!("question-{control}").leak());
+                assert!(!selected(cx), "{cards}: {control}");
+            }
+            click(cx, "question-write-reply-box/ask-1");
+            click(cx, "question-add-note-box/ask-1");
+            assert!(!selected(cx) && sent(cx).is_empty(), "{cards}");
+
+            click(cx, "question-text-box/ask-1");
+            assert!(selected(cx), "{cards}: the question's words");
+            assert!(drawn(cx, "inbox-opened"), "{cards}: it opens the side panel, as a click on the rest of the row");
+            clear(cx);
+            let card = cx.debug_bounds("question-card-box/ask-1").unwrap();
+            cx.simulate_click(card.origin + gpui::point(gpui::px(6.0), gpui::px(6.0)), gpui::Modifiers::none());
+            redraw(cx);
+            assert!(selected(cx) && drawn(cx, "inbox-opened"), "{cards}: the card's empty space");
+        }
     }
 
     #[gpui::test]

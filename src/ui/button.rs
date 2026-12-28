@@ -32,7 +32,6 @@ pub struct Button {
     label: SharedString,
     kind: ButtonKind,
     kbd: Option<SharedString>,
-    kbd_hidden: bool,
     disabled: bool,
     grow: bool,
     compact: bool,
@@ -52,7 +51,6 @@ impl Button {
             label: label.into(),
             kind,
             kbd: None,
-            kbd_hidden: false,
             disabled: false,
             grow: false,
             compact: false,
@@ -107,12 +105,6 @@ impl Button {
         self
     }
 
-    /// Keeps the key chip's room without showing it, for a button whose key acts only some of the time.
-    pub fn kbd_hidden(mut self, hidden: bool) -> Self {
-        self.kbd_hidden = hidden;
-        self
-    }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -164,8 +156,7 @@ impl RenderOnce for Button {
         let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
             (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
             (_, true) => (c("dim"), c("dim"), c("hover")),
-            // A wash of the ink, not `raised`: a secondary sits on raised cards too (the question card), where a raised
-            // chip vanishes.
+            // A wash of the ink, not `raised`: a secondary sits on raised cards too, where a raised chip vanishes.
             (false, false) if self.danger_ink => (super::danger(), c("dim"), key_wash()),
             (false, false) => (c("foreground"), c("dim"), key_wash()),
         };
@@ -216,7 +207,7 @@ impl RenderOnce for Button {
             .when_some(self.tip, |d, tip| d.tooltip(super::tip(tip)))
             .when_some(self.icon, |d, glyph| d.child(icon(glyph, 14.0, fg)))
             .when(!icon_only, |d| d.child(self.label))
-            .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg).when(self.kbd_hidden, |chip| chip.invisible())))
+            .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg)))
     }
 }
 

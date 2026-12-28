@@ -113,8 +113,9 @@ fn decode_link(link: &Value) -> Option<AskLink> {
 
 fn decode_end(ask: &Value) -> AskEnd {
     let ktrlr_card::Settled { questions, words, line, at } = ktrlr_card::settled(ask);
+    let one_line = |answers: Vec<String>| if answers.is_empty() { ktrlr_card::NOT_ANSWERED.to_owned() } else { answers.join(", ") };
     AskEnd {
-        questions: questions.into_iter().map(|(question, answer)| AskAnswered { question, answer }).collect(),
+        questions: questions.into_iter().map(|(question, answers)| AskAnswered { question, answer: answers.map(one_line) }).collect(),
         words: words.map(|(name, words)| format!("{name}: {words}")),
         line,
         at_ms: at.as_deref().and_then(parse_rfc3339_ms),

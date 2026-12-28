@@ -215,7 +215,7 @@ When the agent asks a question with options, the turn waits on a question card w
 
 For several questions, the card shows them one at a time, with **Back** and **Next**. **Answer** on the last one sends them all. Three ways out stay apart:
 
-- **Skip question** (<kbd>S</kbd>) leaves one of several questions unanswered.
+- **Skip** (<kbd>S</kbd>) leaves one of several questions unanswered.
 - **Decline** answers none, and the turn goes on.
 - **Stop** ends the turn.
 

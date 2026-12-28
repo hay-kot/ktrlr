@@ -5,7 +5,7 @@
 // and again whenever notifications().changed moves.
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Switch, ScrollHandle } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell, tint, featureEnabled } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell, tint, inkOn, featureEnabled } from "ktrlr";
 import { relativeTime } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -203,7 +203,7 @@ export default class Notifications extends View {
     else return;
     cx.stop_propagation();
   }
-  // The ask's answers under its row, one full-width row each. What needs more room is on the full card: the details and links, typed
+  // The ask's answers under its row, as on the question card: one full-width row each with thin lines between them. What needs more room is on the full card: the details and links, typed
   // words, a note, a reply, and an ask of several questions.
   askChoices(t, ask) {
     const [question] = ask.questions;
@@ -212,18 +212,20 @@ export default class Notifications extends View {
     const picks = this.askPicks.get(ask.id) ?? [];
     if (!several) this.keyed ??= { ask };
     const keys = this.keyed?.ask.id === ask.id;
+    const options = several ? [] : question.options ?? [];
     const press = onClick => (_e, cx) => { cx.stop_propagation(); onClick(cx); };
     const stay = (_e, cx) => cx.stop_propagation();
-    const row = (id, at, on, onClick, words) => h_flex().id(id).w_full().min_h(28).px(8).py(4).gap(8).items_start().rounded(RADIUS.md)
-      .border_1().border_color(tint("foreground", on ? "edge" : "fill")).bg(tint("foreground", on ? "fill" : "wash"))
+    const row = (id, at, on, onClick, words) => h_flex().id(id).w_full().min_h(32).px(4).py(6).gap(8).items_start()
+      .border_b_1().border_color(tint("foreground", "fill")).when(at === 0, el => el.border_t_1())
       .text_size(TEXT.body).text_color(t.foreground).cursor_pointer()
-      .hover(s => s.bg(tint("foreground", "fill"))).active(s => s.bg(tint("foreground", "edge")))
+      .hover(s => s.bg(t.row_step)).active(s => s.bg(tint("foreground", "fill")))
       .on_mouse_down("left", stay).on_click(press(onClick))
-      .when(keys && at < 9, el => el.child(div().flex_none().min_w(18).h(18).flex().items_center().justify_center().rounded(RADIUS.controlSm)
-        .bg(tint("foreground", "fill")).text_size(TEXT.caption).text_color(t.muted).child(String(at + 1))))
+      // One click answers a pick-one ask, so only a pick-several ask has something picked to show.
+      .when(multi && at < options.length, el => el.child(div().flex_none().size(16).mt(2).flex().items_center().justify_center().rounded(RADIUS.sm)
+        .border_1().border_color(on ? t.blocked : t.dim)
+        .when(on, el => el.bg(t.blocked).child(svg("icons/ui/check.svg").size(11).text_color(inkOn(t.blocked))))))
       .child(words)
-      .when(on, el => el.child(svg("icons/ui/check.svg").size(14).flex_none().mt(2).text_color(t.foreground)));
-    const options = several ? [] : question.options ?? [];
+      .when(keys && at < 9, el => el.child(div().flex_none().w(12).flex().justify_end().text_size(TEXT.detail).text_color(t.dim).child(String(at + 1))));
     const rows = options.map((o, i) => {
       return row(`ask-${ask.id}-${i}`, i, picks.includes(o.label), cx => this.choose(ask, o.label, cx), v_flex().flex_1().min_w(0)
         .child(h_flex().flex_wrap().items_baseline().gap(6).child(div().min_w(0).child(o.label))
@@ -242,9 +244,9 @@ export default class Notifications extends View {
       .text_color(t.muted).opacity(usable ? 1 : shell().fade.disabled).on_mouse_down("left", stay)
       .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
       .on_click(press(cx => { if (usable) onClick(cx); })).child(label);
-    return v_flex().id(`ask-${ask.id}`).pt(6).gap(4)
+    return v_flex().id(`ask-${ask.id}`).pt(6)
       .children(rows)
-      .child(h_flex().id(`ask-${ask.id}-foot`).justify_end().gap(4)
+      .child(h_flex().id(`ask-${ask.id}-foot`).pt(4).justify_end().gap(4)
         .child(quiet(`ask-${ask.id}-decline`, "Decline", true, cx => this.decline(ask, cx)))
         .when(multi, el => el.child(quiet(`ask-${ask.id}-answer`, "Answer", picks.length > 0, cx => this.answer(ask, picks, cx))
           .border_1().border_color(t.border).text_color(t.foreground))));
