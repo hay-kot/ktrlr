@@ -1348,6 +1348,7 @@ impl Render for TextViewState {
             task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
             markdown_extensions: self.markdown_extensions.clone(),
+            parse_memo: self.parsed_content.node_cx.parse_memo.clone(),
             stream_fade,
             range_highlights: self.range_highlights.clone(),
             foregrounds: Default::default(),

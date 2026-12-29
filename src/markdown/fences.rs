@@ -227,6 +227,21 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
     top_level_fences(markdown).into_iter().filter(|f| f.lang == "mermaid").enumerate().map(|(index, f)| MermaidFence { index, line: f.line, source: mermaid_source(&f.body) }).collect()
 }
 
+/// The opening lines of a document's top-level Mermaid fences, in order. The block parser reads them once per parse
+/// (`MarkdownParseContext::memo`): a document of thousands of diagrams took seconds when each fence scanned it again.
+struct MermaidLines(Vec<usize>);
+
+impl MermaidLines {
+    fn of(markdown: &str) -> Self {
+        Self(top_level_fences(markdown).into_iter().filter(|f| f.lang == "mermaid").map(|f| f.line).collect())
+    }
+
+    /// The `MermaidFence::index` of the fence that opens on `line`.
+    fn index(&self, line: usize) -> usize {
+        self.0.partition_point(|&opens| opens < line)
+    }
+}
+
 /// One top-level fenced code block: its language word, the 1-based line it opens on, and its body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopFence {
@@ -245,6 +260,8 @@ pub fn top_level_fences(markdown: &str) -> Vec<TopFence> {
         lang: String,
         body: Vec<String>,
     }
+    #[cfg(test)]
+    tests::SCANS.with(|scans| scans.set(scans.get() + 1));
     let mut fences = Vec::new();
     let mut open: Option<Open> = None;
     let finish = |open: Open| TopFence { lang: open.lang, line: open.line, body: open.body.join("\n") };
@@ -318,7 +335,7 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
             let mut fence = parse(code.lang.as_deref()?, &code.value)?;
             if let Fence::Mermaid { index, .. } = &mut fence {
                 let line = code.position.as_ref().map_or(usize::MAX, |p| p.start.line);
-                *index = mermaid_fences(cx.source()).iter().filter(|f| f.line < line).count();
+                *index = cx.memo(MermaidLines::of).index(line);
             }
             Some(MarkdownNode::new(NODE, fence).text(code.value.clone()).markdown(cx.node_source(node).unwrap_or_default()))
         })
@@ -782,7 +799,29 @@ pub(crate) mod tests {
     }
     use std::collections::HashSet;
 
-    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, top_level_fences, tree_rows};
+    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, MermaidLines, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, top_level_fences, tree_rows};
+
+    thread_local! {
+        /// How often `top_level_fences` read a document on this thread. A parse runs its block parsers on the calling thread.
+        pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_document_of_many_diagrams_reads_its_fences_once_per_parse() {
+        let doc: String = (0..2000).map(|n| format!("Step {n}.\n\n```mermaid\nflowchart LR\n  A{n} --> B{n}\n```\n\n")).collect();
+        let extensions = std::sync::Arc::new(super::extensions(super::ColumnWidth::default(), None, Density::Full));
+        for parse in 1..=2 {
+            let before = SCANS.get();
+            gpui_base::text::editor_host::markdown_rendered_text(&doc, extensions.clone()).unwrap();
+            assert_eq!(SCANS.get() - before, 1, "parse {parse}");
+        }
+        let lines = MermaidLines::of(&doc);
+        let fences = mermaid_fences(&doc);
+        assert_eq!(fences.len(), 2000);
+        for fence in fences {
+            assert_eq!(lines.index(fence.line), fence.index);
+        }
+    }
 
     #[test]
     fn a_body_whose_aliases_repeat_too_much_shows_its_error() {

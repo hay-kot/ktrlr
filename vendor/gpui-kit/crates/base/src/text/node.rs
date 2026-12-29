@@ -3017,6 +3017,8 @@ pub(crate) struct NodeContext {
     pub(crate) link_hook: Option<Arc<LinkFn>>,
     pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
+    /// HERDR (B45): what the custom parsers worked out in the current parse.
+    pub(crate) parse_memo: Arc<crate::text::markdown_ext::ParseMemo>,
     /// This frame's streamed fade-in, when any text is still fading.
     pub(crate) stream_fade: Option<Arc<StreamFadeFrame>>,
     /// The application's range highlights, when there are any.

@@ -223,6 +223,8 @@ fn fence_node(source: &str, range: Range<usize>, lines: &mut LineCount) -> Node 
 
 /// Parse Markdown into a tree of nodes.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
+    // HERDR (B45): a memo holds values of one parse only.
+    cx.parse_memo = Default::default();
     let options = cx.markdown_extensions.parse_options();
     let mut root = match to_mdast(source, &options, MarkdownBudget::BACKGROUND) {
         Some(result) => result?,
@@ -259,7 +261,7 @@ fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions,
     while ix < children.len() {
         let prose = match &children[ix] {
             Node::InlineMath(_) => {
-                let parse_cx = MarkdownParseContext::new(source, cx.offset);
+                let parse_cx = MarkdownParseContext::new(source, cx.offset, &cx.parse_memo);
                 if cx
                     .markdown_extensions
                     .parse_inline(&children[ix], &parse_cx)
@@ -1278,7 +1280,7 @@ fn parse_paragraph(
         paragraph.set_span(span);
     }
 
-    let parse_cx = MarkdownParseContext::new(source, cx.offset);
+    let parse_cx = MarkdownParseContext::new(source, cx.offset, &cx.parse_memo);
     if let Some(mut custom) = cx.markdown_extensions.parse_inline(node, &parse_cx) {
         custom.set_span(span);
         let custom = custom.with_inline_source(parse_cx.node_source(node).unwrap_or_default());
@@ -1703,7 +1705,7 @@ fn custom_block(
     span: Option<Span>,
     cx: &NodeContext,
 ) -> Option<BlockNode> {
-    let parse_cx = MarkdownParseContext::new(source, cx.offset);
+    let parse_cx = MarkdownParseContext::new(source, cx.offset, &cx.parse_memo);
     let mut node = cx.markdown_extensions.parse_block(value, &parse_cx)?;
     node.set_span(span);
     Some(BlockNode::Custom {

@@ -1,10 +1,10 @@
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     collections::HashMap,
     fmt,
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -77,15 +77,37 @@ pub trait MarkdownPlugin: Send + Sync + 'static {
     }
 }
 
+/// HERDR (B45): values custom parsers work out once for one parse, keyed by
+/// type and source. A parser called for each of thousands of nodes would
+/// otherwise read the whole source again for each one.
+#[derive(Default)]
+pub(crate) struct ParseMemo(Mutex<HashMap<(TypeId, usize, usize), Arc<dyn Any + Send + Sync>>>);
+
 /// Context passed to custom Markdown parsers.
 pub struct MarkdownParseContext<'a> {
     source: &'a str,
     offset: usize,
+    memo: &'a ParseMemo,
 }
 
 impl<'a> MarkdownParseContext<'a> {
-    pub(crate) fn new(source: &'a str, offset: usize) -> Self {
-        Self { source, offset }
+    pub(crate) fn new(source: &'a str, offset: usize, memo: &'a ParseMemo) -> Self {
+        Self { source, offset, memo }
+    }
+
+    /// HERDR (B45): the `T` that `make` derives from `source`, made once per
+    /// parse: every later call in the same parse returns the first value, and
+    /// the next parse starts empty. `make` runs without the memo locked, so it
+    /// may itself ask for another type.
+    pub fn memo<T: Any + Send + Sync>(&self, make: impl FnOnce(&'a str) -> T) -> Arc<T> {
+        let key = (TypeId::of::<T>(), self.source.as_ptr() as usize, self.source.len());
+        let lock = || self.memo.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = lock().get(&key).cloned().and_then(|found| found.downcast().ok()) {
+            return found;
+        }
+        let made = Arc::new(make(self.source));
+        lock().insert(key, made.clone());
+        made
     }
 
     /// Source text for the Markdown fragment currently being parsed.
