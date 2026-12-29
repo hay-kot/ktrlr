@@ -487,7 +487,8 @@ impl AppWindow {
             PeopleEvent::ShowDiff(on) => self.share_call("share.parts", json!({ "share": share, "diff": on }), window, cx),
             PeopleEvent::ShowHeld { path, version } => {
                 let (title, detail) = crate::sharing::people::show_held_question(path);
-                self.ask(title, &detail, "Show to guests", "share.diff_show", json!({ "share": share, "path": path, "version": version }), window, cx)
+                let params = json!({ "share": share, "path": path, "version": version });
+                self.ask_then(title, &detail, "Show to guests", false, move |this, window, cx| this.share_call("share.diff_show", params.clone(), window, cx), window, cx)
             }
             PeopleEvent::Extend => self.run("share.extend", json!({ "share": share }), window, cx),
             PeopleEvent::Stop => self.ask_to_stop_share(share, window, cx),

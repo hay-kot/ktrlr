@@ -9537,6 +9537,7 @@ impl AppWindow {
             "share.extend" => "Couldn't add an hour",
             "share.uninvite" => "Couldn't turn the invite off",
             "share.parts" => "Couldn't change what guests see",
+            "share.diff_show" => "Couldn't show the file to guests",
             "share.settings" => "Couldn't turn sharing on",
             "share.answer" => "Couldn't send your answer",
             _ => "Couldn't stop sharing",
@@ -12236,12 +12237,27 @@ impl AppWindow {
     #[allow(clippy::too_many_arguments)]
     fn ask(&mut self, title: &str, detail: &str, primary: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         let danger = DESTRUCTIVE_COMMANDS.contains(&command);
-        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title.to_owned(), detail.to_owned(), primary.to_owned(), danger, cx));
         let command = command.to_owned();
+        self.ask_then(title, detail, primary, danger, move |this, window, cx| this.run(&command, args.clone(), window, cx), window, cx);
+    }
+
+    /// `ask` for an answer that is no window command, such as a daemon op only a person may call.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_then(
+        &mut self,
+        title: &str,
+        detail: &str,
+        primary: &str,
+        danger: bool,
+        confirmed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title.to_owned(), detail.to_owned(), primary.to_owned(), danger, cx));
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
             this.close_question(window, cx);
             if let crate::confirm::ConfirmEvent::Confirm = event {
-                this.run(&command, args.clone(), window, cx);
+                confirmed(this, window, cx);
             }
         });
         self.question = Some((dialog, subscription));
@@ -22937,12 +22953,35 @@ mod tests {
         crate::daemon::apply_share_for_test(with_held);
         view.update(cx, |_, cx| cx.notify());
         draw(cx);
-        click(cx, "share-people-held-show-0");
-        let question = view.update(cx, |this, _| this.question.as_ref().expect("a held file asks first").0.clone());
+        let ask_to_show = |cx: &mut gpui::VisualTestContext| {
+            // The button takes no second click while an answer may still come.
+            cx.executor().advance_clock(crate::sharing::people::ANSWER_WAIT);
+            draw(cx);
+            click(cx, "share-people-held-show-0");
+            view.update(cx, |this, _| this.question.as_ref().expect("a held file asks first").0.clone())
+        };
+        let question = ask_to_show(cx);
         let words = question.read_with(cx, |question, _| format!("{} {}", question.title(), question.detail()));
         assert!(words.contains("ci\\u{3164}/.env.example\\u{0020}"), "the question writes out what the host could not see: {words}");
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
         cx.run_until_parked();
+        assert_eq!(calls(&fake, "share.diff_show"), 0, "Cancel shows nothing");
+        ask_to_show(cx).update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        assert_eq!(
+            fake.calls.lock().unwrap().last().cloned(),
+            Some(("share.diff_show".to_owned(), json!({ "share": "local/sh-1", "path": "ci\u{3164}/.env.example ", "version": "v1" }))),
+            "the daemon gets the path as it is, and the version the host saw"
+        );
+        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the file changed since that version".to_owned()));
+        ask_to_show(cx).update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        cx.run_until_parked();
+        *fake.fail.lock().unwrap() = None;
+        let toasts = view.update(cx, |this, _| this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).map(|c| c.inst.props.clone()).collect::<Vec<_>>());
+        assert!(
+            toasts.iter().any(|t| (t["title"].as_str(), t["body"].as_str()) == (Some("Couldn't show the file to guests"), Some("the file changed since that version"))),
+            "a refusal says what failed and why: {toasts:?}"
+        );
         let refused = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sh-1", "part": "agent", "role_list": 1 }), false, window, cx));
         assert!(refused["error"].is_string(), "a role list is only in the People pane: {refused}");
         view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1", "part": "people" }), window, cx));

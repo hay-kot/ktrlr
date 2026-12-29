@@ -23,7 +23,7 @@ use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem,
 /// The view name in layouts.
 pub const VIEW: &str = "share-people";
 /// How long a button waits after a click before it takes another: the answer normally comes back as news well before.
-const ANSWER_WAIT: Duration = Duration::from_secs(3);
+pub const ANSWER_WAIT: Duration = Duration::from_secs(3);
 /// The widest the pane's content grows.
 const CONTENT: f32 = 560.0;
 /// A row whose words would get less than this puts its buttons under them.

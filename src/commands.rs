@@ -1092,6 +1092,66 @@ mod tests {
         assert!(missing.is_empty(), "defaults/AGENTS.md (## Commands) doesn't name: {missing:?}");
     }
 
+    /// The arguments of the call whose `(` starts `text`, split at its own commas.
+    fn call_arguments(text: &str) -> Vec<String> {
+        let (mut depth, mut quoted, mut arguments, mut current) = (0, false, Vec::new(), String::new());
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if quoted => {
+                    current.push(c);
+                    current.extend(chars.next());
+                    continue;
+                }
+                '"' => quoted = !quoted,
+                _ if quoted => {}
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    if depth == 1 {
+                        continue;
+                    }
+                }
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                ',' if depth == 1 => {
+                    arguments.push(std::mem::take(&mut current).trim().to_owned());
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+        }
+        arguments.push(current.trim().to_owned());
+        arguments
+    }
+
+    /// `AppWindow::ask` takes its command as text, so a daemon op's name compiles there and Confirm then answers "unknown command".
+    #[test]
+    fn every_question_confirms_with_a_command_that_exists() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sources = vec![src.join("window.rs")];
+        sources.extend(std::fs::read_dir(src.join("window")).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|e| e == "rs")));
+        let (mut seen, mut wrong) = (0, Vec::new());
+        for path in &sources {
+            let text = std::fs::read_to_string(path).unwrap();
+            for (at, call) in text.match_indices(".ask(") {
+                seen += 1;
+                let arguments = call_arguments(&text[at + call.len() - 1..]);
+                let command = arguments.get(3).map_or("", String::as_str);
+                let known = command.strip_prefix('"').and_then(|c| c.strip_suffix('"')).is_some_and(|name| find(name).is_some());
+                if !known {
+                    wrong.push(format!("{}:{}: {command}", path.display(), text[..at].lines().count()));
+                }
+            }
+        }
+        assert!(seen > 15, "found only {seen} questions: the scan is broken");
+        assert!(wrong.is_empty(), "ask() needs the literal name of a window command; for a daemon op use ask_then with its call: {wrong:#?}");
+    }
+
     #[test]
     fn unknown_arguments_are_rejected_for_every_command() {
         for c in COMMANDS {
