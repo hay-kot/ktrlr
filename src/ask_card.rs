@@ -387,6 +387,8 @@ pub fn tool_card_of<V: 'static>(
     let (request, agent) = (request.to_owned(), agent.clone());
     let calls = move |event: &QuestionCardEvent| {
         let answer = match event {
+            // The daemon takes empty answers as an answer, so an Enter with nothing picked must send none.
+            QuestionCardEvent::Answered(answers) if answers.merged().is_empty() => return None,
             QuestionCardEvent::Answered(answers) => json!({ "request": request, "answers": answers.merged() }),
             QuestionCardEvent::Declined(_) => crate::conversation_view::decline_answer(&request),
             QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized | QuestionCardEvent::Turned { .. } => return None,

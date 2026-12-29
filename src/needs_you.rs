@@ -5,6 +5,7 @@
 mod list;
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -29,6 +30,8 @@ const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 6.0;
 const LINE_GAP: f32 = 8.0;
 const EMPTY_HEIGHT: f32 = 140.0;
+/// How long a press can still be meant for what the list showed before it changed.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// Whether the ask's or agent's session can be gone to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +113,10 @@ pub struct NeedsYouView {
     /// The person's typing lost its field with its card. The letters still to come are text, so they are no keys until the
     /// person picks an item or presses Esc.
     cut_off: bool,
+    /// When items last moved under the pointer, and whether the person's own click moved them.
+    moved: Option<(Instant, bool)>,
+    /// When the person's answer gave the next question the keys.
+    handed_on: Option<Instant>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _watch: Task<()>,
@@ -136,6 +143,8 @@ impl NeedsYouView {
             awaiting: None,
             wanted: None,
             cut_off: false,
+            moved: None,
+            handed_on: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _watch: watch,
@@ -169,6 +178,8 @@ impl NeedsYouView {
             return;
         }
         let listed: HashSet<&str> = next.list.items.iter().map(|item| item.key.as_str()).collect();
+        let kept_places = self.snapshot.list.items.iter().map(|item| &item.key).eq(next.list.items.iter().map(|item| &item.key).take(self.snapshot.list.items.len()));
+        let was_open = self.open.clone();
         let gone = |key: &String| !listed.contains(key.as_str());
         // The last frame's elements still know who holds the keyboard. A field or button that goes with its item would leave it nowhere.
         let typing = self.typing_in(window, cx).filter(|key| gone(key));
@@ -180,6 +191,12 @@ impl NeedsYouView {
             // An answer the person sent from the field ended their typing.
             self.cut_off = !self.answered.contains(left) && !self.flying.contains(left);
         }
+        // A button of a row can have the keyboard. If it goes, the list gets the keyboard, and the Enter meant for the button must not
+        // answer the open question.
+        let on_button = self.focus.contains_focused(window, cx) && !self.focus.is_focused(window) && self.typing_in(window, cx).is_none();
+        if on_button && !held_by_gone && self.snapshot.list.items.iter().any(|item| gone(&item.key)) {
+            self.at = None;
+        }
         let following = self.at.as_ref().filter(|at| gone(at)).map(|at| self.following(at, &listed));
         self.open.take_if(|open| gone(open));
         if let Some(following) = following
@@ -188,6 +205,7 @@ impl NeedsYouView {
             if self.answered.contains(&left) {
                 self.open = self.open.take().or(following);
                 self.at = self.open.clone();
+                self.handed_on = Some(cx.background_executor().now());
             } else if self.flying.contains(&left) {
                 self.awaiting = Some((left, following));
             }
@@ -205,7 +223,11 @@ impl NeedsYouView {
             }
         }
         if let Some((wanted, person)) = self.wanted.take_if(|(wanted, _)| self.snapshot.has_card(wanted)) {
-            self.unfold(wanted, person, cx);
+            let typing = self.typing_in(window, cx).is_some();
+            if typing {
+                window.focus(&self.focus, cx);
+            }
+            self.unfold(wanted, person && !typing, cx);
         } else if !self.settled && self.wanted.is_none() {
             self.open = self.first_card();
             self.at = self.open.clone();
@@ -214,6 +236,9 @@ impl NeedsYouView {
             self.open = self.first_card();
         }
         self.settled |= !self.snapshot.list.items.is_empty() || matches!(self.snapshot.read, Some(Ok(())));
+        if !kept_places || self.open != was_open {
+            self.moved = Some((cx.background_executor().now(), false));
+        }
         self.mark_keyed(cx);
         cx.notify();
     }
@@ -270,6 +295,7 @@ impl NeedsYouView {
                     && this.snapshot.item(&pressed).is_some()
                 {
                     this.refused.insert(pressed.clone(), why);
+                    this.moved = Some((cx.background_executor().now(), false));
                 }
                 this.replied(&pressed, ok, cx);
                 cx.notify();
@@ -288,6 +314,8 @@ impl NeedsYouView {
             if ok && self.at.is_none() {
                 let following = self.open.clone().or(following).filter(|key| self.snapshot.has_card(key));
                 self.go(following.clone(), cx);
+                let now = cx.background_executor().now();
+                (self.moved, self.handed_on) = (Some((now, false)), Some(now));
                 self.scroll_to(following);
             }
         } else if ok && self.snapshot.item(key).is_some() {
@@ -313,6 +341,15 @@ impl NeedsYouView {
         cx.notify();
     }
 
+    fn is_fresh(at: Instant, cx: &App) -> bool {
+        cx.background_executor().now().saturating_duration_since(at) < SETTLE
+    }
+
+    /// Whether a mouse press was aimed at what stood here before the list changed: a click on a row that left would allow the next one.
+    fn hits_what_moved(&self, press: &MouseDownEvent, cx: &App) -> bool {
+        self.moved.is_some_and(|(at, own)| Self::is_fresh(at, cx) && (!own || press.click_count > 1))
+    }
+
     fn mark_keyed(&mut self, cx: &mut Context<Self>) {
         for (key, card) in &self.cards {
             let keyed = self.at.as_ref() == Some(key);
@@ -334,7 +371,9 @@ impl NeedsYouView {
         let person = person && self.typing_in(window, cx).is_none();
         self.wanted = None;
         if self.snapshot.has_card(ask) {
-            window.focus(&self.focus, cx);
+            if person || self.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
             self.unfold(ask.to_owned(), person, cx);
             return true;
         }
@@ -368,6 +407,11 @@ impl NeedsYouView {
         }
         // A text field or a button has the keyboard.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        // The Enter that answered can be held or pressed twice, and a question with text to edit has an answer before the person reads it.
+        if keystroke.key == "enter" && (event.is_held || self.handed_on.is_some_and(|at| Self::is_fresh(at, cx))) {
+            cx.stop_propagation();
             return;
         }
         if !keystroke.modifiers.modified() && (!keystroke.modifiers.shift || is_shift_tab(keystroke)) {
@@ -417,6 +461,7 @@ impl NeedsYouView {
         if self.typing_in(window, cx).is_some_and(|held| held != key) {
             window.focus(&self.focus, cx);
         }
+        self.moved = Some((cx.background_executor().now(), true));
         self.go(Some(key), cx);
     }
 
@@ -614,6 +659,11 @@ impl Render for NeedsYouView {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
+                .capture_any_mouse_down(cx.listener(|this, press, _, cx| {
+                    if this.hits_what_moved(press, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .flex()
                 .flex_col()
                 .gap(z(ROW_GAP))
@@ -730,7 +780,13 @@ mod tests {
         snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("a2", Some("s-1"), "pi"), ask("a3", Some("s-1"), "codex")])
     }
 
+    /// Draws, and lets the time pass in which a press can still be meant for the list before.
     fn redraw(cx: &mut VisualTestContext) {
+        redraw_at_once(cx);
+        cx.executor().advance_clock(super::SETTLE);
+    }
+
+    fn redraw_at_once(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -1133,5 +1189,77 @@ mod tests {
         assert_eq!(picks(&view, cx, "a1"), ["Join table"]);
         view.update(cx, |view, cx| view.shown(true, cx));
         assert_eq!((armed(&view, cx).as_deref(), picks(&view, cx, "a1")), (Some("a1"), vec!["Join table".to_owned()]), "and a pick is still there the next time");
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_row_that_left_does_not_allow_the_one_that_took_its_place(cx: &mut gpui::TestAppContext) {
+        let mut all = every_kind();
+        all.list.items.retain(|item| item.key.ends_with("/r2"));
+        let mut second = all.list.items[0].clone();
+        second.key = "request/s-1/claude/r3".into();
+        second.kind = Kind::Permission { request: "r3".into(), words: "Wants to run: rm -rf build".into() };
+        all.list.items.push(second);
+        let (view, cx) = show(cx, all.clone());
+        let at = cx.debug_bounds("needs-you-allow-request/s-1/claude/r2").expect("Allow").center();
+        view.update_in(cx, |view, window, cx| view.apply(without(&all, "request/s-1/claude/r2"), window, cx));
+        redraw_at_once(cx);
+        assert!(cx.debug_bounds("needs-you-allow-request/s-1/claude/r3").unwrap().contains(&at), "the next Allow is under the pointer");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(sent(cx).is_empty());
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+        assert_eq!(sent(cx).len(), 1, "a click after the person could see it counts");
+    }
+
+    #[gpui::test]
+    fn enter_alone_or_twice_answers_no_question(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, every_kind());
+        press(cx, "enter");
+        assert!(sent(cx).is_empty(), "nothing is picked on the agent's own question");
+
+        let mut two = every_kind();
+        two.list.items.truncate(1);
+        let mut edit = two.list.items[0].clone();
+        edit.key = "request/s-1/pi/r5".into();
+        let questions = json!([{ "id": "answer", "question": "Edit", "options": [], "isOther": true, "multiline": true, "prefill": "drop the table" }]);
+        edit.kind = Kind::Question { request: "r5".into(), tool: json!({ "name": "ask_person", "input": { "questions": questions } }) };
+        two.list.items.push(edit);
+        apply(&view, cx, two.clone());
+        press(cx, "1 enter");
+        assert_eq!(sent(cx).len(), 1);
+        view.update_in(cx, |view, window, cx| view.apply(without(&two, "request/s-1/claude/r1"), window, cx));
+        redraw_at_once(cx);
+        assert_eq!(armed(&view, cx).as_deref(), Some("request/s-1/pi/r5"));
+        press(cx, "enter");
+        assert!(sent(cx).is_empty(), "its text is an answer before anyone read it");
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false });
+        assert!(sent(cx).is_empty(), "a held Enter");
+        press(cx, "enter");
+        assert_eq!(sent(cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn an_enter_for_a_row_button_that_went_does_not_answer_the_open_question(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, every_kind());
+        press(cx, "1");
+        for _ in 0..40 {
+            cx.update(|window, cx| window.focus_next(cx));
+            redraw(cx);
+            let on_a_button = cx.update(|window, cx| {
+                let focus = view.focus_handle(cx);
+                focus.contains_focused(window, cx) && !focus.is_focused(window)
+            });
+            if on_a_button {
+                break;
+            }
+        }
+        assert!(cx.update(|window, cx| !view.focus_handle(cx).is_focused(window)), "a button has the keyboard");
+        apply(&view, cx, without(&every_kind(), "request/s-1/claude/r2"));
+        // What the window does when nothing has the keyboard.
+        cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+        press(cx, "enter");
+        assert!(sent(cx).is_empty());
+        assert_eq!(armed(&view, cx), None);
     }
 }
