@@ -58,13 +58,22 @@ impl Views {
 struct Daemon {
     reader: BufReader<ReadHalf<DuplexStream>>,
     writer: WriteHalf<DuplexStream>,
+    /// What `share.list` answers. Each read of a conversation asks it beside `conversation.show`, and `request` answers it on its own.
+    shares: Value,
 }
 
 impl Daemon {
     async fn request(&mut self) -> Value {
-        let mut line = String::new();
-        assert!(self.reader.read_line(&mut line).await.unwrap() > 0, "the hub closed the link");
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            assert!(self.reader.read_line(&mut line).await.unwrap() > 0, "the hub closed the link");
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["method"] != "share.list" {
+                return request;
+            }
+            let shares = self.shares.clone();
+            self.answer(&request, shares).await;
+        }
     }
 
     async fn send(&mut self, message: Value) {
@@ -118,7 +127,7 @@ fn connection(links: &mpsc::UnboundedSender<DuplexTransport>) -> Daemon {
     let (transport, daemon) = DuplexTransport::pair();
     links.send(transport).unwrap();
     let (read, writer) = tokio::io::split(daemon);
-    Daemon { reader: BufReader::new(read), writer }
+    Daemon { reader: BufReader::new(read), writer, shares: json!({"shares": []}) }
 }
 
 impl Rig {
@@ -162,9 +171,22 @@ impl Rig {
         let hub = self.hub.clone();
         let name = agent.to_owned();
         let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), name, Arc::new(Chat(Mutex::new(tx)))).await });
-        let show = self.calls.request().await;
-        assert_eq!((show["method"].as_str(), show["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1", "agent": agent})));
-        self.calls.answer(&show, view).await;
+        // The read asks share.list beside conversation.show, in either order: answer both, so the first view has the shares.
+        let (mut listed, mut shown) = (false, false);
+        while !(listed && shown) {
+            let mut line = String::new();
+            self.calls.reader.read_line(&mut line).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["method"] == "share.list" {
+                let shares = self.calls.shares.clone();
+                self.calls.answer(&request, shares).await;
+                listed = true;
+            } else {
+                assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1", "agent": agent})));
+                self.calls.answer(&request, view.clone()).await;
+                shown = true;
+            }
+        }
         (opening.await.unwrap().unwrap(), Views(rx))
     }
 }
@@ -755,4 +777,104 @@ async fn a_daemon_that_names_no_agent_in_its_events_is_followed_for_the_agent_it
     rig.events.event("conversation.item", json!({"session": "s-1", "machine": "local", "item": assistant("a2", "main again", false)})).await;
     let view = views.until(|v| v.turns().len() == 3).await;
     assert_eq!(view.turns().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["first", "main agent", "main again"]);
+}
+
+fn guest_message(id: &str, text: &str, guest: u8, name: &str) -> Value {
+    json!({"id": id, "kind": "user", "text": text, "started_at": 1_000, "from": {"guest": guest, "share": "sh-1", "name": name}})
+}
+
+fn share_view(state: &str) -> Value {
+    json!({"id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": state})
+}
+
+/// Each of the person's messages: its words and who the line names, with the guest's colour, and whether it draws the line.
+fn senders(view: &ChatView) -> Vec<(String, Option<(String, Option<u8>, bool)>)> {
+    view.turns().iter().filter(|t| t.role == ChatRole::User).map(|t| (t.text.clone(), t.sender.as_ref().map(|s| (s.name.clone(), s.series, s.starts)))).collect()
+}
+
+fn said(text: &str, sender: Option<(&str, Option<u8>, bool)>) -> (String, Option<(String, Option<u8>, bool)>) {
+    (text.to_owned(), sender.map(|(name, series, starts)| (name.to_owned(), series, starts)))
+}
+
+#[tokio::test]
+async fn a_shared_conversation_names_who_sent_each_message_and_the_end_of_the_share_greys_the_guest() {
+    let mut rig = Rig::new().await;
+    rig.calls.shares = json!({"shares": [share_view("live")]});
+    let items = vec![user("u1", "start here"), guest_message("g1", "try the cache", 2, "Alex Kim"), guest_message("g2", "and the retry", 2, "Alex Kim"), assistant("a1", "On it.", false)];
+    let (_conversation, mut views) = rig.open(show(items, "idle")).await;
+    let view = views.until(|_| true).await;
+    assert_eq!(
+        senders(&view),
+        [said("start here", Some(("You", None, true))), said("try the cache", Some(("Alex Kim", Some(2), true))), said("and the retry", Some(("Alex Kim", Some(2), false)))],
+        "the guest's words alone, its name and colour, and one line for its two messages"
+    );
+
+    rig.events.event("share.changed", json!({"machine": "local", "share": share_view("ended")})).await;
+    let view = views.until(|v| v.turns()[1].sender.as_ref().is_some_and(|s| s.series.is_none())).await;
+    assert_eq!(senders(&view)[..2], [said("start here", Some(("You", None, true))), said("try the cache", Some(("Alex Kim", None, true)))], "a guest's message keeps the lines");
+}
+
+#[tokio::test]
+async fn a_share_that_starts_names_the_hosts_messages_and_one_that_ends_takes_the_lines_away() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(show(vec![user("u1", "hi")], "idle")).await;
+    let view = views.until(|_| true).await;
+    assert_eq!(senders(&view), [said("hi", None)], "an unshared chat looks as before");
+
+    rig.events.event("share.changed", json!({"machine": "local", "share": share_view("pending")})).await;
+    let view = views.until(|v| v.turns()[0].sender.is_some()).await;
+    assert_eq!(senders(&view), [said("hi", Some(("You", None, true)))]);
+    rig.events.event("share.changed", json!({"machine": "local", "share": share_view("ended")})).await;
+    let view = views.until(|v| v.turns()[0].sender.is_none()).await;
+    assert_eq!(senders(&view), [said("hi", None)]);
+}
+
+#[tokio::test]
+async fn a_daemon_without_sharing_shows_the_chat_as_before() {
+    let mut rig = Rig::new().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let hub = rig.hub.clone();
+    let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), "claude".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+    for _ in 0..2 {
+        let mut line = String::new();
+        rig.calls.reader.read_line(&mut line).await.unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let result = match request["method"].as_str().unwrap() {
+            "share.list" => Err(ktrlr_proto::RpcError::new(ErrorKind::UnknownMethod, "unknown method share.list")),
+            "conversation.show" => Ok(show(vec![user("u1", "<guest name=\"Alex\">hi</guest>")], "idle")),
+            other => panic!("unexpected call {other}"),
+        };
+        rig.calls.send(reply(request["id"].clone(), result)).await;
+    }
+    opening.await.unwrap().unwrap();
+    let view = Views(rx).until(|_| true).await;
+    assert_eq!(senders(&view), [said("<guest name=\"Alex\">hi</guest>", None)]);
+}
+
+#[tokio::test]
+async fn a_share_list_that_never_answers_keeps_no_chat_from_opening_and_a_late_one_adds_the_lines() {
+    let mut rig = Rig::new().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let hub = rig.hub.clone();
+    let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), "claude".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+    let mut held = None;
+    for _ in 0..2 {
+        let mut line = String::new();
+        rig.calls.reader.read_line(&mut line).await.unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        match request["method"].as_str().unwrap() {
+            "share.list" => held = Some(request),
+            "conversation.show" => rig.calls.answer(&request, show(vec![user("u1", "hi")], "idle")).await,
+            other => panic!("unexpected call {other}"),
+        }
+    }
+    let _conversation = opening.await.unwrap().unwrap();
+    let mut views = Views(rx);
+    assert_eq!(senders(&views.until(|_| true).await), [said("hi", None)], "the chat opened with the list still unanswered");
+    rig.events.event("conversation.item", item_event(assistant("a1", "Hello", false))).await;
+    views.until(|v| v.turns().len() == 2).await;
+
+    rig.calls.answer(&held.unwrap(), json!({"shares": [share_view("live")]})).await;
+    let view = views.until(|v| v.turns()[0].sender.is_some()).await;
+    assert_eq!(senders(&view), [said("hi", Some(("You", None, true)))]);
 }

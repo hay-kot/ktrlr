@@ -61,6 +61,7 @@ const OPS: &[(&str, Handler)] = &[
     ("inbox_item.pr", feeds::pull),
     ("run.show", sessions::run_show),
     ("run.logs", sessions::run_logs),
+    ("share.list", share_list),
 ];
 
 /// The names of the ops the demo answers.
@@ -174,6 +175,11 @@ fn notification_read(_: &Arc<Demo>, world: &mut World, params: &Value) -> Reply 
         world.publish(machine, "notification", json!({"machine": machine, "op": "read", "ids": read}));
     }
     Ok(json!({"changed": read.len()}))
+}
+
+/// Nobody shares a demo conversation.
+fn share_list(_: &Arc<Demo>, _: &mut World, _: &Value) -> Reply {
+    Ok(json!({"shares": [], "joined": [], "machines": []}))
 }
 
 /// The demo has no relay, so the app never offers to register with it.

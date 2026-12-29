@@ -14,7 +14,7 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     private func turn(_ id: String, _ role: ChatRole, _ text: String = "", tool: ChatTool? = nil, notSent: NotSent? = nil, streaming: Bool = false, nestedIn: String? = nil) -> ChatTurn {
-        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, notSent: notSent, atMs: nil, endedMs: nil, nestedIn: nestedIn)
+        ChatTurn(id: id, role: role, text: text, streaming: streaming, tool: tool, notSent: notSent, atMs: nil, endedMs: nil, nestedIn: nestedIn, sender: nil)
     }
 
     private func view(_ rows: [ChatRow], status: ChatStatus = .idle, activity: String? = nil) -> ChatView {

@@ -44,6 +44,9 @@ struct Daemon {
     writer: WriteHalf<DuplexStream>,
 }
 
+/// Each read of an open conversation asks `share.list` beside `conversation.show`; these tests share nothing, so it answers none.
+const NO_SHARES: &str = r#"{"shares": []}"#;
+
 #[derive(Clone)]
 struct Replies {
     sessions: Value,
@@ -82,8 +85,14 @@ impl Daemon {
 
     /// None once the hub closed the link.
     async fn next_request(&mut self) -> Option<Value> {
-        let mut line = String::new();
-        (self.reader.read_line(&mut line).await.unwrap() > 0).then(|| serde_json::from_str(&line).unwrap())
+        loop {
+            let mut line = String::new();
+            let request: Value = (self.reader.read_line(&mut line).await.unwrap() > 0).then(|| serde_json::from_str(&line).unwrap())?;
+            if request["method"] != "share.list" {
+                return Some(request);
+            }
+            self.send(reply(request["id"].clone(), Ok(serde_json::from_str(NO_SHARES).unwrap()))).await;
+        }
     }
 
     async fn send(&mut self, message: Value) {
@@ -244,7 +253,7 @@ async fn it_connects_reads_everything_and_pushes_the_first_snapshot() {
     let (calls, events) = daemon.handshake(&replies(vec![session("local/s-1", "api work", "blocked")])).await;
     assert_eq!(calls[0]["method"], "hello");
     assert_eq!(events[0]["method"], "hello");
-    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications", "workspaces", "inbox"]}));
+    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications", "workspaces", "inbox", "shares"]}));
     assert!(calls.iter().all(|request| request["method"] != "events.subscribe"), "the calls connection never subscribes: the daemon would stop answering it");
 
     let snapshot = rig.heard.snapshot(|_| true).await;
@@ -1919,4 +1928,29 @@ async fn a_recheck_shows_what_was_answered_in_the_terminal_itself() {
     shown.while_running(&mut daemon.calls, rig.hub.recheck_question("box/t7".into())).await.unwrap();
     rig.heard.snapshot(|s| s.needs_you.is_empty()).await;
     rig.hub.recheck_question("t9".into()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_daemon_that_refuses_the_shares_topic_is_followed_without_it() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let replies = replies(vec![]);
+    let Pipes { calls, events } = &mut daemon;
+    let ((), subscribes) = tokio::join!(
+        async {
+            calls.serve_calls(&replies).await;
+        },
+        async {
+            let hello = events.request().await;
+            events.send(reply(hello["id"].clone(), Ok(json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []})))).await;
+            let refused = events.request().await;
+            events.send(reply(refused["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::InvalidParams, "unknown variant `shares`")))).await;
+            let plain = events.request().await;
+            events.send(reply(plain["id"].clone(), Ok(json!({"seq": 1, "snapshot": {"machine": "local"}})))).await;
+            [refused["params"]["topics"].clone(), plain["params"]["topics"].clone()]
+        }
+    );
+    assert_eq!(subscribes, [json!(["sessions", "machines", "notifications", "workspaces", "inbox", "shares"]), json!(["sessions", "machines", "notifications", "workspaces", "inbox"])]);
+    rig.heard.connected().await;
 }

@@ -389,19 +389,7 @@ private struct Transcript: View {
         switch turn.role {
         case .user:
             VStack(alignment: .trailing, spacing: 4) {
-                HStack {
-                    Spacer(minLength: 48)
-                    PlainText(text: turn.text)
-                        .font(.body)
-                        .foregroundStyle(theme.color("foreground"))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 16))
-                        .textSelection(.enabled)
-                        .contextMenu {
-                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.text }
-                        }
-                }
+                UserMessage(turn: turn)
                 if let notSent = turn.notSent {
                     NotSentRow(id: turn.id, notSent: notSent, enabled: store.canWrite && !chat.resolving.contains(turn.id)) {
                         Task { await chat.sendAgain(turn.id) }

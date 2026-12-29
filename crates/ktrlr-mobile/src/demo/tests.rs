@@ -96,6 +96,7 @@ async fn every_op_of_the_table_answers_the_params_the_client_builds() {
         demo.ok(method, json!({"machine": "local"})).await;
     }
     demo.ok("rules.resolve", json!({"machine": "local", "remote": "git@example.com:acme/recipes.git"})).await;
+    assert_eq!(demo.ok("share.list", json!({"machine": "local"})).await["shares"], json!([]));
 
     let blocked = id_of(&sessions, "import-from-url");
     let chat = json!({"session": blocked, "agent": "claude"});

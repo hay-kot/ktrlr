@@ -127,6 +127,8 @@ pub struct ChatTurn {
     pub ended_ms: Option<i64>,
     /// The id of the call that made this one: it shows under that call.
     pub nested_in: Option<String>,
+    /// Who sent the person's message, while the conversation is shared or has a guest's message; None otherwise.
+    pub sender: Option<crate::senders::ChatSender>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -248,6 +250,7 @@ pub fn turn_of(item: &Value) -> Option<ChatTurn> {
         at_ms,
         ended_ms,
         nested_in: item["tool"]["nested_in"].as_str().map(str::to_owned),
+        sender: None,
     };
     match item["kind"].as_str()? {
         "user" => Some(turn(ChatRole::User, text.trim(), None)),

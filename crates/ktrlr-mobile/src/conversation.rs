@@ -11,10 +11,12 @@ use crate::hub::{Hub, Inner};
 use crate::model::{HubError, UNANSWERED};
 use crate::needs_you;
 use crate::rpc::Notice;
+use crate::senders::{self, Senders};
 use crate::transcript;
 use base64::Engine as _;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -48,6 +50,13 @@ struct State {
     /// The first read named no agent: a daemon older than `agent_name` answered it, and its events for the session's main agent name
     /// none either. Only then does an event with no name belong to this conversation.
     nameless: bool,
+    /// The bare ids of this conversation's live shares: while there is one, each of the person's messages names its sender.
+    live_shares: BTreeSet<String>,
+    /// The read of `share.list` whose answer counts: a read that starts again makes an older answer stale.
+    list_read: u64,
+    /// While that read waits for its answer: the newest view of each share that changed meanwhile, by id, applied again over the answer
+    /// so a change the list predates is not lost. One per share, so a list that never answers holds no more.
+    changed_since_list: Option<BTreeMap<String, Value>>,
 }
 
 impl State {
@@ -105,7 +114,46 @@ impl State {
     fn view(&self, session: &str, agent: &str) -> ChatView {
         let turns = self.turns();
         let raws: Vec<Value> = self.items.iter().filter(|i| i.raw["tool"]["status"] == "asking").map(|i| i.raw.clone()).collect();
-        chat::view_of(session, agent, &self.meta, &turns, self.window, &needs_you::decode_requests_in(&raws))
+        let mut view = chat::view_of(session, agent, &self.meta, &turns, self.window, &needs_you::decode_requests_in(&raws));
+        Senders::of(self.items.iter().map(|i| &i.raw)).name(&mut view.rows, &self.live_shares);
+        view
+    }
+
+    /// Starts a read of `share.list`. Its number, for `listed`.
+    fn list_started(&mut self) -> u64 {
+        self.list_read += 1;
+        self.changed_since_list = Some(BTreeMap::new());
+        self.list_read
+    }
+
+    /// Takes the answer of list read `read`, then the shares that changed while it was on its way. An answer of an older read changes
+    /// nothing. No answer drops what an earlier read said: a share may have ended while the link was down.
+    fn listed(&mut self, read: u64, list: Option<Value>, session: &str, agent: &str) {
+        if read != self.list_read {
+            return;
+        }
+        let changed = self.changed_since_list.take().unwrap_or_default();
+        let mut live = list.map(|list| senders::live_shares(&list, session, agent)).unwrap_or_default();
+        for share in changed.values() {
+            senders::take(&mut live, share, session, agent);
+        }
+        if live != self.live_shares {
+            self.live_shares = live;
+            self.dirty |= self.loaded;
+        }
+    }
+
+    /// A share changed: it applies at once, also while a list is on its way.
+    fn take_share(&mut self, share: &Value, session: &str, agent: &str) {
+        if !senders::is_of(share, session, agent) {
+            return;
+        }
+        if let (Some(changed), Some(id)) = (self.changed_since_list.as_mut(), share["id"].as_str()) {
+            changed.insert(id.to_owned(), share.clone());
+        }
+        if senders::take(&mut self.live_shares, share, session, agent) {
+            self.dirty |= self.loaded;
+        }
     }
 }
 
@@ -167,11 +215,35 @@ impl Shared {
         self.listener.on_chat(view);
     }
 
+    fn take_share(&self, share: &Value) {
+        self.state.lock().unwrap().take_share(share, &self.session, &self.agent);
+    }
+
+    /// Reads which shares of the conversation are live, beside the read of the conversation and never in its way: a list that is slow or
+    /// never answers keeps no chat from showing. Its answer applies and pushes when it comes. A daemon older than sharing has no
+    /// `share.list`: then none is live, and the messages show as before.
+    fn read_shares(self: &Arc<Self>, client: Arc<crate::rpc::RpcClient>) -> tokio::task::JoinHandle<()> {
+        let read = self.state.lock().unwrap().list_started();
+        let machine = self.session.split_once('/').map_or("local", |(machine, _)| machine).to_owned();
+        let shared = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let reply = client.call("share.list", json!({"machine": machine})).await;
+            let Some(shared) = shared.upgrade() else { return };
+            shared.state.lock().unwrap().listed(read, reply.ok(), &shared.session, &shared.agent);
+            shared.flush();
+        })
+    }
+
     /// Reads the conversation and applies it, then the events that came during the read.
     async fn read(self: &Arc<Self>) -> Result<(), HubError> {
         let client = self.hub.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
         self.state.lock().unwrap().reading = Some(Vec::new());
+        let mut shares = self.read_shares(client.clone());
         let reply = client.call("conversation.show", self.params()).await;
+        // A list that answers about as fast as the conversation is in the first push, so the name lines do not pop in a moment later.
+        if reply.is_ok() {
+            let _ = tokio::time::timeout(LIST_GRACE, &mut shares).await;
+        }
         {
             let mut state = self.state.lock().unwrap();
             let buffered = state.reading.take().unwrap_or_default();
@@ -277,6 +349,10 @@ impl Registry {
             for shared in self.live() {
                 shared.route(kind, &notice.params["data"]);
             }
+        } else if kind == "share.changed" {
+            for shared in self.live() {
+                shared.take_share(&notice.params["data"]["share"]);
+            }
         }
     }
 
@@ -296,6 +372,9 @@ impl Registry {
         }
     }
 }
+
+/// How long a read of the conversation waits for `share.list` after `conversation.show` answered, at most.
+const LIST_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The bytes of one `conversation.attach` call: under the daemon's 8 MiB a call, as the desktop's chat sends them.
 const ATTACH_PART: usize = 4 * 1024 * 1024;
@@ -475,5 +554,66 @@ impl Conversation {
         self.shared.closed.store(true, Ordering::SeqCst);
         let mut open = self.shared.hub.conversations.open.lock().unwrap();
         open.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.shared)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::State;
+    use serde_json::{Value, json};
+
+    fn share(id: &str, state: &str) -> Value {
+        json!({"id": id, "machine": "local", "session": "s-1", "agent": "claude", "state": state})
+    }
+
+    fn live(state: &State) -> Vec<&str> {
+        state.live_shares.iter().map(String::as_str).collect()
+    }
+
+    fn loaded() -> State {
+        State { loaded: true, ..State::default() }
+    }
+
+    #[test]
+    fn a_share_that_changes_while_the_list_is_on_its_way_applies_at_once_and_wins_over_the_list() {
+        let mut state = loaded();
+        let read = state.list_started();
+        state.take_share(&share("sh-2", "live"), "local/s-1", "claude");
+        assert_eq!(live(&state), ["sh-2"], "a change never waits on the list");
+        state.take_share(&share("sh-1", "ended"), "local/s-1", "claude");
+        state.take_share(&share("sh-9", "live"), "local/s-2", "claude");
+        state.dirty = false;
+        state.listed(read, Some(json!({"shares": [share("sh-1", "live")]})), "local/s-1", "claude");
+        assert_eq!(live(&state), ["sh-2"], "the end that came while the list was read is newer than the list");
+        assert!(!state.dirty && state.changed_since_list.is_none(), "nothing moved, so nothing to push");
+    }
+
+    #[test]
+    fn the_answer_of_an_older_list_read_changes_nothing() {
+        let mut state = loaded();
+        let older = state.list_started();
+        let newer = state.list_started();
+        state.listed(newer, Some(json!({"shares": []})), "local/s-1", "claude");
+        state.listed(older, Some(json!({"shares": [share("sh-1", "live")]})), "local/s-1", "claude");
+        assert!(state.live_shares.is_empty());
+    }
+
+    #[test]
+    fn a_list_that_fails_on_a_read_again_drops_the_shares_an_earlier_read_saw() {
+        let mut state = loaded();
+        let read = state.list_started();
+        state.listed(read, Some(json!({"shares": [share("sh-1", "live")]})), "local/s-1", "claude");
+        assert_eq!(live(&state), ["sh-1"]);
+        let read = state.list_started();
+        state.listed(read, None, "local/s-1", "claude");
+        assert!(state.live_shares.is_empty());
+    }
+
+    #[test]
+    fn a_list_before_the_first_read_of_the_conversation_pushes_nothing() {
+        let mut state = State::default();
+        let read = state.list_started();
+        state.listed(read, Some(json!({"shares": [share("sh-1", "live")]})), "local/s-1", "claude");
+        assert_eq!((live(&state), state.dirty), (vec!["sh-1"], false), "the first push carries it");
     }
 }

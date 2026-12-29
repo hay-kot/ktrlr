@@ -21,6 +21,7 @@ pub mod poke;
 pub mod push;
 pub mod route;
 pub mod rpc;
+pub mod senders;
 pub mod signer;
 pub mod ssh;
 pub mod terminal;

@@ -584,7 +584,12 @@ impl Inner {
         let setup = async {
             let (client, call_notices) = self.open_client("calls").await?;
             let (events, notices) = self.open_client("events").await?;
-            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces, Topic::Inbox]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            let topics = vec![Topic::Sessions, Topic::Machines, Topic::Notifications, Topic::Workspaces, Topic::Inbox];
+            // Shares say when a chat is shared, which only adds name lines: a daemon older than sharing refuses the topic, and the
+            // phone follows it without them.
+            if events.subscribe([topics.clone(), vec![Topic::Shares]].concat()).await.is_err() {
+                events.subscribe(topics).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            }
             {
                 // A machine that is slow now does not list its asks, and they still wait.
                 let mut evidence = self.evidence.lock().unwrap();

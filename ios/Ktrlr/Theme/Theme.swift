@@ -27,6 +27,24 @@ struct Theme: Sendable, Equatable {
     func color(_ token: String) -> Color {
         Color(hex: tokens[token] ?? tokens["unknown"] ?? "#808080")
     }
+
+    /// Near-black or white, whichever contrasts more with the fill `token` (WCAG relative luminance): the desktop's `ink_on`.
+    func ink(on token: String) -> Color {
+        let fill = luminance(hex: tokens[token] ?? "#808080")
+        let dark = luminance(hex: "#121212")
+        let contrast = { (a: Double, b: Double) in (max(a, b) + 0.05) / (min(a, b) + 0.05) }
+        return contrast(fill, dark) >= contrast(fill, 1) ? Color(hex: "#121212") : .white
+    }
+}
+
+private func luminance(hex: String) -> Double {
+    var value: UInt64 = 0
+    Scanner(string: String(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")).prefix(6))).scanHexInt64(&value)
+    let channel = { (byte: UInt64) -> Double in
+        let v = Double(byte & 0xff) / 255
+        return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * channel(value >> 16) + 0.7152 * channel(value >> 8) + 0.0722 * channel(value)
 }
 
 extension Color {
