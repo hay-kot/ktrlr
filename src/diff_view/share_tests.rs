@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+use gpui::{
+    AppContext as _, Context, Entity, IntoElement, ListOffset, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -240,6 +242,24 @@ fn a_card_on_the_diff_names_its_file_and_rows_and_a_click_takes_the_stream_there
         v.rebuild(cx);
         assert_eq!(v.row_pending, None);
         assert_eq!(v.list.logical_scroll_top().item_ix, 2, "once the rows came, the stream goes to the row, two items above it in view");
+    });
+
+    let read = view.update(cx, |v, cx| {
+        let read = v.loaded.remove(FORM).unwrap();
+        v.rebuild(cx);
+        v.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
+        v.show_row(FORM, (Side::Additions, 2), cx);
+        read
+    });
+    draw(cx);
+    let stream = cx.debug_bounds("diff-file-0").expect("the file's header is in the stream").center();
+    cx.simulate_event(ScrollWheelEvent { position: stream, delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))), ..Default::default() });
+    view.update(cx, |v, cx| {
+        assert_eq!(v.row_pending, None, "the person's own scroll drops the row a card asked for");
+        let top = v.list.logical_scroll_top();
+        v.loaded.insert(FORM.into(), read);
+        v.rebuild(cx);
+        assert_eq!(v.list.logical_scroll_top().item_ix, top.item_ix, "the read that comes later does not move the stream");
     });
 }
 

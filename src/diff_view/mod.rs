@@ -403,6 +403,8 @@ impl DiffView {
             let visible = event.visible_range.clone();
             weak.update(cx, |this, cx| {
                 this.cursor = None;
+                // The person scrolled away while a card's file was read: the stream must not jump back to the card's row.
+                this.row_pending = None;
                 this.read_visible(visible, cx);
             })
             .ok();

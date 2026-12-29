@@ -457,8 +457,14 @@ impl PeopleView {
     /// One row for a diff file held back from guests: its path, why it is held, and the button that shows it.
     fn held_row(&mut self, n: usize, file: &HeldFile, cx: &mut Context<Self>) -> AnyElement {
         let key = (file.path.clone(), file.version.clone());
-        let button = Button::new(SharedString::from(format!("share-people-held-show-{n}")), "Show to guests", ButtonKind::Secondary).compact().disabled(self.held_shown.contains(&key)).on_click(
-            cx.listener(move |this, _, _, cx| {
+        // The daemon gives no version to a file it read no lines of (a binary key file, one past what it reads): a yes would have
+        // nothing to cover, and `share.diff_show` refuses it.
+        let no_lines = file.version.is_empty();
+        let button = Button::new(SharedString::from(format!("share-people-held-show-{n}")), "Show to guests", ButtonKind::Secondary)
+            .compact()
+            .disabled(no_lines || self.held_shown.contains(&key))
+            .when(no_lines, |button| button.tip(HELD_WITHOUT_LINES))
+            .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.held_shown.insert(key.clone()) {
                     return;
                 }
@@ -467,10 +473,17 @@ impl PeopleView {
                 this.release_later(cx, move |this| {
                     this.held_shown.remove(&key);
                 });
-            }),
-        );
+            }));
         let path = div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).font_family(ui::mono()).child(file.path.clone());
-        let words = div().flex().flex_col().flex_1().min_w_0().gap(z(TEXT_GAP)).child(path).child(line(format!("share-people-held-why-{n}"), file.why.clone(), c("dim")));
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(z(TEXT_GAP))
+            .child(path)
+            .child(line(format!("share-people-held-why-{n}"), file.why.clone(), c("dim")))
+            .when(no_lines, |words| words.child(line(format!("share-people-held-no-lines-{n}"), HELD_WITHOUT_LINES.to_owned(), c("dim"))));
         row(format!("share-people-held-{n}"), tile(Icon::Document), words, vec![button.into_any_element()])
     }
 
@@ -701,6 +714,8 @@ pub fn part_switch(name: &'static str, selector: String, switch: ui::Switch) -> 
 }
 
 /// A tooltip keeps the line breaks it is given and makes none of its own.
+/// Why a held file without lines cannot be shown to guests.
+const HELD_WITHOUT_LINES: &str = "It has no lines to check, so it cannot be shown to guests";
 const TASKS_TIP: &str =
     "The tasks assigned to this session and everything under them.\nTexts and comments go over as written, earlier ones too.\nA task the session picks up later goes over by itself.";
 
@@ -980,6 +995,21 @@ mod tests {
 
         news(&host, cx, hosted("sh-held", json!([])));
         assert!(!drawn(cx, "share-people-held-0"), "once shown, the file leaves the list");
+    }
+
+    #[gpui::test]
+    fn a_held_file_without_lines_says_so_and_its_button_asks_nothing(cx: &mut TestAppContext) {
+        let mut share = hosted("sh-held-binary", json!([]));
+        share["diff"] = json!(true);
+        share["diff_held"] = json!([{ "path": "deploy.p12", "why": "looks like a key", "version": "" }, { "path": ".env", "why": "looks like a key", "version": "v1" }]);
+        daemon::apply_share_for_test(share);
+        let (host, cx) = open(cx, "local/sh-held-binary");
+        assert!(drawn(cx, "share-people-held-no-lines-0") && drawn(cx, "share-people-held-show-0"), "the row says why, and its button stays in place");
+        assert!(!drawn(cx, "share-people-held-no-lines-1"), "a file with lines says nothing more");
+        click(cx, "share-people-held-show-0");
+        assert_eq!(asked(&host, cx), [], "a yes for nothing would only fail");
+        click(cx, "share-people-held-show-1");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowHeld { path: ".env".to_owned(), version: "v1".to_owned() }]);
     }
 
     #[gpui::test]
