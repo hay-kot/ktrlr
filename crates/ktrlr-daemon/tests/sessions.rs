@@ -8913,10 +8913,11 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
     // The plugin: no inbox id and no absolute path in any of its files.
     let team = team_collection(&h, &mut conn, &["homelab"]);
     let plugin = team.join("homelab");
-    executable(
+    let items = executable(
         &plugin.join("scripts/items.sh"),
         "#!/bin/sh\npwd > \"$KTRLR_PLUGIN_STATE/cwd\"\nprintf '%s' \"$KTRLR_INBOX_ALERTS\" > \"$KTRLR_PLUGIN_STATE/inbox\"\necho \"[{\\\"id\\\": \\\"r-$1\\\", \\\"title\\\": \\\"Repo $1\\\"}]\"\n",
     );
+    first_run(Command::new(items).env("KTRLR_PLUGIN_STATE", h.dir.path()));
     std::fs::write(
         plugin.join("plugin.yaml"),
         "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: infra_prs, title: Open PRs, folder: infra }\ndrive:\n  - { key: notes, project: workspaces/homelab }\n",
@@ -17696,6 +17697,12 @@ fn executable(path: &Path, text: &str) -> PathBuf {
     path.to_owned()
 }
 
+/// Runs a script the test just wrote, before a step with a time limit does. macOS scans each new executable on its first run, one at a
+/// time for the whole Mac, so under load that run alone can outlast the step's limit, and the step runs again only at its next interval.
+fn first_run(script: &mut Command) {
+    assert!(script.output().unwrap().status.success(), "{script:?}");
+}
+
 /// Slice 9's done-when: Hayden's feed and printing work as plugins. Feed brings `ktrl-feed` on PATH and the `agent-feed` skill;
 /// printing brings a 3D Printing workspace with its own SolidCraft server, its skills, and feed's skill and command.
 #[test]
@@ -17704,7 +17711,8 @@ fn feed_and_printing_work_as_plugins_with_their_skills_servers_and_bin_on_path()
     let mut conn = h.conn();
     let team = team_collection(&h, &mut conn, &["feed", "printing"]);
     let feed = team.join("feed");
-    executable(&feed.join("bin/ktrl-feed"), "#!/bin/sh\necho '[{\"id\": \"c1\", \"title\": \"Card from ktrl-feed\"}]'\n");
+    let ktrl_feed = executable(&feed.join("bin/ktrl-feed"), "#!/bin/sh\necho '[{\"id\": \"c1\", \"title\": \"Card from ktrl-feed\"}]'\n");
+    first_run(&mut Command::new(ktrl_feed));
     executable(&feed.join("bin/helper"), "#!/bin/sh\n");
     std::fs::create_dir_all(feed.join("skills/agent-feed")).unwrap();
     std::fs::write(feed.join("skills/agent-feed/SKILL.md"), "---\ndescription: Post cards with ktrl-feed.\n---\n").unwrap();
