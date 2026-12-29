@@ -5,7 +5,7 @@
 //! table, git call or file that touches the disk fails here until it either
 //! follows the rule or is classified in these lists.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -221,15 +221,23 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("terminal.send", "the terminal address carries the machine; core routes it"),
 ];
 
+// Keep this classification tied to the hub's route table. The two_machines_run_* fixtures exercise forwarding.
+const RUN_ADDRESSED: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
+
+#[test]
+fn run_addressed_ops_match_the_run_route_table() {
+    let source = include_str!("../crates/ktrlr-daemon/src/machines/route.rs");
+    let (_, tail) = source.split_once("const BY_RUN: &[&str] = &[").expect("run route table");
+    let (table, _) = tail.split_once("];").expect("end of run route table");
+    let routed: BTreeSet<_> = table.split('"').skip(1).step_by(2).collect();
+    assert_eq!(routed, RUN_ADDRESSED.iter().copied().collect());
+}
+
 /// Ops that take neither a machine nor a qualified target yet.
 const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("machine.add", "machine-free: it adds a machine to the hub's list, so there is no machine yet to name"),
     ("machine.list", "machine-free: it lists every machine of the hub"),
     ("input.active", "machine-free: it is about where the person sits, not about a machine's data; the daemon passes it to every machine it links to"),
-    ("run.cancel", "hc-aceg60lv: run ids are bare"),
-    ("run.logs", "hc-aceg60lv: run ids are bare"),
-    ("run.retry", "hc-aceg60lv: run ids are bare"),
-    ("run.show", "hc-aceg60lv: run ids are bare"),
     ("session.end", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
     ("session.revive", "acts on the caller's own session, on the daemon the caller is connected to: herdr-core asks it from the lost terminal"),
     ("cloud.login", "home-only: the hub keeps the Ktrlr Cloud token and makes every call to the server, so linked machines need no credentials (Ktrlr Cloud decision 6)"),
@@ -239,7 +247,7 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
 #[test]
 fn every_op_takes_a_machine_or_a_machine_qualified_target() {
     let catalog: serde_json::Value = serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
-    let known: BTreeMap<&str, &str> = ADDRESSED.iter().chain(OPS_WITHOUT_MACHINE).copied().collect();
+    let known: BTreeMap<&str, &str> = ADDRESSED.iter().chain(OPS_WITHOUT_MACHINE).copied().chain(RUN_ADDRESSED.iter().map(|&op| (op, "the run id carries the machine; the hub routes it"))).collect();
     let mut problems = Vec::new();
     let mut names = Vec::new();
     for op in catalog["ops"].as_array().unwrap() {
