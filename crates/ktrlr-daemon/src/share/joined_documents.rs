@@ -127,7 +127,7 @@ impl Joined {
             return Err(conflict("the share is over"));
         }
         let Some(listed) = self.documents.list.iter().find(|document| document.id == id) else {
-            return Err(RpcError::new(ErrorKind::NotFound, format!("joined share {} lists no document {id}", self.id)).hint("ktrl share joined-documents lists them"));
+            return Err(RpcError::new(ErrorKind::NotFound, format!("joined share {} lists no document {id}", self.id)).hint("ktrl share joined_documents lists them"));
         };
         if listed.kind != DocumentKind::Markdown {
             return Ok((JoinedDocumentState::Html, Arc::from(""), 0));

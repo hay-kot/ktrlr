@@ -8260,7 +8260,7 @@ fn two_machines_share_parts() {
 fn two_machines_share_joined_documents() {
     let (c, _server, started) = remote_joining();
     let id = started["id"].as_str().unwrap();
-    let list = c.f.machines.local.json(&["share", "joined-documents", id]);
+    let list = c.f.machines.local.json(&["share", "joined_documents", id]);
     assert_eq!((list["joined"].as_str(), list["machine"].as_str(), list["documents"].clone()), (Some(id), Some(REMOTE), json!([])), "{list}");
 }
 
@@ -8268,6 +8268,6 @@ fn two_machines_share_joined_documents() {
 #[test]
 fn two_machines_share_joined_document() {
     let (c, _server, started) = remote_joining();
-    let refused = c.f.machines.local.run(&["share", "joined-document", started["id"].as_str().unwrap(), "d-1"]);
+    let refused = c.f.machines.local.run(&["share", "joined_document", started["id"].as_str().unwrap(), "d-1"]);
     assert!(!refused.status.success() && stderr(&refused).contains("shares no documents"), "box answered: {}", stderr(&refused));
 }
