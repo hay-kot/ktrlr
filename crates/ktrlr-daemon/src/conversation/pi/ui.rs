@@ -50,8 +50,8 @@ pub(super) fn notice(request: &Value) -> Option<String> {
 
 /// What a `setStatus` or `setWidget` changes; None for any other request and for a widget that is data.
 pub(super) fn shown(request: &Value) -> Option<ExtensionUi> {
-    let key = |name: &str| Some(super::super::clip_words(&plain(request[name].as_str()?), MAX_KEY));
-    let text = |text: String, max: usize| Some(super::super::clip_words(&text, max)).filter(|t| !t.is_empty());
+    let key = |name: &str| Some(crate::text::clip_words(&plain(request[name].as_str()?), MAX_KEY));
+    let text = |text: String, max: usize| Some(crate::text::clip_words(&text, max)).filter(|t| !t.is_empty());
     match request["method"].as_str()? {
         "setStatus" => {
             let words = plain(request["statusText"].as_str().unwrap_or_default());

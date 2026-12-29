@@ -11,8 +11,8 @@ use serde_json::json;
 
 use crate::cloud_client::Client;
 use crate::cloud_uploads::Upload;
-use crate::conversation::clip_words;
 use crate::repeats::Repeats;
+use crate::text::clip_words;
 use crate::{Inner, lock};
 
 /// How often the poller looks at the clock and the config, so a changed `cloud.pull_minutes` and a stop apply soon.

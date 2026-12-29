@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, Item, ItemKind, ToolStatus};
 use serde_json::Value;
 
-use super::super::{Transcript, adapter, clip_words, write};
+use super::super::{Transcript, adapter, write};
+use crate::text::clip_words;
 
 /// The command that stops a shell, with the shell's id behind it, when the extension names no other.
 const STOP: &str = "shells kill";

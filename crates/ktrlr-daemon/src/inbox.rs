@@ -1084,7 +1084,7 @@ fn try_question_card(state: &mut State, ask: &str, session: &str, question: &str
     let now = now_ms();
     let inbox = state.inbox.store.ensure_session_inbox(&session.id, &session.name, now)?.id;
     let line = question.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("A question");
-    let title = crate::conversation::clip_words(line, MAX_POST_TITLE - 3);
+    let title = crate::text::clip_words(line, MAX_POST_TITLE - 3);
     let data = Map::from_iter([("ask".to_owned(), Value::String(ask.to_owned()))]);
     let observation =
         Observation { key_kind: ::inbox::QUESTION.to_owned(), key_scope: inbox.clone(), key_id: ask.to_owned(), updated_at: 0, card: Card { title, kind: Kind::Question, data, ..Card::default() } };

@@ -9,7 +9,7 @@ pub(in crate::conversation) mod background;
 pub(in crate::conversation) mod transcript;
 
 use super::THINKING_LEVELS;
-use crate::conversation::clip_words;
+use crate::text::clip_words;
 use ktrlr_ops::agent::conversation::{Subagent, SubagentStatus, ToolCall, ToolStatus};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};

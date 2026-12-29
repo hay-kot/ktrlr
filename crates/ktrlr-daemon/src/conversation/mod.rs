@@ -75,6 +75,7 @@ use self::attachments::Attachments;
 use self::input::{AgentInput, Limits, Pipe, Ticket, Undelivered};
 use crate::agent_launches::Launched;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
+use crate::text::clip_words;
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
 pub(crate) use late_answer::{has_late_answer, has_readable_box, late_answer_came, send_late_answer, takes_late_answer};
@@ -1436,14 +1437,6 @@ fn tool_step(name: &str, input: &Value) -> String {
     match subject {
         Some(subject) => format!("{verb} {}", clip_words(&subject, 80)),
         None => format!("{verb} {}", if name.is_empty() { "a tool" } else { name }),
-    }
-}
-
-/// `text` cut after `max` characters with an ellipsis, or whole when it fits.
-pub(crate) fn clip_words(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}\u{2026}", &text[..at]),
-        None => text.to_owned(),
     }
 }
 

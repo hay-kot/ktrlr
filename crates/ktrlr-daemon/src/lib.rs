@@ -113,6 +113,7 @@ mod share;
 mod skills;
 mod tasks;
 pub mod terminals;
+mod text;
 mod watch_roots;
 
 use std::path::{Path, PathBuf};
