@@ -7,6 +7,7 @@
 #### Fixes
 
 - If you stop a session while it switches to another agent and then open that agent yourself, it stays open. Before, the unfinished switch could close it.
+- In a narrow pane the send button stays inside the message box of a conversation. A long model name now gets shorter instead of pushing it out.
 
 ## [0.1.356] - 2026-12-29
 
