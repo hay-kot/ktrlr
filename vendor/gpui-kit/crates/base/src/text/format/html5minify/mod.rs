@@ -6,10 +6,10 @@
 use std::{cell::RefCell, io, rc::Rc, str};
 
 use html5ever::{
-    Attribute, ParseOpts, QualName, parse_document,
-    tendril::{Tendril, TendrilSink, fmt::UTF8},
+    Attribute, QualName,
+    tendril::{Tendril, fmt::UTF8},
 };
-use markup5ever_rcdom::{Node, NodeData, RcDom};
+use markup5ever_rcdom::{Node, NodeData};
 
 /// Defines the minify trait.
 #[allow(dead_code)]
@@ -177,10 +177,12 @@ where
     /// Will return `Err` if unable to write to the output writer.
     #[inline]
     #[allow(dead_code)]
-    pub fn minify<R: io::Read>(&mut self, mut r: &mut R) -> io::Result<()> {
-        let dom = parse_document(RcDom::default(), ParseOpts::default())
-            .from_utf8()
-            .read_from(&mut r)?;
+    pub fn minify<R: io::Read>(&mut self, r: &mut R) -> io::Result<()> {
+        // HERDR (B44): the tree is bounded while it is built.
+        let mut source = Vec::new();
+        r.read_to_end(&mut source)?;
+        let dom = super::html_tree::document(&String::from_utf8_lossy(&source))
+            .ok_or_else(|| io::Error::other("HTML too large or nested too deep"))?;
 
         if !self.omit_doctype {
             self.w.write_all(b"<!doctype html>")?;

@@ -1333,6 +1333,9 @@ impl Render for TextViewState {
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
         // Built every frame, so everything in it is shared, not copied.
         let node_cx = NodeContext {
+            inline_html_depth: 0,
+            details_depth: 0,
+            shows_plain_text: false,
             offset: self.parsed_content.node_cx.offset,
             link_refs: self.parsed_content.node_cx.link_refs.clone(),
             style: self.text_view_style.clone(),
@@ -1435,6 +1438,8 @@ impl Render for TextViewState {
 pub(crate) struct ParsedContent {
     pub(crate) document: ParsedDocument,
     pub(crate) node_cx: node::NodeContext,
+    /// HERDR (B44): the document is the text of its source.
+    shows_plain_text: bool,
 }
 
 struct UpdateFuture {
@@ -1562,8 +1567,10 @@ fn parse_content(
     // in two. A block without a span cannot be located in `source` — the HTML
     // parser never records spans — so it is left in place and only the
     // appended text is parsed, positioned at the end of the current source.
-    let last_span = options
-        .append
+    // HERDR (B44): the end of a source shown as text must not be parsed alone:
+    // it would be drawn formatted under the text.
+    let whole = !options.append || content.shows_plain_text;
+    let last_span = (!whole)
         .then(|| {
             content
                 .document
@@ -1580,8 +1587,10 @@ fn parse_content(
         source.push_str(&content.document.source[span.start..]);
         source.push_str(&options.pending_text);
     } else {
-        if options.append {
+        if !whole {
             node_cx.offset = content.document.source.len();
+        } else if options.append {
+            source.push_str(&content.document.source);
         }
         source.push_str(&options.pending_text);
     }
@@ -1591,7 +1600,8 @@ fn parse_content(
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
-    if options.append {
+    content.shows_plain_text = node_cx.shows_plain_text || (!whole && content.shows_plain_text);
+    if !whole {
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
         Arc::make_mut(&mut content.document.blocks)

@@ -5,9 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{DefiniteLength, Hsla, SharedString, px, relative};
-use html5ever::tendril::TendrilSink;
-use html5ever::{LocalName, ParseOpts, local_name, parse_document};
-use markup5ever_rcdom::{Node, NodeData, RcDom};
+use html5ever::{LocalName, local_name};
+use markup5ever_rcdom::{Node, NodeData};
 
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
@@ -93,18 +92,10 @@ impl HtmlParagraph {
 
 /// Parse HTML into AST Node.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
-    let opts = ParseOpts {
-        ..Default::default()
-    };
-
-    let bytes = cleanup_html(&source);
-    let mut cursor = std::io::Cursor::new(bytes);
-    // Ref
-    // https://github.com/servo/html5ever/blob/main/rcdom/examples/print-rcdom.rs
-    let dom = parse_document(RcDom::default(), opts)
-        .from_utf8()
-        .read_from(&mut cursor)
-        .map_err(|e| SharedString::from(format!("{:?}", e)))?;
+    let cleaned = cleanup_html(source);
+    // HERDR (B44): the tree is bounded while it is built.
+    let dom = super::html_tree::document(&String::from_utf8_lossy(&cleaned))
+        .ok_or_else(|| SharedString::from("HTML too large or nested too deep to draw"))?;
 
     let mut paragraph = HtmlParagraph::default();
     // NOTE: The outer paragraph is not used.

@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 use gpui::SharedString;
 use markdown::{
@@ -7,6 +11,7 @@ use markdown::{
     unist::Point,
 };
 
+use super::markdown_limits::{self, MarkdownBudget};
 use crate::text::{
     document::ParsedDocument,
     markdown_ext::MarkdownParseContext,
@@ -16,76 +21,224 @@ use crate::text::{
     },
 };
 
-/// Run the `markdown` parser, catching a panic inside it.
+/// Run the `markdown` parser on a source within `budget`, catching a panic
+/// inside it.
 ///
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
 /// text being parsed often comes from outside the app, so the panic must not
 /// take the app down. Nothing the parser holds outlives the call. Returns
-/// `None` when the parser panicked.
-fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        markdown::to_mdast(source, options)
-    }))
-    .ok()
-    .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
+/// `None` when the parser panicked, and when the source or its tree is past
+/// what the reader takes on (`markdown_limits`).
+fn to_mdast(
+    source: &str,
+    options: &ParseOptions,
+    budget: MarkdownBudget,
+) -> Option<Result<Node, SharedString>> {
+    if !markdown_limits::within_budget(source, budget) {
+        return None;
+    }
+    let parse = |options: &ParseOptions| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            markdown::to_mdast(source, options).map_err(|e| e.to_string())
+        }))
+        .ok()
+    };
+    let root = if markdown_limits::fits_any_stack(source) {
+        parse(options)
+    } else {
+        // The options hold functions that can't cross threads. None are set here.
+        let constructs = options.constructs.clone();
+        let single_tilde = options.gfm_strikethrough_single_tilde;
+        let single_dollar = options.math_text_single_dollar;
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(PARSER_STACK)
+                .spawn_scoped(scope, move || {
+                    parse(&ParseOptions {
+                        constructs,
+                        gfm_strikethrough_single_tilde: single_tilde,
+                        math_text_single_dollar: single_dollar,
+                        ..ParseOptions::default()
+                    })
+                })
+                .ok()?
+                .join()
+                .ok()?
+        })
+    };
+    match root? {
+        Ok(root) => within_depth(root).map(Ok),
+        Err(e) => Some(Err(SharedString::from(e))),
+    }
 }
 
-/// A tree that shows `source` as plain text, one paragraph keeping its line
-/// breaks, for a source the parser can't handle.
+/// HERDR (B44): the parser reads the text of a link or image label by
+/// recursion before anyone can see how deep it nests. The budget keeps that to
+/// some ten thousand levels. A system commits only what is used of it.
+const PARSER_STACK: usize = 64 * 1024 * 1024;
+
+fn within_depth(root: Node) -> Option<Node> {
+    if markdown_limits::too_deep(&root) {
+        markdown_limits::dismantle(root);
+        return None;
+    }
+    Some(root)
+}
+
+/// HERDR (B44): the tree the reader draws `source` from, for a caller that
+/// reads it too. `None` when the reader would show the source as plain text.
+pub fn markdown_tree(source: &str, options: &ParseOptions, budget: MarkdownBudget) -> Option<Node> {
+    to_mdast(source, options, budget)?.ok()
+}
+
+/// A tree that shows `source` as plain text, keeping its line breaks, for a
+/// source the parser can't handle. Fenced code that opens the source, and an
+/// empty fence that ends it, stay code: a host puts its own blocks there.
 fn plain_text_root(source: &str) -> Node {
+    let head = leading_fence(source);
+    let tail = trailing_empty_fence(&source[head..]).map_or(source.len(), |at| head + at);
     let mut children = Vec::new();
-    let mut offset = 0;
-    for (index, line) in source.split('\n').enumerate() {
-        let row = index + 1;
+    let mut lines = LineCount::default();
+    if head > 0 {
+        children.push(fence_node(source, 0..head, &mut lines));
+    }
+    for (offset, piece) in markdown_limits::plain_pieces(&source[head..tail]) {
+        let start = head + offset;
+        if !piece.trim().is_empty() {
+            children.push(plain_paragraph(source, start..start + piece.len(), &mut lines));
+        }
+    }
+    if tail < source.len() {
+        children.push(fence_node(source, tail..source.len(), &mut lines));
+    }
+    Node::Root(mdast::Root {
+        children,
+        position: Some(markdown::unist::Position::new(1, 1, 0, 1, 1, source.len())),
+    })
+}
+
+/// The line numbers of offsets asked for in ascending order.
+#[derive(Default)]
+struct LineCount {
+    offset: usize,
+    newlines: usize,
+    column: usize,
+}
+
+impl LineCount {
+    fn position(&mut self, source: &str, range: Range<usize>) -> markdown::unist::Position {
+        let (start, start_column) = self.at(source, range.start);
+        let (end, end_column) = self.at(source, range.end);
+        markdown::unist::Position::new(
+            start,
+            start_column,
+            range.start,
+            end,
+            end_column,
+            range.end,
+        )
+    }
+
+    fn at(&mut self, source: &str, offset: usize) -> (usize, usize) {
+        let passed = &source[self.offset..offset];
+        self.offset = offset;
+        self.newlines += passed.matches('\n').count();
+        match passed.rfind('\n') {
+            Some(at) => self.column = passed[at + 1..].chars().count(),
+            None => self.column += passed.chars().count(),
+        }
+        (self.newlines + 1, self.column + 1)
+    }
+}
+
+fn plain_paragraph(source: &str, range: Range<usize>, lines: &mut LineCount) -> Node {
+    let mut children = Vec::new();
+    let mut offset = range.start;
+    for (index, line) in source[range.clone()].split('\n').enumerate() {
         if index > 0 {
             children.push(Node::Break(mdast::Break {
-                position: Some(markdown::unist::Position::new(
-                    row - 1,
-                    0,
-                    offset - 1,
-                    row,
-                    1,
-                    offset,
-                )),
+                position: Some(lines.position(source, offset - 1..offset)),
             }));
         }
         let end = offset + line.len();
         if !line.is_empty() {
             children.push(Node::Text(mdast::Text {
                 value: line.to_string(),
-                position: Some(markdown::unist::Position::new(
-                    row,
-                    1,
-                    offset,
-                    row,
-                    line.chars().count() + 1,
-                    end,
-                )),
+                position: Some(lines.position(source, offset..end)),
             }));
         }
         offset = end + 1;
     }
-    let position = markdown::unist::Position::new(1, 1, 0, 1, 1, source.len());
-    Node::Root(mdast::Root {
-        children: vec![Node::Paragraph(mdast::Paragraph {
-            children,
-            position: Some(position.clone()),
-        })],
-        position: Some(position),
+    let position = match (
+        children.first().and_then(|node| node.position()),
+        children.last().and_then(|node| node.position()),
+    ) {
+        (Some(first), Some(last)) => Some(markdown::unist::Position {
+            start: first.start.clone(),
+            end: last.end.clone(),
+        }),
+        _ => None,
+    };
+    Node::Paragraph(mdast::Paragraph { children, position })
+}
+
+/// The length of the fenced code `source` opens with, 0 when there is none.
+fn leading_fence(source: &str) -> usize {
+    let ticks = source.len() - source.trim_start_matches('`').len();
+    if ticks < 3 {
+        return 0;
+    }
+    let mut end = 0;
+    for (index, line) in source.split_inclusive('\n').enumerate() {
+        end += line.len();
+        let line = line.trim();
+        if index > 0 && line.len() >= ticks && line.bytes().all(|byte| byte == b'`') {
+            return end;
+        }
+    }
+    0
+}
+
+/// Where an empty fence with a language that ends `source` starts.
+fn trailing_empty_fence(source: &str) -> Option<usize> {
+    let body = source.trim_end().strip_suffix("\n```")?;
+    let start = body.rfind('\n').map_or(0, |at| at + 1);
+    let lang = body[start..].strip_prefix("```")?;
+    (!lang.is_empty() && !lang.contains(['`', ' '])).then_some(start)
+}
+
+fn fence_node(source: &str, range: Range<usize>, lines: &mut LineCount) -> Node {
+    let fence = source[range.clone()].trim_end();
+    let (open, rest) = fence.split_once('\n').unwrap_or((fence, ""));
+    let info = open.trim_start_matches('`').trim();
+    let (lang, meta) = info.split_once(' ').unwrap_or((info, ""));
+    let end = range.start + fence.len();
+    Node::Code(mdast::Code {
+        value: rest.rsplit_once('\n').map_or("", |(value, _)| value).to_string(),
+        lang: (!lang.is_empty()).then(|| lang.to_string()),
+        meta: (!meta.is_empty()).then(|| meta.to_string()),
+        position: Some(lines.position(source, range.start..end)),
     })
 }
 
 /// Parse Markdown into a tree of nodes.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
     let options = cx.markdown_extensions.parse_options();
-    let mut root = match to_mdast(source, &options) {
+    let mut root = match to_mdast(source, &options, MarkdownBudget::BACKGROUND) {
         Some(result) => result?,
-        None => return Ok(ast_to_document(source, plain_text_root(source), cx)),
+        None => {
+            cx.shows_plain_text = true;
+            return Ok(ast_to_document(source, plain_text_root(source), cx));
+        }
     };
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
     flatten_unclaimed_math(&mut root, source, &prose, cx);
+    let root = within_depth(root).unwrap_or_else(|| {
+        cx.shows_plain_text = true;
+        plain_text_root(source)
+    });
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -136,7 +289,8 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
     if !may_hold_inline_markup(literal) {
         return None;
     }
-    let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
+    let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options, MarkdownBudget::BACKGROUND)
+    else {
         return None;
     };
     let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
@@ -199,13 +353,18 @@ enum InlineGroup<'a> {
 /// way `**x**` is handled.
 fn inline_groups(children: &[Node], render_html: bool) -> Vec<InlineGroup<'_>> {
     let mut groups = Vec::with_capacity(children.len());
+    let closes = if render_html {
+        matching_close_tags(children)
+    } else {
+        Vec::new()
+    };
     let mut ix = 0;
     while ix < children.len() {
         // HERDR: do not pair inline HTML tags when raw HTML rendering is disabled.
         if render_html
             && let Some((false, name, attrs)) = inline_html_tag(&children[ix])
             && let Some(mark) = inline_html_mark(&name, attrs)
-            && let Some(close) = matching_close_tag(children, ix, &name)
+            && let Some(close) = closes[ix]
         {
             groups.push(InlineGroup::Marked(mark, &children[ix + 1..close]));
             ix = close + 1;
@@ -296,21 +455,28 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
     })
 }
 
-fn matching_close_tag(children: &[Node], open: usize, name: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (ix, child) in children.iter().enumerate().skip(open + 1) {
+/// For each child that opens an inline HTML tag, the child that closes it.
+fn matching_close_tags(children: &[Node]) -> Vec<Option<usize>> {
+    let mut closes = vec![None; children.len()];
+    let mut open: HashMap<String, Vec<usize>> = HashMap::new();
+    for (ix, child) in children.iter().enumerate() {
         match inline_html_tag(child) {
-            Some((false, tag, _)) if tag == name => depth += 1,
-            Some((true, tag, _)) if tag == name => {
-                if depth == 0 {
-                    return Some(ix);
+            Some((false, name, _)) => open.entry(name).or_default().push(ix),
+            Some((true, name, _)) => {
+                if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
+                    closes[start] = Some(ix);
                 }
-                depth -= 1;
             }
-            _ => {}
+            None => {}
         }
     }
-    None
+    closes
+}
+
+/// Whether inline HTML tags still pair into marks at this depth.
+fn pairs_inline_html(cx: &NodeContext) -> bool {
+    cx.markdown_extensions.renders_raw_html()
+        && cx.inline_html_depth < markdown_limits::MAX_INLINE_HTML_DEPTH
 }
 
 fn parse_inline_children(
@@ -322,15 +488,17 @@ fn parse_inline_children(
     // HERDR: keep markdown whitespace unfolded (matching 1ccf011) instead of
     // running upstream #3949/#3962 inline-boundary whitespace trimming.
     let mut text = String::new();
-    for group in inline_groups(children, cx.markdown_extensions.renders_raw_html()) {
+    for group in inline_groups(children, pairs_inline_html(cx)) {
         match group {
             InlineGroup::Node(child) => {
                 text.push_str(&parse_paragraph(source, paragraph, child, cx));
             }
             InlineGroup::Marked(mark, nodes) => {
+                cx.inline_html_depth += 1;
                 text.push_str(&merge_children_with_mark(
                     source, paragraph, nodes, mark, cx,
                 ));
+                cx.inline_html_depth -= 1;
             }
         }
     }
@@ -540,12 +708,16 @@ fn merge_children_with_mark(
     let mut merged_marks = Vec::new();
     let mut merged_source_segments = Vec::new();
 
-    for group in inline_groups(children, cx.markdown_extensions.renders_raw_html()) {
+    for group in inline_groups(children, pairs_inline_html(cx)) {
         let mut child_paragraph = Paragraph::default();
         let child_text = match group {
             InlineGroup::Node(child) => parse_paragraph(source, &mut child_paragraph, child, cx),
             InlineGroup::Marked(child_mark, nodes) => {
-                merge_children_with_mark(source, &mut child_paragraph, nodes, child_mark, cx)
+                cx.inline_html_depth += 1;
+                let text =
+                    merge_children_with_mark(source, &mut child_paragraph, nodes, child_mark, cx);
+                cx.inline_html_depth -= 1;
+                text
             }
         };
         text.push_str(&child_text);
@@ -1686,6 +1858,7 @@ fn nodes_to_blocks(
     let groups = cx.markdown_extensions.renders_raw_html();
     let mut blocks = Vec::new();
     let mut open: Vec<OpenDetails> = Vec::new();
+    let mut undrawn = 0;
     let mut last_end = 0;
 
     for node in nodes {
@@ -1711,12 +1884,27 @@ fn nodes_to_blocks(
                     let Node::Html(html) = node else {
                         unreachable!()
                     };
-                    group_details_html(source, &html.value, position, cx, &mut open, &mut blocks);
+                    group_details_html(
+                        source,
+                        &html.value,
+                        position,
+                        cx,
+                        &mut open,
+                        &mut undrawn,
+                        &mut blocks,
+                    );
                     continue;
                 }
             }
-            Node::Blockquote(quote) if surfaces => blockquote_to_node(source, quote, cx),
-            node => ast_to_node(source, node, cx),
+            node => {
+                cx.details_depth += open.len();
+                let block = match node {
+                    Node::Blockquote(quote) if surfaces => blockquote_to_node(source, quote, cx),
+                    node => ast_to_node(source, node, cx),
+                };
+                cx.details_depth -= open.len();
+                block
+            }
         };
         open.last_mut()
             .map_or(&mut blocks, |details| &mut details.children)
@@ -1732,17 +1920,25 @@ fn nodes_to_blocks(
     blocks
 }
 
+/// `undrawn` counts the `<details>` open past the depth the reader draws, whose
+/// content shows in the one around them.
 fn group_details_html(
     source: &str,
     html: &str,
     position: Option<markdown::unist::Position>,
     cx: &mut NodeContext,
     open: &mut Vec<OpenDetails>,
+    undrawn: &mut usize,
     blocks: &mut Vec<BlockNode>,
 ) {
     let end = position.as_ref().map_or(0, |position| position.end.offset);
     for piece in split_details_html(html) {
         match piece {
+            DetailsPiece::Open { .. }
+                if cx.details_depth + open.len() >= markdown_limits::MAX_DETAILS_DEPTH =>
+            {
+                *undrawn += 1;
+            }
             DetailsPiece::Open { open: is_open } => open.push(OpenDetails {
                 summary: None,
                 open: is_open,
@@ -1757,6 +1953,7 @@ fn group_details_html(
                     details.summary = Some(text);
                 }
             }
+            DetailsPiece::Close if *undrawn > 0 => *undrawn -= 1,
             DetailsPiece::Close => {
                 if let Some(details) = open.pop() {
                     let block = details.finish(end, cx);
@@ -1872,7 +2069,13 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                     tracing::warn!("error parsing html: {:#?}", err);
                 }
 
-                BlockNode::Paragraph(Paragraph::new(val.value))
+                BlockNode::Root {
+                    children: markdown_limits::plain_pieces(&val.value)
+                        .into_iter()
+                        .map(|(_, piece)| BlockNode::Paragraph(Paragraph::new(piece.to_string())))
+                        .collect(),
+                    span: new_span(val.position, cx),
+                }
             }
         },
         Node::MdxFlowExpression(val) => {

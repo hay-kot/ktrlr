@@ -7,6 +7,7 @@
 #### Fixes
 
 - In a narrow pane, a document's Properties no longer break a value inside a word. The value moves under its name when it needs the room.
+- A very large or very deeply nested document or message now shows as plain text, so the app stays responsive.
 
 ## [0.1.357] - 2026-12-29
 

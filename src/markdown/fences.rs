@@ -308,7 +308,7 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
             }
             // Only the reader's own end block, which it puts on the last lines; the same fence further up is code.
             if code.lang.as_deref() == Some(super::reader::END_LANG) {
-                let last = code.position.as_ref().is_some_and(|p| p.end.line >= cx.source().lines().count());
+                let last = code.position.as_ref().is_some_and(|p| cx.source().get(p.end.offset..).is_some_and(|rest| rest.trim().is_empty()));
                 return (last && code.value.is_empty()).then(|| MarkdownNode::new(NODE, Fence::End).text(String::new()).markdown(String::new()));
             }
             // Column 1: a fence at the top of the document, not inside a list item or a quote.

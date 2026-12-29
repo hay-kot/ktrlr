@@ -2997,6 +2997,12 @@ pub(crate) struct NodeContext {
     /// The byte offset of the node in the original markdown text.
     /// Used for incremental updates.
     pub(crate) offset: usize,
+    /// HERDR (B44): the inline HTML marks and `<details>` around the node
+    /// being parsed (`markdown_limits`).
+    pub(crate) inline_html_depth: usize,
+    pub(crate) details_depth: usize,
+    /// HERDR (B44): the source is past the limits, so the document is its text.
+    pub(crate) shows_plain_text: bool,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,

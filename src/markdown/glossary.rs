@@ -71,8 +71,7 @@ pub fn mark(markdown: &str) -> Option<Marked> {
     if !markdown.contains("glossary") {
         return None;
     }
-    let root = markdown::to_mdast(markdown, &parse_options()).ok()?;
-    let Node::Root(root) = root else { return None };
+    let Node::Root(root) = tree(markdown)? else { return None };
     let entries: Vec<Entry> = root
         .children
         .iter()
@@ -106,7 +105,7 @@ pub fn mark(markdown: &str) -> Option<Marked> {
 /// sits, as byte ranges with the entry's index, in source order. Text in code, links, headings,
 /// HTML and wikilinks is skipped, so a range is always plain text of the source.
 pub fn source_marks(markdown: &str, entries: &[Entry]) -> Vec<(usize, usize, usize)> {
-    let Ok(Node::Root(root)) = markdown::to_mdast(markdown, &parse_options()) else { return Vec::new() };
+    let Some(Node::Root(root)) = tree(markdown) else { return Vec::new() };
     let names = names(entries);
     let mut marks: Vec<(usize, usize, usize)> = Vec::new();
     let mut used: HashSet<usize> = HashSet::new();
@@ -119,6 +118,11 @@ pub fn source_marks(markdown: &str, entries: &[Entry]) -> Vec<(usize, usize, usi
     }
     marks.sort_by_key(|m| m.0);
     marks
+}
+
+/// The tree the renderer draws from, or None for a text too big or too deep to read while a view renders.
+fn tree(markdown: &str) -> Option<Node> {
+    gpui_base::text::markdown_tree(markdown, &parse_options(), gpui_base::text::MarkdownBudget::RENDER)
 }
 
 /// The renderer's own parse options (`MarkdownExtensions::parse_options`), so positions and node
@@ -231,6 +235,9 @@ mod tests {
     #[test]
     fn a_body_without_a_top_level_fence_has_no_terms() {
         assert_eq!(mark("the gate session, no glossary"), None);
+        let long = format!("the gate session\n\n{FENCE}\n{}", "word\n".repeat(60_000));
+        assert_eq!(mark(&long), None, "a view asks for the marks while it draws, so a big document has none");
+        assert!(mark(&format!("the gate session\n\n{FENCE}\n{}", "word\n\n".repeat(2_000))).is_some());
         assert_eq!(mark(&format!("- item\n\n  {}", FENCE.replace('\n', "\n  "))), None, "a fence inside a list is code, as for the other fences");
     }
 }
