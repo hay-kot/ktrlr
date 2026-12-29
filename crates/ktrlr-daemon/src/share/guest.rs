@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use ::share::wire::{
     Can, ChatLine, DocumentRef, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, NoDocument, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, TaskRef,
-    Typist,
+    ThreadComment, ThreadHead, ThreadRefused, Typist,
 };
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
@@ -33,8 +33,9 @@ use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::joined_documents::Asks;
+use super::joined_threads::HeldThread;
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, about, chat, joined_documents, joined_tasks, roles};
+use super::{Engine, ShareClock, Shares, about, chat, joined_documents, joined_tasks, joined_threads, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -220,6 +221,28 @@ pub(crate) enum Event {
         ok: bool,
         why: Option<String>,
     },
+    /// The threads of an open document, in place of the ones held.
+    Threads {
+        document: String,
+        revision: u64,
+        threads: Vec<HeldThread>,
+    },
+    ThreadChanged {
+        document: String,
+        head: Box<ThreadHead>,
+        comment: Option<Box<ThreadComment>>,
+    },
+    ThreadGone {
+        document: String,
+        thread: String,
+    },
+    ThreadAnswer {
+        req: String,
+        waiting: bool,
+        why: Option<ThreadRefused>,
+    },
+    /// A request about a thread did not go out, since the link was down.
+    ThreadUnsent(String),
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -652,6 +675,7 @@ pub(super) struct Joined {
     pub(super) parts: Vec<SharePart>,
     pub(super) documents: joined_documents::Held,
     pub(super) tasks: joined_tasks::Held,
+    pub(super) requests: joined_threads::Requests,
     /// The chat lines the host let this guest read, oldest first, at most `chat::KEPT_LINES`.
     chat: Vec<ChatLineView>,
     /// When this guest's own lines went out, so that a local caller cannot spend the link's frame budget on chat.
@@ -693,6 +717,8 @@ pub(super) enum Applied {
     Rows(Vec<Arc<Item>>),
     /// The document of this id came.
     Document(String),
+    /// The threads of the document of this id changed, or this guest's send of them.
+    Threads(String),
 }
 
 /// A chat line as this guest shows it: the host's frame read with the limits a guest holds it to. A line with a blank or oversize text or an id a
@@ -755,6 +781,7 @@ impl Joined {
             parts: Vec::new(),
             documents: joined_documents::Held::default(),
             tasks: joined_tasks::Held::default(),
+            requests: joined_threads::Requests::default(),
             chat: Vec::new(),
             chat_rate: chat::Rate::default(),
             role_note: None,
@@ -764,6 +791,14 @@ impl Joined {
             commands,
             finale,
         }
+    }
+
+    pub(super) fn state(&self) -> JoinedState {
+        self.state
+    }
+
+    pub(super) fn can(&self, can: Can) -> bool {
+        self.can.contains(&can)
     }
 
     pub(super) fn is_over(&self) -> bool {
@@ -806,10 +841,6 @@ impl Joined {
         }
     }
 
-    pub(super) fn state(&self) -> JoinedState {
-        self.state
-    }
-
     /// Whether the host's last `can` lets this guest answer the agent.
     pub(super) fn can_answer(&self) -> bool {
         self.can.contains(&Can::Answer)
@@ -847,6 +878,7 @@ impl Joined {
                 self.you = Some(you);
                 self.welcomed = true;
                 self.documents_welcomed();
+                self.threads_welcomed();
                 self.state = JoinedState::Live;
                 self.error = None;
             }
@@ -937,9 +969,15 @@ impl Joined {
             Event::Document { id, text, why } => return self.document_came(id, text, why),
             Event::Tasks { tasks, left_out } => return self.tasks_listed(tasks, left_out),
             Event::Task(task) => return self.task_came(*task),
+            Event::Threads { document, revision, threads } => return self.threads_listed(document, revision, threads),
+            Event::ThreadChanged { document, head, comment } => return self.thread_changed(document, *head, comment.map(|comment| *comment)),
+            Event::ThreadGone { document, thread } => return self.thread_gone(document, &thread),
+            Event::ThreadAnswer { req, waiting, why } => return self.thread_answered(&req, waiting, why),
+            Event::ThreadUnsent(req) => return self.thread_unsent(&req),
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
                 self.typing.clear();
+                self.forget_requests();
                 self.error = Some(error);
             }
             Event::Back => {
@@ -1087,6 +1125,7 @@ impl Joined {
 
     fn finish(&mut self) {
         self.drop_waiting_proposals();
+        self.requests = joined_threads::Requests::default();
         self.typing.clear();
         self.path = None;
         self.working = false;
@@ -1159,6 +1198,7 @@ pub(super) fn apply(state: &mut State, id: &str, event: Event) -> bool {
         Applied::Changed => changed = true,
         Applied::Row(row) => state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row })),
         Applied::Document(document) => state.hub.publish(Topic::Shares, "share.joined.document", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "document": document })),
+        Applied::Threads(document) => state.hub.publish(Topic::Shares, "share.joined.thread", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "document": document })),
         Applied::Rows(rows) => {
             for row in rows {
                 state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row }));
@@ -1183,7 +1223,7 @@ pub(super) fn publish_joined(state: &mut State, ids: impl IntoIterator<Item = St
     }
 }
 
-fn invalid(message: impl Into<String>) -> RpcError {
+pub(super) fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
 }
 
@@ -1417,6 +1457,8 @@ impl Event {
             Event::ChatHistory(lines) => lines.iter().map(|line| std::mem::size_of::<ChatLine>() + line.id.len() + line.name.len() + line.text.len()).sum(),
             Event::Tasks { tasks, .. } => joined_tasks::list_weight(tasks),
             Event::Task(task) => joined_tasks::weight(task),
+            Event::Threads { threads, .. } => joined_threads::weight(threads),
+            Event::ThreadChanged { head, comment, .. } => head.quote.len() + comment.as_ref().map_or(0, |comment| comment.text.len()),
             _ => 0,
         }
     }
@@ -1607,6 +1649,8 @@ struct Progress {
     link_welcomed_at: Option<u64>,
     /// The list of documents the host is sending on the link that runs now.
     listing: Option<joined_documents::Listing>,
+    /// The same of the threads of one document.
+    threads: Option<joined_threads::Listing>,
 }
 
 impl Progress {
@@ -1630,7 +1674,9 @@ fn leaving(command: Option<Command>) -> Event {
 /// A proposal that has no link to go on is told apart from one that was sent: the share shows it dropped, never waiting for an answer
 /// that cannot come. A withdrawal with no link changes nothing, since the proposal still waits at the host.
 async fn undelivered(session: &Session, message: GuestMsg) {
-    if let GuestMsg::Propose { id, .. } = message {
+    if let Some(req) = message.thread_request() {
+        session.emit(Event::ThreadUnsent(req.to_owned())).await;
+    } else if let GuestMsg::Propose { id, .. } = message {
         session.emit(Event::Undelivered(id)).await;
     }
 }
@@ -1654,6 +1700,7 @@ async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr)
         share: None,
         link_welcomed_at: None,
         listing: None,
+        threads: None,
     };
     loop {
         let dialed = tokio::select! {
@@ -1749,6 +1796,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     }
     progress.link_welcomed_at = None;
     progress.listing = None;
+    progress.threads = None;
     let (tx, mut frames) = mpsc::channel(READ_AHEAD);
     let mut bytes = RateBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
     let mut frame_rate = RateBucket::new(timing.frames_per_sec, u64::from(timing.frame_burst));
@@ -1975,6 +2023,18 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             let now = session.now();
             session.emit(joined_tasks::task_event(id, &text, comments, earlier, cut, now)).await;
         }
+        HostMsg::Threads { document, revision, from, total, threads } if progress.welcomed => {
+            if let Some(event) = joined_threads::take_frame(&mut progress.threads, document, revision, from, total, threads) {
+                session.emit(event).await;
+            }
+        }
+        HostMsg::ThreadChanged { document, head, comment } if progress.welcomed => {
+            if let Some(event) = joined_threads::changed_event(document, head, comment) {
+                session.emit(event).await;
+            }
+        }
+        HostMsg::ThreadGone { document, thread } if progress.welcomed => session.emit(Event::ThreadGone { document, thread }).await,
+        HostMsg::ThreadAnswer { req, waiting, why } if progress.welcomed => session.emit(Event::ThreadAnswer { req, waiting, why }).await,
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
                 session.emit(Event::Ends(ends_at)).await;
@@ -2197,7 +2257,8 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
+        let mut progress =
+            Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), threads: None, path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
         let mut pending = None;
         let rows = (0..2 * MAX_ROWS).map(|n| row(&format!("first{n}"), "")).collect();
         rt.block_on(async {
@@ -2233,7 +2294,8 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
+        let mut progress =
+            Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), threads: None, path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
         // One-entry objects take about a hundred times their JSON, so 30 inputs small enough to be kept as they came weigh over 100 MiB.
         let chain = (0..100).fold(json!(0), |inner, _| json!({ "": inner }));
         let input = Value::Array(vec![chain; 64]);
@@ -3508,8 +3570,19 @@ mod tests {
     #[test]
     fn a_link_that_closed_before_it_was_stable_keeps_the_redial_backoff() {
         let timing = GuestTiming { stable_ms: 1_000, redial_first: ms(5), ..fast() };
-        let mut progress =
-            Progress { paired_at: 0, heard: true, lost_at: Some(1), offline_shown: true, backoff: ms(80), listing: None, path: None, welcomed: true, share: None, link_welcomed_at: Some(100) };
+        let mut progress = Progress {
+            paired_at: 0,
+            heard: true,
+            lost_at: Some(1),
+            offline_shown: true,
+            backoff: ms(80),
+            listing: None,
+            threads: None,
+            path: None,
+            welcomed: true,
+            share: None,
+            link_welcomed_at: Some(100),
+        };
         progress.settle(100 + timing.stable_ms - 1, &timing);
         assert_eq!((progress.backoff, progress.lost_at), (ms(80), Some(1)), "an accept-then-close host does not shorten the wait");
         progress.settle(100 + timing.stable_ms, &timing);

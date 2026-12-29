@@ -165,8 +165,15 @@ pub struct JoinedDocument {
     /// The text after the front matter. Empty unless `state` is `ready`.
     #[serde(default)]
     pub body: String,
+    /// The line of the file `body` starts on, from 1. The lines of comment threads count from the start of the file.
+    #[serde(default = "first_line")]
+    pub body_line: u32,
     /// Rises each time the host sent the document.
     pub revision: u64,
+}
+
+fn first_line() -> u32 {
+    1
 }
 
 pub struct ShareJoinedDocument;

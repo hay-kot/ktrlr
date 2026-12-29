@@ -8332,6 +8332,23 @@ fn two_machines_share_joined_document() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_joined_threads() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    let read = c.f.machines.local.json(&["share", "joined_threads", id, "d-1"]);
+    assert_eq!((read["joined"].as_str(), read["machine"].as_str(), read["listed"].as_bool()), (Some(id), Some(REMOTE), Some(false)), "{read}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_thread() {
+    let (c, _server, started) = remote_joining();
+    let refused = c.f.machines.local.run(&["share", "joined_thread", started["id"].as_str().unwrap(), "send", "--document", "d-1"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("the share is not live"), "box answered: {}", stderr(&refused));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_threads() {
     let (c, _server, made) = shared_on_the_remote();
     let id = made["id"].as_str().unwrap();

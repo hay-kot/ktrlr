@@ -446,7 +446,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             }
             qualify_field(machine, data, "share");
         }
-        "share.row" | "share.joined.document" => {
+        "share.row" | "share.joined.document" | "share.joined.thread" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
@@ -702,6 +702,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.joined_image",
     "share.joined_documents",
     "share.joined_document",
+    "share.joined_threads",
+    "share.joined_thread",
     "share.joined_tasks",
     "share.leave",
     "share.propose",
@@ -972,7 +974,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for decision in reply.get_mut("decisions").and_then(Value::as_array_mut).into_iter().flatten() {
             share_decision(machine, decision);
         }
-    } else if matches!(method, "share.joined_image" | "share.joined_documents" | "share.joined_document" | "share.joined_tasks") {
+    } else if matches!(method, "share.joined_image" | "share.joined_documents" | "share.joined_document" | "share.joined_tasks" | "share.joined_threads" | "share.joined_thread") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

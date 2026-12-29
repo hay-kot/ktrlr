@@ -372,6 +372,8 @@ impl Catalog {
                 info::<agent::share_threads::ShareEditComment>(),
                 info::<agent::share_threads::ShareDeleteComment>(),
                 info::<agent::share_threads::ShareSendThreads>(),
+                info::<agent::share_threads::ShareJoinedThreads>(),
+                info::<agent::share_threads::ShareJoinedThread>(),
                 info::<agent::share::ShareExtend>(),
                 info::<agent::share::ShareStop>(),
                 info::<agent::share::ShareApprove>(),

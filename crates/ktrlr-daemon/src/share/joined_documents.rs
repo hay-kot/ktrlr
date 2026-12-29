@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 use super::gateway::RateBucket;
 use super::guest::{Applied, Event, Joined, not_found};
+use super::joined_threads::OnDocument;
 use super::ops::own_id;
 use crate::{Inner, State};
 
@@ -107,11 +108,12 @@ impl Asks {
     }
 }
 
-struct Opened {
-    id: String,
+pub(super) struct Opened {
+    pub(super) id: String,
     state: JoinedDocumentState,
     text: Arc<str>,
     revision: u64,
+    pub(super) threads: OnDocument,
 }
 
 #[derive(Default)]
@@ -125,6 +127,12 @@ pub(super) struct Held {
     opened: Vec<Opened>,
     /// Set by a welcome: the host forgot what was open on the link before, so the next list asks for it again.
     ask_again: bool,
+}
+
+impl Held {
+    pub(super) fn opened_mut(&mut self) -> impl Iterator<Item = &mut Opened> {
+        self.opened.iter_mut()
+    }
 }
 
 fn state_of(why: Option<NoDocument>) -> JoinedDocumentState {
@@ -161,6 +169,7 @@ impl Joined {
             let Held { list, opened, .. } = &mut self.documents;
             for opened in opened.iter_mut().filter(|opened| !list.iter().any(|document| document.id == opened.id)) {
                 (opened.state, opened.text, opened.revision) = (JoinedDocumentState::Gone, Arc::from(""), opened.revision + 1);
+                opened.threads = OnDocument::default();
             }
             for opened in self.documents.opened.iter().filter(|opened| opened.state != JoinedDocumentState::Gone) {
                 self.send(GuestMsg::OpenDocument { id: opened.id.clone() });
@@ -174,11 +183,14 @@ impl Joined {
         opened.state = state_of(why);
         opened.text = Arc::from(if why.is_none() { text } else { String::new() });
         opened.revision += 1;
+        if opened.state == JoinedDocumentState::Gone {
+            opened.threads = OnDocument::default();
+        }
         Applied::Document(id)
     }
 
     /// The document as held, asked of the host when it is not.
-    fn read_document(&mut self, id: &str) -> Result<(JoinedDocumentState, Arc<str>, u64), RpcError> {
+    pub(super) fn read_document(&mut self, id: &str) -> Result<(JoinedDocumentState, Arc<str>, u64), RpcError> {
         let conflict = |message: &str| RpcError::new(ErrorKind::Conflict, format!("joined share {}: {message}", self.id));
         if let Some(at) = self.documents.opened.iter().position(|opened| opened.id == id) {
             let opened = self.documents.opened.remove(at);
@@ -203,7 +215,7 @@ impl Joined {
             self.send(GuestMsg::CloseDocument { id: oldest.id });
         }
         self.send(GuestMsg::OpenDocument { id: id.to_owned() });
-        self.documents.opened.push(Opened { id: id.to_owned(), state: JoinedDocumentState::Loading, text: Arc::from(""), revision: 0 });
+        self.documents.opened.push(Opened { id: id.to_owned(), state: JoinedDocumentState::Loading, text: Arc::from(""), revision: 0, threads: OnDocument::default() });
         Ok((JoinedDocumentState::Loading, Arc::from(""), 0))
     }
 }
@@ -226,7 +238,17 @@ pub(super) fn read(inner: &Inner, input: &JoinedDocumentIn) -> Result<JoinedDocu
     let id = own_id(&input.joined);
     let (state, text, revision) = inner.state().shares.joined.get_mut(id).ok_or_else(|| not_found(id))?.read_document(&input.document)?;
     let (front_matter, body) = ktrlr_drive::split_front_matter(&text);
-    Ok(JoinedDocument { joined: id.to_owned(), machine: sessions::LOCAL_MACHINE.to_owned(), document: input.document.clone(), state, front_matter, body: body.to_owned(), revision })
+    let body_line = 1 + text[..text.len() - body.len()].matches('\n').count();
+    Ok(JoinedDocument {
+        joined: id.to_owned(),
+        machine: sessions::LOCAL_MACHINE.to_owned(),
+        document: input.document.clone(),
+        state,
+        front_matter,
+        body: body.to_owned(),
+        body_line: u32::try_from(body_line).unwrap_or(u32::MAX),
+        revision,
+    })
 }
 
 #[cfg(test)]

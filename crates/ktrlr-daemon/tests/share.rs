@@ -5458,6 +5458,56 @@ fn a_joined_share_lists_and_reads_the_hosts_documents_and_drops_them_when_they_g
 }
 
 #[test]
+fn a_joined_share_comments_on_a_document_and_hears_what_the_host_decides() {
+    let mut s = DocumentShare::start();
+    s.write("plans/a.md", "---\ntitle: The plan\n---\n# Plan A\n");
+    let guest = Host::start_joining(&s.host);
+    let mut gconn = guest.conn();
+    let share = s.create(Some(true));
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (gid, _) = s.host.asking(&mut s.conn, share["id"].as_str().unwrap(), "Alex Kim");
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+    joined_until(&mut gconn, &joined, |v| v["documents_revision"].as_u64().unwrap() > 0);
+    let id = gconn.call("share.joined_documents", json!({"joined": joined})).unwrap()["documents"][0]["id"].clone();
+    let read = |conn: &mut Conn| conn.call("share.joined_threads", json!({"joined": joined, "document": id})).unwrap();
+    let document = until_showing("the document comes", || gconn.call("share.joined_document", json!({"joined": joined, "document": id})).unwrap(), |d| d["state"] == "ready");
+    assert_eq!(document["body_line"], 4, "{document}");
+    until_showing("the threads come", || read(&mut gconn), |t| t["listed"] == true);
+
+    let start = |quote: &str| json!({"joined": joined, "act": "start", "document": id, "quote": quote, "line": 4, "text": "Is this right?"});
+    let wrong = gconn.call("share.joined_thread", start("Plan B")).unwrap_err();
+    assert_eq!(kind(&wrong), "conflict", "{wrong}");
+    gconn.call("share.joined_thread", start("Plan A")).unwrap();
+    let mine = until_showing("the thread shows", || read(&mut gconn), |t| t["threads"][0].is_object());
+    let thread = mine["threads"][0].clone();
+    assert_eq!((thread["line"].as_u64(), thread["by"].clone()), (Some(4), json!({"kind": "guest", "guest": gid, "name": "Alex Kim"})), "{mine}");
+    let on = |act: &str| json!({"joined": joined, "act": act, "thread": thread["id"], "comment": "c1", "text": "Is it right?"});
+    gconn.call("share.joined_thread", on("edit")).unwrap();
+    s.conn.call("share.reply", json!({"thread": thread["id"], "text": "It is."})).unwrap();
+    gconn.call("share.joined_thread", on("resolve")).unwrap();
+    let after = until_showing("both changes show", || read(&mut gconn), |t| t["threads"][0]["resolved_by"].is_object());
+    let comments = &after["threads"][0]["comments"];
+    assert_eq!((comments[0]["text"].as_str(), comments[0]["edited"].as_bool(), comments[1]["by"]["kind"].as_str()), (Some("Is it right?"), Some(true), Some("host")), "{after}");
+    gconn.call("share.joined_thread", on("reopen")).unwrap();
+
+    let early = gconn.call("share.joined_thread", json!({"joined": joined, "act": "send", "document": id})).unwrap_err();
+    assert_eq!(kind(&early), "conflict", "a participant does not send: {early}");
+    s.conn.call("share.role", json!({"share": share["id"], "guest": gid, "role": "editor"})).unwrap();
+    joined_until(&mut gconn, &joined, |v| v["can"].as_array().unwrap().contains(&json!("send_threads")));
+    gconn.call("share.joined_thread", json!({"joined": joined, "act": "send", "document": id})).unwrap();
+    until_showing("the send waits", || read(&mut gconn), |t| t["send"]["state"] == "waiting");
+    let share_id = share["id"].as_str().unwrap().to_owned();
+    let card = share_until(&mut s.conn, &share_id, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+    s.conn.call("share.reject", json!({"share": share_id, "proposal": listed(&card)[0]["id"]})).unwrap();
+    until_showing("the refusal shows", || read(&mut gconn), |t| t["send"] == json!({"state": "refused", "why": "turned_down"}));
+
+    s.conn.call("share.role", json!({"share": share["id"], "guest": gid, "role": "viewer"})).unwrap();
+    joined_until(&mut gconn, &joined, |v| v["role"] == "viewer");
+    assert_eq!(kind(&gconn.call("share.joined_thread", on("reply")).unwrap_err()), "conflict");
+    assert_eq!(read(&mut gconn)["threads"].as_array().unwrap().len(), 1, "a viewer reads");
+}
+
+#[test]
 fn a_caller_that_reads_every_document_in_a_loop_keeps_the_guests_link() {
     let mut s = DocumentShare::start();
     (0..40).for_each(|n| s.write(&format!("{n:02}.md"), &format!("text {n}\n")));

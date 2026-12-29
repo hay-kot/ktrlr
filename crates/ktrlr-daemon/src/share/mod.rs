@@ -14,6 +14,7 @@ mod images;
 mod invites;
 mod joined_documents;
 mod joined_tasks;
+mod joined_threads;
 mod ops;
 mod parts;
 mod proposals;

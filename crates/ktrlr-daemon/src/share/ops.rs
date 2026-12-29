@@ -16,7 +16,7 @@ use ktrlr_ops::agent::share::{
 use ktrlr_ops::agent::share_commands::{ShareAnswer, ShareLevel};
 use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
-use ktrlr_ops::agent::share_threads::{ShareComment, ShareDeleteComment, ShareEditComment, ShareReply, ShareResolve, ShareSendThreads, ShareThreads};
+use ktrlr_ops::agent::share_threads::{ShareComment, ShareDeleteComment, ShareEditComment, ShareJoinedThread, ShareJoinedThreads, ShareReply, ShareResolve, ShareSendThreads, ShareThreads};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
@@ -26,7 +26,8 @@ use super::invites::InviteLink;
 use super::roles::RoleWork;
 use super::thread_requests::HostAct;
 use super::{
-    CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, parts, publish_all, roles, thread_ops, working,
+    CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, joined_threads, parts, publish_all, roles,
+    thread_ops, working,
 };
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
@@ -86,6 +87,8 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareParts>(|ctx, input| parts::set_parts(ctx.state, ctx.caller, &input));
     router.bind::<ShareJoinedDocuments>(|ctx, input| joined_documents::list(ctx.state, &input.joined));
+    router.bind_free::<ShareJoinedThreads>(|inner, _, input| joined_threads::read(inner, &input));
+    router.bind_free::<ShareJoinedThread>(|inner, _, input| joined_threads::act(inner, &input));
     router.bind_free::<ShareJoinedDocument>(|inner, _, input| joined_documents::read(inner, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareChat>(|ctx, input| chat(ctx.state, input));
