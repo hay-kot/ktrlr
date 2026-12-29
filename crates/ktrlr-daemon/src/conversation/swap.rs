@@ -127,11 +127,14 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     // runs again is not this call's to end. An old agent that exited by itself is no reason to stop.
     if !inner.conversation_starts.end_agent_of(&slot.key, old_since) {
         kept.iter().for_each(|path| cut_switch::remove_handoff(path));
-        close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })?;
+        // A start of the session closes it too, when a stop cut the switch off.
+        close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })
+            .map(drop)
+            .or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
         return Err(crate::agent_launches::ended_meanwhile());
     }
-    if let Err(e) = agent_rows::close_replaced(inner, &session.id, &before.name) {
-        // Both agents run on, so no later daemon may end the new one for this switch.
+    if let Err(e) = agent_rows::close_replaced(inner, &session.id, &before.name, &name) {
+        // The old agent runs on, so no later daemon may decide between the two for this switch.
         switch_over(inner, &new_key, address.as_deref());
         kept.iter().for_each(|path| cut_switch::remove_handoff(path));
         return Err(e);

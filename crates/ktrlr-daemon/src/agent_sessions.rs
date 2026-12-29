@@ -1600,6 +1600,7 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
     if session.state != SessionState::Stopped {
         return Err(wrong_state(&session));
     }
+    agent_rows::close_cut_off(inner, &session.id)?;
     if session.kind == Kind::Chat {
         return chats::start(inner, &session);
     }
@@ -1640,6 +1641,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     if !Path::new(&session.path).is_dir() {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
             .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
+    }
+    if session.state == SessionState::Stopped {
+        agent_rows::close_cut_off(inner, &session.id)?;
     }
     let live = live_terminals(inner, &session);
     if input.argv.is_empty() && input.terminal == "agent" {
@@ -1811,10 +1815,9 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
     if let Some(id) = assign {
         row.conversation = Some(id.to_owned());
     }
-    row.active_at = inner.state().starts.takeovers.active_at(&session.id, &row.name);
     let (token, active) = activate_for_open(inner, &session)?;
     let was_stopped = token.is_some();
-    if let Err(e) = agent_rows::put(inner, &active.id, &row) {
+    if let Err(e) = agent_rows::put_opened(inner, &active.id, &row) {
         if was_stopped {
             undo_start(inner, &active);
         }

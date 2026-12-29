@@ -400,7 +400,7 @@ pub(super) fn start(
     let mut child = match spawn::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_folder(&dir);
             return Err(e);
         }
     };
@@ -508,6 +508,13 @@ pub(super) fn end(dir: &Path, pid: u32) {
     finish_end(dir.to_owned(), pid);
 }
 
+/// Removes the folder of a host that ended. Its `meta.json` goes first: without the `ending` mark, which could go before it, the folder would
+/// read as one of an agent that runs.
+fn remove_folder(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join("meta.json"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Sends the host's group a SIGTERM.
 fn ask_to_end(pid: u32) {
     #[cfg(unix)]
@@ -530,7 +537,7 @@ fn finish_end(dir: PathBuf, pid: u32) {
     std::thread::spawn(move || {
         wait_ended(pid, std::time::Instant::now() + GRACE, || false);
         super::group::kill(pid);
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_folder(&dir);
     });
 }
 
@@ -754,7 +761,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     super::process_ended(inner, key, generation, failed, &tail);
     // Whatever the agent started may still run in its group.
     super::group::kill(pid);
-    let _ = std::fs::remove_dir_all(dir);
+    remove_folder(dir);
 }
 
 /// The exit code the host wrote: Some(None) for one that does not parse.
@@ -842,7 +849,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
     for dir in dirs {
         let Some(mut meta) = read_meta(&dir) else {
             // A host that never got its meta file: its watcher ends it once the folder goes.
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_folder(&dir);
             continue;
         };
         let rows = agent_rows::rows(&inner.state(), &meta.session);
@@ -853,7 +860,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
         }
         if exit_code(&dir).is_some() || !alive(meta.pid) {
             super::group::kill(meta.pid);
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_folder(&dir);
             continue;
         }
         if ending(&dir).exists() {
@@ -1001,6 +1008,25 @@ mod tests {
         crate::conversation::group::kill(child.id());
         assert_eq!(exit_code(dir.path()), Some(Some(7)));
         assert_eq!(std::fs::read_to_string(dir.path().join("out")).unwrap(), "last words\n");
+    }
+
+    /// Without its `ending` mark a folder with a `meta.json` is one of an agent that runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_half_removed_names_no_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("host");
+        let stuck = dir.join("stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::write(stuck.join("file"), "").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+        write_meta(&dir, &meta(Some("pi"))).unwrap();
+        std::fs::write(ending(&dir), "").unwrap();
+        remove_folder(&dir);
+        let is_half_removed = stuck.exists();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(is_half_removed && read_meta(&dir).is_none());
     }
 
     #[test]

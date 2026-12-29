@@ -15,7 +15,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Replaces {
     pub(crate) agent: String,
-    /// The old agent's `active_at`. An agent that was opened again since has another one, and is no longer the one that was to end.
+    /// The old agent's `active_at`. One that was opened again after the switch closed it has another one, and is no longer the one that was to end.
     active_at: i64,
 }
 
@@ -49,7 +49,7 @@ impl Replaces {
         }
     }
 
-    /// The `active_at` of the new agent's row until something of it runs (`is_unfinished`).
+    /// The `active_at` of the new agent's row while its switch is under way (`Takeovers`, `is_unfinished`).
     pub(super) fn new_active_at(&self) -> Timestamp {
         Timestamp(self.active_at + 1)
     }
@@ -107,9 +107,10 @@ impl Drop for UnderWay<'_> {
 
 /// Whether `new` is the row of a switch that did not get to close the old agent. Its times say so: no other write gives two rows of a session
 /// one `created_at` and an `active_at` this close.
-fn is_unfinished(new: &AgentRecord, rows: &[AgentRecord]) -> bool {
+pub(crate) fn is_unfinished(new: &AgentRecord, rows: &[AgentRecord]) -> bool {
     let began_at = |old: &AgentRecord| old.created_at == new.created_at && Replaces::of(old).new_active_at() == new.active_at;
-    new.state == AgentState::Running && rows.iter().any(|old| old.name != new.name && old.state == AgentState::Running && began_at(old))
+    let goes_on = |row: &AgentRecord| row.state != AgentState::Closed;
+    goes_on(new) && rows.iter().any(|old| old.name != new.name && goes_on(old) && began_at(old))
 }
 
 /// Notes which switches an earlier daemon left unfinished. For the daemon's start, before this one can begin a switch, whose rows look the same.

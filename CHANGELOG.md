@@ -6,7 +6,7 @@
 
 #### Fixes
 
-- When Ktrlr restarts while a session switches to another agent, one agent goes on. Both could go on in the same folder when one of them reported something during the switch, such as a new mode or a `/clear`.
+- When Ktrlr restarts while a session switches to another agent, one agent goes on. Both could go on in the same folder when one of them reported something during the switch, such as a new mode or a `/clear`. A session or chat that you stop during a switch also starts again with one agent, and closing the new agent during a switch leaves the old one.
 
 ## [0.1.355] - 2026-12-28
 

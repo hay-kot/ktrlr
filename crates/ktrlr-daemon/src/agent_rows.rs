@@ -12,6 +12,7 @@ use serde_json::Value;
 use sessions::view::{AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, ROLE_LABEL, Role, TERMINAL_LABEL};
 use sessions::{AgentRecord, AgentState, Identity, Session, State as SessionState};
 
+use crate::conversation::cut_switch;
 use crate::errors::store_error;
 use crate::{Inner, State};
 
@@ -78,16 +79,26 @@ pub(crate) fn new_row(session: &str, name: &str, command: &str, identity: Option
 
 /// Writes the row, as a new agent or a changed one, and tells clients the session moved.
 pub(crate) fn put(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Result<(), RpcError> {
+    put_in(&mut inner.state(), session, row)
+}
+
+/// As `put`, for an agent that somebody opens: it is active from now on.
+pub(crate) fn put_opened(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Result<(), RpcError> {
     let mut state = inner.state();
+    let active_at = state.starts.takeovers.active_at(session, &row.name);
+    put_in(&mut state, session, &AgentRecord { active_at, ..row.clone() })
+}
+
+fn put_in(state: &mut State, session: &str, row: &AgentRecord) -> Result<(), RpcError> {
     let record = state.sessions.get(session).map_err(store_error)?;
     let before = state.sessions.agent(session, &row.name).ok().and_then(|agent| agent.conversation);
     state.sessions.upsert_agent(row).map_err(store_error)?;
-    crate::share::conversation_moved(&mut state, session, &row.name, before.as_deref(), row.conversation.as_deref());
-    crate::agent_sessions::publish(&mut state, &record, "session.updated");
+    crate::share::conversation_moved(state, session, &row.name, before.as_deref(), row.conversation.as_deref());
+    crate::agent_sessions::publish(state, &record, "session.updated");
     Ok(())
 }
 
-/// Changes agent `name` of the session through `change`, stamps it as just active and tells clients. Answers the row as it is now.
+/// Changes agent `name` of the session through `change`, stamps it as just active (but see `Takeovers`) and tells clients. Answers the row as it is now.
 pub(crate) fn change(inner: &Arc<Inner>, session: &str, name: &str, change: impl FnOnce(&mut AgentRecord)) -> Result<AgentRecord, RpcError> {
     change_in(&mut inner.state(), session, name, change)
 }
@@ -120,17 +131,23 @@ pub(crate) fn set_state(inner: &Arc<Inner>, session: &str, name: &str, to: Agent
 /// Marks agent `name` closed: the person or the agent ended it. Its row stays, so that opening its program again resumes its conversation.
 /// A closed agent shows in no view, which clients read as the terminal.
 pub(crate) fn close(inner: &Arc<Inner>, session: &str, name: &str) -> Result<(), RpcError> {
-    close_after(inner, session, name, |_| {})
+    close_after(inner, session, name, |_| Ok(()))
 }
 
-/// As `close`, for the old agent of a `session.switch`.
-pub(crate) fn close_replaced(inner: &Arc<Inner>, session: &str, name: &str) -> Result<(), RpcError> {
-    close_after(inner, session, name, |state| state.starts.takeovers.old_closes(session, name))
+/// As `close`, for the old agent of a `session.switch` to `new`. It fails when `new` closed meanwhile: the old agent is all there is then.
+pub(crate) fn close_replaced(inner: &Arc<Inner>, session: &str, name: &str, new: &str) -> Result<(), RpcError> {
+    close_after(inner, session, name, |state| {
+        if row(state, session, new)?.state == AgentState::Closed {
+            return Err(crate::agent_launches::ended_meanwhile());
+        }
+        state.starts.takeovers.old_closes(session, name);
+        Ok(())
+    })
 }
 
-fn close_after(inner: &Arc<Inner>, session: &str, name: &str, first: impl FnOnce(&mut State)) -> Result<(), RpcError> {
+fn close_after(inner: &Arc<Inner>, session: &str, name: &str, first: impl FnOnce(&mut State) -> Result<(), RpcError>) -> Result<(), RpcError> {
     let mut state = inner.state();
-    first(&mut state);
+    first(&mut state)?;
     change_in(&mut state, session, name, |agent| {
         agent.state = AgentState::Closed;
         agent.view = AgentView::Terminal.as_str().to_owned();
@@ -181,9 +198,27 @@ pub(crate) fn close_exited(inner: &Arc<Inner>, session: &str, agent: &str) {
     }
 }
 
-/// Stops every agent of the session that runs: a stop brings each of them back. Answers their names.
+/// Stops every agent of the session that runs: a start brings each of them back. Answers their names.
 pub(crate) fn stop_running(state: &mut State, session: &str) -> Vec<String> {
     set_all(state, session, AgentState::Running, AgentState::Stopped)
+}
+
+/// Closes the new agent of a switch that a stop cut off. For the start or open of a stopped session, before it looks at the rows: the old
+/// agent goes on.
+pub(crate) fn close_cut_off(inner: &Arc<Inner>, session: &str) -> Result<(), RpcError> {
+    let cut_off = |state: &State| {
+        let rows = rows(state, session);
+        rows.iter().filter(|row| cut_switch::is_unfinished(row, &rows)).map(|row| row.name.clone()).collect::<Vec<_>>()
+    };
+    let found = cut_off(&inner.state());
+    for new in found {
+        // The switch can still close the old agent until this lock. Then the new one is all there is, and stays.
+        let closed = close_after(inner, session, &new, |state| if cut_off(state).contains(&new) { Ok(()) } else { Err(crate::agent_launches::ended_meanwhile()) });
+        if closed.is_err() && cut_off(&inner.state()).contains(&new) {
+            return closed;
+        }
+    }
+    Ok(())
 }
 
 /// Runs again every agent of the session that was stopped, as a start does. Answers their names.
@@ -192,9 +227,9 @@ pub(crate) fn run_stopped(state: &mut State, session: &str) -> Vec<String> {
 }
 
 fn set_all(state: &mut State, session: &str, from: AgentState, to: AgentState) -> Vec<String> {
-    let now = Timestamp::now();
     let mut moved = Vec::new();
     for agent in rows(state, session).into_iter().filter(|agent| agent.state == from) {
+        let now = state.starts.takeovers.active_at(session, &agent.name);
         match state.sessions.set_agent_state(session, &agent.name, to, now) {
             Ok(()) => moved.push(agent.name),
             Err(e) => tracing::warn!(session, agent = %agent.name, error = %e, "cannot change an agent's state"),
