@@ -1942,6 +1942,8 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::About { .. }
         | HostMsg::Documents { .. }
         | HostMsg::Document { .. }
+        | HostMsg::Tasks { .. }
+        | HostMsg::Task { .. }
         | HostMsg::Role { .. } => {}
     }
     None

@@ -43,13 +43,39 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!is_blank(name) && name.chars().count() <= MAX_NAME_CHARS && name.chars().all(shown)).then(|| name.to_owned())
 }
 
-/// Chat text as the host keeps it and a guest shows it: line breaks and tabs stay, every other control character and every
-/// text-direction or zero-width mark goes. A chat line sits next to the agent's replies and the host's own lines, so it must not be
-/// able to move the cursor, reorder its neighbours or hide words.
+/// The most tasks a share lists. The host says how many it left out, and a guest keeps no more.
+pub const MAX_TASKS: usize = 500;
+/// The longest title of a task or of the epic above it, in characters.
+pub const MAX_TASK_TITLE_CHARS: usize = 200;
+/// The longest text of a task and the longest comment, in bytes of UTF-8. A longer one is cut.
+pub const MAX_TASK_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_TASK_COMMENT_BYTES: usize = 16 * 1024;
+/// The most comments of one task, the newest ones.
+pub const MAX_TASK_COMMENTS: usize = 200;
+
+/// `text` without the characters that could move the cursor, reorder its neighbours or hide words: every control character but line breaks
+/// and tabs, and every text-direction or zero-width mark.
+fn shown_chars(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')))
+}
+
+/// A task's text or comment as both sides keep it, cut to `max` bytes. Answers whether it was cut.
+pub fn clean_task_text(text: &str, max: usize) -> (String, bool) {
+    let mut kept = String::new();
+    for c in shown_chars(text) {
+        if kept.len() + c.len_utf8() > max {
+            return (kept, true);
+        }
+        kept.push(c);
+    }
+    (kept, false)
+}
+
+/// Chat text as the host keeps it and a guest shows it: `shown_chars` with at most `MAX_CHAT_BREAKS` line breaks. A chat line sits next to the
+/// agent's replies and the host's own lines, so it must not be able to stand in for them.
 pub fn clean_chat_text(text: &str) -> String {
     let mut breaks = 0;
-    text.chars()
-        .filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')))
+    shown_chars(text)
         .map(|c| match c {
             '\n' if breaks >= MAX_CHAT_BREAKS => ' ',
             '\n' => {
@@ -165,6 +191,11 @@ pub fn valid_proposal_id(id: &str) -> bool {
 /// A document id a host could have made: 1 to `MAX_DOCUMENT_ID_CHARS` of `A-Z a-z 0-9 _ -`, so nothing that reads as a path.
 pub fn valid_document_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_DOCUMENT_ID_CHARS && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A task id a host could have made for a share, by the rule of a proposal id.
+pub fn valid_task_id(id: &str) -> bool {
+    valid_proposal_id(id)
 }
 
 impl GuestMsg {
@@ -292,6 +323,29 @@ pub enum HostMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<NoDocument>,
     },
+    /// The tasks of the shared session, each after its parent, for a guest that was let in and again when the list changes. It replaces the
+    /// list the guest holds: a task that is not in it is gone, its text too. `left_out` counts the tasks past `MAX_TASKS`. The guest asks for
+    /// nothing. A guest that does not know this frame skips it.
+    Tasks {
+        tasks: Vec<TaskRef>,
+        #[serde(default)]
+        left_out: usize,
+    },
+    /// The text and the comments of one task of the list, sent after the list and again when they change.
+    Task {
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        /// Oldest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        comments: Vec<TaskComment>,
+        /// How many older comments the host left out.
+        #[serde(default)]
+        earlier: usize,
+        /// Whether the text or a comment is not whole.
+        #[serde(default)]
+        cut: bool,
+    },
 }
 
 /// One document of the list. `folder` is where it is in the project (`plans/old`, empty at the top) and `name` its file name. A guest reads
@@ -333,6 +387,43 @@ pub enum DocumentKind {
     Other,
 }
 
+/// One task of the list. `id` and `parent` are ids the host made for this share, never the ones of its store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub id: String,
+    /// The task of this list it is under. Absent at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub title: String,
+    pub state: TaskState,
+    /// The title of the epic above a task at the top, when that epic is not in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic: Option<String>,
+}
+
+impl TaskRef {
+    /// The entry as both sides keep it: one clean line per title, cut to its limit. None for an id no host makes.
+    pub fn cleaned(self) -> Option<TaskRef> {
+        let line = |text: &str| shown_chars(text).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TASK_TITLE_CHARS).collect::<String>();
+        let title = Some(line(&self.title)).filter(|title| !is_blank(title)).unwrap_or_else(|| "Untitled".to_owned());
+        let epic = self.epic.as_deref().map(line).filter(|epic| !is_blank(epic));
+        let valid = valid_task_id(&self.id) && self.parent.as_deref().is_none_or(valid_task_id);
+        valid.then_some(TaskRef { id: self.id, parent: self.parent, title, state: self.state, epic })
+    }
+}
+
+/// The state of a task. A newer host may have one this build does not know; it reads as `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Open,
+    InProgress,
+    Done,
+    Cancelled,
+    #[serde(other)]
+    Other,
+}
+
 /// Why a document has no text for the guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -345,6 +436,13 @@ pub enum NoDocument {
     Unreadable,
     #[serde(other)]
     Other,
+}
+
+/// A comment on a task. The host's store keeps no author, so there is none to send. `at` is in milliseconds since 1970.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskComment {
+    pub text: String,
+    pub at: u64,
 }
 
 /// One line of chat as the host keeps and sends it. `from` is the sender's place in the share, and 0 is the host. `name` is the host's cleaned
@@ -385,6 +483,7 @@ pub enum SharePart {
     Chat,
     People,
     Documents,
+    Tasks,
     #[serde(other)]
     Other,
 }
@@ -415,8 +514,8 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 17] =
-    ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about", "documents", "document"];
+const HOST_MSG_TYPES: [&str; 19] =
+    ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about", "documents", "document", "tasks", "task"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -820,7 +919,10 @@ mod tests {
 
         // What v0.1.355 knows. It reads any other type as a frame to skip, which `from_frame` still does.
         let before = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
-        assert!(HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about", "documents", "document"], "all are new types, so an older guest skips them");
+        assert!(
+            HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about", "documents", "document", "tasks", "task"],
+            "all are new types, so an older guest skips them"
+        );
         assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
     }
 
@@ -863,6 +965,69 @@ mod tests {
             assert_eq!(entry(folder, name, "T"), None, "{folder:?} {name:?}");
         }
         assert_eq!(entry("", &"n".repeat(400), &"t".repeat(400)).map(|d| (d.name.len(), d.title.len())), Some((255, 200)));
+    }
+
+    #[test]
+    fn task_frames_round_trip_and_a_newer_hosts_words_read_as_other() {
+        let top = TaskRef { id: "k-1".into(), parent: None, title: "Address form".into(), state: TaskState::InProgress, epic: Some("Checkout".into()) };
+        let under = TaskRef { id: "k-2".into(), parent: Some("k-1".into()), title: "Fields".into(), state: TaskState::Done, epic: None };
+        let list = HostMsg::Tasks { tasks: vec![top, under], left_out: 0 };
+        let frame = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            frame,
+            json!({"type": "tasks", "left_out": 0, "tasks": [
+                {"id": "k-1", "title": "Address form", "state": "in_progress", "epic": "Checkout"},
+                {"id": "k-2", "parent": "k-1", "title": "Fields", "state": "done"},
+            ]})
+        );
+        let text = HostMsg::Task { id: "k-1".into(), text: "Words".into(), comments: vec![TaskComment { text: "hi".into(), at: 7 }], earlier: 3, cut: true };
+        for msg in [list, text] {
+            assert_eq!(HostMsg::from_frame(serde_json::to_value(&msg).unwrap()).unwrap(), Some(msg));
+        }
+        let newer = json!({"type": "tasks", "tasks": [{"id": "k-1", "title": "T", "state": "in_review", "owner": "Sam"}]});
+        assert!(matches!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::Tasks { tasks, left_out: 0 }) if tasks[0].state == TaskState::Other));
+        assert_eq!(serde_json::from_value::<SharePart>(json!("tasks")).unwrap(), SharePart::Tasks);
+    }
+
+    #[test]
+    fn a_guest_has_no_frame_that_names_a_task() {
+        for kind in ["task", "tasks", "open_task", "close_task"] {
+            assert!(serde_json::from_value::<GuestMsg>(json!({"type": kind, "id": "k-1"})).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_listed_task_is_cleaned_and_one_with_an_id_no_host_makes_is_dropped() {
+        let entry = |id: &str, parent: Option<&str>, title: &str| {
+            TaskRef { id: id.into(), parent: parent.map(Into::into), title: title.into(), state: TaskState::Open, epic: Some("Check\n\u{202e}out".into()) }.cleaned()
+        };
+        let kept = entry("k-1", Some("k-0"), "Address\n\t \u{202e}form\u{200b}").unwrap();
+        assert_eq!((kept.title.as_str(), kept.epic.as_deref()), ("Address form", Some("Check out")));
+        assert_eq!(entry("k-1", None, "\u{200b}").unwrap().title, "Untitled");
+        assert_eq!(entry("k-1", None, &"t".repeat(400)).unwrap().title.len(), MAX_TASK_TITLE_CHARS);
+        for (id, parent) in [("", None), ("a/b", None), ("k-1", Some("../k")), ("k-1", Some(""))] {
+            assert_eq!(entry(id, parent, "T"), None, "{id:?} {parent:?}");
+        }
+    }
+
+    #[test]
+    fn a_tasks_text_keeps_its_lines_loses_hidden_marks_and_is_cut_between_characters() {
+        let many = "line\n".repeat(MAX_CHAT_BREAKS + 5);
+        assert_eq!(clean_task_text(&many, 1000), (many.clone(), false));
+        assert_eq!(clean_task_text("a\u{202e}b\u{1b}[31mc\td", 1000), ("ab[31mc\td".to_owned(), false));
+        assert_eq!(clean_task_text("\u{1F600}\u{1F600}", 7), ("\u{1F600}".to_owned(), true));
+        assert_eq!(clean_task_text("abcd", 4), ("abcd".to_owned(), false));
+    }
+
+    #[test]
+    fn the_longest_list_of_tasks_fits_one_frame() {
+        let id = || "i".repeat(16);
+        for wide in ["\u{1F600}", "\"", "\\"] {
+            let title = || wide.repeat(MAX_TASK_TITLE_CHARS);
+            let task = TaskRef { id: id(), parent: Some(id()), title: title(), state: TaskState::InProgress, epic: Some(title()) };
+            let bytes = serde_json::to_vec(&HostMsg::Tasks { tasks: vec![task; MAX_TASKS], left_out: usize::MAX }).unwrap().len();
+            assert!(bytes < crate::MAX_FRAME as usize, "{bytes} bytes");
+        }
     }
 
     #[test]

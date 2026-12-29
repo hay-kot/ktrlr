@@ -16,6 +16,7 @@ pub(super) fn part_word(part: SharePart) -> Option<&'static str> {
         SharePart::Chat => Some("chat"),
         SharePart::People => Some("people"),
         SharePart::Documents => Some("documents"),
+        SharePart::Tasks => Some("tasks"),
         SharePart::Other => None,
     }
 }
