@@ -91,6 +91,7 @@ const BY_SHARE: &[&str] = &[
     "share.invite",
     "share.remove",
     "share.role",
+    "share.parts",
     "share.uninvite",
     "share.link",
     "share.typing",
@@ -101,7 +102,18 @@ const BY_SHARE: &[&str] = &[
     "share.reject",
 ];
 /// Ops whose target is a joined share id under `joined`: the joined share lives on the machine its id names.
-const BY_JOINED: &[&str] = &["share.joined", "share.joined_image", "share.leave", "share.propose", "share.withdraw", "share.joined_typing", "share.joined_chat", "share.joined_stop"];
+const BY_JOINED: &[&str] = &[
+    "share.joined",
+    "share.joined_image",
+    "share.joined_documents",
+    "share.joined_document",
+    "share.leave",
+    "share.propose",
+    "share.withdraw",
+    "share.joined_typing",
+    "share.joined_chat",
+    "share.joined_stop",
+];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
@@ -167,6 +179,8 @@ const READS: &[&str] = &[
     "share.decisions",
     "share.joined",
     "share.joined_image",
+    "share.joined_documents",
+    "share.joined_document",
     "drive.projects",
     "drive.list",
     "drive.read",
@@ -285,6 +299,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         "share.approve" | "share.reject" => share_decision(inner, caller, method, params),
         "share.role" => share_role(inner, caller, params),
+        "share.parts" => share_parts(inner, caller, params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
         _ if BY_JOINED.contains(&method) => by_reference(inner, method, "joined", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
@@ -383,6 +398,21 @@ fn share_role(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) ->
         }
     }
     by_reference(inner, "share.role", "share", params)
+}
+
+/// `share.parts` of another machine's share. That machine reads the hub's link as a person, so the hub refuses to show documents unless a
+/// person here asked (`share::person_shows_documents`), also when they are on already: the hub does not know.
+fn share_parts(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let there = params.get("share").and_then(Value::as_str).is_some_and(|reference| matches!(split(inner, reference), (Target::There(_), _)));
+    if there {
+        let given = params.as_object_mut().and_then(|map| map.remove("on_behalf_of")).and_then(|by| serde_json::from_value(by).ok());
+        if params.get("documents").and_then(Value::as_bool) == Some(true)
+            && let Err(e) = crate::share::person_shows_documents(&inner.state(), caller, given.as_ref())
+        {
+            return Routed::Done(Err(e));
+        }
+    }
+    by_reference(inner, "share.parts", "share", params)
 }
 
 /// Replaces the `on_behalf_of` of a decision bound for another machine with what this hub vouches for, so a caller cannot choose the

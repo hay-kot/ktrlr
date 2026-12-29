@@ -439,7 +439,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 share_row(machine, joined);
             }
         }
-        "share.row" => {
+        "share.row" | "share.joined.document" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
@@ -676,6 +676,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.remove",
     "share.role",
     "share.chat",
+    "share.parts",
     "share.uninvite",
     "share.extend",
     "share.stop",
@@ -684,6 +685,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.join",
     "share.joined",
     "share.joined_image",
+    "share.joined_documents",
+    "share.joined_document",
     "share.leave",
     "share.propose",
     "share.withdraw",
@@ -952,7 +955,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for decision in reply.get_mut("decisions").and_then(Value::as_array_mut).into_iter().flatten() {
             share_decision(machine, decision);
         }
-    } else if method == "share.joined_image" {
+    } else if matches!(method, "share.joined_image" | "share.joined_documents" | "share.joined_document") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

@@ -6,10 +6,12 @@
 
 mod about;
 mod chat;
+mod documents;
 mod gateway;
 pub(crate) mod guest;
 mod images;
 mod invites;
+mod joined_documents;
 mod ops;
 mod proposals;
 mod roles;
@@ -29,8 +31,10 @@ use ktrlr_proto::Topic;
 use serde_json::json;
 
 pub(crate) use self::about::session_named;
+pub(crate) use self::documents::drive_changed;
+use self::documents::{Look, SharedDocuments};
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
-pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, share_handlers};
+pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, person_shows_documents, share_handlers};
 use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
@@ -308,6 +312,8 @@ struct Guest {
     from_link: Option<String>,
     /// When the guest said hello, on the share clock. A guest from a link that nobody answers is denied `invites::LINK_ASK_MS` later.
     asked_at: u64,
+    /// The documents the guest has open: it gets each again when it changes. It asks for them anew on a new link.
+    open_documents: Vec<String>,
 }
 
 impl Guest {
@@ -388,6 +394,8 @@ struct Hosted {
     chat_count: u64,
     /// How many lines the host wrote, for the ids of its own lines.
     host_lines: u64,
+    /// The documents of the session's repo, on or off. None for a session without one.
+    documents: Option<Arc<SharedDocuments>>,
 }
 
 impl Hosted {
@@ -511,6 +519,8 @@ impl Hosted {
             invite: self.invite.as_ref().map(|link| link.view(now, self.link_peers(link.room()))),
             chat: self.chat_views(),
             editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned(), ask: self.editor_yes.is_none() && self.brake.is_err() && self.brake_settled }),
+            documents: self.documents.as_ref().map(|documents| documents.on()),
+            documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
         }
     }
 
@@ -561,6 +571,8 @@ pub(crate) struct Shares {
     role_work: Vec<RoleWork>,
     /// To the `share-role` thread. None before `start` and after `shutdown`.
     role_tx: Option<mpsc::Sender<RoleWork>>,
+    /// To the `share-documents` thread, by the same rule.
+    documents_tx: Option<mpsc::Sender<Look>>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
 }
@@ -584,6 +596,7 @@ impl Shares {
             passes: Arc::new(AtomicUsize::new(0)),
             role_work: Vec::new(),
             role_tx: None,
+            documents_tx: None,
             untold: VecDeque::new(),
         }
     }
@@ -744,6 +757,9 @@ impl Shares {
         share.ended = Some((reason, at));
         share.chat.clear();
         share.chat_rates.clear();
+        if let Some(documents) = &share.documents {
+            documents.switch(false);
+        }
         // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
         share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
         share.used_ids.clear();
@@ -1051,6 +1067,7 @@ impl Shares {
                     hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
                 } else {
                     guest.lost = Some(Lost { was: guest.state, at: now });
+                    guest.open_documents.clear();
                     guest.state = ShareGuestState::Lost;
                 }
                 vec![share]
@@ -1064,6 +1081,18 @@ impl Shares {
                 let now = self.now();
                 let kept = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()).is_some_and(|hosted| hosted.guest_chat(now, guest, id, text));
                 if kept { vec![share] } else { Vec::new() }
+            }
+            Report::OpenDocument { share, guest, id } => {
+                if let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) {
+                    hosted.guest_opens(guest, &id);
+                }
+                Vec::new()
+            }
+            Report::CloseDocument { share, guest, id } => {
+                if let Some(hosted) = self.hosted.get_mut(&share) {
+                    hosted.guest_closes(guest, &id);
+                }
+                Vec::new()
             }
             Report::Stop { share, guest } => {
                 let may = self.hosted.get(&share).is_some_and(|hosted| hosted.may_stop(guest));
@@ -1124,7 +1153,7 @@ impl Shares {
             return Vec::new();
         };
         hosted.next_guest = id;
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone());
         hosted.guests.push(Guest {
             id,
             name: proposals::guest_name(&peer.name, Some(host).filter(|host| !host.is_empty())),
@@ -1142,6 +1171,7 @@ impl Shares {
             typing_until: None,
             from_link: peer.from_link,
             asked_at: now,
+            open_documents: Vec::new(),
         });
         vec![hosted.id.clone()]
     }
@@ -1217,7 +1247,7 @@ impl Shares {
             return Vec::new();
         }
         let (id, role) = (hosted.guests[at].id, hosted.guests[at].role);
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone());
         if was == ShareGuestState::Allowed
             && let Some(conversation) = conversation
         {
@@ -1472,6 +1502,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         state.shares.drop_untold(None);
         state.shares.abort_joined();
         state.shares.role_tx = None;
+        state.shares.documents_tx = None;
         state.shares.engine.take()
     };
     if let Some(engine) = engine {
@@ -1483,13 +1514,16 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
 pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
     let (role_tx, role_rx) = mpsc::channel();
+    let (documents_tx, documents_rx) = mpsc::channel();
     let passes = {
         let mut state = inner.state();
         state.shares.reports = Some(tx);
         state.shares.role_tx = Some(role_tx);
+        state.shares.documents_tx = Some(documents_tx);
         state.shares.passes.clone()
     };
     start_role_worker(inner, role_rx);
+    documents::start_worker(inner, documents_rx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
         // The timers run on their own deadline, not after every report: a busy share must not rescan them for each frame.
@@ -1685,6 +1719,7 @@ mod tests {
             host_lines: 0,
             chat_count: 0,
             session_name: "address-form".into(),
+            documents: None,
         }
     }
 
@@ -1706,6 +1741,7 @@ mod tests {
             typing_until: None,
             from_link: None,
             asked_at: 0,
+            open_documents: Vec::new(),
         }
     }
 
@@ -1783,6 +1819,7 @@ mod tests {
             typing_until: None,
             from_link: None,
             asked_at: 0,
+            open_documents: Vec::new(),
         };
         let hosted = hosted_of("sh-1", "s-1", vec![guest]);
         let mut shares = Shares::new(None);
@@ -3243,6 +3280,7 @@ mod tests {
             typing_until: None,
             from_link: None,
             asked_at: 0,
+            open_documents: Vec::new(),
         });
         hosted.tell_all_to(2);
         queue

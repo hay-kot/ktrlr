@@ -361,6 +361,10 @@ pub struct ShareCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub role: Option<ShareRole>,
+    /// Whether guests see every document in the Drive project of the session's repo. Default: no. It does nothing for a session without a repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub documents: Option<bool>,
     /// Make an invite link for several guests in place of a one-time code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[command(flatten)]
@@ -706,6 +710,12 @@ pub struct ShareView {
     /// while the agent asks before it changes anything, and never asks the host for a yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editors: Option<ShareEditors>,
+    /// Whether guests see the documents of the session's repo (`share.parts`). Absent when the session has no repo, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<bool>,
+    /// Why guests see no documents although they are on, such as a project folder that is a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_problem: Option<String>,
 }
 
 /// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person
@@ -1392,12 +1402,15 @@ pub struct JoinedView {
     /// What the shared session is called on the host, one clean line. Absent from a host older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    /// What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.
+    /// What the share holds, as words: `agent`, `chat`, `people`, `documents`. Absent from a host older than this field, whose shares hold those three.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
     /// The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLineView>,
+    /// Counts the changes of the list `share.joined_documents` answers.
+    #[serde(default)]
+    pub documents_revision: u64,
     /// A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_note: Option<String>,

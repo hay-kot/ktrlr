@@ -24,6 +24,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use super::Source;
+use super::documents::{self, Listed, SharedDocuments, list_frames};
 use super::images::{ImageCache, LinkImages, NOT_AVAILABLE, prepare};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
@@ -73,42 +74,130 @@ pub(crate) type Reports = SyncSender<Report>;
 /// What a task reports to the daemon thread that applies it.
 pub(crate) enum Report {
     /// A guest paired with `code`. A report for a code the share no longer holds is ignored: the host made a new one meanwhile.
-    Paired { share: String, code: Code, endpoint: EndpointId, name: String, words: [String; 2] },
+    Paired {
+        share: String,
+        code: Code,
+        endpoint: EndpointId,
+        name: String,
+        words: [String; 2],
+    },
     /// The pairing of `code` ended without a guest. `off` says why the code is off; a report for a code the share no longer holds is ignored.
-    PairFailed { share: String, code: Code, off: ShareCodeOff, why: String },
+    PairFailed {
+        share: String,
+        code: Code,
+        off: ShareCodeOff,
+        why: String,
+    },
     /// A guest paired on the invite link `link` (its room). A report for a link the share no longer holds, or that turned off meanwhile, is ignored.
-    PairedByLink { share: String, link: String, endpoint: EndpointId, name: String, words: [String; 2] },
+    PairedByLink {
+        share: String,
+        link: String,
+        endpoint: EndpointId,
+        name: String,
+        words: [String; 2],
+    },
     /// A pairing on the invite link `link` ended without a guest. `guest_fault`: it ended on what the guest or whoever knocked did, which counts
     /// toward turning the link off.
-    LinkPairFailed { share: String, link: String, why: String, guest_fault: bool },
+    LinkPairFailed {
+        share: String,
+        link: String,
+        why: String,
+        guest_fault: bool,
+    },
     /// Someone knocked on the room of the invite link `room`: the daemon thread answers on `reply`, under the state lock, whether to let the guest pair.
-    Knock { share: String, room: String, reply: oneshot::Sender<Result<(), RefuseWhy>> },
+    Knock {
+        share: String,
+        room: String,
+        reply: oneshot::Sender<Result<(), RefuseWhy>>,
+    },
     /// The task of the invite link `room` asks whether it should take its room back from the code server: the link works and was not replaced.
-    LinkWanted { share: String, room: String, reply: oneshot::Sender<bool> },
+    LinkWanted {
+        share: String,
+        room: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// Someone else holds the room of the invite link `room` on the code server (`taken`), or the host holds it again.
-    LinkTaken { share: String, room: String, taken: bool },
+    LinkTaken {
+        share: String,
+        room: String,
+        taken: bool,
+    },
     /// A paired guest connected and sent its hello. `share` is the one a guest that was welcomed before says it belongs to.
-    Hello { endpoint: EndpointId, share: Option<String>, link: GuestLink },
+    Hello {
+        endpoint: EndpointId,
+        share: Option<String>,
+        link: GuestLink,
+    },
     /// The guest said it leaves.
-    Left { share: String, guest: u8 },
+    Left {
+        share: String,
+        guest: u8,
+    },
     /// The guest proposes a message. The daemon thread keeps it only if the guest is allowed in and under its limits.
-    Propose { share: String, guest: u8, id: String, text: String },
+    Propose {
+        share: String,
+        guest: u8,
+        id: String,
+        text: String,
+    },
     /// The guest is typing, or stopped. The daemon thread ignores it unless the guest is allowed in and its role lists typing.
-    Typing { share: String, guest: u8, on: bool },
+    Typing {
+        share: String,
+        guest: u8,
+        on: bool,
+    },
     /// The guest asks the host's agent to stop. The daemon thread hands it to the role worker only for an allowed Editor; any other guest is ignored and keeps its link.
-    Stop { share: String, guest: u8 },
+    Stop {
+        share: String,
+        guest: u8,
+    },
     /// The guest writes a line of chat. The daemon thread keeps it only if the guest is allowed in, its role lists chat and it is under its rate.
-    Chat { share: String, guest: u8, id: String, text: String },
+    Chat {
+        share: String,
+        guest: u8,
+        id: String,
+        text: String,
+    },
+    /// The guest opens a document by the id the host gave it, or closes it. The daemon thread looks whether the guest is let in and the id is one of this share.
+    OpenDocument {
+        share: String,
+        guest: u8,
+        id: String,
+    },
+    CloseDocument {
+        share: String,
+        guest: u8,
+        id: String,
+    },
     /// The guest takes a proposal of its own back.
-    Withdraw { share: String, guest: u8, id: String },
+    Withdraw {
+        share: String,
+        guest: u8,
+        id: String,
+    },
     /// A guest's link ended. `broke`: it sent what the protocol does not allow, or too much of it.
-    LinkEnded { share: String, guest: u8, broke: bool },
+    LinkEnded {
+        share: String,
+        guest: u8,
+        broke: bool,
+    },
     /// The guest's writer dropped its backlog: it needs a fresh snapshot.
-    Resync { share: String, guest: u8 },
+    Resync {
+        share: String,
+        guest: u8,
+    },
     /// The writer's last frame was an end: whether it went out. It did not when the link broke first.
-    EndSent { share: String, guest: u8, heard: bool },
+    EndSent {
+        share: String,
+        guest: u8,
+        heard: bool,
+    },
     /// A joined share's task reports: the guest side, applied by `guest::apply`.
-    Guest { joined: String, event: super::guest::Event, flight: super::guest::Flight },
+    Guest {
+        joined: String,
+        event: super::guest::Event,
+        flight: super::guest::Flight,
+    },
     /// Something ended: look whether the engine is still needed.
     Check,
 }
@@ -215,6 +304,8 @@ pub(crate) enum Out {
         rows: Vec<Row>,
         status: Status,
     },
+    /// The list of documents, cut into frames by the writer too.
+    Documents(Listed),
 }
 
 /// What the daemon says to one guest, queued without waiting: a full queue marks the guest behind and the frame is dropped.
@@ -226,6 +317,10 @@ pub(crate) struct Outbox {
     images: mpsc::UnboundedSender<(String, Option<Source>)>,
     /// The image ids this link was told of, so a row that updates does not queue its image again.
     queued: Arc<Mutex<HashSet<String>>>,
+    /// Documents to read and send, by id, each at most once at a time. Only ids wait here: a document is read when its turn comes, so a guest
+    /// that asks and does not read costs no more than its ids.
+    documents: mpsc::UnboundedSender<String>,
+    documents_waiting: Arc<Mutex<HashSet<String>>>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
     /// The connection, to read the path it takes when a view of the share is made. None for a queue no link sits behind.
     link: Option<LinkHandle>,
@@ -238,6 +333,8 @@ pub(crate) struct Queue {
     pub(crate) behind: Arc<AtomicBool>,
     pub(crate) images: mpsc::UnboundedReceiver<(String, Option<Source>)>,
     queued: Arc<Mutex<HashSet<String>>>,
+    pub(crate) documents: mpsc::UnboundedReceiver<String>,
+    documents_waiting: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Queue {
@@ -257,7 +354,10 @@ impl Outbox {
         let behind = Arc::new(AtomicBool::new(false));
         let (images, images_rx) = mpsc::unbounded_channel();
         let queued = Arc::<Mutex<HashSet<String>>>::default();
-        (Outbox { frames, behind: behind.clone(), images, queued: queued.clone(), last: Some(last), link: None }, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued })
+        let (documents, asked) = mpsc::unbounded_channel();
+        let documents_waiting = Arc::<Mutex<HashSet<String>>>::default();
+        let outbox = Outbox { frames, behind: behind.clone(), images, queued: queued.clone(), documents, documents_waiting: documents_waiting.clone(), last: Some(last), link: None };
+        (outbox, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued, documents: asked, documents_waiting })
     }
 
     fn queue(&self, out: Out) {
@@ -272,6 +372,17 @@ impl Outbox {
 
     pub(crate) fn push_snapshot(&self, rows: Vec<Row>, status: Status) {
         self.queue(Out::Snapshot { rows, status });
+    }
+
+    pub(crate) fn push_list(&self, listed: Listed) {
+        self.queue(Out::Documents(listed));
+    }
+
+    /// Has the writer read and send document `id`. One that waits already is read later than this call, so it is not queued twice.
+    pub(crate) fn push_document(&self, id: &str) {
+        if crate::lock(&self.documents_waiting).insert(id.to_owned()) {
+            let _ = self.documents.send(id.to_owned());
+        }
     }
 
     /// Has the writer send image `id` after the frames queued so far, once per link. `source` is where its bytes are; none says the host
@@ -304,11 +415,22 @@ impl Outbox {
 }
 
 /// Starts the writer and reader tasks of a connected guest and returns the way to talk to the writer.
-pub(crate) fn serve(runtime: &ShareRuntime, share: &str, guest: u8, link: GuestLink, reports: Reports, guard: Guard, timing: Timing, images: Arc<ImageCache>) -> Outbox {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serve(
+    runtime: &ShareRuntime,
+    share: &str,
+    guest: u8,
+    link: GuestLink,
+    reports: Reports,
+    guard: Guard,
+    timing: Timing,
+    images: Arc<ImageCache>,
+    documents: Option<Arc<SharedDocuments>>,
+) -> Outbox {
     let (mut outbox, queue) = Outbox::new(GUEST_QUEUE);
     outbox.link = Some(link.handle.clone());
     let GuestLink { handle, writer, reader } = link;
-    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, images, guard.clone()));
+    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, images, documents, guard.clone()));
     runtime.spawn(read_loop(reader, handle, reports, share.to_owned(), guest, timing, guard));
     outbox
 }
@@ -352,6 +474,7 @@ fn frames_of(out: Out) -> Vec<HostMsg> {
     match out {
         Out::Msg(msg) => vec![msg],
         Out::Snapshot { rows, status } => snapshot_frames(rows, status),
+        Out::Documents(listed) => list_frames(&listed),
     }
 }
 
@@ -369,7 +492,18 @@ async fn send_frame(writer: &mut LinkWriter, msg: &HostMsg, wait: Duration) -> R
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue, reports: Reports, share: String, guest: u8, timing: Timing, cache: Arc<ImageCache>, _guard: Guard) {
+async fn write_loop(
+    mut writer: LinkWriter,
+    handle: LinkHandle,
+    mut queue: Queue,
+    reports: Reports,
+    share: String,
+    guest: u8,
+    timing: Timing,
+    cache: Arc<ImageCache>,
+    documents: Option<Arc<SharedDocuments>>,
+    _guard: Guard,
+) {
     let mut finished: Option<Option<HostMsg>> = None;
     let mut link_images = LinkImages::default();
     // Images are read and scaled one at a time, in order, on a task of their own: a slow one never holds up a row or the last frame,
@@ -387,7 +521,15 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
             }
         }
     });
+    let (read_tx, mut read) = mpsc::channel(1);
+    if let Some(documents) = documents.clone() {
+        let asked = std::mem::replace(&mut queue.documents, mpsc::unbounded_channel().1);
+        tokio::spawn(documents::feed(documents, asked, queue.documents_waiting.clone(), read_tx));
+    }
+    let mut document_under_way: Option<oneshot::Sender<()>> = None;
     'frames: loop {
+        // What the last round sent is out, so the next document may be read.
+        drop(document_under_way.take());
         // Frames first: an image never goes ahead of a row or a snapshot queued before it, and a snapshot's images wait for all its frames.
         let msgs = tokio::select! {
             biased;
@@ -399,6 +541,11 @@ async fn write_loop(mut writer: LinkWriter, handle: LinkHandle, mut queue: Queue
                 Some(out) => frames_of(out),
                 None => break 'frames,
             },
+            Some(documents::Read { msg, sent }) = read.recv() => {
+                document_under_way = Some(sent);
+                // The documents can go off between the read and this moment.
+                if documents.as_ref().is_some_and(|documents| documents.may_send(&msg)) { vec![msg] } else { Vec::new() }
+            }
             Some((id, outcome)) = prepared.recv() => vec![link_images.finish(&cache, id, outcome)],
             image = queue.images.recv() => match image {
                 Some((id, source)) => {
@@ -535,6 +682,14 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                         }
                         GuestMsg::Chat { id, text } => {
                             report_in_order(&reports, Report::Chat { share: share.clone(), guest, id, text }).await;
+                            continue;
+                        }
+                        GuestMsg::OpenDocument { id } => {
+                            report_in_order(&reports, Report::OpenDocument { share: share.clone(), guest, id }).await;
+                            continue;
+                        }
+                        GuestMsg::CloseDocument { id } => {
+                            report_in_order(&reports, Report::CloseDocument { share: share.clone(), guest, id }).await;
                             continue;
                         }
                         GuestMsg::Stop => {
@@ -1058,13 +1213,13 @@ mod tests {
     fn start(rt: &ShareRuntime, wired: &mut Wired, timing: Timing) -> (Outbox, std::sync::mpsc::Receiver<Report>, mpsc::Receiver<()>) {
         let (reports, received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, drained) = mpsc::channel(1);
-        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default()), received, drained)
+        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default(), None), received, drained)
     }
 
     fn start_with_images(rt: &ShareRuntime, wired: &mut Wired, cache: ImageCache) -> Outbox {
         let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, _drained) = mpsc::channel(1);
-        serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::new(cache))
+        serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::new(cache), None)
     }
 
     /// Frames from the guest's end until `last` is an image frame with the id `until`.

@@ -676,6 +676,7 @@ fn announce(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &
         data["moves"] = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
     }
     inner.state().hub.publish(Topic::Drive, "drive.changed", data);
+    crate::share::drive_changed(inner, project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))));
 }
 
 /// The folder `drive.root` names, or `drive` in the data home.

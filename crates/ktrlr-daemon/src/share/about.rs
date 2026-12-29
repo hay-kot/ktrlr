@@ -7,7 +7,7 @@ use ktrlr_ops::agent::share::ShareGuestState;
 use super::Hosted;
 use crate::State;
 
-/// Every share has these three: its conversation, its chat and its people.
+/// Every share has these three: its conversation, its chat and its people. The documents come with a switch (`share.parts`).
 const PARTS: [SharePart; 3] = [SharePart::Agent, SharePart::Chat, SharePart::People];
 
 pub(super) fn part_word(part: SharePart) -> Option<&'static str> {
@@ -15,13 +15,15 @@ pub(super) fn part_word(part: SharePart) -> Option<&'static str> {
         SharePart::Agent => Some("agent"),
         SharePart::Chat => Some("chat"),
         SharePart::People => Some("people"),
+        SharePart::Documents => Some("documents"),
         SharePart::Other => None,
     }
 }
 
 impl Hosted {
     pub(super) fn about(&self) -> HostMsg {
-        HostMsg::About { session: self.session_name.clone(), parts: PARTS.to_vec() }
+        let documents = self.shows_documents().then_some(SharePart::Documents);
+        HostMsg::About { session: self.session_name.clone(), parts: PARTS.into_iter().chain(documents).collect() }
     }
 
     pub(super) fn rename(&mut self, name: &str) {

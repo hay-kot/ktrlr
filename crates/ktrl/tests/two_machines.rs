@@ -8241,3 +8241,33 @@ fn two_machines_ask_list() {
     let only_box = f.machines.local.json(&["ask", "list", "--session", &Fixture::qualified()]);
     assert_eq!(only_box["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), [id.as_str()]);
 }
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_parts() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let as_agent = c.f.machines.local.run_as("s-caller", &["share", "parts", id, "--documents", "true"]);
+    assert!(!as_agent.status.success() && stderr(&as_agent).contains("only a person at the host"), "the hub refuses an agent's call before it forwards it: {}", stderr(&as_agent));
+    let nobody = c.f.machines.local.run(&["share", "parts", "box/sh-none", "--documents", "false"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "the remote answered that it has no such share: {}", stderr(&nobody));
+    let off = c.f.machines.local.json(&["share", "parts", id, "--documents", "false"]);
+    assert_eq!((off["id"].as_str(), off["machine"].as_str()), (Some(id), Some(REMOTE)), "{off}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_documents() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    let list = c.f.machines.local.json(&["share", "joined-documents", id]);
+    assert_eq!((list["joined"].as_str(), list["machine"].as_str(), list["documents"].clone()), (Some(id), Some(REMOTE), json!([])), "{list}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_document() {
+    let (c, _server, started) = remote_joining();
+    let refused = c.f.machines.local.run(&["share", "joined-document", started["id"].as_str().unwrap(), "d-1"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("shares no documents"), "box answered: {}", stderr(&refused));
+}

@@ -13,7 +13,9 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, Typist};
+use ::share::wire::{
+    Can, ChatLine, DocumentRef, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, NoDocument, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, Typist,
+};
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
@@ -29,7 +31,7 @@ use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, about, chat, roles};
+use super::{Engine, ShareClock, Shares, about, chat, joined_documents, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -190,6 +192,17 @@ pub(crate) enum Event {
     About {
         session: Option<String>,
         parts: Vec<SharePart>,
+    },
+    /// The whole list of documents the host shares.
+    Documents {
+        documents: Vec<DocumentRef>,
+        left_out: usize,
+    },
+    /// A document this guest opened, or why it has no text.
+    Document {
+        id: String,
+        text: String,
+        why: Option<NoDocument>,
     },
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
@@ -617,7 +630,8 @@ pub(super) struct Joined {
     typing_sent_at: Option<u64>,
     /// The session's name on the host and the parts of the share. None and empty from a host that does not send them.
     session_name: Option<String>,
-    parts: Vec<SharePart>,
+    pub(super) parts: Vec<SharePart>,
+    pub(super) documents: joined_documents::Held,
     /// The chat lines the host let this guest read, oldest first, at most `chat::KEPT_LINES`.
     chat: Vec<ChatLineView>,
     /// When this guest's own lines went out, so that a local caller cannot spend the link's frame budget on chat.
@@ -641,6 +655,8 @@ pub(super) enum Applied {
     Row(Arc<Item>),
     /// Rows whose image arrived.
     Rows(Vec<Arc<Item>>),
+    /// The document of this id came.
+    Document(String),
 }
 
 /// A chat line as this guest shows it: the host's frame read with the limits a guest holds it to. A line with a blank or oversize text or an id a
@@ -701,6 +717,7 @@ impl Joined {
             typing_sent_at: None,
             session_name: None,
             parts: Vec::new(),
+            documents: joined_documents::Held::default(),
             chat: Vec::new(),
             chat_rate: chat::Rate::default(),
             role_note: None,
@@ -740,6 +757,7 @@ impl Joined {
             session_name: self.session_name.clone(),
             parts: self.parts.iter().filter_map(|part| about::part_word(*part)).map(str::to_owned).collect(),
             chat: self.chat.clone(),
+            documents_revision: self.documents.revision,
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
@@ -772,6 +790,7 @@ impl Joined {
                 self.ends_at = ends_at;
                 self.you = Some(you);
                 self.welcomed = true;
+                self.documents_welcomed();
                 self.state = JoinedState::Live;
                 self.error = None;
             }
@@ -849,8 +868,16 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 self.session_name = session;
+                self.documents_named(&parts);
                 self.parts = parts;
             }
+            Event::Documents { documents, left_out } => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                return self.documents_listed(documents, left_out);
+            }
+            Event::Document { id, text, why } => return self.document_came(id, text, why),
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
                 self.typing.clear();
@@ -972,6 +999,10 @@ impl Joined {
     }
 
     /// The stop frame, or none: the host has not listed stop for this guest, or the share is not live.
+    pub(super) fn send(&self, msg: GuestMsg) {
+        let _ = self.commands.send(Command::Send(msg));
+    }
+
     fn stop_frame(&self) -> Option<GuestMsg> {
         (self.state == JoinedState::Live && self.can.contains(&Can::Stop)).then_some(GuestMsg::Stop)
     }
@@ -1056,6 +1087,7 @@ pub(super) fn apply(state: &mut State, id: &str, event: Event) -> bool {
         Applied::Ignored => {}
         Applied::Changed => changed = true,
         Applied::Row(row) => state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row })),
+        Applied::Document(document) => state.hub.publish(Topic::Shares, "share.joined.document", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "document": document })),
         Applied::Rows(rows) => {
             for row in rows {
                 state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row }));
@@ -1084,7 +1116,7 @@ fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
 }
 
-fn not_found(id: &str) -> RpcError {
+pub(super) fn not_found(id: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no joined share {id}")).hint("ktrl share list shows them; a daemon restart forgets every joined share")
 }
 
@@ -1309,6 +1341,8 @@ impl Event {
             Event::Snapshot { rows, .. } => rows.iter().map(|held| held.weight).sum(),
             Event::Row(held) => held.weight,
             Event::Image { data, .. } => data.len(),
+            Event::Documents { documents, .. } => joined_documents::list_weight(documents),
+            Event::Document { text, .. } => text.len(),
             Event::ChatHistory(lines) => lines.iter().map(|line| std::mem::size_of::<ChatLine>() + line.id.len() + line.name.len() + line.text.len()).sum(),
             _ => 0,
         }
@@ -1498,6 +1532,8 @@ struct Progress {
     share: Option<String>,
     /// When the link that runs now got its welcome, on the share clock.
     link_welcomed_at: Option<u64>,
+    /// The list of documents the host is sending on the link that runs now.
+    listing: Option<joined_documents::Listing>,
 }
 
 impl Progress {
@@ -1534,8 +1570,18 @@ async fn dial(endpoint: &ShareEndpoint, host: &PeerAddr, wait: Duration) -> Opti
 /// first dials, for the allow list of its endpoint can be a moment behind its pairing.
 async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr) -> Event {
     let timing = session.timing;
-    let mut progress =
-        Progress { paired_at: session.now(), heard: false, lost_at: None, offline_shown: false, backoff: timing.redial_first, path: None, welcomed: false, share: None, link_welcomed_at: None };
+    let mut progress = Progress {
+        paired_at: session.now(),
+        heard: false,
+        lost_at: None,
+        offline_shown: false,
+        backoff: timing.redial_first,
+        path: None,
+        welcomed: false,
+        share: None,
+        link_welcomed_at: None,
+        listing: None,
+    };
     loop {
         let dialed = tokio::select! {
             biased;
@@ -1629,6 +1675,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
         return Over::Lost;
     }
     progress.link_welcomed_at = None;
+    progress.listing = None;
     let (tx, mut frames) = mpsc::channel(READ_AHEAD);
     let mut bytes = RateBucket::new(timing.read_bytes_per_sec, timing.read_burst_bytes);
     let mut frame_rate = RateBucket::new(timing.frames_per_sec, u64::from(timing.frame_burst));
@@ -1823,6 +1870,12 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         HostMsg::About { session: name, parts } if progress.welcomed => {
             session.emit(Event::About { session: ::share::wire::clean_session(&name), parts: each_once(parts) }).await;
         }
+        HostMsg::Documents { from, total, documents, left_out } if progress.welcomed => {
+            if let Some(event) = joined_documents::take_frame(&mut progress.listing, from, total, documents, left_out) {
+                session.emit(event).await;
+            }
+        }
+        HostMsg::Document { id, text, why } if progress.welcomed => session.emit(Event::Document { id, text, why }).await,
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
                 session.emit(Event::Ends(ends_at)).await;
@@ -1875,6 +1928,8 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Chat { .. }
         | HostMsg::ChatHistory { .. }
         | HostMsg::About { .. }
+        | HostMsg::Documents { .. }
+        | HostMsg::Document { .. }
         | HostMsg::Role { .. } => {}
     }
     None
@@ -2028,7 +2083,7 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None };
+        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
         let mut pending = None;
         let rows = (0..2 * MAX_ROWS).map(|n| row(&format!("first{n}"), "")).collect();
         rt.block_on(async {
@@ -2064,7 +2119,7 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None };
+        let mut progress = Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
         // One-entry objects take about a hundred times their JSON, so 30 inputs small enough to be kept as they came weigh over 100 MiB.
         let chain = (0..100).fold(json!(0), |inner, _| json!({ "": inner }));
         let input = Value::Array(vec![chain; 64]);
@@ -3307,7 +3362,8 @@ mod tests {
     #[test]
     fn a_link_that_closed_before_it_was_stable_keeps_the_redial_backoff() {
         let timing = GuestTiming { stable_ms: 1_000, redial_first: ms(5), ..fast() };
-        let mut progress = Progress { paired_at: 0, heard: true, lost_at: Some(1), offline_shown: true, backoff: ms(80), path: None, welcomed: true, share: None, link_welcomed_at: Some(100) };
+        let mut progress =
+            Progress { paired_at: 0, heard: true, lost_at: Some(1), offline_shown: true, backoff: ms(80), listing: None, path: None, welcomed: true, share: None, link_welcomed_at: Some(100) };
         progress.settle(100 + timing.stable_ms - 1, &timing);
         assert_eq!((progress.backoff, progress.lost_at), (ms(80), Some(1)), "an accept-then-close host does not shorten the wait");
         progress.settle(100 + timing.stable_ms, &timing);

@@ -14,6 +14,15 @@ pub const MAX_SHARE_ID_CHARS: usize = 64;
 /// The longest proposed message, in bytes of UTF-8.
 pub const MAX_PROPOSAL_BYTES: usize = 8 * 1024;
 
+/// The longest id a host gives a document, in characters.
+pub const MAX_DOCUMENT_ID_CHARS: usize = 64;
+/// The most documents a share lists. The host says how many it left out, and a guest keeps no more.
+pub const MAX_DOCUMENTS: usize = 5_000;
+/// The most documents one guest has open at once. A guest closes one before it opens the next.
+pub const MAX_OPEN_DOCUMENTS: usize = 16;
+/// The largest document that goes to a guest, in bytes. One that passes `MAX_FRAME` only once it is written as JSON is too big as well.
+pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+
 /// The longest chat line, in bytes of UTF-8.
 pub const MAX_CHAT_BYTES: usize = 1000;
 
@@ -104,6 +113,15 @@ pub enum GuestMsg {
     /// The guest asks the host's agent to stop. Only a guest whose `can` lists `Stop` sends it. The host ignores it from a guest that is no Editor
     /// when it arrives, and keeps the link.
     Stop,
+    /// The guest opens a document of the list: the host sends its text, and again each time it changes. `id` is the one the host gave the
+    /// document for this share, never a path. A guest sends this only while `About` lists `Documents`: an older host ends the link on it.
+    OpenDocument {
+        id: String,
+    },
+    /// The guest no longer shows the document.
+    CloseDocument {
+        id: String,
+    },
     Leave,
 }
 
@@ -119,6 +137,8 @@ pub enum WireError {
     Chat,
     #[error("the share id is empty or over {MAX_SHARE_ID_CHARS} characters")]
     ShareId,
+    #[error("the document id is empty, over {MAX_DOCUMENT_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -")]
+    DocumentId,
 }
 
 /// Whether `text` shows nothing: only whitespace, control and format characters, and the fillers that render blank (Hangul fillers,
@@ -142,6 +162,11 @@ pub fn valid_proposal_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_PROPOSAL_ID_CHARS && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// A document id a host could have made: 1 to `MAX_DOCUMENT_ID_CHARS` of `A-Z a-z 0-9 _ -`, so nothing that reads as a path.
+pub fn valid_document_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_DOCUMENT_ID_CHARS && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl GuestMsg {
     pub fn validate(&self) -> Result<(), WireError> {
         let bounded = |s: &str, max: usize| !s.trim().is_empty() && s.chars().count() <= max;
@@ -151,6 +176,7 @@ impl GuestMsg {
             GuestMsg::Propose { id, .. } | GuestMsg::Withdraw { id } if !valid_proposal_id(id) => Err(WireError::ProposalId),
             GuestMsg::Propose { text, .. } if is_blank(text) || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
             GuestMsg::Chat { id, text } if !valid_proposal_id(id) || is_blank(text) || text.len() > MAX_CHAT_BYTES => Err(WireError::Chat),
+            GuestMsg::OpenDocument { id } | GuestMsg::CloseDocument { id } if !valid_document_id(id) => Err(WireError::DocumentId),
             _ => Ok(()),
         }
     }
@@ -248,6 +274,77 @@ pub enum HostMsg {
         #[serde(default)]
         parts: Vec<SharePart>,
     },
+    /// The documents of the share from place `from` on. `from` 0 starts a new list, which is whole once `total` documents came and then
+    /// takes the place of the one the guest holds. `left_out` counts the documents past `MAX_DOCUMENTS`. A guest that does not know this
+    /// frame skips it.
+    Documents {
+        from: usize,
+        total: usize,
+        documents: Vec<DocumentRef>,
+        #[serde(default)]
+        left_out: usize,
+    },
+    /// A document this guest has open, as it is now: the whole text of its file, or `why` there is none.
+    Document {
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<NoDocument>,
+    },
+}
+
+/// One document of the list. `folder` is where it is in the project (`plans/old`, empty at the top) and `name` its file name. A guest reads
+/// both only to show the tree and to follow a link from one document to another; it opens a document by `id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentRef {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    pub name: String,
+    pub kind: DocumentKind,
+}
+
+/// The longest title, folder and file name of a document in the list, in characters.
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_FOLDER_CHARS: usize = 512;
+const MAX_FILE_NAME_CHARS: usize = 255;
+
+impl DocumentRef {
+    /// The entry as both sides keep it: one clean line per field, cut to its limit. None for an id no host makes, a name that shows
+    /// nothing or holds a separator, and a folder that is no plain relative one.
+    pub fn cleaned(self) -> Option<DocumentRef> {
+        let line = |text: &str, max: usize| clean_chat_text(text).split(['\n', '\t']).collect::<Vec<_>>().join(" ").trim().chars().take(max).collect::<String>();
+        let plain = |segment: &str| !matches!(segment, "" | "." | "..") && !segment.contains('\\');
+        let (folder, name, title) = (line(&self.folder, MAX_FOLDER_CHARS), line(&self.name, MAX_FILE_NAME_CHARS), line(&self.title, MAX_TITLE_CHARS));
+        let in_place = (folder.is_empty() || folder.split('/').all(plain)) && plain(&name) && !name.contains('/');
+        let title = if is_blank(&title) { name.clone() } else { title };
+        (valid_document_id(&self.id) && in_place && !is_blank(&name)).then_some(DocumentRef { id: self.id, title, folder, name, kind: self.kind })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentKind {
+    Markdown,
+    Html,
+    #[serde(other)]
+    Other,
+}
+
+/// Why a document has no text for the guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoDocument {
+    TooBig,
+    /// An HTML document shows its name only.
+    Html,
+    /// Deleted, moved, or never a document of this share: the host does not say which.
+    Gone,
+    Unreadable,
+    #[serde(other)]
+    Other,
 }
 
 /// One line of chat as the host keeps and sends it. `from` is the sender's place in the share, and 0 is the host. `name` is the host's cleaned
@@ -287,6 +384,7 @@ pub enum SharePart {
     Agent,
     Chat,
     People,
+    Documents,
     #[serde(other)]
     Other,
 }
@@ -317,7 +415,8 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 15] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about"];
+const HOST_MSG_TYPES: [&str; 17] =
+    ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about", "documents", "document"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -492,6 +591,8 @@ mod tests {
             GuestMsg::Typing { on: false },
             GuestMsg::Chat { id, text: control(MAX_CHAT_BYTES) },
             GuestMsg::Stop,
+            GuestMsg::OpenDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
+            GuestMsg::CloseDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::Leave,
         ];
         let sizes: Vec<usize> = honest.iter().map(|msg| serde_json::to_vec(msg).unwrap().len()).collect();
@@ -719,8 +820,49 @@ mod tests {
 
         // What v0.1.355 knows. It reads any other type as a frame to skip, which `from_frame` still does.
         let before = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
-        assert!(HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about"], "both are new types, so an older guest skips them");
+        assert!(HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about", "documents", "document"], "all are new types, so an older guest skips them");
         assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
+    }
+
+    #[test]
+    fn a_document_is_asked_for_by_an_id_that_cannot_read_as_a_path() {
+        let open = GuestMsg::OpenDocument { id: "d-1a2b3c4d".into() };
+        let sent = json!({"type": "open_document", "id": "d-1a2b3c4d"});
+        assert_eq!(serde_json::to_value(&open).unwrap(), sent);
+        assert_eq!(serde_json::from_value::<GuestMsg>(sent).unwrap(), open);
+        assert!(open.validate().is_ok());
+        for id in ["", "plans/a.md", "../a", "a.md", "C:\\a", "a\0", "\u{202e}d", &"d".repeat(MAX_DOCUMENT_ID_CHARS + 1)] {
+            assert_eq!(GuestMsg::OpenDocument { id: id.into() }.validate(), Err(WireError::DocumentId), "{id:?}");
+            assert_eq!(GuestMsg::CloseDocument { id: id.into() }.validate(), Err(WireError::DocumentId), "{id:?}");
+        }
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "open_document", "id": "d-1", "path": "plans/a.md"})).is_err());
+    }
+
+    #[test]
+    fn document_frames_round_trip_and_a_newer_hosts_words_read_as_other() {
+        let listed = DocumentRef { id: "d-1".into(), title: "Plan A".into(), folder: "plans".into(), name: "a.md".into(), kind: DocumentKind::Markdown };
+        let list = HostMsg::Documents { from: 0, total: 1, documents: vec![listed], left_out: 0 };
+        let text = HostMsg::Document { id: "d-1".into(), text: "# Plan A".into(), why: None };
+        let gone = HostMsg::Document { id: "d-1".into(), text: String::new(), why: Some(NoDocument::Gone) };
+        for msg in [list, text, gone] {
+            assert_eq!(HostMsg::from_frame(serde_json::to_value(&msg).unwrap()).unwrap(), Some(msg));
+        }
+        let newer = json!({"type": "document", "id": "d-1", "why": "archived", "extra": 1});
+        assert_eq!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::Document { id: "d-1".into(), text: String::new(), why: Some(NoDocument::Other) }));
+        let newer = json!({"type": "documents", "from": 0, "total": 1, "documents": [{"id": "d-1", "title": "T", "name": "t.canvas", "kind": "canvas"}]});
+        assert!(matches!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::Documents { documents, .. }) if documents[0].kind == DocumentKind::Other));
+    }
+
+    #[test]
+    fn a_listed_document_is_cleaned_and_one_that_points_elsewhere_is_dropped() {
+        let entry = |folder: &str, name: &str, title: &str| DocumentRef { id: "d-1".into(), title: title.into(), folder: folder.into(), name: name.into(), kind: DocumentKind::Markdown }.cleaned();
+        let kept = entry("plans/old", "a.md", "Plan\n\u{202e}A").unwrap();
+        assert_eq!((kept.folder.as_str(), kept.name.as_str(), kept.title.as_str()), ("plans/old", "a.md", "Plan A"));
+        assert_eq!(entry("", "a.md", "\u{200b}").unwrap().title, "a.md", "a title that shows nothing gives way to the name");
+        for (folder, name) in [("..", "a.md"), ("/etc", "a.md"), ("a//b", "a.md"), ("a\\b", "a.md"), ("", "../a.md"), ("", ".."), ("", ""), ("", "\u{200b}")] {
+            assert_eq!(entry(folder, name, "T"), None, "{folder:?} {name:?}");
+        }
+        assert_eq!(entry("", &"n".repeat(400), &"t".repeat(400)).map(|d| (d.name.len(), d.title.len())), Some((255, 200)));
     }
 
     #[test]

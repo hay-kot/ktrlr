@@ -13,6 +13,7 @@ use ktrlr_ops::agent::share::{
     ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings,
     ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
+use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use super::invites::InviteLink;
 use super::roles::RoleWork;
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, gateway, guest, publish_all, roles, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -76,6 +77,9 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareUninvite>(|ctx, input| uninvite(ctx.state, &input));
     router.bind::<ShareLink>(|ctx, input| link_text(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
+    router.bind::<ShareParts>(|ctx, input| documents::set_parts(ctx.state, ctx.caller, &input));
+    router.bind::<ShareJoinedDocuments>(|ctx, input| joined_documents::list(ctx.state, &input.joined));
+    router.bind_free::<ShareJoinedDocument>(|inner, _, input| joined_documents::read(inner, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareChat>(|ctx, input| chat(ctx.state, input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
@@ -274,6 +278,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     };
     let brake = crate::conversation::brake_why(&state, &key);
     let session_name = state.sessions.get(&conversation.session).ok().and_then(|session| ::share::wire::clean_session(&session.name)).unwrap_or_default();
+    let project = state.sessions.get(&conversation.session).ok().and_then(|session| documents::project_of(&session));
+    let documents = project.map(|project| Arc::new(documents::SharedDocuments::new(project, input.documents == Some(true))));
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -315,8 +321,10 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             chat_rates: std::collections::HashMap::new(),
             host_lines: 0,
             chat_count: 0,
+            documents,
         },
     );
+    state.shares.look_at_documents(documents::Look::Share(id.clone()));
     publish_all(&mut state, [id.clone()]);
     let view = state.shares.view(&id).ok_or_else(|| not_found(&id));
     drop(state);
@@ -829,6 +837,17 @@ pub(crate) fn person_says_yes(state: &State, caller: Option<&Caller>) -> Result<
     Ok(by)
 }
 
+/// Refuses a call to show documents to the guests of a running share unless a person makes it, by the rule of `person_says_yes`: an Editor's
+/// message can reach the agent with no approval, and the agent can call ops, so a guest could else open the project to itself. The hub
+/// asks here too before it forwards the call.
+pub(crate) fn person_shows_documents(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> Result<(), RpcError> {
+    let (by, _) = decider(state, caller, on_behalf_of);
+    if by.kind != ShareDeciderKind::Person {
+        return Err(conflict("only a person at the host can show documents to the guests of a running share").hint("an agent can switch them off, and share.create takes documents for a new share"));
+    }
+    Ok(())
+}
+
 /// The `on_behalf_of` a hub sends with a `share.approve` or `share.reject` it forwards: the remote cannot see this daemon's caller and would
 /// record a person. The hub says who it is by the rule `decider` applies to the same call here, with this machine's name added to the
 /// agents it vouches for. A name the app gave is passed on as it is, as the hub would have recorded it. A person is none: the remote records one.
@@ -1090,6 +1109,23 @@ mod tests {
     fn forwarded(caller: Option<&Caller>, on_behalf_of: Option<ShareDecider>) -> Option<(ShareDeciderKind, String)> {
         let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
         forwarded_decider(&state, caller, on_behalf_of.as_ref(), "mac").map(|by| (by.kind, by.name))
+    }
+
+    #[test]
+    fn only_a_person_shows_documents_and_an_agent_a_claim_a_relay_or_a_forwarded_call_is_refused() {
+        let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        let verified = Caller { verified: true, ..Caller::free("s-1") };
+        let relayed = Caller { foreign_machine: Some("box".into()), ..Caller::free("s-1") };
+        for (caller, behalf, what) in [
+            (Some(verified), None, "an agent session"),
+            (Some(Caller::free("s-1")), None, "an unverified claim"),
+            (Some(relayed), None, "a call relayed from another machine"),
+            (None, agent_named("claude"), "an app call on an agent's behalf"),
+        ] {
+            let refused = person_shows_documents(&state, caller.as_ref(), behalf.as_ref()).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Conflict, "{what}");
+        }
+        person_shows_documents(&state, None, None).unwrap();
     }
 
     #[test]

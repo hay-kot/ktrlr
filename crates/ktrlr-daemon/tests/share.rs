@@ -16,7 +16,7 @@ use core_client::watch::Change;
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
-use share::wire::{EndReason, GuestMsg, HostMsg, PROTOCOL_VERSION, Row, RowKind};
+use share::wire::{EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart};
 use share::{Code, EndpointConfig, Link, LinkError, Mailbox, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, websocket_builder};
 use test_support::wait_for;
@@ -4902,4 +4902,417 @@ fn a_guest_frame_cannot_answer_a_permission_request_or_set_the_mode() {
     assert_eq!(view["status"], "blocked", "the agent still waits for the host's answer: {view}");
     h.marker(&mut conn, &shared, "host marker");
     assert!(!h.agent_input().contains("\"behavior\":\"allow\"") && !h.agent_input().contains("set_permission_mode"), "{}", h.agent_input());
+}
+
+const PROJECT: &str = "acme/shop";
+const SECRET: &str = "outside the project";
+
+/// A host whose shared session is a checkout of `acme/shop`, with a Drive folder for that repo.
+struct DocumentShare {
+    host: Host,
+    conn: Conn,
+    session: String,
+    folder: PathBuf,
+    looks: usize,
+}
+
+impl DocumentShare {
+    fn start() -> DocumentShare {
+        Self::start_stub(STUB_CLAUDE)
+    }
+
+    fn start_stub(stub: &str) -> DocumentShare {
+        let host = Host::start_stub(true, stub);
+        let mut conn = host.conn();
+        let root = host.dir.path().join("vault");
+        let folder = root.join(PROJECT);
+        std::fs::create_dir_all(folder.join("plans")).unwrap();
+        let file = host.paths.config_home.join("daemon.json");
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        config["drive"]["root"] = json!(root);
+        std::fs::write(&file, config.to_string()).unwrap();
+        let checkout = host.dir.path().join("shop");
+        std::fs::create_dir_all(&checkout).unwrap();
+        test_support::git(&checkout, &["init", "-q"]);
+        test_support::git(&checkout, &["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+        let created = conn.call("session.create", json!({"name": "Shop", "path": checkout.canonicalize().unwrap(), "agent": "claude", "wait": true})).unwrap();
+        let session = bare(created["id"].as_str().unwrap()).to_owned();
+        conn.call("conversation.switch", json!({"session": session, "view": "conversation"})).unwrap();
+        let mut share = DocumentShare { host, conn, session, folder, looks: 0 };
+        wait_for("the daemon reads the test's Drive", || share.conn.call("drive.projects", json!({"machine": "local"})).unwrap().to_string().contains(PROJECT));
+        share.write("plans/a.md", "# Plan A\n");
+        share
+    }
+
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        std::fs::write(self.folder.join(path), text).unwrap();
+    }
+
+    /// Has the daemon hear that the project changed: it deletes a file made for that.
+    fn look(&mut self) {
+        self.looks += 1;
+        let path = format!("look-{}.md", self.looks);
+        self.write(&path, "look");
+        self.conn.call("drive.delete", json!({"project": format!("local/drive/{PROJECT}"), "path": path})).unwrap();
+    }
+
+    fn create(&mut self, documents: Option<bool>) -> Value {
+        self.conn.call("share.create", json!({"session": self.session, "documents": documents})).unwrap()
+    }
+
+    fn let_in(&mut self, share: &Value, name: &str) -> (Guest, u8) {
+        let (mut guest, gid) = self.host.join(&mut self.conn, share, name);
+        self.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+        guest.welcomed_and_snapshot();
+        (guest, gid)
+    }
+
+    fn switch(&mut self, share: &Value, on: bool) -> Value {
+        self.conn.call("share.parts", json!({"share": share["id"], "documents": on})).unwrap()
+    }
+
+    /// Everything the guest hears up to a chat line the host says now, so what is not in it was not sent before the line.
+    fn heard_before_a_line(&mut self, share: &Value, guest: &mut Guest) -> Vec<HostMsg> {
+        self.looks += 1;
+        let line = format!("line {}", self.looks);
+        self.conn.call("share.chat", json!({"share": share["id"], "text": line})).unwrap();
+        guest.heard_until(|m| serde_json::to_string(m).unwrap().contains(&line))
+    }
+}
+
+impl Guest {
+    /// The next list that `pick` accepts, as `folder/name` to id.
+    fn list_until(&mut self, pick: impl Fn(&BTreeMap<String, String>) -> bool) -> BTreeMap<String, String> {
+        loop {
+            let heard = self.heard_until(|m| matches!(m, HostMsg::Documents { .. }));
+            let Some(HostMsg::Documents { documents, .. }) = heard.into_iter().last() else { unreachable!() };
+            let list = documents.into_iter().map(|d| (format!("{}/{}", d.folder, d.name).trim_start_matches('/').to_owned(), d.id)).collect();
+            if pick(&list) {
+                return list;
+            }
+        }
+    }
+
+    fn document(&mut self, id: &str) -> (String, Option<NoDocument>) {
+        let heard = self.heard_until(|m| matches!(m, HostMsg::Document { id: of, .. } if of == id));
+        let Some(HostMsg::Document { text, why, .. }) = heard.into_iter().last() else { unreachable!() };
+        (text, why)
+    }
+
+    fn open(&mut self, id: &str) -> (String, Option<NoDocument>) {
+        self.send(GuestMsg::OpenDocument { id: id.to_owned() });
+        self.document(id)
+    }
+}
+
+fn no_text(why: NoDocument) -> (String, Option<NoDocument>) {
+    (String::new(), Some(why))
+}
+
+fn tells_of_documents(heard: &[HostMsg]) -> bool {
+    heard.iter().any(|m| matches!(m, HostMsg::Documents { .. } | HostMsg::Document { .. }))
+}
+
+#[test]
+fn a_guest_lists_and_reads_the_projects_documents_and_gets_an_open_one_again_when_it_changes() {
+    let mut s = DocumentShare::start();
+    s.write("page.html", "<title>Page</title>");
+    s.write("notes.txt", "not a document");
+    let share = s.create(Some(true));
+    assert_eq!(share["documents"], true, "{share}");
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.list_until(|l| l.len() == 2);
+    assert_eq!(list.keys().collect::<Vec<_>>(), ["page.html", "plans/a.md"]);
+    assert!(list.values().all(|id| share::wire::valid_document_id(id)), "{list:?}");
+
+    assert_eq!(guest.open(&list["plans/a.md"]), ("# Plan A\n".into(), None));
+    assert_eq!(guest.open(&list["page.html"]), no_text(NoDocument::Html));
+    s.write("plans/a.md", "# Plan A, second\n");
+    s.look();
+    assert_eq!(guest.document(&list["plans/a.md"]), ("# Plan A, second\n".into(), None));
+
+    guest.send(GuestMsg::CloseDocument { id: list["plans/a.md"].clone() });
+    guest.send(GuestMsg::Chat { id: "c-1".into(), text: "closed it".into() });
+    guest.heard_until(|m| serde_json::to_string(m).unwrap().contains("closed it"));
+    s.write("plans/a.md", "# Plan A, the third version\n");
+    s.write("plans/b.md", "# B\n");
+    s.look();
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Documents { documents, .. } if documents.iter().any(|d| d.name == "b.md")));
+    assert!(!heard.iter().any(|m| matches!(m, HostMsg::Document { .. })), "a closed document is not sent: {heard:?}");
+}
+
+#[test]
+fn documents_are_off_unless_asked_and_a_switch_reaches_the_guest_at_once() {
+    let mut s = DocumentShare::start();
+    let share = s.create(None);
+    assert_eq!(share["documents"], false, "{share}");
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let heard = s.heard_before_a_line(&share, &mut guest);
+    assert!(!tells_of_documents(&heard), "{heard:?}");
+
+    assert_eq!(s.switch(&share, true)["documents"], true);
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Documents { .. }));
+    assert!(heard.iter().any(|m| matches!(m, HostMsg::About { parts, .. } if parts.contains(&SharePart::Documents))), "{heard:?}");
+    let Some(HostMsg::Documents { documents, .. }) = heard.last() else { unreachable!() };
+    let id = documents[0].id.clone();
+    assert_eq!(guest.open(&id).1, None);
+
+    s.switch(&share, false);
+    guest.heard_until(|m| matches!(m, HostMsg::About { parts, .. } if !parts.contains(&SharePart::Documents)));
+    s.write("plans/a.md", "# Changed while off\n");
+    s.look();
+    guest.send(GuestMsg::OpenDocument { id: id.clone() });
+    guest.send(GuestMsg::Chat { id: "c-1".into(), text: "asked while off".into() });
+    let heard = guest.heard_until(|m| serde_json::to_string(m).unwrap().contains("asked while off"));
+    let after = s.heard_before_a_line(&share, &mut guest);
+    assert!(!tells_of_documents(&heard) && !tells_of_documents(&after), "{heard:?} {after:?}");
+
+    s.switch(&share, true);
+    let list = guest.list_until(|_| true);
+    assert_ne!(list["plans/a.md"], id, "a switch back on makes new ids");
+    assert_eq!(guest.open(&id), no_text(NoDocument::Gone), "the id from before opens nothing");
+}
+
+#[test]
+fn a_link_out_of_the_project_is_not_listed_and_a_document_swapped_for_one_sends_nothing() {
+    let mut s = DocumentShare::start();
+    let outside = s.host.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("a.md"), SECRET).unwrap();
+    std::os::unix::fs::symlink(outside.join("a.md"), s.folder.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(&outside, s.folder.join("linked")).unwrap();
+    s.write("b.md", "# B\n");
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.list_until(|_| true);
+    assert_eq!(list.keys().collect::<Vec<_>>(), ["b.md", "plans/a.md"], "nothing a link leads to is listed");
+
+    // Swapped with no change told, so the ids still stand.
+    std::fs::remove_file(s.folder.join("b.md")).unwrap();
+    std::os::unix::fs::symlink(outside.join("a.md"), s.folder.join("b.md")).unwrap();
+    std::fs::rename(s.folder.join("plans"), s.folder.join("old")).unwrap();
+    std::os::unix::fs::symlink(&outside, s.folder.join("plans")).unwrap();
+    assert_eq!(guest.open(&list["b.md"]), no_text(NoDocument::Gone));
+    assert_eq!(guest.open(&list["plans/a.md"]), no_text(NoDocument::Gone));
+}
+
+#[test]
+fn an_id_opens_nothing_in_another_share_and_a_path_is_no_id() {
+    let mut s = DocumentShare::start();
+    let first = s.create(Some(true));
+    let (mut one, _) = s.let_in(&first, "One");
+    let theirs = one.list_until(|_| true)["plans/a.md"].clone();
+    s.conn.call("share.stop", json!({"share": first["id"]})).unwrap();
+
+    let second = s.create(Some(true));
+    let (mut two, _) = s.let_in(&second, "Two");
+    let own = two.list_until(|_| true)["plans/a.md"].clone();
+    assert_ne!(own, theirs);
+    assert_eq!(two.open(&theirs), no_text(NoDocument::Gone));
+    assert_eq!(two.open(&own).1, None, "the link stays");
+
+    two.send_value(&json!({"type": "open_document", "id": "plans/a.md"}));
+    let heard = two.heard_to_the_end();
+    assert!(!tells_of_documents(&heard), "a path ends the link: {heard:?}");
+}
+
+#[test]
+fn a_guest_at_the_door_opens_nothing_with_a_good_id() {
+    let mut s = DocumentShare::start();
+    let share = s.conn.call("share.create", json!({"session": s.session, "documents": true})).unwrap();
+    let (mut guest, gid) = s.host.join(&mut s.conn, &share, "Alex Kim");
+    guest.send(GuestMsg::OpenDocument { id: "d-1a2b3c4d".into() });
+    s.look();
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::Documents { .. }));
+    assert!(matches!(&heard[0], HostMsg::Welcome { .. }), "{heard:?}");
+    assert!(!heard.iter().any(|m| matches!(m, HostMsg::Document { .. })), "{heard:?}");
+}
+
+#[test]
+fn a_document_deleted_or_moved_while_open_is_gone_and_the_moved_one_gets_a_new_id() {
+    let mut s = DocumentShare::start();
+    s.write("b.md", "# B\n");
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.list_until(|l| l.len() == 2);
+    assert_eq!(guest.open(&list["b.md"]).1, None);
+    assert_eq!(guest.open(&list["plans/a.md"]).1, None);
+
+    let project = format!("local/drive/{PROJECT}");
+    s.conn.call("drive.delete", json!({"project": project, "path": "b.md"})).unwrap();
+    assert_eq!(guest.document(&list["b.md"]), no_text(NoDocument::Gone));
+    s.conn.call("drive.move", json!({"project": project, "path": "plans/a.md", "to": "moved.md"})).unwrap();
+    let moved = guest.heard_until(|m| matches!(m, HostMsg::Document { .. }));
+    let new = moved.iter().rev().find_map(|m| match m {
+        HostMsg::Documents { documents, .. } => documents.iter().find(|d| d.name == "moved.md").map(|d| d.id.clone()),
+        _ => None,
+    });
+    assert!(matches!(moved.last(), Some(HostMsg::Document { id, why: Some(NoDocument::Gone), .. }) if *id == list["plans/a.md"]), "{moved:?}");
+    let new = new.expect("the new list came before the old id was gone");
+    assert!(!list.values().any(|id| *id == new));
+    assert_eq!(guest.open(&new), ("# Plan A\n".into(), None));
+    assert_eq!(guest.open(&list["plans/a.md"]), no_text(NoDocument::Gone));
+}
+
+#[test]
+fn a_document_over_the_limit_or_past_a_frame_says_too_big_and_one_that_is_no_text_unreadable() {
+    let mut s = DocumentShare::start();
+    s.write("big.md", "a".repeat(share::wire::MAX_DOCUMENT_BYTES + 1));
+    s.write("wide.md", "\u{1}".repeat(share::wire::MAX_DOCUMENT_BYTES / 2));
+    s.write("bytes.md", [0xff, 0xfe, 0x00]);
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.list_until(|l| l.len() == 4);
+    assert_eq!(guest.open(&list["big.md"]), no_text(NoDocument::TooBig));
+    assert_eq!(guest.open(&list["wide.md"]), no_text(NoDocument::TooBig));
+    assert_eq!(guest.open(&list["bytes.md"]), no_text(NoDocument::Unreadable));
+    assert_eq!(guest.open(&list["plans/a.md"]).1, None, "the link stays");
+}
+
+#[test]
+fn a_session_without_a_repo_has_no_documents_to_share() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let share = conn.call("share.create", json!({"session": shared, "documents": true})).unwrap();
+    assert!(share.get("documents").is_none(), "{share}");
+    let refused = conn.call("share.parts", json!({"share": share["id"], "documents": true})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(kind(&conn.call("share.parts", json!({"share": share["id"]})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("share.parts", json!({"share": "sh-none", "documents": true})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn a_joined_share_lists_and_reads_the_hosts_documents_and_drops_them_when_they_go_off() {
+    let mut s = DocumentShare::start();
+    s.write("plans/a.md", "---\ntitle: The plan\n---\n# Plan A\n");
+    s.write("page.html", "<title>Page</title>");
+    let guest = Host::start_joining(&s.host);
+    let mut gconn = guest.conn();
+    let mut events = guest.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    let share = s.create(Some(true));
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let early = gconn.call("share.joined_document", json!({"joined": joined, "document": "d-1"})).unwrap_err();
+    assert_eq!(kind(&early), "conflict", "{early}");
+    let (gid, _) = s.host.asking(&mut s.conn, share["id"].as_str().unwrap(), "Alex Kim");
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+
+    let view = joined_until(&mut gconn, &joined, |v| v["documents_revision"].as_u64().unwrap() > 0);
+    assert!(view["parts"].as_array().unwrap().contains(&json!("documents")), "{view}");
+    let list = gconn.call("share.joined_documents", json!({"joined": joined})).unwrap();
+    assert_eq!((list["machine"].as_str(), list["documents"].as_array().unwrap().len()), (Some("local"), 2), "{list}");
+    let of = |list: &Value, name: &str| list["documents"].as_array().unwrap().iter().find(|d| d["name"] == name).unwrap().clone();
+    let plan = of(&list, "a.md");
+    assert_eq!((plan["title"].as_str(), plan["folder"].as_str(), plan["kind"].as_str()), (Some("The plan"), Some("plans"), Some("markdown")), "{plan}");
+
+    let read = |conn: &mut Conn, id: &Value| conn.call("share.joined_document", json!({"joined": joined, "document": id})).unwrap();
+    assert_eq!(read(&mut gconn, &of(&list, "page.html")["id"])["state"], "html");
+    assert_eq!(read(&mut gconn, &plan["id"])["state"], "loading");
+    let came = events.event_matching(|kind, _| kind == "share.joined.document");
+    assert_eq!((came["document"].clone(), came["machine"].as_str()), (plan["id"].clone(), Some("local")), "{came}");
+    let text = read(&mut gconn, &plan["id"]);
+    assert_eq!((text["state"].as_str(), text["body"].as_str(), text["front_matter"]["title"].as_str()), (Some("ready"), Some("# Plan A\n"), Some("The plan")), "{text}");
+
+    s.write("plans/a.md", "# Plan A, changed\n");
+    s.look();
+    until_showing("the open document changes by itself", || read(&mut gconn, &plan["id"]), |d| d["body"] == "# Plan A, changed\n");
+    let missing = gconn.call("share.joined_document", json!({"joined": joined, "document": "plans/a.md"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+
+    s.switch(&share, false);
+    joined_until(&mut gconn, &joined, |v| !v["parts"].as_array().unwrap().contains(&json!("documents")));
+    assert_eq!(gconn.call("share.joined_documents", json!({"joined": joined})).unwrap()["documents"], json!([]));
+    let gone = gconn.call("share.joined_document", json!({"joined": joined, "document": plan["id"]})).unwrap_err();
+    assert_eq!(kind(&gone), "conflict", "{gone}");
+}
+
+#[test]
+fn only_a_person_switches_documents_on_for_a_running_share_and_anyone_switches_them_off() {
+    let mut s = DocumentShare::start_stub(&stub_that_shows_its_env());
+    let env = test_support::wait_for_some("the agent wrote its session and token", || {
+        let text = std::fs::read_to_string(s.host.paths.config_home.join("bin/claude.env")).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    let share = s.create(None);
+    let mut agent = Conn::connect(&s.host.paths.socket);
+    agent.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
+    let mut claimant = Conn::connect(&s.host.paths.socket);
+    claimant.call("hello", json!({"caller": env[0]})).unwrap();
+    let on = json!({"share": share["id"], "documents": true});
+    let mut on_behalf = on.clone();
+    on_behalf["on_behalf_of"] = json!({"kind": "agent", "name": "claude"});
+    for (conn, input, who) in [(&mut agent, &on, "an agent session"), (&mut claimant, &on, "an unverified claim"), (&mut s.host.conn(), &on_behalf, "the app for an agent")] {
+        let refused = conn.call("share.parts", input.clone()).unwrap_err();
+        assert_eq!(kind(&refused), "conflict", "{who}: {refused}");
+    }
+    assert_eq!(s.conn.call("share.show", json!({"share": share["id"]})).unwrap()["documents"], false, "the refused calls changed nothing");
+
+    assert_eq!(s.switch(&share, true)["documents"], true);
+    let off = agent.call("share.parts", json!({"share": share["id"], "documents": false})).unwrap();
+    assert_eq!(off["documents"], false, "{off}");
+}
+
+#[test]
+fn a_drive_root_behind_a_link_is_shared_and_a_project_folder_that_is_a_link_says_why_it_is_not() {
+    let mut s = DocumentShare::start();
+    let root = s.host.dir.path().join("vault");
+    let real = s.host.dir.path().join("elsewhere");
+    std::fs::rename(&root, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &root).unwrap();
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.list_until(|l| l.contains_key("plans/a.md"));
+    assert_eq!(guest.open(&list["plans/a.md"]).1, None);
+
+    let away = s.host.dir.path().join("away");
+    std::fs::rename(real.join(PROJECT), &away).unwrap();
+    std::os::unix::fs::symlink(&away, real.join(PROJECT)).unwrap();
+    assert_eq!(guest.open(&list["plans/a.md"]), no_text(NoDocument::Gone));
+    s.switch(&share, false);
+    s.switch(&share, true);
+    let id = share["id"].as_str().unwrap();
+    let view = share_until(&mut s.conn, id, |v| v["documents_problem"].is_string());
+    assert!(view["documents_problem"].as_str().unwrap().contains("acme/shop is a symlink"), "{view}");
+    guest.list_until(|l| l.is_empty());
+}
+
+#[test]
+fn a_burst_of_writes_sends_an_open_document_at_most_once_a_second_and_ends_on_the_newest_text() {
+    let mut s = DocumentShare::start();
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let id = guest.list_until(|_| true)["plans/a.md"].clone();
+    let begun = std::time::Instant::now();
+    assert_eq!(guest.open(&id).1, None);
+    for n in 0..40 {
+        s.write("plans/a.md", format!("# Version {n}\n{}", "x".repeat(n)));
+        s.look();
+    }
+    let mut texts = 0;
+    loop {
+        texts += 1;
+        if guest.document(&id).0.starts_with("# Version 39\n") {
+            break;
+        }
+    }
+    let seconds = begun.elapsed().as_secs(); // timing: the pause between two sends is what this checks
+    assert!(texts <= seconds + 1, "{texts} texts in {seconds} s");
+}
+
+#[test]
+fn the_documents_stay_those_of_the_repo_the_share_was_made_with() {
+    let mut s = DocumentShare::start();
+    let other = s.host.dir.path().join("vault/acme/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("other.md"), "# Other\n").unwrap();
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    guest.list_until(|l| l.contains_key("plans/a.md"));
+    test_support::git(&s.host.dir.path().join("shop"), &["remote", "set-url", "origin", "git@github.com:acme/other.git"]);
+    s.switch(&share, false);
+    s.switch(&share, true);
+    assert_eq!(guest.list_until(|_| true).keys().collect::<Vec<_>>(), ["plans/a.md"]);
 }

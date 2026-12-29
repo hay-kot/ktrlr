@@ -206,6 +206,7 @@ impl Hosted {
         if !lines.is_empty() {
             out.push(HostMsg::ChatHistory { lines });
         }
+        self.tell_documents_to(&guest.open_documents, out);
     }
 
     fn waiting_of(&self, guest: u8) -> usize {
