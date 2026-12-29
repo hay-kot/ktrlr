@@ -25,12 +25,21 @@ pub const MAX_OPEN_DOCUMENTS: usize = 16;
 /// The largest document that goes to a guest, in bytes. One that passes `MAX_FRAME` only once it is written as JSON is too big as well.
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
+/// The longest comment in a thread, in bytes of UTF-8, and the longest quote it can be on, in characters. As Ktrlr Cloud's.
+pub const MAX_THREAD_TEXT_BYTES: usize = 8 * 1024;
+pub const MAX_QUOTE_CHARS: usize = 2_000;
+/// The most comments one thread holds, and the most text in them, in bytes: a thread always fits one frame.
+pub const MAX_THREAD_COMMENTS: usize = 200;
+pub const MAX_THREAD_BYTES: usize = 256 * 1024;
+/// The most threads a share holds, on all its documents.
+pub const MAX_THREADS: usize = 500;
+
 /// The longest chat line, in bytes of UTF-8.
 pub const MAX_CHAT_BYTES: usize = 1000;
 
 /// The largest frame a host reads from a guest, far below `MAX_FRAME`: a host decodes a guest's frame whole before it checks it, and a frame
-/// of nested JSON takes many times its size while it decodes. The largest honest frame is a proposal of `MAX_PROPOSAL_BYTES` control
-/// characters, which JSON writes six bytes each: about 49 KiB (`every_honest_guest_frame_fits_the_guest_limit`).
+/// of nested JSON takes many times its size while it decodes. The largest honest frame is a comment of `MAX_THREAD_TEXT_BYTES` control
+/// characters, which JSON writes six bytes each, on a quote of `MAX_QUOTE_CHARS`: about 57 KiB (`every_honest_guest_frame_fits_the_guest_limit`).
 pub const MAX_GUEST_FRAME: u32 = 64 * 1024;
 
 /// The longest guest name, in characters.
@@ -163,6 +172,45 @@ pub enum GuestMsg {
     CloseDocument {
         id: String,
     },
+    /// A comment on a passage of a document the guest has open. `req` is the guest's own name for the request, which the host's `ThreadAnswer`
+    /// says again. `quote` is the passage as the guest's window shows it and `line` where it is in the text, both only to find it in the
+    /// host's file. No frame about a thread names its author: that is the guest of the connection. A guest sends these only while its
+    /// `can` lists `Comment`, and `SendThreads` only with `SendThreads`: an older host ends the link on them.
+    StartThread {
+        req: String,
+        document: String,
+        quote: String,
+        line: u32,
+        text: String,
+    },
+    Reply {
+        req: String,
+        thread: String,
+        text: String,
+    },
+    EditComment {
+        req: String,
+        thread: String,
+        comment: String,
+        text: String,
+    },
+    DeleteComment {
+        req: String,
+        thread: String,
+        comment: String,
+    },
+    ResolveThread {
+        req: String,
+        thread: String,
+        resolved: bool,
+    },
+    /// The open threads of a document go to the agent. `seen` is the highest revision this guest was sent for the document, so nothing it
+    /// did not see goes along.
+    SendThreads {
+        req: String,
+        document: String,
+        seen: u64,
+    },
     Leave,
 }
 
@@ -184,6 +232,8 @@ pub enum WireError {
         "the answer names no ask of A-Z, a-z, 0-9, _ and - up to {MAX_PROPOSAL_ID_CHARS} characters, answers over {MAX_ANSWER_QUESTIONS} questions or {MAX_ANSWER_PICKS} picks for one, or holds over {MAX_PROPOSAL_BYTES} bytes of text"
     )]
     Answer,
+    #[error("an id of a thread, a comment or a request is empty, over {MAX_PROPOSAL_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -")]
+    ThreadId,
 }
 
 /// The most questions one `GuestMsg::Answer` answers.
@@ -234,9 +284,37 @@ pub fn valid_task_id(id: &str) -> bool {
     valid_proposal_id(id)
 }
 
+/// An id of a thread, a comment or a request about one, by the rule of a proposal id.
+pub fn valid_thread_id(id: &str) -> bool {
+    valid_proposal_id(id)
+}
+
+/// A comment as both sides keep it: without the characters that hide or reorder words. None when nothing of it shows or it is over
+/// `MAX_THREAD_TEXT_BYTES`.
+pub fn clean_comment(text: &str) -> Option<String> {
+    let kept: String = shown_chars(text).collect();
+    (text.len() <= MAX_THREAD_TEXT_BYTES && !is_blank(&kept)).then_some(kept)
+}
+
 impl GuestMsg {
+    /// The request id of a frame about threads.
+    pub fn thread_request(&self) -> Option<&str> {
+        match self {
+            GuestMsg::StartThread { req, .. }
+            | GuestMsg::Reply { req, .. }
+            | GuestMsg::EditComment { req, .. }
+            | GuestMsg::DeleteComment { req, .. }
+            | GuestMsg::ResolveThread { req, .. }
+            | GuestMsg::SendThreads { req, .. } => Some(req),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), WireError> {
         let bounded = |s: &str, max: usize| !s.trim().is_empty() && s.chars().count() <= max;
+        if self.thread_request().is_some_and(|req| !valid_thread_id(req)) {
+            return Err(WireError::ThreadId);
+        }
         match self {
             GuestMsg::Hello { version, .. } if *version != PROTOCOL_VERSION => Err(WireError::Version(*version)),
             GuestMsg::Hello { share: Some(share), .. } if !bounded(share, MAX_SHARE_ID_CHARS) => Err(WireError::ShareId),
@@ -245,6 +323,9 @@ impl GuestMsg {
             GuestMsg::Chat { id, text } if !valid_proposal_id(id) || is_blank(text) || text.len() > MAX_CHAT_BYTES => Err(WireError::Chat),
             GuestMsg::OpenDocument { id } | GuestMsg::CloseDocument { id } if !valid_document_id(id) => Err(WireError::DocumentId),
             GuestMsg::Answer { ask, answers, message, .. } if !answer_fits(ask, answers, message.as_deref()) => Err(WireError::Answer),
+            GuestMsg::StartThread { document, .. } | GuestMsg::SendThreads { document, .. } if !valid_document_id(document) => Err(WireError::DocumentId),
+            GuestMsg::Reply { thread, .. } | GuestMsg::ResolveThread { thread, .. } if !valid_thread_id(thread) => Err(WireError::ThreadId),
+            GuestMsg::EditComment { thread, comment, .. } | GuestMsg::DeleteComment { thread, comment, .. } if !valid_thread_id(thread) || !valid_thread_id(comment) => Err(WireError::ThreadId),
             _ => Ok(()),
         }
     }
@@ -400,6 +481,112 @@ pub enum HostMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
+    /// The threads of a document this guest has open, in parts as `Documents` is: `from` 0 starts a new list, whole once `total` threads
+    /// came. It can come before the document's text. `revision` is the highest one the list holds: a `ThreadChanged` that is not newer
+    /// is in it already.
+    Threads {
+        document: String,
+        revision: u64,
+        from: usize,
+        total: usize,
+        threads: Vec<Thread>,
+    },
+    /// One thread of an open document as it stands, with the one comment that is new, was edited or was deleted.
+    ThreadChanged {
+        document: String,
+        head: ThreadHead,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<ThreadComment>,
+    },
+    ThreadGone {
+        document: String,
+        thread: String,
+    },
+    /// The answer to a request about a thread, for the guest that made it: `why` when it was refused. `waiting` says a send waits for the
+    /// host, and a second answer follows when that is decided.
+    ThreadAnswer {
+        req: String,
+        #[serde(default)]
+        waiting: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<ThreadRefused>,
+    },
+}
+
+/// A thread on a passage of a document: its head, and its comments oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thread {
+    pub head: ThreadHead,
+    pub comments: Vec<ThreadComment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadHead {
+    pub id: String,
+    /// Rises with each change of the thread.
+    pub revision: u64,
+    /// The passage as the host's file has it, without the marks that start a line.
+    pub quote: String,
+    /// Where the passage starts in the file, from 1.
+    pub line: u32,
+    /// The document changed and no longer has the passage; `line` is where it was.
+    #[serde(default)]
+    pub outdated: bool,
+    pub by: ThreadAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<ThreadAuthor>,
+    /// The agent has everything people wrote in it.
+    #[serde(default)]
+    pub sent: bool,
+}
+
+/// `at` is in milliseconds since 1970, by the host's clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadComment {
+    pub id: String,
+    pub by: ThreadAuthor,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    pub at: u64,
+    #[serde(default)]
+    pub edited: bool,
+    /// Taken away, and `text` is empty. Only a thread's first comment stays so, while others follow it.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// Who wrote, by the host's word. No `guest` is the host's side: its person, or an agent when `agent` is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadAuthor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<GuestId>,
+    pub name: String,
+    #[serde(default)]
+    pub agent: bool,
+}
+
+/// Why a request about a thread did not go through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadRefused {
+    /// The document, the thread or the comment is not there for this guest. The host does not say which, nor whether it ever was.
+    Gone,
+    NotAllowed,
+    /// The passage is not in the file as it is now.
+    DocumentChanged,
+    /// The comment is empty or over `MAX_THREAD_TEXT_BYTES`, or the quote is empty or over `MAX_QUOTE_CHARS`.
+    TooLong,
+    TooMany,
+    TooFast,
+    /// Every thread with something new is on its way to the agent already.
+    AlreadyWaiting,
+    NothingNew,
+    /// The host turned a send down.
+    TurnedDown,
+    /// A send went out and did not reach the agent.
+    NotDelivered,
+    #[serde(other)]
+    Other,
 }
 
 /// One document of the list. `folder` is where it is in the project (`plans/old`, empty at the top) and `name` its file name. A guest reads
@@ -566,6 +753,10 @@ pub enum Can {
     Typing,
     /// Answer the agent's questions and command approvals (`GuestMsg::Answer`).
     Answer,
+    /// Start threads on documents, reply, edit and delete its own comments, and resolve and reopen the threads it started.
+    Comment,
+    /// Send the open threads of a document to the agent.
+    SendThreads,
     #[serde(other)]
     Other,
 }
@@ -583,7 +774,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 21] = [
+const HOST_MSG_TYPES: [&str; 25] = [
     "welcome",
     "denied",
     "snapshot",
@@ -605,6 +796,10 @@ const HOST_MSG_TYPES: [&str; 21] = [
     "task",
     "level",
     "answered",
+    "threads",
+    "thread_changed",
+    "thread_gone",
+    "thread_answer",
 ];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
@@ -790,17 +985,19 @@ mod tests {
             GuestMsg::Propose { id: id.clone(), text: control(MAX_PROPOSAL_BYTES) },
             GuestMsg::Withdraw { id: id.clone() },
             GuestMsg::Typing { on: false },
-            GuestMsg::Chat { id, text: control(MAX_CHAT_BYTES) },
+            GuestMsg::Chat { id: id.clone(), text: control(MAX_CHAT_BYTES) },
             GuestMsg::Stop,
             GuestMsg::OpenDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::CloseDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
+            GuestMsg::StartThread { req: id.clone(), document: "d".repeat(MAX_DOCUMENT_ID_CHARS), quote: "\u{1F600}".repeat(MAX_QUOTE_CHARS), line: u32::MAX, text: control(MAX_THREAD_TEXT_BYTES) },
+            GuestMsg::EditComment { req: id.clone(), thread: id.clone(), comment: id, text: control(MAX_THREAD_TEXT_BYTES) },
             GuestMsg::Leave,
             widest_answer(),
         ];
         let sizes: Vec<usize> = honest.iter().map(|msg| serde_json::to_vec(msg).unwrap().len()).collect();
         assert!(honest.iter().all(|msg| msg.validate().is_ok()));
         let largest = *sizes.iter().max().unwrap();
-        assert!(largest == sizes[1] || largest == sizes[sizes.len() - 1], "a proposal or an answer is the largest: {sizes:?}");
+        assert!(largest == sizes[8] || largest == sizes[sizes.len() - 1], "a comment on the longest quote or an answer is the largest: {sizes:?}");
         assert!(largest > 48 * 1024 && largest <= MAX_GUEST_FRAME as usize, "{sizes:?}");
     }
 
@@ -1026,7 +1223,9 @@ mod tests {
         // What v0.1.355 knows. It reads any other type as a frame to skip, which `from_frame` still does.
         let before = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
         assert!(
-            HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..before.len() + 6] == ["chat_history", "about", "documents", "document", "tasks", "task"],
+            HOST_MSG_TYPES[..before.len()] == before
+                && HOST_MSG_TYPES[before.len()..]
+                    == ["chat_history", "about", "documents", "document", "tasks", "task", "level", "answered", "threads", "thread_changed", "thread_gone", "thread_answer"],
             "all are new types, so an older guest skips them"
         );
         assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
@@ -1093,6 +1292,101 @@ mod tests {
         let newer = json!({"type": "tasks", "tasks": [{"id": "k-1", "title": "T", "state": "in_review", "owner": "Sam"}]});
         assert!(matches!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::Tasks { tasks, left_out: 0 }) if tasks[0].state == TaskState::Other));
         assert_eq!(serde_json::from_value::<SharePart>(json!("tasks")).unwrap(), SharePart::Tasks);
+    }
+
+    fn thread() -> Thread {
+        let sam = ThreadAuthor { guest: Some(GuestId(2)), name: "Sam".into(), agent: false };
+        let head = ThreadHead { id: "k3f9".into(), revision: 7, quote: "the fields".into(), line: 9, outdated: false, by: sam.clone(), resolved_by: None, sent: false };
+        Thread { head, comments: vec![ThreadComment { id: "c1".into(), by: sam, text: "Same order?".into(), at: 5, edited: false, deleted: false }] }
+    }
+
+    #[test]
+    fn thread_frames_round_trip_and_a_newer_hosts_words_read_as_other() {
+        let Thread { head, comments } = thread();
+        let sam = json!({"guest": 2, "name": "Sam", "agent": false});
+        let list = HostMsg::Threads { document: "d-1".into(), revision: 7, from: 0, total: 1, threads: vec![thread()] };
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({"type": "threads", "document": "d-1", "revision": 7, "from": 0, "total": 1, "threads": [{
+                "head": {"id": "k3f9", "revision": 7, "quote": "the fields", "line": 9, "outdated": false, "by": sam, "sent": false},
+                "comments": [{"id": "c1", "by": sam, "text": "Same order?", "at": 5, "edited": false, "deleted": false}],
+            }]})
+        );
+        let changed = HostMsg::ThreadChanged { document: "d-1".into(), head: head.clone(), comment: Some(comments[0].clone()) };
+        let resolved =
+            HostMsg::ThreadChanged { document: "d-1".into(), head: ThreadHead { resolved_by: Some(ThreadAuthor { guest: None, name: "claude".into(), agent: true }), ..head }, comment: None };
+        let gone = HostMsg::ThreadGone { document: "d-1".into(), thread: "k3f9".into() };
+        let answer = HostMsg::ThreadAnswer { req: "r1".into(), waiting: false, why: Some(ThreadRefused::Gone) };
+        for msg in [list, changed, resolved, gone, answer] {
+            assert_eq!(HostMsg::from_frame(serde_json::to_value(&msg).unwrap()).unwrap(), Some(msg));
+        }
+        let newer = json!({"type": "thread_answer", "req": "r1", "why": "on_holiday", "extra": 1});
+        assert_eq!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::ThreadAnswer { req: "r1".into(), waiting: false, why: Some(ThreadRefused::Other) }));
+        assert_eq!(serde_json::from_value::<Vec<Can>>(json!(["comment", "send_threads"])).unwrap(), [Can::Comment, Can::SendThreads]);
+    }
+
+    #[test]
+    fn a_guests_thread_frame_names_no_author_and_its_ids_are_checked() {
+        let (req, document, thread, comment, text) = ("r1", "d-1", "k3f9", "c1", "hi");
+        let frames = [
+            json!({"type": "start_thread", "req": req, "document": document, "quote": "q", "line": 9, "text": text}),
+            json!({"type": "reply", "req": req, "thread": thread, "text": text}),
+            json!({"type": "edit_comment", "req": req, "thread": thread, "comment": comment, "text": text}),
+            json!({"type": "delete_comment", "req": req, "thread": thread, "comment": comment}),
+            json!({"type": "resolve_thread", "req": req, "thread": thread, "resolved": true}),
+            json!({"type": "send_threads", "req": req, "document": document, "seen": 7}),
+        ];
+        for frame in frames {
+            let msg: GuestMsg = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&msg).unwrap(), frame);
+            assert_eq!((msg.validate(), msg.thread_request()), (Ok(()), Some(req)), "{frame}");
+            for field in ["name", "by", "author", "role", "guest", "path", "agent"] {
+                let mut forged = frame.clone();
+                forged[field] = json!("Jo");
+                assert!(serde_json::from_value::<GuestMsg>(forged).is_err(), "{frame} takes no {field}");
+            }
+            for id in ["req", "document", "thread", "comment"] {
+                for bad in ["", "../a", "a.b", "a b", "\u{202e}a", &"i".repeat(65)] {
+                    let mut broken = frame.clone();
+                    if broken.get(id).is_some() {
+                        broken[id] = json!(bad);
+                        assert!(serde_json::from_value::<GuestMsg>(broken).unwrap().validate().is_err(), "{id} {bad:?}");
+                    }
+                }
+            }
+        }
+        let long = GuestMsg::Reply { req: "r1".into(), thread: "k3f9".into(), text: "x".repeat(MAX_THREAD_TEXT_BYTES + 1) };
+        assert_eq!(long.validate(), Ok(()), "a long comment is refused by the host's answer, and the link stays");
+    }
+
+    #[test]
+    fn a_comment_keeps_its_lines_and_loses_what_hides_words() {
+        assert_eq!(clean_comment("a\n\n- b\u{202e}\u{1b}[31m").as_deref(), Some("a\n\n- b[31m"));
+        assert_eq!(clean_comment(" \u{200b}\n"), None);
+        assert!(clean_comment(&"x".repeat(MAX_THREAD_TEXT_BYTES)).is_some() && clean_comment(&"x".repeat(MAX_THREAD_TEXT_BYTES + 1)).is_none());
+    }
+
+    #[test]
+    fn the_largest_thread_fits_one_frame() {
+        let Thread { mut head, comments } = thread();
+        let name = "\u{1F600}".repeat(MAX_NAME_CHARS);
+        head.quote = "\u{1F600}".repeat(MAX_QUOTE_CHARS);
+        let comment = ThreadComment {
+            text: "\"".repeat(MAX_THREAD_BYTES / MAX_THREAD_COMMENTS),
+            at: u64::MAX,
+            by: ThreadAuthor { name, ..comments[0].by.clone() },
+            id: "i".repeat(MAX_PROPOSAL_ID_CHARS),
+            ..comments[0].clone()
+        };
+        let list = HostMsg::Threads {
+            document: "d".repeat(MAX_DOCUMENT_ID_CHARS),
+            revision: u64::MAX,
+            from: MAX_THREADS,
+            total: MAX_THREADS,
+            threads: vec![Thread { head, comments: vec![comment; MAX_THREAD_COMMENTS] }],
+        };
+        let bytes = serde_json::to_vec(&list).unwrap().len();
+        assert!(bytes < crate::MAX_FRAME as usize, "{bytes} bytes");
     }
 
     #[test]
