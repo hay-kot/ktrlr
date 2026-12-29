@@ -17700,7 +17700,7 @@ fn executable(path: &Path, text: &str) -> PathBuf {
 /// Runs a script the test just wrote, before a step with a time limit does. macOS scans each new executable on its first run, one at a
 /// time for the whole Mac, so under load that run alone can outlast the step's limit, and the step runs again only at its next interval.
 fn first_run(script: &mut Command) {
-    assert!(script.output().unwrap().status.success(), "{script:?}");
+    assert!(spawn::output(script.stdin(std::process::Stdio::null())).unwrap().status.success(), "{script:?}");
 }
 
 /// Slice 9's done-when: Hayden's feed and printing work as plugins. Feed brings `ktrl-feed` on PATH and the `agent-feed` skill;
