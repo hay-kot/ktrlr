@@ -61,8 +61,16 @@ pub(crate) fn note_read(inner: &Inner, id: &str) {
 
 /// Whether `message` is a late answer that is owed again now, because its agent stopped before it read it.
 pub(crate) fn owe_again(state: &mut State, message: &str) -> bool {
-    let id = message.strip_prefix(&late_answer_start("")).and_then(|rest| rest.split(':').next()).filter(|id| !id.is_empty());
-    id.is_some_and(|id| [Delivery::Sending, Delivery::Sent].into_iter().any(|from| move_on(state, id, from, Delivery::Owed)))
+    ask_of(message).is_some_and(|id| [Delivery::Sending, Delivery::Sent].into_iter().any(|from| move_on(state, id, from, Delivery::Owed)))
+}
+
+/// Whether `message` is a late answer.
+pub(crate) fn is_late_answer(message: &str) -> bool {
+    ask_of(message).is_some()
+}
+
+fn ask_of(message: &str) -> Option<&str> {
+    message.strip_prefix(&late_answer_start(""))?.split(':').next().filter(|id| !id.is_empty())
 }
 
 fn move_on(state: &mut State, id: &str, from: Delivery, to: Delivery) -> bool {

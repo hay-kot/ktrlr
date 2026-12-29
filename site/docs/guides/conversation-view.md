@@ -144,7 +144,7 @@ Queued messages wait in a strip above the box, one row each, oldest first. The s
 
 To change the order, drag a row. Or press <kbd>Tab</kbd> until a row has focus, then press <kbd>Option</kbd>+<kbd>Up</kbd> or <kbd>Option</kbd>+<kbd>Down</kbd>. On Linux and Windows, use <kbd>Alt</kbd>. On a focused row, <kbd>Enter</kbd> edits the message and <kbd>Delete</kbd> removes it.
 
-Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once. The queue goes on when the next turn ends by itself, or press **Send now** to send a message.
+Ktrlr writes one queued message each time a turn ends, in order. **Stop** keeps the queue. Ktrlr does not start the next message at once. The queue goes on when the next turn ends by itself, or press **Send now** to send a message. An answer to a question the agent did not wait for goes out after a Stop too, but its turn does not start the queue again.
 
 A new effort for Claude, or a new mode for Codex, needs a new agent process. If messages are queued and you did not stop the queue, Ktrlr starts that process at once and the queue goes on. Otherwise your next message starts it.
 

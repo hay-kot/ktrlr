@@ -3434,7 +3434,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         }
         conversation.pending.push(Pending { id: id.clone(), began, draft, runs, way: tickets.last().cloned().map_or(Way::Held, Way::Sent) });
         // Only the end of a replay tells whether a held message begins a turn, or waits for one behind the stop that ended it.
-        if began && !waits_for_replay {
+        if began && !waits_for_replay && !crate::late_answers::is_late_answer(&input.text) {
             queue::set_stopped(&mut state, &slot.key, false);
         }
         // The agent says that it left only once the command ran, and a message sent before that goes to the new conversation.
@@ -5012,6 +5012,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     }
     let conversation = state.conversations.by_key.get_mut(key).expect("it was there above");
     let mut began_at = None;
+    let mut queue_goes_on = false;
     // The stop is not for the turn that a held message begins, only for what the agent asked outside of one.
     if was_stopped && begins_one && !sent.loads_again() {
         for (request, asked) in conversation.asking.clone() {
@@ -5044,6 +5045,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
             conversation.status = ConversationStatus::Working;
         }
         began_at = conversation.turn_started_at.filter(|_| conversation.pending.iter().any(begins));
+        queue_goes_on = conversation.pending.iter().any(|p| begins(p) && !crate::late_answers::is_late_answer(&p.draft.text));
         // They go out now, after all that the replay brought back.
         let held = conversation.pending.iter().filter(|p| matches!(p.way, Way::Held));
         let rows: HashSet<String> = held.flat_map(|p| p.runs.iter().map(|run| run.row.clone()).chain([p.id.clone()])).collect();
@@ -5061,8 +5063,10 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     let handed_back = std::mem::take(&mut conversation.handed_back);
     let gone = queue::put_back(inner, &mut state, key, handed_back);
     note_gone(&state, key, &gone);
-    if let Some(at) = began_at {
+    if queue_goes_on {
         queue::set_stopped(&mut state, key, false);
+    }
+    if let Some(at) = began_at {
         // The end of an earlier turn in the replay used up the snapshot from the send.
         turn_changes::begin_unsent(inner, &state, key, at);
     }

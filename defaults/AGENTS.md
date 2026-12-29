@@ -4238,7 +4238,7 @@ unavailable (exit 5) with the reason and both paths.
   a message that starts with `Late answer to <ask id>` and has each question,
   its answer and the note. The message never goes into a permission prompt or
   over a draft, and its first line says whether the person or an agent
-  answered. With the session stopped it waits for the next start; with the
+  answered. Prompts the person held back with Stop stay in the queue. With the session stopped it waits for the next start; with the
   session gone nothing is sent. Without `answer_follows` no message comes, as
   for an ask about another session or from outside a session's agent: read it
   with `ktrl ask wait`. An agent in a terminal that reports no status gets no

@@ -29885,10 +29885,10 @@ fn an_answer_after_a_stopped_turn_goes_out() {
     delivered(&h, &asked_and_answered(&h, &claude, "claude", "Ship it?"));
 }
 
-/// The person answered a question. The prompts they held back with Stop stay held until that message is with the agent, as for one they type.
+/// The person answered a question. That does not ask for the prompts they held back with Stop, as a message they type does.
 #[cfg(unix)]
 #[test]
-fn a_late_answer_goes_before_the_prompts_of_a_stopped_queue() {
+fn a_late_answer_leaves_the_prompts_of_a_stopped_queue_held() {
     let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
     let (id, acp) = queue_acp(&h, "stopped-queue");
     let mut conn = h.conn();
@@ -29900,6 +29900,43 @@ fn a_late_answer_goes_before_the_prompts_of_a_stopped_queue() {
     asked_and_answered(&h, &id, "gemini", "Ship it?");
     wait_until("a second prompt", || read_prompts(&acp).len() >= 2);
     assert!(read_prompts(&acp)[1].starts_with("Late answer to"), "{:?}", read_prompts(&acp));
+    end_turn(&acp, 2);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+
+    // A queue that went on would have written "two" before this.
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_until("the typed message", || read_prompts(&acp).len() >= 3);
+    assert_eq!(read_prompts(&acp)[2], "three");
+    end_turn(&acp, 3);
+    wait_until("the queue to go on after it", || read_prompts(&acp).len() >= 4);
+    assert_eq!(read_prompts(&acp)[3], "two");
+}
+
+/// The answer starts the agent here, so it is held until the agent is ready and only then begins its turn.
+#[cfg(unix)]
+#[test]
+fn a_late_answer_that_waits_for_a_starting_agent_leaves_a_stopped_queue_held() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let (id, acp) = queue_acp(&h, "stopped-start");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    queue_up(&mut conn, &id, "q-two", "two");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("gemini")), "Ship it?", json!({}));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
+    // The new process counts its prompts from 1 again.
+    end_turn(&acp, 1);
+    conn.call("session.start", json!({"session": id})).unwrap();
+    // A second prompt would be "two", or this one.
+    wait_until("the late answer", || read_prompts(&acp).len() >= 2);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_until("the typed message", || read_prompts(&acp).len() >= 3);
+    let prompts = read_prompts(&acp);
+    assert!(prompts[1].starts_with("Late answer to") && prompts[2] == "three", "{prompts:?}");
 }
 
 /// claude reports `done` after a turn, and core refuses a send "if idle" for it.
