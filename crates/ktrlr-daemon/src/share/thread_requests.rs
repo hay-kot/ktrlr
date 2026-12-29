@@ -777,10 +777,13 @@ pub(super) fn found_on_diff(
 
 fn look_diff(inner: &Inner, share: &str, path: &str) {
     let (diff, threads) = {
-        let state = inner.state();
-        let Some(hosted) = state.shares.hosted.get(share) else { return };
-        let Some(diff) = hosted.diff.clone() else { return };
-        (diff, hosted.threads.clone())
+        let mut state = inner.state();
+        let Some((diff, threads)) = state.shares.hosted.get(share).and_then(|hosted| Some((hosted.diff.clone()?, hosted.threads.clone()))) else {
+            // No look again either: a look handed over for a share without its diff would wait for ever.
+            state.shares.diff_looked_at(share, path);
+            return;
+        };
+        (diff, threads)
     };
     let found = found_on_diff(&threads, &diff, path, &read_files);
     let mut state = inner.state();

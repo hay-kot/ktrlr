@@ -716,7 +716,9 @@ fn a_git_failure_keeps_the_threads_where_they_were_and_looks_again_later() {
     d.rig.shares.diff_looked_at("sh-1", FORM);
     d.rig.shares.look_at_diff_again(u64::MAX / 2);
     assert!(d.rig.work.try_recv().is_err(), "a read that worked ends the looks again");
-    assert!(!d.diff_threads()[0].head.outdated);
+
+    d.rig.hosted().threads.held().place_at(&Board::Diff(FORM.into()), &found, 20_000);
+    assert!(d.diff_threads()[0].head.outdated, "unlike a failed read, a file without text outdates the thread");
 }
 
 #[test]

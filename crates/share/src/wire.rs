@@ -289,16 +289,17 @@ fn answer_fits(ask: &str, answers: &BTreeMap<String, Vec<String>>, message: Opti
 /// Whether `text` shows nothing: only whitespace, control and format characters, and the fillers that render blank (Hangul fillers,
 /// braille blank). `str::trim` keeps most of these, so a message of them would pass an emptiness check and show the host an empty box.
 pub fn is_blank(text: &str) -> bool {
-    text.chars().all(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(c,
-                '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{115f}' | '\u{1160}'
-                | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
-                | '\u{e0100}'..='\u{e01ef}')
-    })
+    text.chars().all(|c| c.is_whitespace() || c.is_control() || draws_nothing(c))
+}
+
+/// A character that draws nothing: a soft hyphen, a zero-width or direction mark, a blank filler, a variation selector or a tag.
+fn draws_nothing(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{115f}' | '\u{1160}'
+        | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+        | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// A proposal id: 1 to `MAX_PROPOSAL_ID_CHARS` of `A-Z a-z 0-9 _ -`. Ids are shown to the host and typed into `ktrl share approve`, so
@@ -326,9 +327,10 @@ pub fn valid_thread_id(id: &str) -> bool {
 pub const MAX_ASK_REASON_CHARS: usize = 500;
 
 /// An agent's reason for an ask as the host and its guests show it: its own words as plain text on one line, without the characters that
-/// hide or reorder words, cut to `MAX_ASK_REASON_CHARS` with an ellipsis. None when nothing of it shows.
+/// hide or reorder words or draw nothing (tags can carry words no one sees), cut to `MAX_ASK_REASON_CHARS` with an ellipsis. None when
+/// nothing of it shows.
 pub fn clean_ask_reason(text: &str) -> Option<String> {
-    let plain: String = shown_chars(text).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    let plain: String = shown_chars(text).filter(|&c| !draws_nothing(c)).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
     let words = plain.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     if is_blank(&words) {
         return None;
@@ -1830,6 +1832,7 @@ mod tests {
     fn an_agents_reason_is_one_plain_line_and_clipped() {
         assert_eq!(clean_ask_reason("  Run the tests\n\nto check   the fix\t "), Some("Run the tests to check the fix".to_owned()));
         assert_eq!(clean_ask_reason("ok\u{202E}txt.exe\u{200B}\u{1b}[31m"), Some("oktxt.exe[31m".to_owned()), "nothing that hides or reorders words");
+        assert_eq!(clean_ask_reason("ok\u{E0041}\u{E0042}\u{AD}\u{2028}fine"), Some("ok fine".to_owned()), "no tag that carries hidden words");
         assert_eq!(clean_ask_reason(" \n\u{200B} "), None);
         let long = clean_ask_reason(&"word ".repeat(400)).unwrap();
         assert_eq!(long.chars().count(), MAX_ASK_REASON_CHARS);

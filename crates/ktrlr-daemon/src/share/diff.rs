@@ -887,6 +887,8 @@ fn read_share(inner: &Arc<Inner>, share: &str) {
         hosted.diff_moved(&moved);
         moved_share |= moved.held_moved;
         for path in hosted.diff_threads_to_look(&moved) {
+            // A file that changed starts its count of failed reads over.
+            state.shares.diff_looked_at(share, &path);
             state.shares.hand_thread_work_over(ThreadWork::LookDiff { share: share.to_owned(), path });
         }
     }

@@ -713,9 +713,9 @@ pub fn part_switch(name: &'static str, selector: String, switch: ui::Switch) -> 
     div().flex().flex_none().items_center().gap(z(space::ROW)).text_size(z(tokens::text::BODY)).child(name).child(div().flex().flex_none().debug_selector(move || selector.clone()).child(switch))
 }
 
-/// A tooltip keeps the line breaks it is given and makes none of its own.
 /// Why a held file without lines cannot be shown to guests.
 const HELD_WITHOUT_LINES: &str = "It has no lines to check, so it cannot be shown to guests";
+/// A tooltip keeps the line breaks it is given and makes none of its own.
 const TASKS_TIP: &str =
     "The tasks assigned to this session and everything under them.\nTexts and comments go over as written, earlier ones too.\nA task the session picks up later goes over by itself.";
 

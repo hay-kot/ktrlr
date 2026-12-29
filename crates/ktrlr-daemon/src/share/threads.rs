@@ -522,6 +522,7 @@ impl Threads {
             let Some(found) = found.get(&thread.id) else { continue };
             let (line, span, outdated) = match found {
                 Some(spot) => {
+                    // The kinds only shape the agent's text, which a send writes as they are then: no revision, so guests hear nothing.
                     if !spot.kinds.is_empty() {
                         thread.kinds.clone_from(&spot.kinds);
                     }

@@ -4369,7 +4369,6 @@ pub(crate) fn refusal_words_for_test(note: &str) -> String {
     refusal_words(note)
 }
 
-/// Who settled an ask that someone other than the host answered: a guest through a share. The host's own answers carry no name.
 /// Why the agent asks, in its own words (codex's `reason`), as a line under the call while it asks. Labelled as the agent's, so it never reads as
 /// ktrlr's. The daemon keeps it to one plain line.
 fn ask_reason(id: &str, tool: &Value) -> Option<Stateful<Div>> {
@@ -4388,6 +4387,7 @@ fn ask_reason(id: &str, tool: &Value) -> Option<Stateful<Div>> {
     )
 }
 
+/// Who settled an ask that someone other than the host answered: a guest through a share. The host's own answers carry no name.
 fn answered_by_words(tool: &Value) -> Option<String> {
     let name = crate::sharing::state::clean_text(tool["answered_by"]["name"].as_str()?);
     match tool["status"].as_str() {
