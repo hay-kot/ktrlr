@@ -2256,7 +2256,9 @@ doesn't show.
   takes no key: a chip under the composer ("1 question"), or one line over a
   terminal. A click or `conversation.questions {pane?, shown?}` opens the card.
   While it is open and the composer is empty it takes the keys above, Left and
-  Right step through several asks, and Esc folds it. A dim row in the feed
+  Right step through several asks, and Esc folds it. It keeps the keys when the
+  agent stops for something else, and a line above it says so, with Show. Opened
+  by an agent's command, it takes keys after a click. A dim row in the feed
   marks where the agent asked, and the late answer shows as a message with the
   question under it.
 - `conversation.add_files {pane?, paths}` attaches files of this computer

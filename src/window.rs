@@ -10159,7 +10159,7 @@ impl AppWindow {
                 self.answer(r);
             }
             "conversation.questions" => {
-                let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.questions_act(a["shown"].as_bool(), window, cx)));
+                let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.questions_act(a["shown"].as_bool(), person, window, cx)));
                 self.answer(r);
             }
             "terminal.quote" => {

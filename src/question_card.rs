@@ -225,11 +225,6 @@ impl Place {
     fn floats(self) -> bool {
         matches!(self, Place::OverTerminal | Place::OverChat)
     }
-
-    /// Whether the card has the keys only while its owner arms it.
-    fn is_armed_by_owner(self) -> bool {
-        matches!(self, Place::List | Place::OverChat)
-    }
 }
 
 /// The field for a typed answer.
@@ -290,7 +285,7 @@ pub struct QuestionCard {
     replying: bool,
     /// Where the keyboard goes back to when the note or reply field closes.
     return_focus: Option<FocusHandle>,
-    /// Whether the owner's keys reach this card, where the owner says so (`Place::is_armed_by_owner`): only then does it show them.
+    /// Whether the owner's keys reach this card: only then does it show them. The owner turns it off while another card has them.
     armed: bool,
     /// A call for this ask is on its way, so the card takes no second answer.
     sending: bool,
@@ -764,8 +759,8 @@ impl Render for QuestionCard {
         let (replying, sending) = (self.replying, self.sending);
         // Over a terminal the terminal has the keys.
         let numbered = self.place != Place::OverTerminal;
-        // A card its owner arms shows its numbers only while armed, and none shows while a reply is open. They keep their room, so nothing moves.
-        let keys_work = numbered && (!self.place.is_armed_by_owner() || self.armed);
+        // None shows while a reply is open. They keep their room, so nothing moves.
+        let keys_work = numbered && self.armed;
         if self.place == Place::List && self.armed {
             card = card.border_color(c("pane_focus"));
         }

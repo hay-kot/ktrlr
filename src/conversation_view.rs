@@ -1925,7 +1925,7 @@ impl ConversationView {
             None => (false, key),
         };
         let keystroke = Keystroke { modifiers: Modifiers { shift, ..Modifiers::default() }, key: name.to_owned(), ..Keystroke::default() };
-        Ok(json!({ "taken": self.ask_key(&keystroke, window, cx) }))
+        Ok(json!({ "taken": card.update(cx, |card, cx| card.key(&keystroke, window, cx)) }))
     }
 
     #[cfg(test)]
@@ -2649,7 +2649,10 @@ impl ConversationView {
                 .child(div().flex_1().min_w_0().truncate().child(line))
                 .into_any_element();
         };
-        self.question_entity(id, &request, questions, cx).into_any_element()
+        let has_keys = !self.later(cx).read(cx).is_open();
+        let card = self.question_entity(id, &request, questions, cx);
+        card.update(cx, |card, cx| card.set_armed(has_keys, cx));
+        card.into_any_element()
     }
 
     /// The card of `request`, made on first use. Answer sends every question's answer in one `conversation.answer`, and
@@ -2787,19 +2790,29 @@ impl ConversationView {
         })
     }
 
-    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` the agent waits on, else the open
-    /// card of one it does not wait on.
+    /// Whether the agent waits on the person: a question, a permission or a plan in the transcript, or a `ktrl ask`.
+    fn agent_waits(&self, cx: &App) -> bool {
+        let asking = |item: &Value| item["tool"]["status"] == "asking";
+        !self.asks.read(cx).is_empty() || daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.iter().any(asking)))
+    }
+
+    /// The card the person answers now: the open card of a question the agent does not wait on, which lies over the others, else the
+    /// agent's open question, else the oldest `ktrl ask` the agent waits on.
     fn waiting_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
+        if let Some(card) = self.later(cx).update(cx, |later, cx| later.open_card(cx)) {
+            return Some(card);
+        }
         if let Some((item, request, questions)) = self.open_ask() {
             return Some(self.question_entity(&item, &request, questions, cx));
         }
-        self.asks.update(cx, |asks, cx| asks.first_card(cx)).or_else(|| self.later(cx).update(cx, |later, cx| later.keyed_card(cx)))
+        self.asks.update(cx, |asks, cx| asks.first_card(cx))
     }
 
     /// The waiting card's keys while the composer is empty ([`QuestionCard::key`]). Returns whether it took the key.
     fn ask_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(card) = self.waiting_card(cx) else { return false };
-        card.update(cx, |card, cx| card.key(keystroke, window, cx))
+        let later = self.later(cx);
+        let card = if later.read(cx).is_open() { later.update(cx, |later, cx| later.keyed_card(cx)) } else { self.waiting_card(cx) };
+        card.is_some_and(|card| card.update(cx, |card, cx| card.key(keystroke, window, cx)))
     }
 
     fn remeasure_item(&mut self, id: &str) {
@@ -3616,7 +3629,7 @@ impl ConversationView {
             chip.cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
                 .on_click(cx.listener(move |this, _, window, cx| match menu {
-                    ChipMenu::Questions => this.toggle_questions(window, cx),
+                    ChipMenu::Questions => this.toggle_questions(true, window, cx),
                     _ => this.toggle_menu(menu, cx),
                 }))
                 .into_any_element()

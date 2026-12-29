@@ -29,17 +29,18 @@ impl ConversationView {
             return true;
         }
         if composer.is_focused(window) {
-            later.update(cx, |later, cx| later.set_open(false, cx));
+            later.update(cx, |later, cx| later.set_open(false, true, cx));
             return true;
         }
         false
     }
 
-    pub(super) fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `by_person`: a click or a key opens it, so the keyboard comes along. An agent's command leaves the keyboard where the person has it.
+    pub(super) fn toggle_questions(&mut self, by_person: bool, window: &mut Window, cx: &mut Context<Self>) {
         let later = self.later(cx);
         self.chip_menu = None;
-        later.update(cx, |later, cx| later.set_open(!later.is_open(), cx));
-        if later.read(cx).is_open() {
+        later.update(cx, |later, cx| later.set_open(!later.is_open(), by_person, cx));
+        if by_person && later.read(cx).is_open() {
             window.focus(&self.focus_target(cx), cx);
         }
         cx.notify();
@@ -47,9 +48,9 @@ impl ConversationView {
 
     /// `conversation.questions`: shows or folds the card of the questions that hold nothing up (toggles without `shown`) and answers
     /// what waits.
-    pub(crate) fn questions_act(&mut self, shown: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    pub(crate) fn questions_act(&mut self, shown: Option<bool>, by_person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
         if shown != Some(self.later(cx).read(cx).is_open()) {
-            self.toggle_questions(window, cx);
+            self.toggle_questions(by_person, window, cx);
         }
         let later = self.later(cx);
         let later = later.read(cx);
@@ -71,8 +72,8 @@ impl ConversationView {
         if !later.read(cx).is_open() {
             return None;
         }
-        let blocking = self.open_ask().is_some() || !self.asks.read(cx).is_empty();
-        later.update(cx, |later, cx| later.yield_keys(blocking, cx));
+        let covers = self.agent_waits(cx);
+        later.update(cx, |later, cx| later.set_covers(covers, cx));
         let anchor = self.anchors.bounds(COMPOSER_ANCHOR)?;
         let room = (anchor.top() - self.feed_bounds.get().top() - z(ui::popover::GAP + ui::popover::MARGIN)).max(z(DIM_ROW));
         let card = div().id("conversation-questions-card").debug_selector(|| "conversation-questions-card".into()).occlude().w(anchor.size.width).max_h(room).overflow_y_scroll().child(later);
@@ -255,19 +256,136 @@ mod tests {
         ask(session, "bb22", "pending", false);
         reads(&view, cx);
         assert!(cx.debug_bounds("question-card-bb22").is_some());
+        press(cx, "1 enter");
+        assert_eq!(sent(cx), [answer("bb22", "A")]);
+    }
+
+    #[gpui::test]
+    fn the_open_card_keeps_the_keys_and_says_that_it_covers_a_question_the_agent_waits_on(cx: &mut gpui::TestAppContext) {
+        const COVERS: &str = "ask-later-covers";
+        let session = "s-later-covers";
+        let (view, cx) = pane(cx, session);
+        ask(session, "va1", "pending", true);
+        reads(&view, cx);
         click(cx, CHIP);
+        let open = cx.debug_bounds("question-card-va1").unwrap();
+        assert!(cx.debug_bounds(COVERS).is_none());
+
+        ask(session, "vb22", "pending", false);
+        reads(&view, cx);
+        redraw(cx);
+        assert!(cx.debug_bounds(COVERS).is_some_and(|line| line.bottom() <= open.top()));
+        assert_eq!(cx.debug_bounds("question-card-va1").unwrap(), open, "nothing moves under the pointer");
+        let blocking_has_keys = |cx: &mut VisualTestContext| view.update(cx, |view, cx| view.asks.update(cx, |asks, cx| asks.first_card(cx).unwrap().read(cx).armed()));
+        assert!(!blocking_has_keys(cx), "it shows no numbers");
         press(cx, "2 enter");
-        assert_eq!(sent(cx), [answer("bb22", "B")]);
-        click(cx, "question-option-ba1-0-0");
-        click(cx, "question-answer-ba1");
-        assert_eq!(sent(cx), [answer("ba1", "A")], "the mouse still answers the open one");
+        assert_eq!(sent(cx), [answer("va1", "B")], "a key on its way goes to the card the person sees");
+
+        click(cx, COVERS);
+        assert!(cx.debug_bounds(CARD).is_none());
+        redraw(cx);
+        assert!(blocking_has_keys(cx));
+        press(cx, "1 enter");
+        assert_eq!(sent(cx), [answer("vb22", "A")]);
+    }
+
+    #[gpui::test]
+    fn the_open_card_says_that_it_covers_a_permission(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-permission";
+        let (view, cx) = pane(cx, session);
+        ask(session, "pa1", "pending", true);
+        reads(&view, cx);
+        click(cx, CHIP);
+        let tool = json!({"name": "Bash", "kind": "shell", "status": "asking", "request": "r1", "input": {"command": "make"}});
+        daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "t1", "kind": "tool", "tool": tool}]}));
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        assert!(cx.debug_bounds("ask-later-covers").is_some());
+    }
+
+    #[gpui::test]
+    fn only_an_answer_that_went_through_gives_the_next_question_the_keys(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-refused";
+        let (view, cx) = pane(cx, session);
+        for id in ["xa1", "xb22", "xc333", "xd4444"] {
+            ask(session, id, "pending", true);
+        }
+        reads(&view, cx);
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        let reply = |id: &str, reply: Result<(), String>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ask_card::reply_for_test(id, reply, cx));
+            redraw(cx);
+        };
+        let key_is_the_composers = |why: &str, cx: &mut VisualTestContext| {
+            press(cx, "2");
+            assert_eq!(typed(&view, cx), "2", "{why}");
+            press(cx, "backspace");
+        };
+        click(cx, CHIP);
+        press(cx, "1 enter");
+        assert_eq!(sent(cx), [answer("xa1", "A")]);
+        reply("xa1", Err("the daemon is away".into()), cx);
+        ask(session, "xa1", "withdrawn", true);
+        reads(&view, cx);
+        key_is_the_composers("refused before it left", cx);
+
+        click(cx, "question-text-xb22");
+        press(cx, "1 enter");
+        ask(session, "xb22", "answered", true);
+        reads(&view, cx);
+        key_is_the_composers("not known yet", cx);
+        reply("xb22", Err("already answered".into()), cx);
+        key_is_the_composers("refused after it left", cx);
+
+        click(cx, "question-text-xc333");
+        press(cx, "1 enter");
+        ask(session, "xc333", "answered", true);
+        reads(&view, cx);
+        reply("xc333", Ok(()), cx);
+        sent(cx);
+        press(cx, "2 enter");
+        assert_eq!(sent(cx), [answer("xd4444", "B")]);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_goes_to_the_composer_when_the_card_it_is_in_leaves(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-left";
+        let (view, cx) = pane(cx, session);
+        ask(session, "la1", "pending", true);
+        reads(&view, cx);
+        click(cx, CHIP);
+        press(cx, "3");
+        cx.simulate_input("a vi");
+        let in_composer = |cx: &mut VisualTestContext| view.update_in(cx, |view, window, cx| view.focus_target(cx).is_focused(window));
+        assert!(!in_composer(cx));
+        ask(session, "la1", "withdrawn", true);
+        reads(&view, cx);
+        assert!(in_composer(cx));
+    }
+
+    #[gpui::test]
+    fn a_command_of_an_agent_opens_the_card_and_takes_no_keyboard(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-agent";
+        let (view, cx) = pane(cx, session);
+        ask(session, "ga1", "pending", true);
+        reads(&view, cx);
+        cx.update(|window, cx| window.blur(cx));
+        view.update_in(cx, |view, window, cx| view.questions_act(Some(true), false, window, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds(CARD).is_some());
+        assert!(!view.update_in(cx, |view, window, cx| view.focus_target(cx).is_focused(window)));
+        view.update_in(cx, |view, window, cx| window.focus(&view.focus_target(cx), cx));
+        press(cx, "2");
+        assert_eq!(typed(&view, cx), "2");
+        let acted = view.update_in(cx, |view, window, cx| view.question_act(&json!({"key": "1"}), window, cx));
+        assert_eq!(acted, Ok(json!({"taken": true})), "the card on screen is the one the command means");
     }
 
     #[gpui::test]
     fn the_command_shows_folds_and_lists(cx: &mut gpui::TestAppContext) {
         let session = "s-later-command";
         let (view, cx) = pane(cx, session);
-        let act = |shown, cx: &mut VisualTestContext| view.update_in(cx, |view, window, cx| view.questions_act(shown, window, cx));
+        let act = |shown, cx: &mut VisualTestContext| view.update_in(cx, |view, window, cx| view.questions_act(shown, true, window, cx));
         assert_eq!(act(Some(true), cx), json!({"shown": false, "questions": []}), "nothing to open");
         ask(session, "ca1", "pending", true);
         reads(&view, cx);
@@ -275,6 +393,17 @@ mod tests {
         assert_eq!((&open["shown"], &open["questions"][0]["id"]), (&json!(true), &json!("ca1")));
         assert_eq!(act(Some(true), cx)["shown"], true);
         assert_eq!(act(Some(false), cx)["shown"], false);
+    }
+
+    #[gpui::test]
+    fn a_late_answer_to_a_question_of_two_lines_draws(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-two-lines";
+        let (view, cx) = pane(cx, session);
+        let late = json!({"id": "u2", "kind": "user", "text": LATE.replace("store?", "store?\nIt holds the counters.")});
+        daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Add limits"}, late]}));
+        view.update(cx, |_, cx| cx.notify());
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-bubble-u2").is_some());
     }
 
     const LATE: &str = "Late answer to ask-1: the person answered your question.\n\nQuestion: Which store?\nAnswer: Join table\n\nNote: with an index";

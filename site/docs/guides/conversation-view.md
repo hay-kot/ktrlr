@@ -303,7 +303,7 @@ The agent goes on or ends its turn, so its question does not take your keys:
 | <kbd>Left</kbd> and <kbd>Right</kbd> | Go to the question before or after, when more than one waits |
 | <kbd>Esc</kbd> | Folds the card and answers nothing |
 
-A second click on the chip also folds the card. While the message box has text, every key except <kbd>Esc</kbd> goes to your message. Over a terminal the keys stay with the terminal, so click the answer. If the agent also waits on another question, that card has the keys.
+A second click on the chip also folds the card. While the message box has text, every key except <kbd>Esc</kbd> goes to your message. Over a terminal the keys stay with the terminal, so click the answer. If the agent stops for another question or a permission while the card is open, a line above the card says so. Click **Show** on it to fold the card and see what the agent waits for.
 
 In the conversation, a dim row such as **Asked you: Remove the old menu too?** marks where the agent asked. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message. The message shows as your answer, with the question under it.
 

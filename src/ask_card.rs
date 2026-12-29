@@ -132,10 +132,12 @@ pub struct LaterAsks {
     /// Whether the person knows which ask is shown. An ask that left by itself brings another one under their hands, and a key on
     /// its way must not answer that one.
     armed: bool,
-    /// Another card has the owner's keys.
-    yields_keys: bool,
-    /// The shown ask, once the person sent something for it.
-    settled_here: Option<String>,
+    /// The agent waits on something this card can cover.
+    covers: bool,
+    /// The ask the person sent something for last, and whether the daemon took it.
+    sent: Option<(String, bool)>,
+    /// The shown ask left before the reply to its call came. Only a call that went through gives the next card the keys.
+    awaiting: Option<String>,
 }
 
 /// The shown card went, by a step, a fold or its end: its fields can hold the keyboard still.
@@ -145,7 +147,7 @@ impl EventEmitter<LeftCard> for LaterAsks {}
 
 impl LaterAsks {
     fn new(asks: Vec<Value>, place: Place) -> Self {
-        LaterAsks { asks, cards: HashMap::new(), place, open: false, at: 0, armed: false, yields_keys: false, settled_here: None }
+        LaterAsks { asks, cards: HashMap::new(), place, open: false, at: 0, armed: false, covers: false, sent: None, awaiting: None }
     }
 
     pub fn asks(&self) -> &[Value] {
@@ -156,9 +158,11 @@ impl LaterAsks {
         self.open
     }
 
-    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+    /// `by_person`: the keys go to the card. One that a command opened waits for a click or a step.
+    pub fn set_open(&mut self, open: bool, by_person: bool, cx: &mut Context<Self>) {
         let open = open && !self.asks.is_empty();
-        self.armed = open;
+        self.armed = open && by_person;
+        self.awaiting = None;
         if self.open != open {
             self.leave_card(cx);
             self.open = open;
@@ -180,8 +184,10 @@ impl LaterAsks {
         let still = shown.as_ref().and_then(|shown| asks.iter().position(|ask| id_of(ask) == *shown));
         if still.is_none() {
             self.leave_card(cx);
-            self.armed &= shown.is_some() && self.settled_here == shown;
-            self.settled_here = None;
+            let sent = self.sent.take().filter(|(ask, _)| Some(ask) == shown.as_ref());
+            let taken = matches!(sent, Some((_, true)));
+            self.awaiting = sent.filter(|_| self.armed && !taken).map(|(ask, _)| ask);
+            self.armed &= taken;
         }
         self.at = still.unwrap_or(self.at).min(asks.len().saturating_sub(1));
         self.open &= !asks.is_empty();
@@ -195,14 +201,24 @@ impl LaterAsks {
         if at != self.at {
             self.leave_card(cx);
         }
-        (self.at, self.armed) = (at, true);
+        (self.at, self.armed, self.awaiting) = (at, true, None);
         cx.notify();
     }
 
-    /// While `yields`, the open card shows no keys and takes none.
-    pub fn yield_keys(&mut self, yields: bool, cx: &mut Context<Self>) {
-        if self.yields_keys != yields {
-            self.yields_keys = yields;
+    fn replied(&mut self, ask: &str, ok: bool, cx: &mut Context<Self>) {
+        if self.awaiting.take_if(|awaited| awaited == ask).is_some() {
+            self.armed |= ok && self.open;
+            cx.notify();
+        } else if self.sent.as_ref().is_some_and(|(sent, _)| sent == ask) {
+            self.sent = ok.then(|| (ask.to_owned(), true));
+        }
+    }
+
+    /// Whether the agent waits on something the open card can cover. The card says so and keeps the keys: the person sees this one, and
+    /// another card under their hands would take a key meant for it.
+    pub fn set_covers(&mut self, covers: bool, cx: &mut Context<Self>) {
+        if self.covers != covers {
+            self.covers = covers;
             cx.notify();
         }
     }
@@ -215,7 +231,7 @@ impl LaterAsks {
 
     /// The open card, when the owner's keys are for it.
     pub fn keyed_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
-        (self.armed && !self.yields_keys).then(|| self.open_card(cx)).flatten()
+        self.armed.then(|| self.open_card(cx)).flatten()
     }
 
     fn card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
@@ -226,8 +242,12 @@ impl LaterAsks {
         let card = card_of(ask, self.place, cx, |this: &mut Self, card, call, cx| match call {
             Some(call) => {
                 let ask = call.ask.clone();
-                if send(card, call, cx, |_, _| {}) {
-                    this.settled_here = Some(ask);
+                let (later, asked) = (cx.weak_entity(), ask.clone());
+                let replied = move |ok: bool, cx: &mut App| {
+                    let _ = later.update(cx, |this, cx| this.replied(&asked, ok, cx));
+                };
+                if send(card, call, cx, replied) {
+                    this.sent = Some((ask, false));
                 }
             }
             None => cx.notify(),
@@ -246,7 +266,7 @@ impl LaterAsks {
 impl Render for LaterAsks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let turn = (self.asks.len() > 1).then_some((self.at, self.asks.len()));
-        let armed = self.armed && !self.yields_keys;
+        let armed = self.armed;
         let card = self.open_card(cx);
         if let Some(card) = &card {
             card.update(cx, |card, cx| {
@@ -260,16 +280,25 @@ impl Render for LaterAsks {
                 cx.notify();
             }
         });
-        div().on_mouse_down(MouseButton::Left, arm).children(card)
+        let covers = (self.covers && card.is_some()).then(|| {
+            let words = "The agent waits for you on something else".to_owned();
+            line("ask-later-covers", words, "Show").on_click(cx.listener(|this, _, _, cx| this.set_open(false, true, cx)))
+        });
+        div().flex().flex_col().gap(z(ROW_GAP)).children(covers).child(div().on_mouse_down(MouseButton::Left, arm).children(card))
     }
 }
 
 /// The one line over a terminal for the asks that hold nothing up. A click opens their card above it, and folds it again.
 fn later_line(count: usize, open: bool, later: &Entity<LaterAsks>) -> impl IntoElement + use<> {
     let later = later.clone();
+    line("ask-later-line", format!("{} for you, not blocking", count_words(count)), if open { "Hide" } else { "Show" })
+        .on_click(move |_, _, cx| later.update(cx, |later, cx| later.set_open(!open, true, cx)))
+}
+
+fn line(id: &'static str, words: String, action: &'static str) -> Stateful<Div> {
     div()
-        .id("ask-later-line")
-        .debug_selector(|| "ask-later-line".into())
+        .id(id)
+        .debug_selector(move || id.into())
         .flex()
         .items_center()
         .gap(z(ROW_GAP))
@@ -284,9 +313,8 @@ fn later_line(count: usize, open: bool, later: &Entity<LaterAsks>) -> impl IntoE
         .cursor_pointer()
         .hover(|s| s.text_color(c("foreground")))
         .child(ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON))
-        .child(div().flex_1().min_w_0().truncate().child(format!("{} for you, not blocking", count_words(count))))
-        .child(div().flex_none().child(if open { "Hide" } else { "Show" }))
-        .on_click(move |_, _, cx| later.update(cx, |later, cx| later.set_open(!open, cx)))
+        .child(div().flex_1().min_w_0().truncate().child(words))
+        .child(div().flex_none().child(action))
 }
 
 /// "1 question", "2 questions": how many asks wait, for the chip and the line.
@@ -490,11 +518,15 @@ impl Render for AskCards {
         let line = (self.shape == Shape::Oldest && count > 0).then(|| later_line(count, open, &self.later));
         // One card at a time over a terminal: the one the person opened, and the agent's own is back once they fold it.
         if line.is_some() && open {
+            self.later.update(cx, |later, cx| later.set_covers(!shown.is_empty(), cx));
             return column.child(self.later.clone()).children(line);
         }
         for ask in &shown {
             let card = self.card(ask, cx);
-            card.update(cx, |card, cx| card.set_more(more, cx));
+            card.update(cx, |card, cx| {
+                card.set_more(more, cx);
+                card.set_armed(!open, cx);
+            });
             column = column.child(card);
         }
         column.children(line)

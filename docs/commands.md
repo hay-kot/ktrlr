@@ -286,7 +286,7 @@ Experimental (feature conversation). Show or hide the background shells popover 
 
 ## `conversation.questions`
 
-Experimental (feature conversation). Open or fold the card of the questions an agent asked and went on without (ktrl ask create --wait 0) in a conversation pane (default: the focused one, else the only one), as a click on its question chip does: shown true or false, else it toggles. The open card takes conversation.question's keys, and left and right step to another question. With no question it stays folded. Answers { shown, questions: [{ id, questions }] }.
+Experimental (feature conversation). Open or fold the card of the questions an agent asked and went on without (ktrl ask create --wait 0) in a conversation pane (default: the focused one, else the only one), as a click on its question chip does: shown true or false, else it toggles. The open card takes conversation.question's keys, and left and right step to another question. Opened by an agent it leaves the person's keyboard where it is and takes their keys after a click. With no question it stays folded. Answers { shown, questions: [{ id, questions }] }.
 
 | Argument | Required |
 |---|---|
