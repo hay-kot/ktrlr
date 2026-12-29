@@ -333,7 +333,8 @@ impl Hosted {
         let author = self.guests.iter().find(|g| g.id == guest).ok_or(ThreadRefused::Gone)?;
         let (author_name, sees_from) = (author.name.clone(), author.threads_from);
         let (under_way, takes) = (self.under_way(None), |id| self.takes_words_of(id));
-        let scope = Scope { sees_from, takes: &takes, under_way: &under_way };
+        let shown = |board: &Board| self.board_shown(board, None);
+        let scope = Scope { sees_from, takes: &takes, under_way: &under_way, shown: &shown };
         let sending = self.with_named(&board, |named| self.threads.held().to_send(named, seen, &scope))?;
         let made = self.used_ids.values().filter(|by| **by == guest).count();
         if self.waiting_of(guest) >= MAX_WAITING_PER_GUEST || made >= MAX_PROPOSALS_PER_GUEST {
@@ -455,16 +456,16 @@ impl Hosted {
     fn written_again(&self, id: &str, guest: u8, by_role: bool) -> Option<Sending> {
         let sending = &self.sendings.get(id)?.sending;
         let sees_from = self.guests.iter().find(|g| g.id == guest)?.threads_from;
-        let (under_way, takes) = (HashSet::new(), |id| self.takes_words_of(id));
-        self.with_named(&sending.board, |named| self.threads.held().write_again(sending, named, by_role, &Scope { sees_from, takes: &takes, under_way: &under_way }))
+        let (under_way, takes, shown) = (HashSet::new(), |id| self.takes_words_of(id), |board: &Board| self.board_shown(board, None));
+        self.with_named(&sending.board, |named| self.threads.held().write_again(sending, named, by_role, &Scope { sees_from, takes: &takes, under_way: &under_way, shown: &shown }))
     }
 
     /// Whether send `id` may still go as it was written: the documents are on, and every comment in it is there and of a guest whose words
     /// may go. True for a proposal that is no send.
     pub(super) fn sending_holds(&self, id: &str) -> bool {
         let Some(under) = self.sendings.get(id) else { return true };
-        let (under_way, takes) = (HashSet::new(), |id| self.takes_words_of(id));
-        self.shows_send_board(&under.sending.board) && self.threads.held().still_holds(&under.sending, &Scope { sees_from: 0, takes: &takes, under_way: &under_way })
+        let (under_way, takes, shown) = (HashSet::new(), |id| self.takes_words_of(id), |board: &Board| self.board_shown(board, None));
+        self.shows_send_board(&under.sending.board) && self.threads.held().still_holds(&under.sending, &Scope { sees_from: 0, takes: &takes, under_way: &under_way, shown: &shown })
     }
 
     /// The host's own send of a document's threads: its text, how many it holds, and the ticket its message goes under.
@@ -473,7 +474,8 @@ impl Hosted {
             return Err(ThreadRefused::Gone);
         }
         let under_way = self.under_way(None);
-        let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
+        let shown = |board: &Board| self.board_shown(board, None);
+        let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way, shown: &shown };
         let sending = self.with_named(board, |named| self.threads.held().to_send(named, seen, &scope))?;
         let (text, count) = (sending.text.clone(), sending.count());
         self.threads_moved.insert(board.clone());
@@ -501,7 +503,8 @@ impl Hosted {
     /// How many threads the host's next send of `board` holds.
     pub(super) fn host_would_send(&self, board: &SendBoard) -> usize {
         let under_way = self.under_way(None);
-        let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
+        let shown = |board: &Board| self.board_shown(board, None);
+        let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way, shown: &shown };
         self.with_named(board, |named| self.threads.held().to_send(named, u64::MAX, &scope)).map_or(0, |sending| sending.count())
     }
 

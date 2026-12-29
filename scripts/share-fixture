@@ -116,6 +116,97 @@ DOC
   { echo '# Raw log'; head -c 1200000 /dev/zero | tr '\0' 'x'; } >"$root/research/raw-log.md"
 }
 
+# A made-up branch in the session's repo, so the share has a diff: commits on top of a local copy of origin/main, work not committed
+# yet, a deleted file and a .env, which the share holds back. Only local refs: nothing is fetched or pushed.
+diff_repo() {
+  local repo=$1 demo=$2
+  g() { HOME=$demo git -C "$repo" "$@"; }
+  [[ -n $(g rev-parse -q --verify refs/remotes/origin/main 2>/dev/null) ]] && g checkout -q -f tokenizer-lines && g clean -fdq && g reset -q --hard && return 0
+  mkdir -p "$repo/src" "$repo/tests"
+  cat >"$repo/src/tokenizer.rs" <<'RS'
+pub struct Tokenizer<'a> {
+    input: &'a str,
+    at: usize,
+}
+
+impl<'a> Tokenizer<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Self { input, at: 0 }
+    }
+
+    pub fn next_token(&mut self) -> Option<Token> {
+        let rest = &self.input[self.at..];
+        let c = rest.chars().next()?;
+        self.at += c.len_utf8();
+        Some(Token::Char(c))
+    }
+}
+
+pub enum Token {
+    Char(char),
+}
+RS
+  printf 'pub fn lex(input: &str) -> Vec<char> {\n    input.chars().collect()\n}\n' >"$repo/src/lexer.rs"
+  printf '#[test]\nfn reads_one_char() {\n    let mut t = api::Tokenizer::new("a");\n    assert!(t.next_token().is_some());\n}\n' >"$repo/tests/tokenizer.rs"
+  g add -A && g commit -q -m "Add the tokenizer"
+  g update-ref refs/remotes/origin/main HEAD
+  g symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  g checkout -q -b tokenizer-lines
+  cat >"$repo/src/line_reader.rs" <<'RS'
+/// Reads the input a line at a time, so an error can say where it is.
+pub struct LineReader<'a> {
+    lines: std::str::Lines<'a>,
+    line: usize,
+}
+
+impl<'a> LineReader<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Self { lines: input.lines(), line: 0 }
+    }
+
+    pub fn next_line(&mut self) -> Option<(usize, &'a str)> {
+        self.line += 1;
+        self.lines.next().map(|text| (self.line, text))
+    }
+}
+RS
+  g rm -q src/lexer.rs
+  g add -A && g commit -q -m "Read the input a line at a time"
+  cat >"$repo/src/tokenizer.rs" <<'RS'
+use crate::line_reader::LineReader;
+
+pub struct Tokenizer<'a> {
+    lines: LineReader<'a>,
+    line: usize,
+    column: usize,
+}
+
+impl<'a> Tokenizer<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Self { lines: LineReader::new(input), line: 0, column: 0 }
+    }
+
+    pub fn next_token(&mut self) -> Option<Token> {
+        let (line, text) = self.lines.next_line()?;
+        self.line = line;
+        self.column = text.len() - text.trim_start().len() + 1;
+        Some(Token::Line(text.trim().to_owned()))
+    }
+
+    /// Where the last token started, for errors.
+    pub fn place(&self) -> (usize, usize) {
+        (self.line, self.column)
+    }
+}
+
+pub enum Token {
+    Line(String),
+}
+RS
+  printf '#[test]\nfn says_line_and_column() {\n    let mut t = api::Tokenizer::new("a\\n  b");\n    t.next_token();\n    t.next_token();\n    assert_eq!(t.place(), (2, 3));\n}\n' >"$repo/tests/tokenizer.rs"
+  printf 'API_TOKEN=demo-not-a-real-token\n' >"$repo/.env"
+}
+
 # Made-up tasks: an epic with two of its tasks on session $1, one with tasks under it, and an epic of its own.
 tasks() {
   local session=$1 epic rewrite compare docs id
@@ -177,8 +268,10 @@ seed() {
   on "$host_home" drive init --session "$session" >/dev/null
   documents
   tasks "$session"
+  diff_repo "${host_home%/home}/demo/code/api" "${host_home%/home}/demo"
   made=$(on "$host_home" share create "$session" --ends manual --documents true --tasks true)
   share=$(jq -r .id <<<"$made")
+  on "$host_home" share parts "$share" --diff true >/dev/null
   code=$(jq -r .code <<<"$made")
   # A code lets in one guest: the next one asks the share for a new code.
   read -r mia _ < <(join "$share" "$code" "$guest_home" "Mia Lund")
@@ -190,6 +283,7 @@ seed() {
   on "$root/sam/home" share joined_chat "$sam_joined" "Could it handle tabs in string literals too?" >/dev/null
   on "$root/sam/home" share propose "$sam_joined" "Also cover escaped quotes inside string literals, with a test." >/dev/null
   threads "$share" "$sam_joined" "$session"
+  diff_threads "$share" "$sam_joined" "$session"
   echo "$share" >"$root/share"
 }
 
@@ -216,6 +310,22 @@ threads() {
   on "$host_home" share resolve "$done" >/dev/null
   # The words of the last thread go, so it reads as outdated.
   sed -i.bak 's/, and the old notes are in \[a file that is gone\](gone.md)//' "$root/$doc" && rm -f "$root/$doc.bak"
+}
+
+# Comment threads on the diff of share $1: one by the host on its own rows, one by Sam Ortiz ($2) with the host's answer.
+diff_threads() {
+  local share=$1 joined=$2 session=$3 version file sam_version thread
+  version=$(on "$host_home" diff files "$session" src/tokenizer.rs | jq -r '.files[0].version')
+  on "$host_home" share comment "$share" src/tokenizer.rs --diff --diff-version "$version" --start new:16 --end new:18 "The column counts characters, not bytes, so a tab is one." >/dev/null
+  file=$(on "$fixture/sam/home" share joined_diff "$joined" | jq -r '.files[] | select(.path == "src/line_reader.rs") | .id')
+  for _ in $(seq 100); do
+    sam_version=$(on "$fixture/sam/home" share joined_diff_files "$joined" "$file" | jq -r '.files[0] | select(.state == "text") | .version')
+    [[ -n $sam_version ]] && break
+    sleep 0.1
+  done
+  on "$fixture/sam/home" share joined_thread "$joined" start_diff --file "$file" --diff-version "$sam_version" --start new:13 --end new:15 --text "Should an empty input give line 1 or nothing?" >/dev/null
+  thread=$(on "$host_home" share threads "$share" --diff | jq -r '[.documents[].threads[] | select(.comments[0].text | startswith("Should an empty"))][0].id')
+  on "$host_home" share reply "$thread" "Nothing: there is no line to point at." >/dev/null
 }
 
 stop_pid() {

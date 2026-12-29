@@ -18,7 +18,9 @@ const TITLE: &str = "# Document Feedback\n\nDocument: ";
 const DIFF_TITLE: &str = "# Code Review Feedback\n\nI reviewed the changes in this session and have ";
 const HOW_TO_ANSWER: &str = "\nAnswer in a thread with: ktrl share reply <thread> \"...\"\nResolve one with: ktrl share resolve <thread>\n";
 const THREAD: &str = "Thread: ";
+const REMOVED_LINES: &str = "Removed lines are numbered as in the version the diff started from.\n";
 
+#[derive(Clone)]
 pub(super) struct Piece {
     pub(super) id: String,
     /// The file of a thread on the diff. A thread on a document has the document's name in the heading instead.
@@ -143,8 +145,11 @@ fn pieces_word(count: usize) -> String {
 /// The text for `pieces`, oldest first, and how many of them are in it.
 pub(super) fn write(named: &Named, pieces: impl Iterator<Item = Piece>) -> (String, usize) {
     let SendBoard::Document(path) = named.board else {
-        let (body, count) = body_of(pieces, write_diff_piece);
-        return (format!("{DIFF_TITLE}{} of feedback:\n{body}{HOW_TO_ANSWER}", pieces_word(count)), count);
+        let pieces: Vec<Piece> = pieces.collect();
+        let (body, count) = body_of(pieces.iter().map(Piece::clone), write_diff_piece);
+        let removed = |span: &DiffSpan| span.start.side == DiffSide::Old || span.end.side == DiffSide::Old;
+        let note = if pieces[..count].iter().any(|piece| piece.span.as_ref().is_some_and(removed)) { REMOVED_LINES } else { "" };
+        return (format!("{DIFF_TITLE}{} of feedback:\n{note}{body}{HOW_TO_ANSWER}", pieces_word(count)), count);
     };
     let (body, count) = body_of(pieces, write_piece);
     let mut out = format!("{TITLE}{}\n", one_line(path));
@@ -258,11 +263,14 @@ mod tests {
         assert_eq!(
             text,
             "# Code Review Feedback\n\nI reviewed the changes in this session and have 2 pieces of feedback:\n\
+             Removed lines are numbered as in the version the diff started from.\n\
              \n## 1. src/form.rs (removed line 2 to line 2)\nThread: k3f9\n    |     street();\n    |     street_and_number();\n> Sam (guest): Two fields?\n\
              \n## 2. src/form.rs (line 3)\nThread: k3f9\n    | }\n> Priya: Fine.\n\
              \nAnswer in a thread with: ktrl share reply <thread> \"...\"\nResolve one with: ktrl share resolve <thread>\n"
         );
         assert_eq!(for_guests(&text).as_deref(), Some("2 threads on the diff"));
+        let added_only = vec![diff_piece("src/form.rs", "}", rows((DiffSide::New, 3), (DiffSide::New, 3)), vec![(guest("Sam"), "Fine?".into())])];
+        assert!(!write(&named, added_only.into_iter()).0.contains("Removed lines"), "said only when a piece has a removed row");
         assert_eq!(
             for_guests("# Code Review Feedback\n\nI reviewed the changes in this session and have 1 piece of feedback:\n\n## 1. a.go (line 2)\n> first\n"),
             None,

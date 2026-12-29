@@ -63,6 +63,11 @@ pub struct DiffRange {
 }
 
 impl DiffRange {
+    /// The revision the old side comes from, as git is given it: a commit, a tree or `HEAD`. None for a range of the index or the work tree.
+    pub fn start(&self) -> Option<&str> {
+        self.revs.first().map(String::as_str)
+    }
+
     /// What follows the diff's own flags. `--end-of-options` keeps a rev from reading as an option.
     fn tail(&self) -> Vec<String> {
         let mut tail = self.options.clone();

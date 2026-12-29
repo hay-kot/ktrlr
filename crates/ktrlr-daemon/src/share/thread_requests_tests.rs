@@ -715,3 +715,35 @@ fn the_hosts_send_of_the_diff_takes_a_ticket_and_needs_the_diff_on() {
     assert!(d.rig.hosted().switch_diff(false));
     assert_eq!(d.rig.hosted().send_for_host(&SendBoard::Diff, u64::MAX), Err(ThreadRefused::Gone));
 }
+
+#[test]
+fn a_send_of_the_diff_holds_only_threads_of_files_guests_are_shown_for_the_host_and_an_editor() {
+    const NOTES: &str = "src/notes.txt";
+    let mut d = DiffRig::new();
+    let checkout = dunce::canonicalize(d.checkout.path()).unwrap();
+    std::fs::write(checkout.join(NOTES), "deploy notes\n").unwrap();
+    d.read_again();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let (req, file, version) = (d.rig.req(), d.diff.id_of(NOTES).unwrap(), d.diff.rows_of(NOTES, &read_files).unwrap().version);
+    d.rig.asks(PARTICIPANT, GuestMsg::StartDiffThread { req, file, version, start: DiffRig::new_line(1), end: DiffRig::new_line(1), text: "Old?".into() });
+    assert_eq!(d.rig.hosted().host_would_send(&SendBoard::Diff), 2);
+    let req = d.rig.req();
+    assert_eq!(d.rig.asks(EDITOR, GuestMsg::SendDiffThreads { req, seen: u64::MAX }), Some(Ok(true)));
+    assert_eq!(d.rig.proposal().threads.map(|threads| threads.count), Some(2));
+
+    std::fs::write(checkout.join(NOTES), "deploy notes\ntoken ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789\n").unwrap();
+    d.read_again();
+    assert_eq!(d.diff.id_of(NOTES), None, "the list held the file");
+    d.rig.hosted().write_sends_again(3_000);
+    assert_eq!(d.rig.proposal().threads.map(|threads| threads.count), Some(1), "the send that waits drops the held file's thread");
+    assert!(!d.rig.proposal().text.contains(NOTES));
+    let card = d.rig.proposal().id;
+    d.rig.hosted().drop_waiting(3_001, &card);
+    assert_eq!(d.rig.hosted().host_would_send(&SendBoard::Diff), 1, "to_send counts only the shown file");
+    let req = d.rig.req();
+    assert_eq!(d.rig.asks(EDITOR, GuestMsg::SendDiffThreads { req, seen: u64::MAX }), Some(Ok(true)));
+    assert_eq!(d.rig.proposal().threads.map(|threads| threads.count), Some(1), "an Editor's new send holds one");
+    let (_, count, _) = d.rig.hosted().send_for_host(&SendBoard::Diff, u64::MAX).map_err(|e| format!("{e:?}")).unwrap_or_default();
+    assert_eq!(count, 0, "the shown thread is on its way in the Editor's send, and the held one does not go");
+}

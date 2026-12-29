@@ -282,6 +282,13 @@ pub struct DiffView {
     walk_pending: bool,
     /// The file to show once the change list it is in arrives (`diff.target` with a path).
     reveal_pending: Option<String>,
+    /// The row a thread card asked for, by file and line, while its file is still being read: scrolled to when it is.
+    row_pending: Option<(String, (Side, u32))>,
+    /// Counts the rebuilds of the stream, so `thread_rows` is worked out again only when the marks or the stream change.
+    rebuilds: u64,
+    /// The rows the share's threads cover, by file and hunk, as (first row, last row, active), and the marks and rebuild they are of.
+    thread_rows: HashMap<(String, usize), Vec<(usize, usize, bool)>>,
+    thread_rows_of: Option<(Vec<crate::sharing::threads::DiffMark>, u64)>,
     /// The item a scroll put at the top, still to move down from under the sticky header.
     nudge: Option<Nudge>,
     base_picker: Entity<Select>,
@@ -552,6 +559,10 @@ impl DiffView {
             walk: None,
             walk_pending: false,
             reveal_pending: None,
+            row_pending: None,
+            rebuilds: 0,
+            thread_rows: HashMap::new(),
+            thread_rows_of: None,
             nudge: None,
             base_picker,
             ref_picker,
@@ -574,6 +585,7 @@ impl DiffView {
     }
 
     /// The threads beside a share's pane.
+    #[cfg(test)]
     pub fn share_threads(&self) -> Option<Entity<crate::sharing::threads::Threads>> {
         self.share.as_ref().map(|share| share.threads.clone())
     }
@@ -599,9 +611,23 @@ impl DiffView {
             self.rebuild(cx);
         }
         self.reveal(file, cx);
+        self.row_pending = Some((path.to_owned(), coord));
+        self.scroll_to_pending_row(cx);
+    }
+
+    /// Scrolls to the row a card asked for once its file is read. A file read without the row (it changed since) ends the wait.
+    fn scroll_to_pending_row(&mut self, cx: &mut Context<Self>) {
+        let Some((path, coord)) = self.row_pending.clone() else { return };
+        let Some(file) = self.files().iter().position(|f| f.path == path) else {
+            self.row_pending = None;
+            return;
+        };
         if let Some(ix) = self.row_item(file, coord) {
+            self.row_pending = None;
             self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(2), offset_in_item: px(0.0) });
             cx.notify();
+        } else if self.loaded.get(&path).is_some_and(|read| read.state != "loading") {
+            self.row_pending = None;
         }
     }
 
@@ -618,15 +644,34 @@ impl DiffView {
     }
 
     /// Which of the share's threads cover row `r` of hunk `h` of the file at `path`: None, or whether one of them is the active one.
-    fn thread_tint(&self, marks: &[crate::sharing::threads::DiffMark], path: &str, h: usize, r: usize) -> Option<bool> {
-        let rows = &self.loaded.get(path)?.hunks.get(h)?.rows;
-        let at = |row: crate::sharing::threads::DiffRow| rows.iter().position(|one| stream::on_line(one, row.side, row.line));
-        marks
-            .iter()
-            .filter(|mark| mark.path == path)
-            .filter(|mark| at(mark.start).zip(at(mark.end)).is_some_and(|(from, to)| (from.min(to)..=from.max(to)).contains(&r)))
-            .map(|mark| mark.active)
-            .reduce(|a, b| a || b)
+    fn thread_tint(&self, path: &str, h: usize, r: usize) -> Option<bool> {
+        self.thread_rows.get(&(path.to_owned(), h))?.iter().filter(|(from, to, _)| (*from..=*to).contains(&r)).map(|(_, _, active)| *active).reduce(|a, b| a || b)
+    }
+
+    /// Works out `thread_rows` again when the share's marks or the stream changed since: each mark walks its file's hunks once.
+    fn sync_thread_rows(&mut self, cx: &App) {
+        let Some(share) = &self.share else { return };
+        let marks = share.threads.read(cx).diff_marks();
+        if self.thread_rows_of.as_ref().is_some_and(|(of, at)| *of == marks && *at == self.rebuilds) {
+            return;
+        }
+        let mut rows: HashMap<(String, usize), Vec<(usize, usize, bool)>> = HashMap::new();
+        for mark in &marks {
+            let Some(read) = self.loaded.get(&mark.path) else { continue };
+            for (h, hunk) in read.hunks.iter().enumerate() {
+                let (mut from, mut to) = (None, None);
+                for (r, row) in hunk.rows.iter().enumerate() {
+                    from = from.or_else(|| stream::on_line(row, mark.start.side, mark.start.line).then_some(r));
+                    to = to.or_else(|| stream::on_line(row, mark.end.side, mark.end.line).then_some(r));
+                }
+                if let (Some(from), Some(to)) = (from, to) {
+                    rows.entry((mark.path.clone(), h)).or_default().push((from.min(to), from.max(to), mark.active));
+                    break;
+                }
+            }
+        }
+        self.thread_rows = rows;
+        self.thread_rows_of = Some((marks, self.rebuilds));
     }
 
     fn read_branches(&mut self, cx: &mut Context<Self>) {
@@ -1063,6 +1108,8 @@ impl DiffView {
         if self.walk_pending {
             self.scroll_to_walk();
         }
+        self.rebuilds += 1;
+        self.scroll_to_pending_row(cx);
         cx.notify();
     }
 
@@ -2814,7 +2861,7 @@ impl DiffView {
         let coord = row_coord(&rows[r]);
         let line = editor_line(rows, r);
         let view = cx.entity().downgrade();
-        let thread = self.share.as_ref().and_then(|share| self.thread_tint(&share.threads.read(cx).diff_marks(), path, h, r));
+        let thread = self.share.as_ref().and_then(|_| self.thread_tint(path, h, r));
         // The file is on the host's machine, not this one.
         let guest = self.is_guest();
         let down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)> = {
@@ -3707,6 +3754,7 @@ impl Focusable for DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("diff", cx);
+        self.sync_thread_rows(cx);
         self.settle_nudge(cx);
         self.sync_wrap();
         if !self.wrap_drawn {

@@ -302,6 +302,8 @@ pub(super) struct Scope<'a> {
     pub(super) takes: &'a dyn Fn(u8) -> bool,
     /// The threads that are on their way in another send.
     pub(super) under_way: &'a HashSet<String>,
+    /// Whether the share shows `board` now. A send holds no thread of a file that left the diff or is held back: nobody reads it.
+    pub(super) shown: &'a dyn Fn(&Board) -> bool,
 }
 
 impl Scope<'_> {
@@ -538,14 +540,17 @@ impl Threads {
     }
 
     /// The threads a send of `board` can hold, by board and then oldest first.
-    fn seen_in<'a>(&'a self, board: &'a SendBoard, sees_from: u64) -> impl Iterator<Item = (&'a Board, &'a Held)> {
-        self.by_board.iter().filter(move |(on, _)| board.holds(on)).flat_map(move |(on, threads)| threads.iter().filter(move |thread| thread.seq >= sees_from).map(move |thread| (on, thread)))
+    fn seen_in<'a>(&'a self, board: &'a SendBoard, scope: &'a Scope) -> impl Iterator<Item = (&'a Board, &'a Held)> {
+        self.by_board
+            .iter()
+            .filter(move |(on, _)| board.holds(on) && (scope.shown)(on))
+            .flat_map(move |(on, threads)| threads.iter().filter(move |thread| thread.seq >= scope.sees_from).map(move |thread| (on, thread)))
     }
 
     /// What a send of the document's open threads holds: the ones with something new, but none that changed after `seen`, the revision the
     /// sender's window showed.
     pub(super) fn to_send(&self, named: &Named, seen: u64, scope: &Scope) -> Result<Sending, ThreadRefused> {
-        let news: Vec<(&Board, &Held)> = self.seen_in(named.board, scope.sees_from).filter(|(_, thread)| thread.resolved_by.is_none() && thread.has_news()).collect();
+        let news: Vec<(&Board, &Held)> = self.seen_in(named.board, scope).filter(|(_, thread)| thread.resolved_by.is_none() && thread.has_news()).collect();
         let ready: Vec<(&Board, &Held)> = news.iter().copied().filter(|(_, thread)| thread.revision <= seen && !scope.under_way.contains(&thread.id) && scope.takes_all_of(thread)).collect();
         written(named, ready).ok_or(if news.iter().any(|(_, thread)| scope.under_way.contains(&thread.id)) { ThreadRefused::AlreadyWaiting } else { ThreadRefused::NothingNew })
     }
@@ -554,7 +559,7 @@ impl Threads {
     /// after the send is left out too: nobody reads the text again before it goes. None when nothing is left.
     pub(super) fn write_again(&self, sending: &Sending, named: &Named, as_seen: bool, scope: &Scope) -> Option<Sending> {
         let still = |sent: &Sent| {
-            let (board, thread) = self.seen_in(named.board, scope.sees_from).find(|(_, thread)| thread.id == sent.id)?;
+            let (board, thread) = self.seen_in(named.board, scope).find(|(_, thread)| thread.id == sent.id)?;
             let unread = as_seen && thread.live().any(|comment| comment.words > sent.revision);
             (thread.resolved_by.is_none() && thread.has_news() && scope.takes_all_of(thread) && !unread).then_some((board, thread))
         };
@@ -564,7 +569,7 @@ impl Threads {
     /// Whether every comment that `sending` holds is still there and may still go.
     pub(super) fn still_holds(&self, sending: &Sending, scope: &Scope) -> bool {
         sending.threads.iter().all(|sent| {
-            let thread = self.all().find(|thread| thread.id == sent.id);
+            let thread = self.by_board.iter().filter(|(on, _)| (scope.shown)(on)).flat_map(|(_, threads)| threads).find(|thread| thread.id == sent.id);
             thread.is_some_and(|thread| sent.comments.iter().all(|id| thread.live().any(|comment| comment.id == *id && comment.by.guest().is_none_or(scope.takes))))
         })
     }

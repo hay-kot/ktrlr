@@ -283,3 +283,121 @@ fn every_guest_let_in_gets_the_list_and_only_one_that_asked_for_a_file_gets_file
     assert!(matches!(older_queue.frames.try_recv(), Ok(Out::DiffList(_))));
     assert!(older_queue.diff_files.try_recv().is_err(), "files only to a guest that asked for one");
 }
+
+/// A Branch read, as the worker makes it: `main` stands in for origin's default branch.
+fn read_branch(checkout: &Checkout, diff: &SharedDiff) -> Read {
+    let (changes, range) = Repo::new(&checkout.dir).changes(&Target { base: Base::Branch, ..Target::default() }).unwrap();
+    read_of(diff, checkout.dir.clone(), changes, range)
+}
+
+fn commit(checkout: &Checkout, message: &str) {
+    checkout.git(&["add", "-A"]);
+    checkout.git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", message]);
+}
+
+fn head_of(checkout: &Checkout, rev: &str) -> String {
+    let (_, out, _) = crate::repo_info::git(checkout.dir.to_str().unwrap(), &["rev-parse", rev]).unwrap();
+    out.trim().to_owned()
+}
+
+#[test]
+fn a_yes_covers_no_change_made_after_the_list_and_the_list_then_holds_the_new_version() {
+    let checkout = Checkout::new();
+    checkout.write(".env", "TOKEN=1\n");
+    let (nudge, looks) = mpsc::channel();
+    let diff = SharedDiff::new("sh-1".into(), "s-1".into(), true, Some(nudge));
+    diff.take(checkout.read(&diff)).unwrap();
+    let first = diff.held_back()[0].version.clone();
+    assert!(diff.show(".env", &first));
+    diff.take(checkout.read(&diff)).unwrap();
+    let id = id_of(&diff, ".env").expect("listed after the yes");
+
+    checkout.write(".env", &format!("TOKEN={TOKEN}\n"));
+    assert_eq!(state_of(&diff.read(std::slice::from_ref(&id), &read_files)[0]), DiffFileState::Gone, "read before the list is read again");
+    assert!(diff.rows_of(".env", &read_files).is_none(), "no thread quotes it either");
+    assert!(matches!(looks.try_recv(), Ok(Look::Share(_))), "the worker reads the list again");
+    diff.take(checkout.read(&diff)).unwrap();
+    let held = diff.held_back();
+    assert_eq!(held.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), [".env"]);
+    assert_ne!(held[0].version, first, "the new list holds the new version for a new yes");
+}
+
+#[test]
+fn the_version_of_a_tracked_file_names_the_commit_its_old_rows_come_from() {
+    let checkout = Checkout::with(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    checkout.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    checkout.git(&["checkout", "-q", "-b", "work"]);
+    checkout.write("c.txt", "three\n");
+    commit(&checkout, "work");
+    checkout.write("a.txt", "one more\n");
+    checkout.remove("b.txt");
+    let diff = diff_on();
+    let read = read_branch(&checkout, &diff);
+    assert_eq!(read.changes.fallback, None, "a branch read: {:?}", read.versions);
+    let base = head_of(&checkout, "main");
+    let head = head_of(&checkout, "HEAD");
+    assert_ne!(base, head);
+    assert_eq!(read.base, base, "a branch read starts at the merge base");
+    assert!(read.versions["a.txt"].ends_with(&format!("-{base}")), "{:?}", read.versions);
+    assert_eq!(read.versions["b.txt"], format!("gone-{base}"), "a deleted file follows the merge base, not HEAD");
+    assert!(!read.versions["c.txt"].contains(&base), "a new file has no old rows");
+
+    checkout.git(&["checkout", "-q", "main"]);
+    checkout.write("d.txt", "four\n");
+    checkout.git(&["add", "d.txt"]);
+    checkout.git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "main moves"]);
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    checkout.git(&["checkout", "-q", "work"]);
+    checkout.git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "main"]);
+    let after = read_branch(&checkout, &diff);
+    assert_ne!(after.versions["b.txt"], read.versions["b.txt"], "a new merge base is a new version, so an earlier yes no longer holds");
+}
+
+#[test]
+fn a_list_that_moves_for_another_file_during_a_read_leaves_the_rows_of_an_unchanged_file() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").unwrap();
+    let revision = diff.listed().unwrap().revision;
+    let moving = |dir: &Path, range: &DiffRange, files: &[ChangedFile]| {
+        checkout.write("b.txt", "new\n");
+        diff.take(checkout.read(&diff)).unwrap();
+        read_files(dir, range, files)
+    };
+    let read = diff.read(std::slice::from_ref(&a), &moving);
+    let now = diff.listed().unwrap().revision;
+    assert!(now > revision, "the list moved during the read");
+    match &read[0] {
+        HostMsg::DiffFile { state: DiffFileState::Text, revision, .. } => assert_eq!(*revision, now, "sent at the list as it is now, so the guest keeps it"),
+        other => panic!("a.txt did not change, so its rows go: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_read_that_fails_answers_at_the_list_revision_it_was_asked_at() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    checkout.write("b.txt", "x\n");
+    let diff = Arc::new(diff_on());
+    diff.take(checkout.read(&diff)).unwrap();
+    checkout.write("b.txt", "y\n");
+    diff.take(checkout.read(&diff)).unwrap();
+    let revision = diff.listed().unwrap().revision;
+    assert!(revision > 1);
+    let a = id_of(&diff, "a.txt").unwrap();
+    let (asked_tx, asked) = tokio::sync::mpsc::unbounded_channel();
+    let (to_writer, mut writer) = tokio::sync::mpsc::channel(1);
+    fn broken(_: &Path, _: &DiffRange, _: &[ChangedFile]) -> Vec<FileDiff> {
+        panic!("git failed")
+    }
+    tokio::spawn(feed_with(diff.clone(), asked, Arc::default(), to_writer, broken));
+    asked_tx.send(a.clone()).unwrap();
+    let got = writer.recv().await.unwrap();
+    match &got.msgs[..] {
+        [HostMsg::DiffFile { id, state: DiffFileState::Unavailable, revision: at, .. }] => assert_eq!((id, *at), (&a, revision)),
+        other => panic!("{other:?}"),
+    }
+}

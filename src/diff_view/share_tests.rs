@@ -166,11 +166,8 @@ fn thread_on_rows(file: &str) -> Value {
 }
 
 fn tint(view: &Entity<DiffView>, cx: &mut VisualTestContext, r: usize) -> Option<bool> {
-    cx.read(|cx| {
-        let view = view.read(cx);
-        let marks = view.share_threads().unwrap().read(cx).diff_marks();
-        view.thread_tint(&marks, FORM, 0, r)
-    })
+    draw(cx);
+    cx.read(|cx| view.read(cx).thread_tint(FORM, 0, r))
 }
 
 #[gpui::test]
@@ -233,6 +230,17 @@ fn a_card_on_the_diff_names_its_file_and_rows_and_a_click_takes_the_stream_there
     assert_eq!(*shown.lock().unwrap(), [crate::sharing::threads::ThreadsEvent::ShowRow { path: FORM.into(), row }], "the card takes the stream to its first row");
     cx.read(|cx| assert_eq!(view.read(cx).row_item(0, (Side::Additions, 2)), Some(4), "header, hunk, then rows: new line 2 is the third row"));
     assert_eq!(tint(&view, cx, 2), Some(true), "the clicked thread's rows take the stronger mark");
+
+    view.update(cx, |v, cx| {
+        let read = v.loaded.remove(FORM).unwrap();
+        v.rebuild(cx);
+        v.show_row(FORM, (Side::Additions, 2), cx);
+        assert!(v.row_pending.is_some(), "a file not read yet keeps the row to go to");
+        v.loaded.insert(FORM.into(), read);
+        v.rebuild(cx);
+        assert_eq!(v.row_pending, None);
+        assert_eq!(v.list.logical_scroll_top().item_ix, 2, "once the rows came, the stream goes to the row, two items above it in view");
+    });
 }
 
 #[gpui::test]

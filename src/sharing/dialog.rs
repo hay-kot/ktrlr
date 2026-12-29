@@ -247,7 +247,7 @@ pub struct ShareDialog {
     documents: bool,
     /// Whether guests see the tasks of the session.
     tasks: bool,
-    /// Whether guests see the diff of the session. Off until the host says so: a diff can hold more than the conversation shows.
+    /// Whether guests see the diff of the session.
     diff: bool,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
@@ -319,7 +319,7 @@ impl ShareDialog {
             project,
             documents: true,
             tasks: true,
-            diff: false,
+            diff: true,
             working: None,
             failure: None,
             now: Instant::now(),
@@ -1362,7 +1362,7 @@ mod tests {
         click(cx, "share-primary");
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": false, "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": true, "link": { "uses": 1, "expires": "one_hour" } })],
             "Share, then Create invite link: nothing to pick for one guest"
         );
         draw(cx);
@@ -1372,7 +1372,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_form_shares_the_documents_and_the_tasks_unless_they_are_switched_off_and_the_diff_only_when_switched_on(cx: &mut TestAppContext) {
+    fn the_form_shares_the_documents_the_tasks_and_the_diff_unless_they_are_switched_off(cx: &mut TestAppContext) {
         assert_eq!(super::project_of(&json!({ "repo": "acme/web" })).as_deref(), Some("acme/web"));
         assert_eq!(super::project_of(&json!({ "repo": "acme/web", "workspace": "local/workspace/ops" })), None, "an agent workspace has documents of its own");
         assert_eq!(super::project_of(&json!({ "repo": "" })), None, "a chat has no project");
@@ -1393,7 +1393,7 @@ mod tests {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             let sent = created.lock().unwrap()[0].clone();
-            assert_eq!((&sent["documents"], &sent["tasks"], &sent["diff"]), (&json!(!off), &json!(!off), &json!(off)));
+            assert_eq!((&sent["documents"], &sent["tasks"], &sent["diff"]), (&json!(!off), &json!(!off), &json!(!off)));
         }
     }
 
@@ -1412,7 +1412,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "tasks": true, "diff": false, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]
+            [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "tasks": true, "diff": true, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]
         );
     }
 
@@ -1469,7 +1469,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": false, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": true, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
             "a pick leaves the keyboard on the dialog, so Enter makes the link"
         );
     }

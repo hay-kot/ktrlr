@@ -29,7 +29,7 @@ fn started(threads: &mut Threads, who: &Who, id: &str) {
 
 fn send(threads: &Threads, seen: u64) -> Result<Sending, ThreadRefused> {
     let none = HashSet::new();
-    threads.to_send(&Named { board: &send_doc(), file: None }, seen, &Scope { sees_from: 0, takes: &|_| true, under_way: &none })
+    threads.to_send(&Named { board: &send_doc(), file: None }, seen, &Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| true })
 }
 
 fn place_again(threads: &mut Threads, text: &str, now: u64) -> Vec<Change> {
@@ -177,14 +177,37 @@ fn a_send_leaves_out_a_thread_with_words_of_a_guest_whose_words_may_not_go() {
     started(&mut threads, &guest(2), "bbbb");
     threads.reply(&guest(3), "aaaa", "Hi", 1_001).unwrap();
     let none = HashSet::new();
-    let scope = Scope { sees_from: 0, takes: &|id| id != 3, under_way: &none };
+    let scope = Scope { sees_from: 0, takes: &|id| id != 3, under_way: &none, shown: &|_| true };
     let named = Named { board: &send_doc(), file: None };
     let sending = threads.to_send(&named, u64::MAX, &scope).unwrap();
     assert_eq!(sending.ids().collect::<Vec<_>>(), ["bbbb"]);
-    let not_two = Scope { sees_from: 0, takes: &|id| id == 1, under_way: &none };
+    let not_two = Scope { sees_from: 0, takes: &|id| id == 1, under_way: &none, shown: &|_| true };
     assert!(!threads.still_holds(&sending, &not_two) && threads.write_again(&sending, &named, false, &not_two).is_none());
     threads.delete(&guest(2), "bbbb", "c1", 1_002).unwrap();
     assert!(!threads.still_holds(&sending, &scope));
+}
+
+#[test]
+fn a_send_of_the_diff_holds_no_thread_of_a_file_that_is_not_shown_now() {
+    let mut threads = Threads::default();
+    let on = |path: &str| Board::Diff(path.into());
+    let span =
+        ::share::wire::DiffSpan { start: ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line: 1 }, end: ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line: 1 } };
+    let at = || Place { quote: "fn main() {}".into(), line: 1, span: Some(span) };
+    threads.start(&guest(1), "aaaa".into(), &on("src/a.rs"), at(), "Why?", 1_000).unwrap();
+    threads.start(&host(), "bbbb".into(), &on(".env"), at(), "And this?", 1_001).unwrap();
+    let none = HashSet::new();
+    let named = Named { board: &SendBoard::Diff, file: None };
+    let all = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| true };
+    let sending = threads.to_send(&named, u64::MAX, &all).unwrap();
+    assert_eq!(sending.count(), 2);
+    let not_held = |board: &Board| *board != on(".env");
+    let shown = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &not_held };
+    assert_eq!(threads.to_send(&named, u64::MAX, &shown).unwrap().ids().collect::<Vec<_>>(), ["aaaa"], "a held file's thread does not go");
+    assert!(!threads.still_holds(&sending, &shown), "a send that waits stops holding once one of its files is held");
+    assert_eq!(threads.write_again(&sending, &named, false, &shown).unwrap().ids().collect::<Vec<_>>(), ["aaaa"], "written again, it holds the shown one only");
+    let nothing = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| false };
+    assert_eq!(threads.to_send(&named, u64::MAX, &nothing), Err(ThreadRefused::NothingNew));
 }
 
 #[test]
