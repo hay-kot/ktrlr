@@ -77,7 +77,7 @@ use crate::agent_launches::Launched;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
-pub(crate) use late_answer::{has_late_answer, late_answer_came, send_late_answer, takes_late_answer};
+pub(crate) use late_answer::{has_late_answer, has_readable_box, late_answer_came, send_late_answer, takes_late_answer};
 use leaving::Leaving;
 pub(crate) use starts::{Planned, Since, Starting};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
@@ -1678,6 +1678,8 @@ fn slot_terminal<'a>(terminals: &'a [Terminal], key: &ConvKey) -> Option<&'a Ter
 #[derive(Default)]
 pub struct Conversations {
     by_key: BTreeMap<ConvKey, Conversation>,
+    /// Conversations whose queue the person stopped before they answered an ask: the late answer goes out, and the queue waits on.
+    answered_since_stop: std::collections::BTreeSet<ConvKey>,
 }
 
 impl Conversations {
@@ -5796,6 +5798,7 @@ pub(crate) fn stop_ended_session(inner: &Inner, session: &str) {
 
 fn stop_conversations(inner: &Inner, state: &mut State, session: &str) {
     for (key, cut) in state.conversations.stop(session) {
+        late_answer::owe_unread(state, &key);
         unsent::keep(inner, state, &key);
         if cut {
             publish_restarted(state, &key);

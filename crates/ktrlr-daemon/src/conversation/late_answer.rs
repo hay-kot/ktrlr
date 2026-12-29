@@ -14,10 +14,11 @@ pub(crate) fn takes_late_answer(inner: &Arc<Inner>, session: &str, agent: &str) 
             let between_turns = if runs { c.status == ConversationStatus::Idle } else { c.status == ConversationStatus::Stopped };
             between_turns && !c.replaying && !c.queue_writing
         });
-        if !is_free || inner.conversation_starts.held(&key) || queue::is_stopped(&state, &key) || queue::owes_mode(&state, &key) {
+        let passes = state.conversations.answered_since_stop.contains(&key);
+        if !is_free || inner.conversation_starts.held(&key) || queue::is_stopped(&state, &key) && !passes || queue::owes_mode(&state, &key) {
             return false;
         }
-        runs && !queue::waiting(&state, &key).is_empty()
+        runs && !passes && !queue::waiting(&state, &key).is_empty()
     };
     // The person's own prompts go first.
     if queued {
@@ -26,24 +27,44 @@ pub(crate) fn takes_late_answer(inner: &Arc<Inner>, session: &str, agent: &str) 
     !queued
 }
 
-/// A late answer waits for `agent` from now on. The person who answers after they stopped a turn asks the agent to go on, as one who
-/// queues a prompt then does.
+/// A late answer waits for `agent` from now on. The person who answers after they stopped a turn asks the agent to go on with the answer,
+/// but not with the prompts they held back.
 pub(crate) fn late_answer_came(state: &mut State, session: &str, agent: &str) {
     let key = ConvKey::new(session, agent);
     let shown = agent_rows::row(state, session, agent).is_ok_and(|row| agent_rows::in_conversation(&row));
     if shown && !state.conversations.by_key.get(&key).is_some_and(Conversation::turn_runs) {
-        queue::set_stopped(state, &key, false);
+        if queue::waiting(state, &key).is_empty() {
+            queue::set_stopped(state, &key, false);
+        } else if queue::is_stopped(state, &key) {
+            state.conversations.answered_since_stop.insert(key);
+        }
     }
 }
 
+/// Takes the late answers the stopped agent `key` never read out of the person's unsent messages. They go out after its next start.
+pub(super) fn owe_unread(state: &mut State, key: &ConvKey) {
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+    let unsent = std::mem::take(&mut conversation.not_sent);
+    let kept: Vec<Item> = unsent.into_iter().filter(|item| !crate::late_answers::owe_again(state, &item.text)).collect();
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.not_sent = kept;
+    }
+}
+
+/// Whether ktrlr can find the input box of `agent` on its terminal's screen, so that a screen without one shows something else.
+pub(crate) fn has_readable_box(state: &State, session: &str, agent: &str) -> bool {
+    let program = agent_rows::row(state, session, agent).ok().and_then(|row| Agent::stored(row.identity.as_ref()));
+    program.is_some_and(|program| program.adapter().has_readable_box())
+}
+
 /// Sends a late answer as the person's message. One the agent does not take is the person's, as a message that was not sent: a second try
-/// would only fail again. An error means that this daemon stops before it knows, so the next one looks.
+/// would only fail again. An error means that the answer is still owed: this daemon stops before it knows, or the agent was stopped.
 pub(crate) fn send_late_answer(inner: &Arc<Inner>, session: &str, agent: &str, text: &str) -> Result<(), RpcError> {
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: text.to_owned(), attachments: Vec::new(), start: false, replaces: None };
     // A turn can have begun since the look, and an agent with no steer takes a message only after it.
     let sent = queue::hold_until_turn_ends(inner, &input, false, None, None).and_then(|held| if held.is_some() { Ok(()) } else { send_with(inner, input, false).map(drop) });
     let Err(error) = sent else { return Ok(()) };
-    if inner.stopping.load(Ordering::SeqCst) {
+    if inner.stopping.load(Ordering::SeqCst) || !crate::late_answers::runs(&inner.state(), session, agent) {
         return Err(error);
     }
     if error.data.detail.as_ref().is_some_and(|detail| detail.get("not_sent").is_some()) {

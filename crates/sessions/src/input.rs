@@ -53,6 +53,12 @@ fn after_prompt(line: &str, prompts: &[char]) -> Option<String> {
     Some(rest.trim_start_matches(char::is_whitespace).trim_end().to_owned())
 }
 
+/// The first line of Claude Code's box. In shell mode `!` stands in the prompt's place, and Enter runs what is there, so the box is never empty.
+fn claude_first_line(line: &str) -> Option<String> {
+    let shell = || after_prompt(line, &['!']).map(|command| format!("! {command}").trim_end().to_owned());
+    after_prompt(line, &['❯', '>']).or_else(shell)
+}
+
 fn found(text: String, source: &str) -> InputBox {
     InputBox { certain: text.is_empty(), text, source: source.into() }
 }
@@ -60,8 +66,8 @@ fn found(text: String, source: &str) -> InputBox {
 /// The last pair of rules with a prompt line right below the upper one.
 fn claude_box(lines: &[&str]) -> Option<InputBox> {
     let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| is_rule(l)).map(|(i, _)| i).collect();
-    let (top, bottom) = rules.windows(2).rev().map(|w| (w[0], w[1])).find(|(top, bottom)| bottom > &(top + 1) && after_prompt(lines[top + 1], &['❯', '>']).is_some())?;
-    let first = after_prompt(lines[top + 1], &['❯', '>'])?;
+    let (top, bottom) = rules.windows(2).rev().map(|w| (w[0], w[1])).find(|(top, bottom)| bottom > &(top + 1) && claude_first_line(lines[top + 1]).is_some())?;
+    let first = claude_first_line(lines[top + 1])?;
     let mut text = vec![first];
     text.extend(lines[top + 2..bottom].iter().map(|l| l.trim().to_owned()));
     while text.last().is_some_and(String::is_empty) {
@@ -99,6 +105,12 @@ mod tests {
     fn text_in_the_box_is_reported_but_never_certain() {
         let found = read(&claude("❯\u{a0}fix the menu\n  and the footer   ")).unwrap();
         assert_eq!((found.text.as_str(), found.certain), ("fix the menu\nand the footer", false));
+    }
+
+    #[test]
+    fn claudes_shell_mode_is_never_an_empty_box() {
+        assert_eq!(read(&claude("!\u{a0}git push")).unwrap().text, "! git push");
+        assert_eq!(read(&claude("!\u{a0}")).unwrap().text, "!");
     }
 
     #[test]

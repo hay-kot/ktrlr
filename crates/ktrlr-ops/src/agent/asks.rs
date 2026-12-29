@@ -216,9 +216,12 @@ pub struct Ask {
     /// The end of its session or agent does not cancel it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub outlives_session: bool,
-    /// Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.
+    /// Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nonblocking: bool,
+    /// ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub answer_follows: bool,
 }
 
 /// How the message that brings an agent the late answer to ask `id` starts. The agent's own record of the ask has the id too, so the words
@@ -231,12 +234,18 @@ impl Ask {
     /// The message that brings the answer to an agent that did not wait for it. None when the ask has no answer and no reply.
     pub fn late_answer(&self) -> Option<String> {
         let start = late_answer_start(&self.id);
-        let first = match self.status {
-            AskStatus::Answered => format!("{start}: the person answered your question."),
-            AskStatus::Replied => format!("{start}: the person replied and did not pick an answer."),
-            AskStatus::Pending | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => return None,
+        // An agent can take an answer for an approval, so only the person's own is told as theirs.
+        let by = self.settled_by.as_ref().map_or(AskActorKind::Unknown, |by| by.kind);
+        let first = match (self.status, by) {
+            (AskStatus::Answered, AskActorKind::Person) => "the person answered your question.",
+            (AskStatus::Answered, AskActorKind::Agent) => "an agent answered your question, not the person.",
+            (AskStatus::Answered, AskActorKind::Unknown) => "your question was answered.",
+            (AskStatus::Replied, AskActorKind::Person) => "the person replied and did not pick an answer.",
+            (AskStatus::Replied, AskActorKind::Agent) => "an agent replied, not the person, and did not pick an answer.",
+            (AskStatus::Replied, AskActorKind::Unknown) => "a reply came with no picked answer.",
+            (AskStatus::Pending | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn, _) => return None,
         };
-        let mut parts = vec![first];
+        let mut parts = vec![format!("{start}: {first}")];
         for question in &self.questions {
             let asked = format!("Question: {}", question.question);
             if self.status == AskStatus::Replied {
@@ -485,7 +494,7 @@ impl Op for AskCreate {
                    pending: call ask.wait with the id (ask_wait), do not ask again. \
                    replied: the person's words are in note; ask again only if needed. \
                    cancelled, expired and withdrawn are never a yes. \
-                   If you can go on, give wait 0: the answer comes to you later as a message, do not poll. \
+                   If you can go on, give wait 0. With answer_follows it comes as a message, do not poll. \
                    outlives_session: only for a request others act on after this session. \
                    ktrl ask create without --wait waits until the ask settles.",
     };
@@ -775,7 +784,7 @@ mod tests {
     use super::*;
 
     fn ended(fields: serde_json::Value) -> Ask {
-        let mut ask = json!({"id": "ask-1", "machine": "local", "created_at": "2026-12-24T10:00:00Z", "nonblocking": true, "questions": [
+        let mut ask = json!({"id": "ask-1", "machine": "local", "created_at": "2026-12-24T10:00:00Z", "nonblocking": true, "answer_follows": true, "questions": [
             {"id": "q1", "question": "Which store?", "options": [{"label": "Table"}, {"label": "JSON"}], "other": true},
             {"id": "q2", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "other": true},
         ]});
@@ -785,13 +794,29 @@ mod tests {
 
     #[test]
     fn a_late_answer_names_the_ask_and_repeats_each_question_with_its_answer() {
-        let ask = ended(json!({"status": "answered", "answers": [{"id": "q1", "question": "Which store?", "picked": ["Table"], "other": "with\u{1b}[31m an index"}], "note": "after lunch"}));
+        let ask = ended(
+            json!({"status": "answered", "settled_by": {"kind": "person"}, "answers": [{"id": "q1", "question": "Which store?", "picked": ["Table"], "other": "with\u{1b}[31m an index"}], "note": "after lunch"}),
+        );
         let text = ask.late_answer().unwrap();
         assert!(text.starts_with(&late_answer_start("ask-1")), "{text}");
         assert_eq!(
             text,
             "Late answer to ask-1: the person answered your question.\n\nQuestion: Which store?\nAnswer: Table, with[31m an index\n\nQuestion: Ship it?\nAnswer: (left out)\n\nNote: after lunch"
         );
+    }
+
+    #[test]
+    fn a_late_answer_is_the_persons_only_when_the_person_gave_it() {
+        for (kind, status, said) in [
+            ("agent", "answered", "an agent answered your question, not the person."),
+            ("unknown", "answered", "your question was answered."),
+            ("person", "replied", "the person replied and did not pick an answer."),
+            ("agent", "replied", "an agent replied, not the person, and did not pick an answer."),
+            ("unknown", "replied", "a reply came with no picked answer."),
+        ] {
+            let text = ended(json!({"status": status, "settled_by": {"kind": kind}, "answers": []})).late_answer().unwrap();
+            assert_eq!(text.lines().next().unwrap(), format!("Late answer to ask-1: {said}"));
+        }
     }
 
     #[test]

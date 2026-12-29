@@ -207,6 +207,10 @@ mod tests {
         assert_eq!(check_ask(&one.to_string(), &json!({})).unwrap(), one, "the input of one question stays valid");
         assert!(check_ask(r#"[{"question": "Go?", "options": [{"label": "Yes"}]}]"#, &json!({})).unwrap_err().message.contains("question 1: give 2 to"));
         assert_eq!(check_ask("7", &json!({})).unwrap_err().kind(), ErrorKind::Invalid);
+        let options = json!([{"label": "Yes"}, {"label": "No"}]);
+        for unknown in [json!({"question": "Go?", "options": options, "wat": 0}), json!([{"question": "Go?", "options": options, "wat": 0}])] {
+            assert!(check_ask(&unknown.to_string(), &json!({})).unwrap_err().message.contains("wat"), "{unknown}");
+        }
     }
 
     #[test]

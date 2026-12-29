@@ -4221,17 +4221,21 @@ unavailable (exit 5) with the reason and both paths.
   ask's machine) and `--outlives-session`, for a request somebody else acts on
   after the session; it needs a session. The app and the iPhone app show the
   body and the links with the question, mark the recommended option, and let the
-  person add a note or send a reply. An agent that can go
-  on without the answer asks with `--wait 0`, and then goes on or ends its turn
-  (`nonblocking` on the ask). It does not poll. Once the ask is answered or
-  replied to and the agent is idle, ktrlr sends it a message that starts with
-  `Late answer to <ask id>` and has each question, its answer and the note. The
-  message never goes into a permission prompt or over a draft. With the session
-  stopped it waits for the next start; with the session gone nothing is sent.
-  An ask that ends any other way sends nothing, and neither does an answer that
-  the agent read first with `ktrl ask wait`. A field that `ask.create` does not
-  know is refused by name. `ktrl ask
-  list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
+  person add a note or send a reply. An agent that can go on without the
+  answer asks with `--wait 0`, and then goes on or ends its turn
+  (`nonblocking` on the ask). With `answer_follows` on it, it does not poll.
+  Once the ask is answered or replied to and the agent is idle, ktrlr sends it
+  a message that starts with `Late answer to <ask id>` and has each question,
+  its answer and the note. The message never goes into a permission prompt or
+  over a draft, and its first line says whether the person or an agent
+  answered. With the session stopped it waits for the next start; with the
+  session gone nothing is sent. Without `answer_follows` no message comes, as
+  for an ask about another session or from outside a session's agent: read it
+  with `ktrl ask wait`. An agent in a terminal that reports no status gets no
+  message either. An ask that ends any other way sends nothing, and neither
+  does an answer that the agent read first with `ktrl ask wait`. A field that
+  `ask.create` does not know is refused by name. `ktrl ask list [--session
+  <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last 90 days, which is how
   long a settled ask is kept). The person sees
   each pending ask in Needs you, as a card in the conversation view, a strip over the

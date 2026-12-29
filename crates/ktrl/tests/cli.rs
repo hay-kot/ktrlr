@@ -220,3 +220,11 @@ fn an_ask_of_one_question_keeps_its_input_and_its_answer() {
     assert_eq!((answered["status"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), json!(["No"])), "{answered}");
     assert_eq!(answered["answers"], json!([{"id": "q1", "question": "Ship it?", "header": "Release", "picked": ["No"]}]));
 }
+
+#[test]
+fn an_ask_that_waits_is_not_stored_as_one_that_goes_on() {
+    let s = Scratch::new();
+    let made = s.json(&["ask", "create", "Sure?", "--option", "Yes", "--option", "No", "--wait", "0.2"]);
+    assert_eq!(made["status"], "pending", "{made}");
+    assert!(made.get("nonblocking").is_none(), "{made}");
+}

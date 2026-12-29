@@ -49,6 +49,11 @@ pub(crate) trait AgentAdapter: Sync {
         &[]
     }
 
+    /// Whether `sessions::input::read` knows the input box the program draws in its terminal.
+    fn has_readable_box(&self) -> bool {
+        false
+    }
+
     /// The permission modes `conversation.mode` offers, as a client shows them. Empty for an agent with none, or one
     /// that names its own at run time (ACP).
     fn mode_info(&self) -> Vec<ModeInfo> {

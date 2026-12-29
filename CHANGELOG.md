@@ -6,7 +6,7 @@
 
 #### Features
 
-- An agent can ask you a question and go on without the answer (`ktrl ask create --wait 0`, or `wait` 0 in `ask_create`). When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message, once it is idle. The message never goes into a permission prompt or over text you type. If the session is stopped, the question stays open and the agent gets the answer at the next start.
+- An agent can ask you a question and go on without the answer (`ktrl ask create --wait 0`, or `wait` 0 in `ask_create`). When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message, once it is idle. The message never goes into a permission prompt or over text you type. If the session is stopped, the question stays open and the agent gets the answer at the next start. An agent that ran `ktrl mcp` before this update asks every question this way until you restart it.
 
 ### Notifications
 

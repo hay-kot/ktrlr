@@ -87,6 +87,8 @@ struct Details {
     body: Option<String>,
     links: Vec<AskLink>,
     outlives_session: bool,
+    #[serde(default)]
+    answer_follows: bool,
 }
 
 fn row_of(ask: &Ask) -> AskRow {
@@ -104,14 +106,20 @@ fn row_of(ask: &Ask) -> AskRow {
         created_at: ask.created_at,
         expires_at: ask.expires_at,
         settled_at: ask.settled_at,
-        details: json_of(&Details { session_name: ask.session_name.clone(), body: ask.body.clone(), links: ask.links.clone(), outlives_session: ask.outlives_session }),
+        details: json_of(&Details {
+            session_name: ask.session_name.clone(),
+            body: ask.body.clone(),
+            links: ask.links.clone(),
+            outlives_session: ask.outlives_session,
+            answer_follows: ask.answer_follows,
+        }),
         nonblocking: ask.nonblocking,
         delivery: crate::late_answers::is_owed(ask).then_some(Delivery::Owed),
     }
 }
 
 fn ask_of(row: AskRow) -> Result<Ask, RpcError> {
-    let Details { session_name, body, links, outlives_session } = read_json(&row.id, &row.details)?;
+    let Details { session_name, body, links, outlives_session, answer_follows } = read_json(&row.id, &row.details)?;
     Ok(Ask {
         session_name,
         body,
@@ -131,6 +139,7 @@ fn ask_of(row: AskRow) -> Result<Ask, RpcError> {
         expires_at: row.expires_at,
         settled_at: row.settled_at,
         nonblocking: row.nonblocking,
+        answer_follows,
     })
 }
 
@@ -410,6 +419,15 @@ fn asking_agent(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, 
     }
 }
 
+/// Whether the ask is stored under the agent that puts it, so that the late answer reaches who asked. An agent that asks about another
+/// session, or for another agent, is not that one, and neither is a person's shell that names no agent.
+fn is_from_its_agent(caller: Option<&Caller>, session: &Session, agent: &SessionAgent, given: Option<&str>) -> bool {
+    match caller.and_then(|c| c.agent.as_deref().map(|name| (c, name))) {
+        Some((caller, name)) => caller.foreign_machine.is_none() && caller.id == session.id && name == agent.name,
+        None => given.is_some_and(|given| !given.trim().is_empty()),
+    }
+}
+
 /// The core terminal the strip over a terminal shows an ask on. An agent in the conversation view has none, and a core address the call
 /// carries is the caller's own: it is the asking agent's only when no other agent was named.
 fn asking_terminal(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Session, agent: Option<&SessionAgent>, input: &AskCreateIn) -> Option<String> {
@@ -428,7 +446,6 @@ fn asking_terminal(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Sessio
 
 fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Result<Ask, RpcError> {
     let wait = input.wait;
-    let nonblocking = wait == Some(0.0);
     let questions: Vec<AskQuestion> = input.asked().into_iter().enumerate().map(|(n, asked)| kept_question(n, asked)).collect();
     if questions.is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, "give a question"));
@@ -447,6 +464,8 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
         None if input.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) => return Err(RpcError::new(ErrorKind::Invalid, "an agent belongs to a session").hint("give the session too")),
         None => None,
     };
+    let nonblocking = wait == Some(0.0);
+    let answer_follows = nonblocking && session.as_ref().zip(agent.as_ref()).is_some_and(|(session, agent)| is_from_its_agent(caller, session, agent, input.agent.as_deref()));
     // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
     let terminal = session.as_ref().and_then(|session| asking_terminal(inner, caller, session, agent.as_ref(), &input));
     if input.outlives_session && session.is_none() {
@@ -478,6 +497,7 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             links,
             outlives_session: input.outlives_session,
             nonblocking,
+            answer_follows,
         };
         prune(&mut state, now);
         check_room(&state, bytes_of(&ask))?;
@@ -868,6 +888,7 @@ mod tests {
             links: Vec::new(),
             outlives_session: false,
             nonblocking: false,
+            answer_follows: false,
         }
     }
 

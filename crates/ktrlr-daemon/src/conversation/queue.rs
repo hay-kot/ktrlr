@@ -345,6 +345,7 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
 
 /// Keeps that the person stopped the turn, so the queue waits also after a restart of the daemon or the agent, or that it goes on again.
 pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool) {
+    state.conversations.answered_since_stop.remove(key);
     if let Err(e) = state.sessions.queue_set_stopped(&key.session, &key.agent, stopped) {
         tracing::warn!(conversation = %key.address(), stopped, "cannot keep whether the queue is stopped: {e}");
     }

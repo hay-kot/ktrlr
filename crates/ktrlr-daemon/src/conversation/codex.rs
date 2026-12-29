@@ -864,6 +864,10 @@ impl FoldApi for Fold {
 pub(crate) struct Adapter;
 
 impl AgentAdapter for Adapter {
+    fn has_readable_box(&self) -> bool {
+        true
+    }
+
     fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
         &[
             ("logout", "Sign out"),

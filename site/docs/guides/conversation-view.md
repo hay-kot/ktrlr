@@ -292,7 +292,9 @@ ktrl ask create "Remove the old menu too?" --option Yes --option No --wait 0
 
 The agent goes on or ends its turn. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message.
 
-- The message waits until the agent is idle. It never goes into a permission prompt or over text you type.
+- The message waits until the agent is idle. It never goes into a permission prompt, a menu or over text you type.
+- After Stop, the message goes before the prompts that wait in the queue.
+- An agent in a terminal that reports no status never gets the message. It can read the answer with `ktrl ask wait`.
 - If the session is stopped, the ask stays open. The agent gets the answer when the session starts again.
 - If the session is gone, ktrlr sends nothing. `ktrl ask wait <id> --wait 0` still shows the answer for 90 days.
 - A skipped, expired or withdrawn ask sends nothing.

@@ -29573,7 +29573,7 @@ fn claude_and_pi_with_quick_late_answers() -> (Harness, String, String) {
 /// Asks as the session's agent, which goes on, and answers it as the person. Answers the ask's bare id.
 fn asked_and_answered(h: &Harness, session: &str, agent: &str, question: &str) -> String {
     let ask = ask_of(&mut conn_as_agent(h, session, None, Some(agent)), question, json!({}));
-    assert_eq!(ask["nonblocking"], true, "{ask}");
+    assert_eq!((&ask["nonblocking"], &ask["answer_follows"]), (&json!(true), &json!(true)), "{ask}");
     h.conn().call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"], "note": "after lunch"})).unwrap();
     bare(ask["id"].as_str().unwrap()).to_owned()
 }
@@ -29600,7 +29600,11 @@ fn a_late_answer_waits_for_a_permission_prompt_and_one_the_agent_read_itself_is_
     conn.call("conversation.send", json!({"session": claude, "text": "make a file"})).unwrap();
     conversation_until(&mut conn, &claude, |v| v["status"] == "blocked");
     let read = asked_and_answered(&h, &claude, "claude", "Which store?");
-    let owed = asked_and_answered(&h, &claude, "claude", "Ship it?");
+    let late = ask_of(&mut conn_as_agent(&h, &claude, None, Some("claude")), "Ship it?", json!({}));
+    let mut app = Conn::connect(&h.paths.socket);
+    app.call("hello", json!({"client": ktrlr_proto::APP_CLIENT, "device": "demo-mac"})).unwrap();
+    app.call("ask.answer", json!({"id": late["id"], "answer": ["Yes"], "note": "after lunch"})).unwrap();
+    let owed = bare(late["id"].as_str().unwrap()).to_owned();
     let got = conn_as_agent(&h, &claude, None, Some("claude")).call("ask.wait", json!({"id": read, "wait": 0})).unwrap();
     assert_eq!(got["status"], "answered");
     wait_until("the read to be noted", || delivery_of(&h, &read).as_deref() == Some("read"));
@@ -29620,7 +29624,7 @@ fn a_late_answer_waits_for_a_permission_prompt_and_one_the_agent_read_itself_is_
 #[cfg(unix)]
 #[test]
 fn an_answer_to_a_stopped_session_goes_out_once_it_starts_again_and_only_once_over_restarts() {
-    let (mut h, _, pi) = claude_and_pi_with_quick_late_answers();
+    let (mut h, claude, pi) = claude_and_pi_with_quick_late_answers();
     let ask = ask_of(&mut conn_as_agent(&h, &pi, None, Some("pi")), "Ship it?", json!({}));
     let waiting = ask_of(&mut conn_as_agent(&h, &pi, None, Some("pi")), "Which one?", json!({"wait": 0.001}));
     let mut conn = h.conn();
@@ -29631,12 +29635,45 @@ fn an_answer_to_a_stopped_session_goes_out_once_it_starts_again_and_only_once_ov
     conn.call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
     let id = bare(ask["id"].as_str().unwrap()).to_owned();
     h.restart();
+    // claude's answer came last, so by now pi's would have gone.
+    delivered(&h, &asked_and_answered(&h, &claude, "claude", "And claude?"));
     assert_eq!(delivery_of(&h, &id).as_deref(), Some("owed"), "the session is stopped");
 
     let mut conn = h.conn();
     conn.call("session.start", json!({"session": pi})).unwrap();
     delivered(&h, &id);
-    assert_eq!(late_answers_in(&conversation_until(&mut conn, &pi, |v| !late_answers_in(v).is_empty())).len(), 1);
+    conversation_until(&mut conn, &pi, |v| !late_answers_in(v).is_empty());
+
+    h.restart();
+    delivered(&h, &asked_and_answered(&h, &pi, "pi", "And now?"));
+    let sent = late_answers_in(&conversation_until(&mut h.conn(), &pi, |v| late_answers_in(v).iter().any(|text| text.contains("And now?"))));
+    assert_eq!(sent.iter().filter(|text| text.contains(&id)).count(), 1, "{sent:?}");
+}
+
+/// The agent never read the answer, so it is still owed: it does not turn into an unsent message of the person's.
+#[cfg(unix)]
+#[test]
+fn a_session_that_stops_before_its_agent_read_a_late_answer_gets_it_after_the_next_start() {
+    let h = Harness::start_seeded(|paths, _| {
+        let pi = executable(&paths.config_home.join("bin/pi"), &STUB_PI.replacen("while IFS=", "while [ -e \"$0.hold\" ]; do sleep 0.05; done\nwhile IFS=", 1));
+        let agents = json!({"profiles": {"pi": {"command": pi.to_string_lossy()}}, "open_in": {"pi": "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+        quick_late_answers(paths);
+    });
+    let mut conn = h.conn();
+    let hold = h.paths.config_home.join("bin/pi.hold");
+    std::fs::write(&hold, "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "held", "path": h.folder("held"), "agent": "pi"}));
+    let ask = asked_and_answered(&h, &id, "pi", "Ship it?");
+    wait_until("the answer to be on its way", || matches!(delivery_of(&h, &ask).as_deref(), Some("sending" | "sent")));
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the answer to be owed again", || delivery_of(&h, &ask).as_deref() == Some("owed"));
+
+    std::fs::remove_file(&hold).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    delivered(&h, &ask);
+    let view = conversation_until(&mut conn, &id, |v| !late_answers_in(v).is_empty());
+    assert_eq!(late_answers_in(&view).len(), 1, "{view}");
 }
 
 /// As the terminal's below: the daemon ended before it noted the send, and the agent's own record tells whether the message arrived.
@@ -29686,22 +29723,27 @@ fn a_late_answer_that_a_restart_cut_off_is_sent_only_when_the_terminal_does_not_
     }
 }
 
+/// claude's input box as its screen draws it, holding `text` after its prompt.
+fn claude_screen(prompt: char, text: &str) -> String {
+    let rule = "─".repeat(40);
+    format!("● hi\n{rule}\n{prompt} {text}\n{rule}\n  main · opus\n")
+}
+
+/// Sets the terminal's status. It shows an empty input box unless the test gave it a screen.
 fn terminal_is(h: &Harness, address: &str, state: &str) {
-    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().status = Some(Status { state: state.into(), ..Status::default() });
+    {
+        let mut core = h.fake.core.lock().unwrap();
+        core.terminals.get_mut(address).unwrap().status = Some(Status { state: state.into(), ..Status::default() });
+        core.screens.entry(address.to_owned()).or_insert_with(|| claude_screen('❯', ""));
+    }
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
 }
 
 #[test]
 fn a_late_answer_waits_for_an_idle_terminal_with_no_draft_and_is_typed_once() {
     let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
-    let mut conn = h.conn();
-    let [blocked, drafting, free] = ["blocked", "drafting", "free"].map(|name| {
-        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": "claude"}));
-        let address = live_agents(&h, "claude").into_iter().find(|t| t.labels["ktrlr.session"] == bare(&id)).unwrap().address;
-        (id, address)
-    });
-    let rule = "─".repeat(40);
-    let screen = |address: &str, box_text: &str| h.fake.core.lock().unwrap().screens.insert(address.to_owned(), format!("● hi\n{rule}\n❯ {box_text}\n{rule}\n  main · opus\n"));
+    let [blocked, drafting, free] = claude_terminals(&h, ["blocked", "drafting", "free"]);
+    let screen = |address: &str, box_text: &str| h.fake.core.lock().unwrap().screens.insert(address.to_owned(), claude_screen('❯', box_text));
     screen(&drafting.1, "half a thought");
     terminal_is(&h, &blocked.1, "blocked");
     terminal_is(&h, &drafting.1, "idle");
@@ -29718,6 +29760,146 @@ fn a_late_answer_waits_for_an_idle_terminal_with_no_draft_and_is_typed_once() {
     let core = h.fake.core.lock().unwrap();
     assert_eq!(core.sent.len(), 3, "each once: {:?}", core.sent);
     assert!(core.sent_if.iter().all(|only_if| only_if.as_deref() == Some("idle")));
+}
+
+/// A session with claude in a terminal for each name: its id and the terminal's address.
+fn claude_terminals<const N: usize>(h: &Harness, names: [&str; N]) -> [(String, String); N] {
+    let mut conn = h.conn();
+    names.map(|name| {
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": "claude"}));
+        let address = live_agents(h, "claude").into_iter().find(|t| t.labels["ktrlr.session"] == bare(&id)).unwrap().address;
+        (id, address)
+    })
+}
+
+fn typed_into(h: &Harness) -> Vec<String> {
+    h.fake.core.lock().unwrap().sent.iter().map(|(to, _)| to.clone()).collect()
+}
+
+/// A menu, claude's shell mode and a shell each leave the status idle or done, and each would act on the text and the Enter after it.
+#[test]
+fn a_late_answer_is_typed_only_into_an_empty_input_box() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [menu, command, shell, free] = claude_terminals(&h, ["menu", "command", "shell", "free"]);
+    {
+        let mut core = h.fake.core.lock().unwrap();
+        core.screens.insert(menu.1.clone(), "Select model\n❯ 1. Default\n  2. Opus\n  Enter to confirm · Esc to exit\n".into());
+        core.screens.insert(command.1.clone(), claude_screen('!', "git push"));
+        core.terminals.get_mut(&shell.1).unwrap().extra.insert("foreground".into(), json!({"name": "zsh", "argv": ["zsh", "-i"], "cwd": "/"}));
+    }
+    [&menu, &command, &shell, &free].iter().for_each(|(_, address)| terminal_is(&h, address, "done"));
+    let held = [&menu, &command, &shell].map(|(id, _)| asked_and_answered(&h, id, "claude", "Ship it?"));
+    delivered(&h, &asked_and_answered(&h, &free.0, "claude", "Ship it?"));
+    assert_eq!(typed_into(&h), [free.1.clone()]);
+
+    h.fake.core.lock().unwrap().screens.insert(menu.1.clone(), claude_screen('❯', ""));
+    terminal_is(&h, &menu.1, "idle");
+    delivered(&h, &held[0]);
+    assert_eq!(typed_into(&h), [free.1.clone(), menu.1.clone()], "the menu is closed");
+}
+
+#[test]
+fn an_ask_about_another_session_or_from_no_agent_says_that_no_message_comes() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [asker, other] = claude_terminals(&h, ["asker", "other"]);
+    [&asker, &other].iter().for_each(|(_, address)| terminal_is(&h, address, "idle"));
+    let across = ask_of(&mut conn_as_agent(&h, &asker.0, None, Some("claude")), "Ship it?", json!({"session": other.0}));
+    let from_a_shell = ask_of(&mut conn_as_agent(&h, &other.0, None, None), "Ship it?", json!({}));
+    let outside = ask_of(&mut h.conn(), "Ship it?", json!({}));
+    for ask in [&across, &from_a_shell, &outside] {
+        assert_eq!((&ask["nonblocking"], ask.get("answer_follows")), (&json!(true), None), "{ask}");
+        h.conn().call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
+        assert_eq!(delivery_of(&h, bare(ask["id"].as_str().unwrap())), None);
+    }
+    let named = ask_of(&mut h.conn(), "Ship it?", json!({"session": other.0, "agent": "claude"}));
+    assert_eq!(named["answer_follows"], true, "a client that is no agent says for whom it asks: {named}");
+    delivered(&h, &asked_and_answered(&h, &asker.0, "claude", "Mine?"));
+    assert_eq!(typed_into(&h), [asker.1.clone()]);
+}
+
+#[test]
+fn a_late_answer_says_when_an_agent_gave_it() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [asker, other] = claude_terminals(&h, ["asker", "other"]);
+    let token = token_of(&h, &other.0);
+    terminal_is(&h, &asker.1, "idle");
+    let ask = ask_of(&mut conn_as_agent(&h, &asker.0, None, Some("claude")), "Ship it?", json!({}));
+    conn_as_agent(&h, &other.0, Some(&token), Some("claude")).call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
+    delivered(&h, bare(ask["id"].as_str().unwrap()));
+    let text = h.fake.core.lock().unwrap().sent[0].1.clone();
+    assert!(text.contains("an agent answered your question, not the person."), "{text}");
+}
+
+#[test]
+fn a_reply_reaches_the_agent_that_asked() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["reply"]);
+    terminal_is(&h, &address, "idle");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({}));
+    h.conn().call("ask.reply", json!({"id": ask["id"], "text": "ask me tomorrow"})).unwrap();
+    delivered(&h, bare(ask["id"].as_str().unwrap()));
+    assert!(h.fake.core.lock().unwrap().sent[0].1.ends_with("Reply: ask me tomorrow"));
+}
+
+#[test]
+fn a_late_answer_that_core_left_unanswered_is_looked_up_and_not_typed_twice() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["unanswered"]);
+    terminal_is(&h, &address, "idle");
+    h.fake.unanswered_sends.store(1, Ordering::SeqCst);
+    // The next look can come right after the send, so the screen shows the text from the start, above an empty box.
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({}));
+    let ask_id = bare(ask["id"].as_str().unwrap()).to_owned();
+    h.fake.core.lock().unwrap().screens.insert(address.clone(), format!("> Late answer to {ask_id}: your question was answered.\n{}", claude_screen('❯', "")));
+    h.conn().call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
+    delivered(&h, &ask_id);
+    assert_eq!(typed_into(&h).len(), 1);
+    assert_eq!(h.fake.unanswered_sends.load(Ordering::SeqCst), 0, "core left the send without an answer");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_another_agent_read_still_goes_to_the_one_that_asked() {
+    let (h, claude, pi) = claude_and_pi_with_quick_late_answers();
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": claude, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &claude, |v| v["status"] == "blocked");
+    let owed = asked_and_answered(&h, &claude, "claude", "Ship it?");
+    let mut other = conn_as_agent(&h, &pi, None, Some("pi"));
+    other.call("ask.wait", json!({"id": owed, "wait": 0})).unwrap();
+    // The daemon notes a read before it takes the connection's next call.
+    other.call("ask.list", json!({})).unwrap();
+    conn.call("conversation.answer", json!({"session": claude, "request": "r1", "allow": true})).unwrap();
+    delivered(&h, &owed);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_after_a_stopped_turn_goes_out() {
+    let (h, claude, _) = claude_and_pi_with_quick_late_answers();
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": claude, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &claude, |v| v["status"] == "blocked");
+    conn.call("conversation.interrupt", json!({"session": claude})).unwrap();
+    conversation_until(&mut conn, &claude, |v| v["status"] == "stopped" || v["status"] == "idle");
+    delivered(&h, &asked_and_answered(&h, &claude, "claude", "Ship it?"));
+}
+
+/// The person answered a question. The prompts they held back with Stop stay held until that message is with the agent, as for one they type.
+#[cfg(unix)]
+#[test]
+fn a_late_answer_goes_before_the_prompts_of_a_stopped_queue() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let (id, acp) = queue_acp(&h, "stopped-queue");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    queue_up(&mut conn, &id, "q-two", "two");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+    asked_and_answered(&h, &id, "gemini", "Ship it?");
+    wait_until("a second prompt", || read_prompts(&acp).len() >= 2);
+    assert!(read_prompts(&acp)[1].starts_with("Late answer to"), "{:?}", read_prompts(&acp));
 }
 
 /// claude reports `done` after a turn, and core refuses a send "if idle" for it.

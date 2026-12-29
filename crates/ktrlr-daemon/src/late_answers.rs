@@ -43,7 +43,7 @@ impl Default for LateAnswerPatience {
 /// Whether the end of `ask` owes its agent a message. Only an answer or a reply does: any other end tells the agent nothing it could use,
 /// and a message would start a turn for it.
 pub(crate) fn is_owed(ask: &Ask) -> bool {
-    ask.nonblocking && ask.session.is_some() && ask.agent.is_some() && matches!(ask.status, AskStatus::Answered | AskStatus::Replied)
+    ask.answer_follows && ask.session.is_some() && ask.agent.is_some() && matches!(ask.status, AskStatus::Answered | AskStatus::Replied)
 }
 
 /// The id of the ask in `reply`, the reply of an `ask.wait`, when it gives the agent that asked its answer.
@@ -57,6 +57,12 @@ pub(crate) fn read_by_its_agent(caller: Option<&Caller>, reply: &Value) -> Optio
 /// The agent has the answer to ask `id` from its own `ask.wait`, so it is not sent.
 pub(crate) fn note_read(inner: &Inner, id: &str) {
     move_on(&mut inner.state(), id, Delivery::Owed, Delivery::Read);
+}
+
+/// Whether `message` is a late answer that is owed again now, because its agent stopped before it read it.
+pub(crate) fn owe_again(state: &mut State, message: &str) -> bool {
+    let id = message.strip_prefix(&late_answer_start("")).and_then(|rest| rest.split(':').next()).filter(|id| !id.is_empty());
+    id.is_some_and(|id| [Delivery::Sending, Delivery::Sent].into_iter().any(|from| move_on(state, id, from, Delivery::Owed)))
 }
 
 fn move_on(state: &mut State, id: &str, from: Delivery, to: Delivery) -> bool {
@@ -119,7 +125,7 @@ fn look(inner: &Arc<Inner>, tries: &Arc<Mutex<Tries>>, started: Instant) -> Dura
     for (ask, delivery) in undelivered {
         let (Some(session), Some(agent)) = (ask.session.clone(), ask.agent.clone()) else { continue };
         let key = (session, agent);
-        if !runs(&inner.state(), &key) || !seen.insert(key.clone()) {
+        if !runs(&inner.state(), &key.0, &key.1) || !seen.insert(key.clone()) {
             continue;
         }
         pause = POLL;
@@ -159,7 +165,7 @@ fn look(inner: &Arc<Inner>, tries: &Arc<Mutex<Tries>>, started: Instant) -> Dura
 }
 
 /// Whether the agent's session is active and the agent in it is neither stopped nor closed.
-fn runs(state: &State, (session, agent): &AgentKey) -> bool {
+pub(crate) fn runs(state: &State, session: &str, agent: &str) -> bool {
     state.sessions.get(session).is_ok_and(|session| session.state == sessions::State::Active) && agent_rows::row(state, session, agent).is_ok_and(|row| row.state == AgentState::Running)
 }
 
@@ -232,8 +238,11 @@ fn to_terminal(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text:
     }
     // Core holds a send for a draft too, but types over one that stands longer than its `draft_wait`.
     let screen = inner.terminals.screen(&terminal.address).map_err(|e| not_free(&e.message))?;
-    if sessions::input::read(&screen).is_some_and(|input| !input.text.is_empty()) {
-        return Err(not_free("a draft stands in the agent's input box"));
+    match sessions::input::read(&screen) {
+        Some(input) if !input.text.is_empty() => return Err(not_free("a draft stands in the agent's input box")),
+        // A menu the person opened leaves the status as it was, and would take the text and the Enter after it.
+        None if conversation::has_readable_box(&inner.state(), session, agent) => return Err(not_free("the agent shows no input box")),
+        Some(_) | None => {}
     }
     begin(inner, ask)?;
     // Core checks the status again with the send. It has no condition for `done`, but types nothing for a blocked program either way.
