@@ -452,6 +452,25 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_needs_you_view_that_was_active_focused_or_zoomed_leaves_a_pane_to_show() {
+        let block = |id: &str, content: serde_json::Value| serde_json::json!({ "id": id, "type": "block", "content": content });
+        let (gone, t1, t2) = (block("p9", serde_json::json!({ "view": "needs-you" })), block("p1", serde_json::json!({ "terminal": "t1" })), block("p2", serde_json::json!({ "terminal": "t2" })));
+        let split = serde_json::json!({ "id": "c1", "type": "row", "children": [t1, { "id": "c2", "type": "column", "children": [gone, t2] }] });
+        let alone = block("p8", serde_json::json!({ "view": "needs-you" }));
+        let saved =
+            serde_json::json!({ "spaces": [{ "id": "s-1", "name": "api", "folder": "/api", "tabs": [{ "id": "tb1", "name": "", "root": split }, { "id": "tb2", "name": "", "root": alone }] }] });
+        let mut model = Model::default();
+        Document::read(saved).unwrap().replace(&mut model, None);
+        let view = serde_json::json!({ "active": "s-1", "spaces": { "s-1": "tb2" }, "recent": [], "attention": {},
+            "tabs": { "tb1": { "focused": "p9", "before": ["p9", "p2"], "zoomed": "p9", "settled": null }, "tb2": { "focused": "p8", "before": [], "zoomed": null, "settled": null } } });
+        View::read(&view.to_string()).unwrap().apply(&mut model);
+        assert_eq!((model.active.as_deref(), model.space("s-1").unwrap().active.as_deref()), (Some("s-1"), Some("tb1")));
+        let tab = model.tab("tb1").unwrap();
+        assert_eq!((tab.focused.as_deref(), tab.zoomed.as_deref(), tab.before.as_slice()), (Some("p1"), None, ["p2".to_owned()].as_slice()));
+        assert_eq!(tab.shown().visible_blocks().len(), 2);
+    }
+
+    #[test]
     fn focus_zoom_and_settle_are_private() {
         let mut m = model();
         m.split("p", Axis::Row, "p2", "t2");
