@@ -142,6 +142,7 @@ mod tests {
                 nested_in: None,
                 share_ask: None,
                 host_only: false,
+                reason: None,
                 answered_by: None,
             }),
             ..item(ItemKind::Tool, "")

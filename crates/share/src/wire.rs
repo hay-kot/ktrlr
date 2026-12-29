@@ -322,6 +322,24 @@ pub fn valid_thread_id(id: &str) -> bool {
     valid_proposal_id(id)
 }
 
+/// The most characters of an agent's reason for an ask that a row carries.
+pub const MAX_ASK_REASON_CHARS: usize = 500;
+
+/// An agent's reason for an ask as the host and its guests show it: its own words as plain text on one line, without the characters that
+/// hide or reorder words, cut to `MAX_ASK_REASON_CHARS` with an ellipsis. None when nothing of it shows.
+pub fn clean_ask_reason(text: &str) -> Option<String> {
+    let plain: String = shown_chars(text).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    let words = plain.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    if is_blank(&words) {
+        return None;
+    }
+    if words.chars().count() <= MAX_ASK_REASON_CHARS {
+        return Some(words);
+    }
+    let cut: String = words.chars().take(MAX_ASK_REASON_CHARS - 1).collect();
+    Some(format!("{}\u{2026}", cut.trim_end()))
+}
+
 /// A comment as both sides keep it: without the characters that hide or reorder words. None when nothing of it shows or it is over
 /// `MAX_THREAD_TEXT_BYTES`.
 pub fn clean_comment(text: &str) -> Option<String> {
@@ -955,6 +973,10 @@ pub struct RowTool {
     /// host (a plan's end, a mode switch, a standing rule).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_only: bool,
+    /// Why the agent asks, in its own words, while it is `Asking` (codex's `reason`), as `clean_ask_reason` keeps it. Absent from an agent that
+    /// gives none and from an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Who answered it, once settled: a guest by its place in this share, or a name with no place (the host, or someone on another share of the
     /// conversation, who reads as a neutral name). Absent from an older host and while nobody answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1790,6 +1812,7 @@ mod tests {
             nested_in: None,
             ask: Some("a1".into()),
             host_only: true,
+            reason: Some("To list the folder".into()),
             by: Some(RowFrom { guest: Some(GuestId(2)), name: "Alex".into() }),
         };
         let frame = serde_json::to_value(&tool).unwrap();
@@ -1797,9 +1820,21 @@ mod tests {
         assert_eq!(serde_json::from_value::<RowTool>(frame).unwrap(), tool);
         let older = json!({"name": "Bash", "input": {}, "status": "asking"});
         let read: RowTool = serde_json::from_value(older).unwrap();
-        assert_eq!((read.ask, read.host_only, read.by), (None, false, None));
-        let plain = RowTool { ask: None, host_only: false, by: None, ..tool };
+        assert_eq!((read.ask, read.host_only, read.reason, read.by), (None, false, None, None));
+        let plain = RowTool { ask: None, host_only: false, reason: None, by: None, ..tool };
         let frame = serde_json::to_value(&plain).unwrap();
-        assert!(frame.get("ask").is_none() && frame.get("host_only").is_none() && frame.get("by").is_none(), "{frame}");
+        assert!(frame.get("ask").is_none() && frame.get("host_only").is_none() && frame.get("reason").is_none() && frame.get("by").is_none(), "{frame}");
+    }
+
+    #[test]
+    fn an_agents_reason_is_one_plain_line_and_clipped() {
+        assert_eq!(clean_ask_reason("  Run the tests\n\nto check   the fix\t "), Some("Run the tests to check the fix".to_owned()));
+        assert_eq!(clean_ask_reason("ok\u{202E}txt.exe\u{200B}\u{1b}[31m"), Some("oktxt.exe[31m".to_owned()), "nothing that hides or reorders words");
+        assert_eq!(clean_ask_reason(" \n\u{200B} "), None);
+        let long = clean_ask_reason(&"word ".repeat(400)).unwrap();
+        assert_eq!(long.chars().count(), MAX_ASK_REASON_CHARS);
+        assert!(long.ends_with('\u{2026}'), "{long}");
+        let wide = "\u{1F600}".repeat(MAX_ASK_REASON_CHARS);
+        assert_eq!(clean_ask_reason(&wide).as_deref(), Some(wide.as_str()), "the limit counts characters");
     }
 }

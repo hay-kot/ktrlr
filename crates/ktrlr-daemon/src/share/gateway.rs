@@ -1205,6 +1205,7 @@ fn tool_of(tool: &ToolCall) -> RowTool {
         nested_in: tool.nested_in.clone(),
         ask: None,
         host_only: false,
+        reason: None,
         by: None,
     }
 }
@@ -1345,6 +1346,7 @@ mod tests {
             nested_in: Some("t0".into()),
             share_ask: None,
             host_only: false,
+            reason: None,
             answered_by: None,
         });
         let row = serde_json::to_value(row_of(&shell, "sh-1")).unwrap();
@@ -1790,6 +1792,7 @@ mod tests {
             nested_in: None,
             share_ask: None,
             host_only: false,
+            reason: None,
             answered_by: None,
         });
         let row = row_of(&shell, "sh-1");
@@ -1818,6 +1821,7 @@ mod tests {
             nested_in: None,
             share_ask: None,
             host_only: false,
+            reason: None,
             answered_by: None,
         });
         let row = row_of(&shell, "sh-1");
@@ -1891,6 +1895,7 @@ mod tests {
             nested_in: None,
             share_ask: None,
             host_only: false,
+            reason: None,
             answered_by: None,
         });
         items.push(tool);

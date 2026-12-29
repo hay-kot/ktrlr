@@ -331,6 +331,10 @@ pub struct ToolCall {
     /// folder grant, a mode switch, an allow with no once option). On a guest's machine also an ask whose input no guest read whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_only: bool,
+    /// Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the
+    /// agent gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The guest who answered it through a share. Absent when the host answered and from an older daemon. On a guest's machine, someone on
     /// another share of the conversation has a neutral name and no place.
     #[serde(default, skip_serializing_if = "Option::is_none")]

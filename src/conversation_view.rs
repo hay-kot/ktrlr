@@ -2877,6 +2877,7 @@ impl ConversationView {
             return refused(
                 frame
                     .child(card)
+                    .children(ask_reason(id, tool))
                     .child(div().flex().items_center().gap(z(space::ROW)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words)).child(decline_button).child(allow_button)),
             )
             .into_any_element();
@@ -2902,7 +2903,7 @@ impl ConversationView {
                 let (allow, decline) = (request.clone(), request);
                 let allow_view = cx.entity().downgrade();
                 let decline_view = allow_view.clone();
-                d.child(
+                d.children(ask_reason(id, tool)).child(
                     div()
                         .flex()
                         .items_center()
@@ -4369,6 +4370,24 @@ pub(crate) fn refusal_words_for_test(note: &str) -> String {
 }
 
 /// Who settled an ask that someone other than the host answered: a guest through a share. The host's own answers carry no name.
+/// Why the agent asks, in its own words (codex's `reason`), as a line under the call while it asks. Labelled as the agent's, so it never reads as
+/// ktrlr's. The daemon keeps it to one plain line.
+fn ask_reason(id: &str, tool: &Value) -> Option<Stateful<Div>> {
+    let reason = tool["reason"].as_str().filter(|reason| !reason.trim().is_empty())?;
+    let at = format!("conversation-ask-reason-{id}");
+    Some(
+        div()
+            .id(SharedString::from(at.clone()))
+            .debug_selector(move || at.clone())
+            .flex()
+            .gap(z(space::HAIR))
+            .px(z(8.0))
+            .text_size(z(tokens::text::DETAIL))
+            .child(div().flex_none().text_color(c("dim")).child("The agent says:"))
+            .child(div().flex_1().min_w_0().text_color(c("foreground")).child(format!("\u{201C}{reason}\u{201D}"))),
+    )
+}
+
 fn answered_by_words(tool: &Value) -> Option<String> {
     let name = crate::sharing::state::clean_text(tool["answered_by"]["name"].as_str()?);
     match tool["status"].as_str() {
@@ -6161,6 +6180,27 @@ mod tests {
         let view = pane.read_with(cx, |p, _| p.0.clone());
         redraw(cx);
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn an_approval_shows_the_agents_reason_as_its_words_above_allow(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-ask-reason-test";
+        let ask =
+            |id: &str, reason: Option<&str>| json!({"id": id, "kind": "tool", "tool": {"name": "Shell", "status": "asking", "request": id, "input": {"command": "cargo test"}, "reason": reason}});
+        let items = json!([{"id": "u1", "kind": "user", "text": "Fix it"}, ask("x1", Some("Run the tests to check the fix")), ask("x2", None)]);
+        daemon::set_conversation(session, "codex", json!({"view": "conversation", "agent": "codex", "status": "blocked", "items": items}));
+        let (_pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session, "agent": "codex"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let reason = cx.debug_bounds("conversation-ask-reason-x1").expect("the reason shows on the ask");
+        let allow = cx.debug_bounds("conversation-allow-x1").expect("the ask can be allowed");
+        assert!(reason.bottom() <= allow.top(), "the reason reads before the answer");
+        assert!(cx.debug_bounds("conversation-ask-reason-x2").is_none(), "an ask without a reason shows none");
     }
 
     /// t-du0xurze: the send button stops the turn only while the agent works and there is nothing to send. A message

@@ -98,6 +98,7 @@ impl Hosted {
         if let (Some(request), Some(run)) = (call.request.as_deref().filter(|_| call.status == ktrlr_ops::agent::conversation::ToolStatus::Asking), self.commands.run.as_deref()) {
             tool.ask = Some(ask_id(&self.commands.salt, run, &item.id, request));
             tool.host_only = call.host_only || !gateway::input_whole(&call.input);
+            tool.reason = call.reason.as_deref().and_then(::share::wire::clean_ask_reason);
         }
         tool.by = call.answered_by.as_ref().map(|by| RowFrom { guest: by.guest.filter(|_| by.share.as_deref() == Some(self.id.as_str())).map(GuestId), name: by.name.clone() });
         row
@@ -283,6 +284,14 @@ mod tests {
         let tool = hosted.row(&item).tool.unwrap();
         assert_eq!(tool.ask, Some(ask_id(&hosted.commands.salt, "run-1", "toolu_1", "r1")));
         assert!(!tool.host_only);
+        assert_eq!(tool.reason, None);
+        let mut reasoned = asking(serde_json::json!({"command": "ls"}));
+        reasoned.tool.as_mut().unwrap().reason = Some(format!("List the folder\n\u{202E}{}", "y".repeat(2_000)));
+        let reason = hosted.row(&reasoned).tool.unwrap().reason.expect("an open ask carries the agent's reason");
+        assert!(reason.starts_with("List the folder y") && reason.chars().count() == ::share::wire::MAX_ASK_REASON_CHARS, "{reason}");
+        let call = reasoned.tool.as_mut().unwrap();
+        (call.status, call.request) = (ktrlr_ops::agent::conversation::ToolStatus::Done, None);
+        assert_eq!(hosted.row(&reasoned).tool.unwrap().reason, None, "only while it asks");
         let cut = hosted.row(&asking(serde_json::json!({"command": "x".repeat(64 * 1024)}))).tool.unwrap();
         assert!(cut.host_only, "the guest cannot read it whole, so it cannot allow it");
         hosted.note_run(Some("run-2"));

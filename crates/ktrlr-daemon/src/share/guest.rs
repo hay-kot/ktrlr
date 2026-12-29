@@ -358,6 +358,7 @@ pub(super) fn item_of(row: Row) -> Item {
         nested_in: tool.nested_in,
         share_ask: tool.ask.filter(|ask| ::share::wire::valid_proposal_id(ask)),
         host_only: tool.host_only,
+        reason: tool.reason.as_deref().and_then(::share::wire::clean_ask_reason),
         answered_by: tool.by.map(|by| MessageFrom { guest: by.guest.map(|guest| guest.0), share: None, name: ::share::wire::clean_name(&by.name).unwrap_or_else(|| "someone".to_owned()) }),
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
@@ -2206,6 +2207,7 @@ mod tests {
                 nested_in: Some("t0".into()),
                 ask: None,
                 host_only: false,
+                reason: None,
                 by: None,
             }),
             event: None,
@@ -2240,7 +2242,7 @@ mod tests {
     fn tool_row(input: Value) -> Row {
         Row {
             kind: RowKind::Tool,
-            tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done, nested_in: None, ask: None, host_only: false, by: None }),
+            tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done, nested_in: None, ask: None, host_only: false, reason: None, by: None }),
             ..row("t", "")
         }
     }
@@ -2259,6 +2261,17 @@ mod tests {
             let weight = heap_of(&input);
             assert!(weight >= least, "{text} bytes of JSON weigh {weight} and take at least {least}");
         }
+    }
+
+    #[test]
+    fn a_hosts_reason_for_an_ask_is_cleaned_and_clipped_again_on_the_guest() {
+        let mut row = tool_row(json!({"command": "ls"}));
+        row.tool.as_mut().unwrap().reason = Some(format!("List\n\u{202E}it {}", "z".repeat(5_000)));
+        let reason = item_of(row).tool.unwrap().reason.unwrap();
+        assert!(reason.starts_with("List it z") && reason.chars().count() == ::share::wire::MAX_ASK_REASON_CHARS, "{reason}");
+        let mut blank = tool_row(json!({"command": "ls"}));
+        blank.tool.as_mut().unwrap().reason = Some("\u{200B}\n".into());
+        assert_eq!(item_of(blank).tool.unwrap().reason, None);
     }
 
     #[test]
@@ -2618,6 +2631,7 @@ mod tests {
                 nested_in: None,
                 ask: None,
                 host_only: false,
+                reason: None,
                 by: None,
             }),
             event: Some(RowEvent { kind: "hologram".into(), summary: "s".into(), failed: false }),

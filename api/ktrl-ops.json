@@ -6287,6 +6287,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -7690,6 +7697,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -9013,6 +9027,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -10656,6 +10677,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -11979,6 +12007,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -13313,6 +13348,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -14635,6 +14677,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -16148,6 +16197,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -17475,6 +17531,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -18798,6 +18861,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -20127,6 +20197,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -21470,6 +21547,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -22794,6 +22878,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -24113,6 +24204,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -25119,6 +25217,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -26232,6 +26337,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -27577,6 +27689,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -28986,6 +29105,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -83792,6 +83918,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -94352,6 +94485,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -95577,6 +95717,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -96808,6 +96955,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -99410,6 +99564,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -103124,6 +103285,13 @@
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
               },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
                 "type": [
@@ -105313,6 +105481,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",
@@ -114385,6 +114560,13 @@
               "output": {
                 "description": "The tool's result text, once it ran.",
                 "type": "string"
+              },
+              "reason": {
+                "description": "Why the agent asks, in its own words (codex's `reason` on an approval): plain text on one line, at most 500 characters. Absent when the\nagent gives none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "request": {
                 "description": "The id to answer an approval with, while `status` is `asking`.",

@@ -725,10 +725,12 @@ mod tests {
 
     #[gpui::test]
     fn an_editor_that_may_answer_allows_and_declines_and_a_host_only_ask_lets_it_only_decline(cx: &mut TestAppContext) {
-        let run = json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "ls" }, "output": "", "status": "asking", "share_ask": "a1" } });
+        let run = json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "ls" }, "output": "", "status": "asking", "share_ask": "a1", "reason": "List the folder" } });
         let wide = json!({ "id": "wide", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "rm" }, "output": "", "status": "asking", "share_ask": "a2", "host_only": true } });
         let id = hold("sj-answer", "live", json!({ "role": "editor", "can": ["propose", "answer"], "level": "editors" }), vec![run, wide]);
         let (host, cx) = open(cx, &id);
+        assert!(drawn(cx, "conversation-ask-reason-run"), "the agent's reason shows on the ask");
+        assert!(!drawn(cx, "conversation-ask-reason-wide"), "an ask without one shows none");
         click(cx, "conversation-allow-run");
         click(cx, "conversation-allow-wide");
         click(cx, "conversation-decline-wide");

@@ -613,6 +613,7 @@ impl Fold {
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
                 call.host_only = host_only.is_some();
+                call.reason = params["reason"].as_str().and_then(::share::wire::clean_ask_reason);
                 if let Some(why) = host_only {
                     self.host_only.insert(request.clone(), why);
                 }
@@ -1085,6 +1086,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 nested_in: None,
                 share_ask: None,
                 host_only: false,
+                reason: None,
                 answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
@@ -1109,6 +1111,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 nested_in: None,
                 share_ask: None,
                 host_only: false,
+                reason: None,
                 answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
@@ -1137,6 +1140,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 nested_in: None,
                 share_ask: None,
                 host_only: false,
+                reason: None,
                 answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
@@ -2039,9 +2043,28 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "item/commandExecution/requestApproval", "id": 5, "params": {"itemId": "x", "command": "ls"}}));
         let command = items.get("x").unwrap().tool.clone().unwrap();
         assert!(!command.host_only);
+        assert_eq!(command.reason, None, "an approval without a reason");
         let with_answers = GuestAnswer { allow: true, answers: Some([("q".to_owned(), vec!["a".to_owned()])].into()), message: None };
         assert!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &with_answers).is_err(), "an approval takes no answers");
         assert_eq!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &allow).unwrap()["result"]["decision"], "accept", "never acceptForSession");
+    }
+
+    #[test]
+    fn an_approvals_reason_stays_on_its_row_as_one_clipped_line() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        run(
+            &mut fold,
+            &mut items,
+            json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "cargo test", "commandActions": [], "status": "inProgress"}}}),
+        );
+        let reason = format!("Run the tests\nto check the fix\u{202E} {}", "x".repeat(2_000));
+        run(&mut fold, &mut items, json!({"method": "item/commandExecution/requestApproval", "id": 5, "params": {"itemId": "x", "command": "cargo test", "reason": reason}}));
+        let tool = items.get("x").unwrap().tool.clone().unwrap();
+        let shown = tool.reason.expect("the reason is kept");
+        assert!(shown.starts_with("Run the tests to check the fix x"), "{shown}");
+        assert_eq!(shown.chars().count(), ::share::wire::MAX_ASK_REASON_CHARS);
+        assert!(!tool.host_only, "a reason asks for nothing more than the row shows");
     }
 
     #[test]
