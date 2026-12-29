@@ -287,9 +287,11 @@ pub(crate) fn switched(inner: &Arc<Inner>, key: &ConvKey, switched: Switched) {
             Switched::NotRunning | Switched::Restarted => {
                 drop_row(inner, &mut state, key);
             }
-            Switched::AtTurnEnd => {
+            // The turn or the replay can end, and the switch run, before this takes the lock: then nothing is owed any more.
+            Switched::AtTurnEnd if has_row(&state, key) => {
                 state.shares.restores.entry(key.clone()).or_default().finishing = true;
             }
+            Switched::AtTurnEnd => {}
             Switched::Live => {}
         }
     }

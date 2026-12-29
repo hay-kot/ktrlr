@@ -5076,6 +5076,10 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
     if sent.loads_again() {
         return start_over(inner, key, generation);
     }
+    // An idle agent says nothing more, so no record would run a switch that waited for the replay.
+    if mode_switch::due(inner, key) {
+        mode_switch::at_turn_end(inner, key);
+    }
     queue::deliver_next(inner, key);
 }
 
@@ -5162,6 +5166,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         committed();
         return;
     };
+    let replaying = conversation.replaying;
     // The agent's record of the conversation has neither the messages nor the `!command` runs that wait for it. They are out of the driver's
     // sight while it applies that record, which would drop or settle them, and they stay behind what it adds.
     let (waiting, were_last) = if loads_history { conversation.take_waiting_rows() } else { (Vec::new(), true) };
@@ -5472,10 +5477,13 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if named && let Some(conversation) = inner.state().conversations.by_key.get_mut(key) {
         conversation.between_conversations = false;
     }
-    if let Some(mode) = mode_seen {
+    // A replay names modes the agent had before it went into the skip mode. One of them must not end what it still owes, nor take the place
+    // of the stored mode it goes back to: only a live report says where the agent is.
+    let is_old_mode = replaying && crate::share::skip::has_row(&inner.state(), key);
+    if let Some(mode) = mode_seen.filter(|_| !is_old_mode) {
         keep_setting(inner, key, Setting::Mode, Some(&mode));
         crate::share::skip::mode_seen(inner, key, &mode);
-    } else if let Some(mode) = settings_seen {
+    } else if let Some(mode) = settings_seen.filter(|_| !is_old_mode) {
         crate::share::skip::mode_seen(inner, key, &mode);
     }
     if let Some(why) = mode_refused {
@@ -6726,6 +6734,70 @@ mod tests {
             let conversation = &state.conversations.by_key[&key];
             assert_eq!((conversation.status, conversation.turn_started_at), (ConversationStatus::Blocked, None), "gone: {gone}");
         }
+    }
+
+    #[cfg(unix)]
+    fn owe_read_only(state: &mut State, key: &ConvKey, skip_mode: &str) {
+        let skip = sessions::share_actions::ShareSkipRow {
+            machine: sessions::LOCAL_MACHINE.into(),
+            session: key.session.clone(),
+            agent: key.agent.clone(),
+            earlier_mode: Some("read-only".into()),
+            earlier_live: "read-only".into(),
+            skip_mode: skip_mode.into(),
+            set_at: 1,
+        };
+        state.sessions.put_share_skip(&skip).unwrap();
+    }
+
+    /// The log of an agent that a crash left in its skip mode names the modes from before too. They are no news of the mode it is in.
+    #[cfg(unix)]
+    #[test]
+    fn a_replayed_mode_does_not_settle_the_mode_an_agent_still_owes() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let key = ConvKey::new("s-1", "claude");
+        {
+            let mut state = daemon.inner.state();
+            install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+            owe_read_only(&mut state, &key, "bypassPermissions");
+            let conversation = state.conversations.by_key.get_mut(&key).unwrap();
+            conversation.agent = Some(Agent::Claude);
+            conversation.driver = Some(Box::new(claude::Fold::default()));
+            conversation.replaying = true;
+        }
+        let reports = |mode: &str| apply(&daemon.inner, &key, 1, &json!({"type": "system", "subtype": "status", "permissionMode": mode}), || {});
+        let stored = || agent_rows::row(&daemon.inner.state(), "s-1", "claude").unwrap().mode;
+        reports("acceptEdits");
+        reports("bypassPermissions");
+        assert!(crate::share::skip::has_row(&daemon.inner.state(), &key), "the replay settled what the agent owes");
+        assert_eq!(stored().as_deref(), Some("read-only"), "the mode it owes stays the stored one");
+
+        caught_up(&daemon.inner, &key, 1, &host::SentBefore::default());
+        reports("read-only");
+        assert!(!crate::share::skip::has_row(&daemon.inner.state(), &key), "a live report settles it");
+        assert_eq!(stored().as_deref(), Some("read-only"));
+    }
+
+    /// An idle agent says nothing after its replay, so no later record would run the switch.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_switch_that_waited_for_a_replay_runs_when_the_replay_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let key = ConvKey::new("s-1", "codex");
+        {
+            let mut state = daemon.inner.state();
+            install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+            owe_read_only(&mut state, &key, "full-access");
+            state.conversations.by_key.get_mut(&key).unwrap().replaying = true;
+        }
+        crate::share::skip::restore_owed(&daemon.inner, &key);
+        assert!(daemon.inner.state().conversations.by_key[&key].switch_at_turn_end, "the replay holds the switch");
+        caught_up(&daemon.inner, &key, 1, &host::SentBefore::default());
+        let state = daemon.inner.state();
+        assert!(state.conversations.by_key[&key].process.is_none(), "the process in the skip mode ended");
+        assert!(!crate::share::skip::has_row(&state, &key), "nothing is owed: the next launch reads the stored mode");
     }
 
     /// Only a turn that runs keeps an agent that stopped reading: a question left open has nothing to lose.
