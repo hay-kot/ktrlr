@@ -10,7 +10,7 @@
 //! The daemon outlives the app. Quitting never stops it: `ktrl`, MCP servers
 //! and other clients share it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -997,6 +997,8 @@ struct Shared {
     /// Rises when a held conversation's agent or status changes, so the window publishes the rows and tabs that show them again.
     /// Items do not move it: they stream, and a publish is not cheap.
     conversation_heads: u64,
+    /// What every blocked agent of a conversation waits on, also of the conversations no view shows.
+    open_requests: crate::open_requests::OpenRequests,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
@@ -1167,6 +1169,7 @@ impl Shared {
             conversations: HashMap::new(),
             reading: HashMap::new(),
             conversation_heads: 0,
+            open_requests: Default::default(),
             watchers: Vec::new(),
         }
     }
@@ -1215,6 +1218,8 @@ impl Shared {
         for (_, reading) in self.reading.iter_mut().filter(|((session, _), _)| machine_of_id(session) == machine) {
             reading.lost = true;
         }
+        self.open_requests.lost(|(session, _)| machine_of_id(session) == machine);
+        self.follow_requests();
         if lost {
             self.conversation_heads += 1;
         }
@@ -1270,6 +1275,7 @@ impl Shared {
         own_ids(&mut data);
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
+            self.follow_requests();
         } else if kind == "ask.changed" {
             self.apply_ask(data);
         } else if kind == "share.changed" {
@@ -1303,6 +1309,7 @@ impl Shared {
             if let Some(reading) = self.reading.get_mut(&key) {
                 reading.events.push((kind.clone(), data.clone()));
             }
+            self.open_requests.apply(&key, &kind, &data);
             let Some(conversation) = self.conversations.get_mut(&key) else { return false };
             if conversation.apply(&kind, data) {
                 self.conversation_heads += 1;
@@ -2071,6 +2078,12 @@ pub fn with_conversation<T>(session: &str, agent: &str, f: impl FnOnce(Option<&C
     f(shared().conversations.get(&conversation_key(session, agent)))
 }
 
+/// The sessions and what the agents of their conversations wait on, under one lock.
+pub fn with_sessions_and_requests<T>(f: impl FnOnce(&Sessions, &crate::open_requests::OpenRequests) -> T) -> T {
+    let shared = shared();
+    f(&shared.sessions, &shared.open_requests)
+}
+
 /// Starts a read of a conversation: call it before `conversation.show`, and end it with `set_conversation` or
 /// `abandon_conversation_read`. Its events from now on are kept for the answer.
 pub fn begin_conversation_read(session: &str, agent: &str) {
@@ -2108,6 +2121,21 @@ impl Shared {
     fn event_agent(&self, session: &str, data: &Value) -> Option<String> {
         let named = data["agent_name"].as_str().or_else(|| data["terminal"].as_str());
         named.map(str::to_owned).or_else(|| crate::sessions::agents::oldest_open(self.sessions.items.get(session)?))
+    }
+
+    /// Asks for a read of each agent that waits in a conversation and was not read since it began to.
+    fn follow_requests(&mut self) {
+        for key in self.open_requests.follow(&self.waiting_in_conversations()) {
+            self.open_requests.begin_read(key.clone());
+            let _ = REQUEST_READ.0.try_send(key);
+        }
+    }
+
+    fn waiting_in_conversations(&self) -> HashSet<ConversationKey> {
+        use crate::sessions::agents;
+        let waits = |a: &&Value| a["status"] == "blocked" && agents::is_running(a) && agents::in_conversation(a);
+        let active = self.sessions.items.iter().filter(|(_, item)| item["state"] != "stopped");
+        active.flat_map(|(id, item)| agents::of(item).iter().filter(waits).filter_map(|a| Some(conversation_key(id, a["name"].as_str()?)))).collect()
     }
 
     fn begin_read(&mut self, key: ConversationKey) {
@@ -2367,6 +2395,9 @@ pub fn start() {
     }
     if let Err(e) = std::thread::Builder::new().name("ktrl-joined".into()).spawn(joined_loop) {
         tracing::warn!("cannot start the joined shares thread: {e}");
+    }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-requests".into()).spawn(request_loop) {
+        tracing::warn!("cannot start the thread that reads what agents wait on: {e}");
     }
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
@@ -2733,6 +2764,30 @@ fn joined_loop() {
                 change(|s| s.hold_joined(&id, reply, stamp));
             }
             Err(e) => tracing::info!("share.joined: {}", e.message),
+        }
+    }
+}
+
+static REQUEST_READ: LazyLock<(async_channel::Sender<ConversationKey>, async_channel::Receiver<ConversationKey>)> = LazyLock::new(async_channel::unbounded);
+
+/// Reads what an agent waits on. A thread and a connection each, so a slow machine holds up neither the others nor `call`; few agents wait at once.
+fn request_loop() {
+    while let Ok(key) = REQUEST_READ.1.recv_blocking() {
+        let reader = key.clone();
+        let spawned = std::thread::Builder::new().name("ktrl-request".into()).spawn(move || {
+            let params = json!({ "session": reader.0, "agent": reader.1 });
+            let shown = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("conversation.show", params));
+            if let Err(e) = &shown {
+                tracing::info!("conversation.show for what an agent waits on: {}", e.message);
+            }
+            change(|s| {
+                s.open_requests.end_read(&reader, shown.as_ref().ok());
+                s.follow_requests();
+            });
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cannot read what an agent waits on: {e}");
+            change(|s| s.open_requests.end_read(&key, None));
         }
     }
 }
@@ -4208,6 +4263,28 @@ mod tests {
         assert!(!stale(&shared, "s-1", "claude"), "a read clears it");
         shared.apply_snapshot(10, snapshot("box", vec![], vec![]));
         assert!(stale(&shared, "box/s-2", "claude") && !stale(&shared, "s-1", "claude"));
+    }
+
+    /// Needs you lists what an agent waits on, also when no view shows its conversation.
+    #[test]
+    fn an_agent_that_waits_in_a_conversation_is_read_once_and_its_events_keep_what_it_asks() {
+        let mut shared = Shared::new();
+        let session =
+            |status: &str, view: &str| json!({ "id": "local/s-open-1", "name": "api", "state": "active", "agents": [{ "name": "claude", "state": "running", "view": view, "status": status }] });
+        shared.apply_snapshot(1, snapshot("local", vec![session("blocked", "terminal")], vec![]));
+        assert!(shared.waiting_in_conversations().is_empty(), "a terminal has no conversation to read");
+        shared.apply_snapshot(2, snapshot("local", vec![session("blocked", "conversation")], vec![]));
+        let key = conversation_key("s-open-1", "claude");
+        assert_eq!(shared.waiting_in_conversations(), HashSet::from([key.clone()]));
+        assert!(shared.open_requests.follow(&HashSet::from([key.clone()])).is_empty(), "its read is on its way");
+
+        let asking = |status: &str| json!({ "id": "i1", "tool": { "name": "Bash", "status": status, "request": "r1" } });
+        shared.open_requests.end_read(&key, Some(&json!({ "items": [asking("asking")] })));
+        assert_eq!(shared.open_requests.of("s-open-1", "claude").len(), 1);
+        assert!(!shared.conversations.contains_key(&key), "the app does not hold the whole conversation for it");
+        let data = json!({ "machine": "local", "session": "local/s-open-1", "agent_name": "claude", "item": asking("done") });
+        shared.apply_event(Event { seq: 3, machine: "local".into(), kind: "conversation.item".into(), data });
+        assert!(shared.open_requests.of("s-open-1", "claude").is_empty());
     }
 
     #[test]
