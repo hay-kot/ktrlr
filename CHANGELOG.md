@@ -12,6 +12,7 @@
 
 - **Needs you** is no longer a tab or a split. A tab that held only it closes, and in a split the other side takes the room. This breaks a mod or a layout of your own that opens the view `needs-you`: use the command `needs_you.open`.
 - An agent's own question and a command that needs a yes can be answered in **Needs you**. Before, it only sent you to the agent.
+- The toast for a guest who asks to join now leaves by itself after 16 seconds. The request stays in **Needs you** until you answer it.
 
 ## [0.1.361] - 2026-12-29
 

@@ -18,7 +18,6 @@ pub fn toast(request: &JoinRequest) -> Value {
         "title": format!("{name} wants to join {}", request.agent),
         "body": format!("Joins as {}. Says they are {name}, and has your invite. Anyone you gave it to can ask, so allow only someone you meant to invite. Words: {words}.", request.role.label()),
         "level": "needs",
-        "sticky": true,
         "actions": [
             { "label": "Deny", "name": "share.deny", "args": args },
             { "label": "Allow", "name": "share.allow", "args": args },
@@ -121,7 +120,7 @@ mod tests {
         assert_eq!(toast["title"], "Alex Kim wants to join claude");
         assert_eq!(toast["body"], "Joins as Participant. Says they are Alex Kim, and has your invite. Anyone you gave it to can ask, so allow only someone you meant to invite. Words: lemon-orbit.");
         assert_eq!(toast["level"], "needs");
-        assert_eq!(toast["sticky"], true);
+        assert!(toast["sticky"].is_null(), "it leaves like any toast: Needs you keeps the request");
     }
 
     #[test]
