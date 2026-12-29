@@ -590,7 +590,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
             .hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
     let (program, ends_at, history, about) = (hosted.program.clone(), hosted.ends_at, hosted.history, hosted.about());
-    let brake_holds = hosted.brake.is_ok();
+    let can = hosted.guests.iter().find(|g| g.id == input.guest).map(|g| hosted.can(g.role)).unwrap_or_default();
     let guest = hosted
         .guests
         .iter_mut()
@@ -604,16 +604,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     }
     let rows = items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &id)).collect();
     let role = guest.role;
-    out.push(HostMsg::Welcome {
-        version: PROTOCOL_VERSION,
-        host,
-        agent: program,
-        ends_at,
-        you: GuestId(guest.id),
-        share: id.clone(),
-        role: Some(roles::wire_role(role)),
-        can: roles::can_of(role, brake_holds),
-    });
+    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can });
     out.push(about);
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {

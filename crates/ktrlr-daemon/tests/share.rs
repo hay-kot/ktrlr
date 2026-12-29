@@ -4461,6 +4461,28 @@ fn chat_goes_between_the_host_and_a_guest_and_never_reaches_the_agent_or_a_propo
 }
 
 #[test]
+fn an_editor_let_in_after_the_hosts_yes_reads_in_its_welcome_that_it_can_send() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let shared = h.chat(&mut conn, "Shared", "make a file");
+    let created = conn.call("share.create", json!({"session": shared})).unwrap();
+    let share = created["id"].as_str().unwrap().to_owned();
+    let welcome_of = |conn: &mut Conn, invited: &Value, name: &str, yes: bool| {
+        let (mut guest, gid) = h.join(conn, invited, name);
+        conn.call("share.role", json!({"share": share, "guest": gid, "role": "editor", "straight_to_agent": yes})).unwrap();
+        conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+        let heard = guest.heard_until(|m| matches!(m, HostMsg::Welcome { .. }));
+        let Some(HostMsg::Welcome { can, .. }) = heard.last() else { unreachable!() };
+        (can.contains(&share::wire::Can::Send), guest)
+    };
+    let (send, _ann) = welcome_of(&mut conn, &created, "Ann", false);
+    assert!(!send, "nobody said yes and claude does not ask in this mode");
+    let invited = conn.call("share.invite", json!({"share": share})).unwrap();
+    let (send, _bo) = welcome_of(&mut conn, &invited, "Bo", true);
+    assert!(send, "the yes was there before the guest came in");
+}
+
+#[test]
 fn a_guest_let_in_late_reads_the_earlier_chat_and_the_sessions_name() {
     let mut p = joined_pair("Ann");
     let (_, live) = p.live("Ann");
