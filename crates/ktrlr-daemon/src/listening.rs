@@ -204,9 +204,9 @@ mod tests {
         let other = if std::process::id() == 7 { 8 } else { 7 };
         let socket = |port: u16, address: &str, pid: u32| Socket { port, address: address.into(), pid, program: "node".into(), cwd: None };
         let found = forwardable(vec![
+            socket(8080, "0.0.0.0", other),
             socket(5173, "127.0.0.1", other),
             socket(5173, "::1", other),
-            socket(8080, "0.0.0.0", other),
             socket(9000, "10.0.0.5", other),
             socket(631, "127.0.0.1", other),
             socket(7777, "127.0.0.1", std::process::id()),
