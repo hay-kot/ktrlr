@@ -3946,6 +3946,17 @@ fn a_share_made_with_a_link_holds_a_link_and_no_code_and_several_guests_join_it_
 }
 
 #[test]
+fn a_guest_whose_name_only_a_blank_filler_tells_apart_asks_under_a_number() {
+    let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
+    let share = made["id"].as_str().unwrap().to_owned();
+    let link = link_of(&mut hconn, &made);
+    let (_alex, _alex_conn, _) = joins_by(&host, &link, "Alex");
+    host.asking(&mut hconn, &share, "Alex");
+    let (_other, _other_conn, _) = joins_by(&host, &link, "Alex\u{3164}");
+    host.asking(&mut hconn, &share, "Alex (2)");
+}
+
+#[test]
 fn a_link_for_four_lets_in_four_guests_and_the_fifth_knock_hears_it_is_used_up() {
     let (host, mut hconn, made) = linked_host(json!({"uses": 4}));
     let share = made["id"].as_str().unwrap().to_owned();

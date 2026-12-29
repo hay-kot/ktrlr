@@ -5,9 +5,10 @@
 
 use std::fmt::Write;
 
-use super::proposals::{escape_guest_tags, is_invisible, shown_name};
+use super::proposals::{escape_guest_tags, shown_name};
 use ::share::wire::{DiffSide, DiffSpan};
 use gitdiff::RowKind;
+use ktrlr_proto::shown::drawn;
 
 use super::threads::{Author, Named, SendBoard};
 
@@ -42,8 +43,8 @@ fn is_break(c: char) -> bool {
 
 /// `text` on one line, with each run of breaks and spaces as one space and nothing hidden.
 fn one_line(text: &str) -> String {
-    let shown: String = text.chars().map(|c| if is_break(c) || c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !is_invisible(*c)).collect();
-    escape_guest_tags(&shown.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "))
+    let shown: String = text.chars().map(|c| if is_break(c) || c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+    escape_guest_tags(&drawn(&shown).split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
 /// Who says a comment, as the agent reads it. "(guest)" is the daemon's word, so a name keeps no bracket and no colon of its own.
@@ -59,8 +60,8 @@ fn speaker(author: &Author) -> String {
 }
 
 fn comment(author: &Author, text: &str) -> String {
-    let shown: String = text.chars().filter(|&c| is_break(c) || c == '\t' || !c.is_control() && !is_invisible(c)).collect();
-    let escaped = escape_guest_tags(shown.trim());
+    let shown: String = text.chars().map(|c| if is_break(c) { '\n' } else { c }).filter(|&c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
+    let escaped = escape_guest_tags(drawn(&shown).trim());
     let mut lines = escaped.split(is_break);
     let mut out = format!("> {}: {}\n", speaker(author), lines.next().unwrap_or_default());
     for line in lines {
@@ -115,13 +116,13 @@ fn rows_label(span: &DiffSpan) -> String {
 /// A line of a file in a quote, after the row's mark as a unified diff has it (`+`, `-` or a space): its spaces stay, and it is indented
 /// under the heading, so no line of a file reads as a line of the text.
 fn quote_line(kind: Option<RowKind>, line: &str) -> String {
-    let shown: String = line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|&c| !c.is_control() && !is_invisible(c)).collect();
+    let shown: String = line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
     let mark = match kind {
         Some(RowKind::Addition) => '+',
         Some(RowKind::Deletion) => '-',
         Some(RowKind::Context) | None => ' ',
     };
-    format!("    |{mark}{}", escape_guest_tags(shown.trim_end()))
+    format!("    |{mark}{}", escape_guest_tags(drawn(&shown).trim_end()))
 }
 
 /// One thread on the diff as piece `number`: the file, its rows and the quote, then the comments as on a document.

@@ -6,13 +6,14 @@
 
 use crate::chat::ChatRole;
 use crate::transcript::ChatRow;
+use ktrlr_proto::shown::shown_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 /// The name line over one of the person's messages.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ChatSender {
-    /// "You" for the host, else the guest's name: plain text, one line, at most [`NAME_LIMIT`] characters.
+    /// "You" for the host, else the guest's name: plain text, one line, at most [`ktrlr_proto::shown::NAME_LIMIT`] characters.
     pub name: String,
     /// The disc's one or two letters.
     pub initials: String,
@@ -140,29 +141,9 @@ fn same_session(share: &Value, session: &str) -> bool {
     !id.is_empty() && their_id == id && their_machine == machine
 }
 
-/// The most characters of a guest's name that a line shows, as on the desktop.
-pub const NAME_LIMIT: usize = 40;
-
-/// A guest chose its name, so the phone cleans it again whatever the daemon did: no control or invisible characters, at most
-/// [`NAME_LIMIT`] characters, trimmed, and "A guest" when nothing is left.
-fn shown_name(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(NAME_LIMIT).collect();
-    let clean = clean.trim();
-    if clean.is_empty() { "A guest".to_owned() } else { clean.to_owned() }
-}
-
 fn initials_of(name: &str) -> String {
     let letters: String = name.split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
     if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
-}
-
-/// Characters that draw nothing or turn the text around them, so a name cannot pass for another's. The same set as `is_invisible` in the
-/// app's `src/sharing/state.rs`; `the_invisible_set_is_the_desktops` holds the two together.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
-        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 #[cfg(test)]
@@ -170,6 +151,7 @@ mod tests {
     use super::*;
     use crate::chat::turn_of;
     use crate::transcript::rows_of;
+    use ktrlr_proto::shown::NAME_LIMIT;
     use serde_json::json;
 
     fn user(id: &str, from: Option<(u8, &str)>) -> Value {
@@ -239,10 +221,19 @@ mod tests {
         assert_eq!([1, 2, 8, 9, 16].map(series_of), [1, 2, 8, 1, 8]);
     }
 
+    fn from_name(name: &str) -> String {
+        match sender_of(&json!({"kind": "user", "from": {"guest": 1, "share": "sh-1", "name": name}})) {
+            Sender::Guest { name, .. } => name,
+            Sender::Host => panic!("a guest's message has a guest"),
+        }
+    }
+
     #[test]
     fn a_guests_name_is_one_clean_line() {
         assert_eq!(shown_name("Al\nex\u{202e} Kim\u{200b}"), "Alex Kim");
         assert_eq!(shown_name(" \u{202e} "), "A guest");
+        assert_eq!(from_name("\u{3164}\u{2800}"), "A guest", "a blank filler is no name");
+        assert_eq!(from_name("Sam \u{1f469}\u{200d}\u{1f4bb}"), "Sam \u{1f469}\u{200d}\u{1f4bb}");
         assert_eq!(shown_name(&"x".repeat(100)).chars().count(), NAME_LIMIT);
         assert_eq!(shown_name("**[Alex](https://x.y)**"), "**[Alex](https://x.y)**", "the phone draws it as plain text, never Markdown");
         assert_eq!((initials_of("Alex Kim"), initials_of("**"), initials_of("sam")), ("AK".into(), "?".into(), "S".into()));
@@ -271,31 +262,5 @@ mod tests {
         assert!(now.is_empty());
         assert!(!take(&mut now, &share("sh-7", "box", "s-1", "claude", "live"), "local/s-1", "claude"), "another machine's s-1");
         assert!(take(&mut now, &share("sh-8", "box", "s-1", "claude", "live"), "box/s-1", "claude"), "a remote daemon's bare session");
-    }
-
-    #[test]
-    fn the_invisible_set_is_the_desktops() {
-        fn set(source: &str) -> String {
-            let from = source.find("fn is_invisible").expect("the source defines is_invisible");
-            let open = from + source[from..].find("matches!(").expect("is_invisible is a matches!") + "matches!".len();
-            let mut depth = 0usize;
-            let close = source[open..]
-                .char_indices()
-                .find_map(|(at, c)| {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    (depth == 0).then_some(open + at)
-                })
-                .expect("the matches! closes");
-            source[open..=close].split_whitespace().collect()
-        }
-        assert_eq!(
-            set(include_str!("senders.rs")),
-            set(include_str!("../../../src/sharing/state.rs")),
-            "is_invisible here and in src/sharing/state.rs must list the same characters: change both together"
-        );
     }
 }

@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use ktrlr_proto::shown::is_hidden;
+
 use super::state::{Share, shown_name};
 
 /// The most proposals one guest may have waiting at once; the daemon refuses a fourth.
@@ -140,12 +142,7 @@ pub fn waiting_limit_tip(host: &str) -> String {
 /// Whether the host's card must write `c` out: it draws nothing, or turns or hides the words around it, or is a space that looks like
 /// another. Only an ordinary space and the line break stay as they are.
 fn hides(c: char) -> bool {
-    c.is_control()
-        || super::state::is_invisible(c)
-        || (c.is_whitespace() && c != ' ' && c != '\n')
-        || matches!(c,
-            '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{2065}' | '\u{2800}' | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{E0000}'..='\u{E0FFF}')
+    c.is_control() || is_hidden(c) || (c.is_whitespace() && c != ' ' && c != '\n')
 }
 
 /// A stretch of the card's text and how the card draws it. `shown` pieces are the card's own words about the text (a hidden character as its

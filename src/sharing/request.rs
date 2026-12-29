@@ -76,7 +76,7 @@ pub fn invite_end_toast(end: &InviteEnd) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sharing::state::{NAME_LIMIT, Role, is_invisible};
+    use crate::sharing::state::{NAME_LIMIT, Role};
 
     fn request(name: &str) -> JoinRequest {
         JoinRequest { share: "box/sh-1".into(), guest: 2, name: name.into(), words: vec!["lemon".into(), "orbit".into()], agent: "claude".into(), role: Role::Participant }
@@ -163,7 +163,7 @@ mod tests {
         spoofed.words = vec!["le\u{200d}mon".into(), "\u{202e}orbit".into()];
         let body = toast_body(&spoofed);
         assert!(body.contains("Words: lemon-orbit."), "{body}");
-        assert!(body.chars().all(|c| !is_invisible(c) && !c.is_control()), "{body}");
+        assert!(body.chars().all(|c| !ktrlr_proto::shown::is_hidden(c) && !c.is_control()), "{body}");
         let capped = toast_body(&request(&"\u{200b}x".repeat(100)));
         assert_eq!(capped.matches('x').count(), NAME_LIMIT, "the cap counts the characters that stay: {capped}");
     }

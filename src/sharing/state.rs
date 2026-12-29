@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use ktrlr_proto::shown::{NAME_LIMIT, clean as cleaned, shown_name};
+
 use super::proposals::{Card, CardLook, host_cards};
 
 /// A diff file the daemon holds back from guests until the host says yes. `version` names the content the host saw.
@@ -274,18 +276,6 @@ pub struct Guest {
 /// How many guests a share holds at once, and so when "Invite another" stops: the daemon refuses a fifth.
 pub const MAX_GUESTS: usize = 4;
 
-/// The most characters of a guest's name or word that any screen shows. The daemon already cleans names; a long one still must not fill a card.
-pub const NAME_LIMIT: usize = 40;
-
-/// Characters that draw nothing or turn the text around them (Unicode category Cf and the line and paragraph separators): a bidi
-/// override or a zero-width space would let a guest's name pass for another's wherever the host decides whether to let them in.
-pub fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
-        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
 /// Text a guest chose, as every screen draws it: no control or invisible characters, at most `NAME_LIMIT` characters, trimmed.
 pub fn clean_text(raw: &str) -> String {
     cleaned(raw, NAME_LIMIT)
@@ -307,21 +297,10 @@ pub fn clean_message(raw: &str) -> String {
     cleaned(raw, MESSAGE_LIMIT)
 }
 
-pub(super) fn cleaned(raw: &str, limit: usize) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(limit).collect();
-    clean.trim().to_owned()
-}
-
 /// The one or two letters of a name's tile.
 pub fn initials_of(name: &str) -> String {
     let letters: String = clean_text(name).split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect();
     if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
-}
-
-/// `clean_text` of a name, or "A guest" when nothing is left.
-pub fn shown_name(raw: &str) -> String {
-    let clean = clean_text(raw);
-    if clean.is_empty() { "A guest".to_owned() } else { clean }
 }
 
 impl Guest {
@@ -1301,29 +1280,10 @@ mod tests {
         };
         assert_eq!(guest.shown_name(), "Alex");
         assert_eq!(guest.shown_words(), "lemon-orbit");
+        assert_eq!(Guest { name: "\u{3164}\u{2800}".into(), ..guest.clone() }.shown_name(), "A guest", "a blank filler is no name");
+        assert_eq!(Guest { name: "علی\u{200C}رضا".into(), ..guest.clone() }.shown_name(), "علی\u{200C}رضا", "a joiner a word needs stays");
         assert_eq!(Guest { name: "\u{200b}  ".into(), ..guest.clone() }.shown_name(), "A guest");
         assert_eq!(Guest { name: "x".repeat(100), ..guest }.shown_name().chars().count(), NAME_LIMIT);
-    }
-
-    /// The daemon's `shown_name` (crates/ktrlr-daemon/src/share/proposals.rs) holds the same table: the author line the agent gets and the name
-    /// on the host's card must be one name.
-    #[test]
-    fn the_name_the_agent_is_told_is_the_one_shown_here() {
-        for (raw, shown) in [
-            ("Alex Kim", "Alex Kim"),
-            ("  Alex  ", "Alex"),
-            ("A\u{200B}l\u{FEFF}ex", "Alex"),
-            ("\u{202E}Alex", "Alex"),
-            ("Al\tex", "Alex"),
-            ("\u{200B}\u{2060}", "A guest"),
-            ("", "A guest"),
-            ("   ", "A guest"),
-            ("a guest", "a guest"),
-            ("\u{E0041}Zoe", "Zoe"),
-            ("x".repeat(41).as_str(), "x".repeat(40).as_str()),
-        ] {
-            assert_eq!(shown_name(raw), shown, "{raw:?}");
-        }
     }
 
     fn with_guests(id: &str, state: &str, guests: &[(u8, &str)]) -> Value {

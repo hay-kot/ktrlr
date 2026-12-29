@@ -1294,10 +1294,11 @@ impl Shares {
             return Vec::new();
         };
         hosted.next_guest = id;
+        let name = proposals::guest_name(&peer.name, Some(host).filter(|host| !host.is_empty()), hosted.guests.iter().map(|g| g.name.as_str()));
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone(), hosted.diff.clone());
         hosted.guests.push(Guest {
             id,
-            name: proposals::guest_name(&peer.name, Some(host).filter(|host| !host.is_empty())),
+            name,
             endpoint,
             held: true,
             words: peer.words,
@@ -3969,33 +3970,6 @@ mod tests {
     }
 
     #[test]
-    fn the_two_copies_of_the_invisible_character_set_are_the_same() {
-        fn set(source: &str) -> String {
-            let from = source.find("fn is_invisible").expect("the source defines is_invisible");
-            let body = &source[from..];
-            let open = from + body.find("matches!(").expect("is_invisible is a matches!") + "matches!".len();
-            let mut depth = 0usize;
-            let close = source[open..]
-                .char_indices()
-                .find_map(|(at, c)| {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    (depth == 0).then_some(open + at)
-                })
-                .expect("the matches! closes");
-            source[open..=close].split_whitespace().collect()
-        }
-        assert_eq!(
-            set(include_str!("proposals.rs")),
-            set(include_str!("../../../../src/sharing/state.rs")),
-            "is_invisible in crates/ktrlr-daemon/src/share/proposals.rs and in src/sharing/state.rs must list the same characters: change both together"
-        );
-    }
-
-    #[test]
     fn a_guest_named_like_the_viewer_or_the_host_is_marked_as_a_guest() {
         for (asked, kept) in [
             ("You", "You (guest)"),
@@ -4007,32 +3981,31 @@ mod tests {
             ("Youssef", "Youssef"),
             ("Hayden K", "Hayden K"),
         ] {
-            assert_eq!(proposals::guest_name(asked, Some("Hayden")), kept, "{asked:?}");
+            assert_eq!(proposals::guest_name(asked, Some("Hayden"), std::iter::empty()), kept, "{asked:?}");
         }
         let long = format!("Hayden{}", " ".repeat(3));
-        assert_eq!(proposals::guest_name(&long, Some("hayden\u{200E}")), "Hayden (guest)", "the host's name is cleaned the same way");
-        assert_eq!(proposals::guest_name("You", None), "You (guest)", "with no host name known, You is still taken");
-        let marked = proposals::guest_name(&"y".repeat(40), Some(&"y".repeat(40)));
+        assert_eq!(proposals::guest_name(&long, Some("hayden\u{200E}"), std::iter::empty()), "Hayden (guest)", "the host's name is cleaned the same way");
+        assert_eq!(proposals::guest_name("You", None, std::iter::empty()), "You (guest)", "with no host name known, You is still taken");
+        let marked = proposals::guest_name(&"y".repeat(40), Some(&"y".repeat(40)), std::iter::empty());
         assert!(marked.ends_with(" (guest)") && proposals::shown_name(&marked) == marked, "the mark fits in the shown length: {marked}");
     }
 
     #[test]
-    fn the_author_name_is_the_one_the_app_shows() {
-        for (raw, shown) in [
-            ("Alex Kim", "Alex Kim"),
-            ("  Alex  ", "Alex"),
-            ("A\u{200B}l\u{FEFF}ex", "Alex"),
-            ("\u{202E}Alex", "Alex"),
-            ("Al\tex", "Alex"),
-            ("\u{200B}\u{2060}", "A guest"),
-            ("", "A guest"),
-            ("   ", "A guest"),
-            ("a guest", "a guest"),
-            ("\u{E0041}Zoe", "Zoe"),
-            ("x".repeat(41).as_str(), "x".repeat(40).as_str()),
-        ] {
-            assert_eq!(proposals::shown_name(raw), shown, "{raw:?}");
+    fn a_name_that_only_hidden_characters_tell_apart_from_another_guests_gets_a_number() {
+        let named = |asked: &str, others: &[&str]| proposals::guest_name(asked, Some("Hayden"), others.iter().copied());
+        assert_eq!(named("Alex\u{3164}", &["Alex"]), "Alex (2)");
+        assert_eq!(named("Alex", &["Sam", "Alex\u{2800}"]), "Alex (2)", "whoever comes second");
+        assert_eq!(named("Alex\u{2800}", &["Alex", "Alex (2)"]), "Alex (3)");
+        assert_eq!(named("Alex\u{00A0}Kim", &["Alex Kim"]), "Alex\u{00A0}Kim (2)");
+        assert_eq!(named("You\u{3164}", &["You (guest)"]), "You (guest) (2)");
+        assert_eq!(named("Hayden\u{3164}", &[]), "Hayden (guest)");
+        let long = "x".repeat(40);
+        assert_eq!(named(&format!("{long}\u{3164}"), &[&long]), format!("{} (2)", "x".repeat(36)), "the number fits in the shown length");
+        for name in ["Alex", "Alex  Kim", "علی\u{200C}رضا", "Sam \u{1F469}\u{200D}\u{1F4BB}"] {
+            assert_eq!(named(name, &[name]), name, "two guests may choose one name");
         }
+        assert_eq!(named("\u{1F600}\u{200D}\u{1F600}", &["\u{1F600}\u{1F600}"]), "\u{1F600}\u{200D}\u{1F600} (2)", "a joiner that changes nothing on screen");
+        assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}", &["\u{1F469}"]), "\u{1F469}\u{200D}\u{1F4BB}", "a name that looks different stays");
     }
 
     /// The non-test mentions of `name` in the crate's source, as (file, whether the line defines it).

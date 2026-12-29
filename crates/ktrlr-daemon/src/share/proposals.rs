@@ -5,6 +5,8 @@
 
 use ::share::wire::{Can, HostMsg, Proposal, ProposalState as Wire};
 use ktrlr_ops::agent::share::{MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareDecider, ShareDeciderKind, ShareGuestState, ShareProposal};
+pub(super) use ktrlr_proto::shown::shown_name;
+use ktrlr_proto::shown::{NAME_LIMIT, clean, is_hidden, outline};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sha2::{Digest, Sha256};
 
@@ -69,38 +71,26 @@ fn state_word(state: ProposalState) -> &'static str {
     }
 }
 
-/// Characters that draw nothing or turn the text around them. The same set as `is_invisible` in the app's `sharing/state.rs`: the host's card
-/// and the author line the agent gets must show one name, and the app cannot link this crate (`the_author_name_is_the_one_the_app_shows` holds the two together).
-pub(super) fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
-        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
-const MAX_SHOWN_NAME: usize = 40;
-
-/// The name the host's app shows for a guest (`shown_name` in `sharing/state.rs`): no control or invisible characters, at most 40 characters,
-/// trimmed, and "A guest" when nothing is left.
-pub(super) fn shown_name(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(MAX_SHOWN_NAME).collect();
-    let clean = clean.trim();
-    if clean.is_empty() { "A guest".to_owned() } else { clean.to_owned() }
-}
-
-/// The name the host keeps for a guest who asks to join as `asked`, with the host's own name `host`. A name that reads as "You", which
-/// names the viewer on every screen, or as the host gets " (guest)" after it, so a name line never passes a guest off as the viewer or the
-/// host. Any other name stays as asked.
-pub(super) fn guest_name(asked: &str, host: Option<&str>) -> String {
-    let shown = shown_name(asked);
-    let host = host.map(shown_name);
-    let taken = |name: &str| name.eq_ignore_ascii_case("you") || name.eq_ignore_ascii_case(super::typing::HOST_NAME) || host.as_deref().is_some_and(|host| name.to_lowercase() == host.to_lowercase());
-    if !taken(&shown) {
-        return asked.to_owned();
+/// The name the host keeps for a guest who asks to join as `asked`, with the host's own name `host` and the names of the share's other guests.
+///
+/// A name that reads as "You", which names the viewer on every screen, or as the host gets " (guest)" after it, so a name line never passes a
+/// guest off as the viewer or the host. A name that only hidden characters or spaces tell apart from another guest's gets a number, because no
+/// screen can show that difference. Any other name stays as asked, also when two guests chose the same one.
+pub(super) fn guest_name<'a>(asked: &str, host: Option<&str>, others: impl Iterator<Item = &'a str>) -> String {
+    let look = outline(asked);
+    let taken = ["you", super::typing::HOST_NAME].iter().any(|name| look.eq_ignore_ascii_case(name)) || host.is_some_and(|host| look.to_lowercase() == outline(host).to_lowercase());
+    let name = if taken { with_mark(asked, " (guest)") } else { asked.to_owned() };
+    let others: Vec<&str> = others.collect();
+    let hides_something = shown_name(asked) != asked.trim();
+    if !others.iter().any(|other| outline(other) == outline(&name) && (hides_something || *other != name)) {
+        return name;
     }
-    const MARK: &str = " (guest)";
-    let room = MAX_SHOWN_NAME - MARK.chars().count();
-    format!("{}{MARK}", shown.chars().take(room).collect::<String>().trim_end())
+    (2..).map(|n| with_mark(&name, &format!(" ({n})"))).find(|numbered| others.iter().all(|other| outline(other) != outline(numbered))).expect("a share has fewer guests than numbers")
+}
+
+/// The shown name with `mark` after it, cut so that the mark still shows.
+fn with_mark(name: &str, mark: &str) -> String {
+    format!("{}{mark}", clean(&shown_name(name), NAME_LIMIT - mark.chars().count()))
 }
 
 /// `text` with every `<guest` and `</guest` (any case) turned into `&lt;guest` and `&lt;/guest`, so a guest cannot close its own block or open
@@ -121,7 +111,7 @@ pub(super) fn escape_guest_tags(text: &str) -> String {
 
 /// Whether `after` (the characters after a `<`) reads `guest` or `/guest`, skipping invisible characters, in any case.
 fn starts_guest_tag(after: &[char]) -> bool {
-    let mut visible = after.iter().filter(|c| !is_invisible(**c));
+    let mut visible = after.iter().filter(|c| !is_hidden(**c));
     let mut next = visible.clone().next();
     if next == Some(&'/') {
         visible.next();

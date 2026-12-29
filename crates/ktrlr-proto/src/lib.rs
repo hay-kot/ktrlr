@@ -16,6 +16,7 @@ mod host;
 pub mod icons;
 pub mod log;
 mod paths;
+pub mod shown;
 pub mod slug;
 pub mod surface;
 pub mod version;
