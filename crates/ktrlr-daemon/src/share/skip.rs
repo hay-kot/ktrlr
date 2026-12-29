@@ -179,6 +179,12 @@ pub(crate) fn has_row(state: &State, key: &ConvKey) -> bool {
     skip_row(state, key).is_some()
 }
 
+/// Whether the agent of `key` still owes its earlier mode: no share is at Skip, and the agent has not reported a mode that ends the row. A
+/// message written now could run in the skip mode, so none goes until it has (`queue::deliver_next`).
+pub(crate) fn owes_earlier_mode(state: &State, key: &ConvKey) -> bool {
+    !skipping(state, key) && has_row(state, key)
+}
+
 /// The mode the running agent of `key` owes now: the skip mode while a share is at Skip, else the earlier one.
 pub(crate) fn owed_live_mode(state: &State, key: &ConvKey) -> Option<String> {
     let row = skip_row(state, key)?;
@@ -349,6 +355,10 @@ pub(crate) fn mode_seen(inner: &Arc<Inner>, key: &ConvKey, mode: &str) {
         }
     } else if mode != row.skip_mode {
         drop_row(&mut state, key);
+        changed(&mut state, ids);
+        drop(state);
+        crate::conversation::deliver_queued(inner, key);
+        return;
     }
     changed(&mut state, ids);
 }
@@ -439,15 +449,17 @@ impl Shares {
 }
 
 /// An agent whose share is over and that did not report its earlier mode in time gets one notification that says so. The daemon never stops it.
-/// Returns the live shares whose view now shows Stuck, for the caller to send again.
-pub(super) fn tell_stuck(state: &mut State) -> Vec<String> {
+/// Returns the live shares whose view now shows Stuck, for the caller to send again, and the agents whose restore just turned late.
+pub(super) fn tell_stuck(state: &mut State) -> (Vec<String>, Vec<ConvKey>) {
     let now = state.shares.now();
     let mut late_live = Vec::new();
+    let mut late = Vec::new();
     for (key, restore) in state.shares.restores.iter_mut() {
         if restore.shown_late || restore.finishing || now.saturating_sub(restore.since) < RESTORE_CONFIRM_MS {
             continue;
         }
         restore.shown_late = true;
+        late.push(key.clone());
         late_live.extend(state.shares.hosted.iter().filter(|(_, h)| h.is_for(key) && h.ended.is_none()).map(|(id, _)| id.clone()));
     }
     let stuck: Vec<(ConvKey, String)> = state
@@ -474,5 +486,5 @@ pub(super) fn tell_stuck(state: &mut State) -> Vec<String> {
             Err(e) => tracing::warn!(session = %key.session(), error = %e.message, "cannot store the notification of an agent still in its skip mode"),
         }
     }
-    late_live
+    (late_live, late)
 }

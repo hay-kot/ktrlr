@@ -5844,6 +5844,53 @@ fn a_skip_mode_left_in_claudes_transcript_never_becomes_its_stored_mode() {
 }
 
 #[test]
+fn a_message_waits_while_the_agent_owes_its_earlier_mode_and_a_claude_that_does_not_confirm_starts_again_in_it() {
+    let stub = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    let mut a = Asked::start_stub(&stub);
+    a.editor();
+    assert!(a.answer(a.allow()).0);
+    conversation_until(&mut a.conn, &a.session, |v| v["status"] == "idle");
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    a.level("editors");
+    wait_for("claude is asked to go back", || a.switches_to("default") == 1);
+
+    a.conn.call("conversation.send", json!({"session": a.session, "text": "after the share"})).unwrap();
+    let held = conversation_until(&mut a.conn, &a.session, |v| v["queue"].as_array().is_some_and(|q| !q.is_empty()));
+    assert!(!a.h.agent_input().contains("after the share"), "claude still runs in Bypass: {held}");
+    a.guest.send(GuestMsg::Propose { id: "e1".into(), text: "an editor's words".into() });
+    a.guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "e1"));
+    assert!(!a.h.agent_input().contains("an editor's words"), "an Editor's message reached claude in Bypass");
+
+    a.h.set_clock(T0 + 30_000);
+    wait_for("the message goes to a claude started in its earlier mode", || a.h.agent_input().contains("after the share"));
+    let args = std::fs::read_to_string(a.h.paths.config_home.join("bin/claude.args")).unwrap();
+    let launches: Vec<&str> = args.lines().collect();
+    assert_eq!(launches.len(), 2, "{args}");
+    assert!(!launches[1].contains("bypassPermissions") && !launches[1].contains(" --dangerously-skip-permissions"), "{args}");
+}
+
+#[test]
+fn after_a_restart_a_queued_prompt_waits_for_the_earlier_mode_of_an_agent_left_in_skip() {
+    let stub = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    let mut a = Asked::start_stub(&stub);
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    a.conn.call("conversation.queue", json!({"session": a.session, "id": "q-1", "text": "queued before the restart"})).unwrap();
+    a.h.restart();
+    let mut conn = a.h.conn();
+    conn.call("conversation.answer", json!({"session": a.session, "request": "r1", "allow": true})).unwrap();
+    conversation_until(&mut conn, &a.session, |v| v["status"] == "idle");
+    let waiting = conversation_until(&mut conn, &a.session, |v| v["queue"].as_array().is_some_and(|q| q.len() == 1));
+    assert!(!a.h.agent_input().contains("queued before the restart"), "the reattached claude is still in Bypass: {waiting}");
+
+    a.h.set_clock(T0 + 30_000);
+    wait_for("the prompt goes to a claude started in its earlier mode", || a.h.agent_input().contains("queued before the restart"));
+    let args = std::fs::read_to_string(a.h.paths.config_home.join("bin/claude.args")).unwrap();
+    assert!(args.lines().last().is_some_and(|launch| !launch.contains("bypassPermissions")), "{args}");
+}
+
+#[test]
 fn a_refused_mode_pick_leaves_skip_and_what_the_agent_owes_in_place() {
     let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
     a.level("skip");

@@ -96,7 +96,20 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
 /// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead. A question that no
 /// turn asked holds it too: its answer sends the queue on, and a prompt would leave the question behind.
 pub(super) fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
-    state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn))
+    let held =
+        state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn));
+    held || owes_mode(state, key)
+}
+
+/// A running agent between turns that still owes a share its earlier mode starts no turn: it would run in the skip mode. A person's steer
+/// into a running turn still goes: that turn ends in the mode it began in, and the share says so.
+pub(super) fn owes_mode(state: &crate::State, key: &ConvKey) -> bool {
+    state.conversations.by_key.get(key).is_some_and(|c| c.process.is_some() && !super::in_turn(c.status)) && crate::share::skip::owes_earlier_mode(state, key)
+}
+
+/// As `owes_mode`, also within a turn: an Editor's message, which no person let into a turn in the skip mode.
+pub(super) fn owes_mode_to_editors(state: &crate::State, key: &ConvKey) -> bool {
+    state.conversations.by_key.get(key).is_some_and(|c| c.process.is_some()) && crate::share::skip::owes_earlier_mode(state, key)
 }
 
 /// Gives waiting prompt `id` the first place in the conversation's queue after the held steers, so it is the next one
@@ -356,7 +369,7 @@ pub(super) fn deliver_next(inner: &Arc<Inner>, key: &ConvKey) {
     let prompt = {
         let mut state = inner.state();
         let ready = state.conversations.by_key.get(key).is_some_and(|c| c.status == ConversationStatus::Idle && c.process.is_some() && !c.replaying && !c.queue_writing);
-        if !ready {
+        if !ready || owes_mode(&state, key) {
             return;
         }
         if is_stopped(&state, key) {

@@ -1552,9 +1552,14 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
 pub(crate) fn tick(inner: &Arc<Inner>) {
     let mut state = inner.state();
     let mut ids = state.shares.expire();
-    ids.extend(skip::tell_stuck(&mut state));
+    let (stuck, late) = skip::tell_stuck(&mut state);
+    ids.extend(stuck);
     publish_all(&mut state, ids);
     state.shares.tell_moved_tasks();
+    drop(state);
+    for key in late {
+        crate::conversation::mode_switch::restart_unconfirmed(inner, &key);
+    }
 }
 
 /// The daemon stops: every share ends and its guests hear it, and the engine closes.
@@ -4500,8 +4505,9 @@ mod tests {
                 // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
                 "answers.rs" => &["ConvKey", "answer", "still_holds"],
                 // Only a person's `share.level`, a mode pick, a share's end or a restart switches the agent's mode; no guest frame reaches it.
-                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "never_asks", "reported_mode", "mode_stored"],
-                "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed"],
+                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "never_asks", "reported_mode", "mode_stored", "deliver_queued"],
+                // A tick may restart an agent that never confirmed the earlier mode a share owes it, never with a guest's words.
+                "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed", "mode_switch"],
                 _ => &[
                     "ConvKey",
                     "items_and_status",

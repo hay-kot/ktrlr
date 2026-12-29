@@ -3332,8 +3332,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot)?;
         may_go(&state, &slot.key, braked, ticket)?;
+        // A level that left Skip after `hold_until_turn_ends` looked is caught here, under the lock that writes the message.
         if matches!(sender, Sender::Person | Sender::Approved { .. } | Sender::Editor { brake: false, .. })
-            && queue::goes_before_a_message(&state, &slot.key)
+            && (queue::goes_before_a_message(&state, &slot.key) || queue::owes_mode(&state, &slot.key) || (ticket.is_some() && queue::owes_mode_to_editors(&state, &slot.key)))
             && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim, ticket)?
         {
             if let Sender::Approved { share, proposal } = sender {
@@ -3502,11 +3503,19 @@ fn may_go(state: &State, key: &ConvKey, brake: bool, ticket: Option<&str>) -> Re
     }
     if brake {
         braking::brake(state, key).map_err(not_sent)?;
+        if queue::owes_mode_to_editors(state, key) {
+            return Err(not_sent("the agent has not gone back to its own mode yet".to_owned()));
+        }
         if send_would_wait(state, key) {
             return Err(not_sent("the agent would hold the message until its turn ends".to_owned()));
         }
     }
     Ok(())
+}
+
+/// Writes the next waiting prompt of `key` if the conversation can take one now.
+pub(crate) fn deliver_queued(inner: &Arc<Inner>, key: &ConvKey) {
+    queue::deliver_next(inner, key);
 }
 
 /// The queue of conversation `key` changed outside it: a share took back an Editor's message that waited there.
