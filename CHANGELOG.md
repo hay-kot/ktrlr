@@ -17,7 +17,7 @@
 
 #### Improvements
 
-- **Needs you** is no longer a tab or a split. A tab that held only it closes, and in a split the other side takes the room. This breaks a mod or a layout of your own that opens the view `needs-you`: use the command `needs_you.open`.
+- **Needs you** is no longer a tab or a split. A tab that held only it closes, and in a split the other side takes the room. A terminal you opened in the old **Needs you** tab moves to **Terminals**. A layout of your own that has the view opens without it, and the file from before is in `backups/`. This breaks a mod that opens the view `needs-you`: use the command `needs_you.open`. A mod can read the count of the button with `needsYou()`.
 - An agent's own question and a command that needs a yes can be answered in **Needs you**. Before, it only sent you to the agent.
 - The toast for a guest who asks to join now leaves by itself after 16 seconds. The request stays in **Needs you** until you answer it.
 - The **Share** button is gone from the page bar. The Share page is under **+** there.
