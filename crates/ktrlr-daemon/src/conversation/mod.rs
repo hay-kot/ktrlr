@@ -4953,6 +4953,20 @@ fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Valu
 /// The earlier daemon can have gone between two steps of the agent's handshake (codex, ACP), and the agent waits for the next one
 /// forever. So a request the replay made goes out now, unless `sent` has it.
 fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::SentBefore) {
+    // The agent can edit as soon as it has a held message, and the snapshot from its send can be gone: the end of an earlier turn in the
+    // replay used it up, or it goes below with a message that the agent never got, whose turn still reads as running here.
+    let (holds, lost_a_turn) = inner
+        .state()
+        .conversations
+        .by_key
+        .get(key)
+        .filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation))
+        .map_or((false, false), |c| (c.pending.iter().any(|p| matches!(p.way, Way::Held)), c.pending.iter().any(|p| p.began && matches!(p.way, Way::Replayed))));
+    let from = match (holds, lost_a_turn) {
+        (false, _) => None,
+        (true, false) => turn_changes::before_send(inner, key),
+        (true, true) => turn_changes::now(inner, key),
+    };
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
     if conversation.process.as_ref().is_none_or(|p| p.generation != generation) {
@@ -5060,8 +5074,7 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         queue::set_stopped(&mut state, key, false);
     }
     if let Some(at) = began_at {
-        // The end of an earlier turn in the replay used up the snapshot from the send.
-        turn_changes::begin_unsent(inner, &state, key, at);
+        turn_changes::begin_held(inner, &mut state, key, from, at);
     }
     if !lost.is_empty() {
         unsent::keep(inner, &state, key);
@@ -6735,6 +6748,39 @@ mod tests {
             let conversation = &state.conversations.by_key[&key];
             assert_eq!((conversation.status, conversation.turn_started_at), (ConversationStatus::Blocked, None), "gone: {gone}");
         }
+    }
+
+    /// The turn of the message that the agent never got still reads as running when the snapshot is due, and its own snapshot goes with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_message_begins_from_a_snapshot_when_the_replay_gives_back_the_one_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(dir.path());
+        let key = ConvKey::new("s-1", "gemini");
+        let folder = dir.path().join("checkout");
+        std::fs::create_dir(&folder).unwrap();
+        test_support::git(&folder, &["init", "-q"]);
+        {
+            let mut state = daemon.inner.state();
+            install_a_braked_conversation_that_cannot_steer(&mut state, &key, false);
+            let mut session = state.sessions.get("s-1").unwrap();
+            session.path = folder.to_string_lossy().into_owned();
+            state.sessions.save(&session).unwrap();
+            state.conversations.by_key.get_mut(&key).unwrap().replaying = true;
+        }
+        let draft = |text: &str| Draft { text: text.into(), ..Draft::default() };
+        restore_item(&daemon.inner, &key, 1, &Item { started_at: Some(7), text: "lost".into(), ..adapter::item("m1", ItemKind::User) }, Some(&draft("lost")));
+        {
+            let mut state = daemon.inner.state();
+            let conversation = state.conversations.by_key.get_mut(&key).unwrap();
+            assert!(conversation.driver.as_mut().unwrap().send("held", &Attachments::default()).is_empty(), "the fold holds it");
+            conversation.pending.push(Pending { id: "m2".into(), began: false, draft: draft("held"), runs: Vec::new(), way: Way::Held });
+        }
+        caught_up(&daemon.inner, &key, 1, &host::SentBefore::default());
+        let state = daemon.inner.state();
+        let conversation = &state.conversations.by_key[&key];
+        assert_eq!(conversation.status, ConversationStatus::Working);
+        assert!(serde_json::to_value(&conversation.turns).unwrap()["open"]["from"].is_string(), "the snapshot is there when the message goes out");
     }
 
     #[cfg(unix)]

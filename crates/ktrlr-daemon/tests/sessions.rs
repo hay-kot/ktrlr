@@ -21095,11 +21095,100 @@ fn a_turn_that_begins_at_the_end_of_an_acp_replay_lists_what_it_changed() {
     conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
     held.send(()).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
-    let kept = h.paths.data_home.join("turn-changes").join(bare(&id)).join("gemini.json");
-    wait_until("the snapshot the turn begins from", || std::fs::read_to_string(&kept).is_ok_and(|turns| turns.contains(r#""open":"#)));
     allow(&mut conn);
     let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
     assert_eq!(view["turns"][1]["files"].as_array().unwrap().len(), 1, "only its own file: {view}");
+}
+
+/// A replay that is about to end, with the message "two" held by it and an earlier turn that listed its files.
+#[cfg(unix)]
+struct EndOfReplay {
+    h: Harness,
+    id: String,
+    gemini: PathBuf,
+    folder: PathBuf,
+    earlier: Value,
+    end: Sender<()>,
+}
+
+/// With the flag `edits`, the agent edits z.txt as soon as it has a prompt, and a snapshot reads that file only once the agent has edited it, or
+/// after two seconds: one that starts late always has the edit, and the turn then shows no change.
+#[cfg(unix)]
+fn at_the_end_of_a_replay_that_holds_a_message(earlier_turn_settled: bool) -> EndOfReplay {
+    let mut h = Harness::start();
+    let edits = "*'\"method\":\"session/prompt\"'*)\n      if [ -e \"$0.edits\" ]; then echo made > z.txt; : > \"$0.edited\"; fi";
+    let (id, gemini) = stub_asks_in_its_first_turn(&h, &STUB_ACP.replacen("*'\"method\":\"session/prompt\"'*)", edits, 1));
+    let folder = PathBuf::from(h.folder("early"));
+    let waits = format!("if [ -e '{0}.edits' ]; then : > '{0}.snapshots'; n=0; while [ ! -e '{0}.edited' ] && [ $n -lt 40 ]; do n=$((n + 1)); sleep 0.05; done; fi; cat", gemini.display());
+    git(&folder, &["config", "filter.waits.clean", &waits]);
+    std::fs::write(folder.join(".git/info/attributes"), "a.txt filter=waits\n").unwrap();
+    ["a.txt", "z.txt"].iter().for_each(|name| std::fs::write(folder.join(name), "here before\n").unwrap());
+    allow_acp(&h, &id);
+    let earlier = conversation_until(&mut h.conn(), &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 1))["turns"][0].clone();
+    let first = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    h.conn().call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let ((held, reached), (end, waiting)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    *h.fake.replay_hold.lock().unwrap() = Some(ReplayHold { matches: Box::new(|r| r["result"]["stopReason"].is_string()), held, release: waiting });
+    if !earlier_turn_settled {
+        flag(&gemini, "edits");
+    }
+    first.send(()).unwrap();
+    reached.recv_timeout(TIMEOUT).expect("the replay reaches the end of the turn");
+    if earlier_turn_settled {
+        let kept = h.paths.data_home.join("turn-changes").join(bare(&id)).join("gemini.json");
+        wait_until("the end of the earlier turn", || std::fs::read_to_string(&kept).is_ok_and(|turns| !turns.contains(r#""open":"#)));
+        flag(&gemini, "edits");
+    }
+    EndOfReplay { h, id, gemini, folder, earlier, end }
+}
+
+#[cfg(unix)]
+fn allow_acp(h: &Harness, id: &str) {
+    h.conn().call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+}
+
+/// An agent can edit as soon as it has its message, so the turn's snapshot must be done by then.
+#[cfg(unix)]
+#[test]
+fn a_message_held_by_a_replay_goes_out_after_the_snapshot_its_turn_begins_from() {
+    for earlier_turn_settled in [true, false] {
+        let EndOfReplay { h, id, earlier, end, .. } = at_the_end_of_a_replay_that_holds_a_message(earlier_turn_settled);
+        let mut conn = h.conn();
+        end.send(()).unwrap();
+        conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+        allow_acp(&h, &id);
+        let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
+        assert_eq!(view["turns"][0], earlier, "{view}");
+        let (turn, answer) = (&view["turns"][1], view["items"].as_array().unwrap().last().unwrap());
+        assert_eq!(turn["files"][0]["path"], "z.txt", "{view}");
+        assert!(turn["ended_at"].as_u64() >= answer["started_at"].as_u64(), "the turn that made the edit lists it, settled {earlier_turn_settled}: {view}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_during_the_snapshot_at_the_end_of_a_replay_keeps_the_held_message_from_the_agent() {
+    let EndOfReplay { h, id, gemini, end, .. } = at_the_end_of_a_replay_that_holds_a_message(true);
+    let mut conn = h.conn();
+    end.send(()).unwrap();
+    wait_until("the snapshot", || flagged(&gemini, "snapshots"));
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["two"]);
+    assert_eq!((acp_prompts(&gemini), view["turns"].as_array().unwrap().len()), (vec!["one".to_owned()], 1), "{view}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_held_by_a_replay_goes_out_when_no_snapshot_can_be_taken() {
+    let EndOfReplay { h, id, gemini, folder, end, .. } = at_the_end_of_a_replay_that_holds_a_message(true);
+    let mut conn = h.conn();
+    std::fs::rename(folder.join(".git"), folder.join("no-git")).unwrap();
+    end.send(()).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(acp_prompts(&gemini), ["one", "two"]);
+    allow_acp(&h, &id);
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert_eq!(view["turns"].as_array().unwrap().len(), 1, "{view}");
 }
 
 /// The turn of the first message ends in the replay, between the two sends. Both are for the agent then, which takes one prompt at a time.

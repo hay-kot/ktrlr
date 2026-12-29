@@ -69,6 +69,12 @@ fn snapshot(dir: &Path) -> Option<String> {
     }
 }
 
+/// A snapshot of the checkout as it is, taken with no lock held.
+pub(super) fn now(inner: &Inner, key: &ConvKey) -> Option<String> {
+    let dir = checkout(&inner.state(), &key.session)?;
+    snapshot(&dir)
+}
+
 /// The snapshot a turn that a send starts now begins from, taken with no lock held and before the agent has the
 /// message, so none of its edits can come first. None while a turn runs: the message joins it. Turns still waiting
 /// for their closing snapshot end here, at the same snapshot, and so does a turn that ended where `settle` did not see
@@ -111,7 +117,22 @@ pub(super) fn begin(conversation: &mut super::Conversation, from: Option<String>
     }
 }
 
-/// Opens a turn the agent began on its own at `at` (no send), from a snapshot taken now in the background. The agent
+/// Opens the turn that a message held through a replay begins at `at`. The snapshot from its send stays, when the replay ended no earlier turn
+/// with it. Else `from` is the one taken again before the agent has the message. With neither, git failed, and a late snapshot that can miss
+/// early edits is all that is left.
+pub(super) fn begin_held(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, from: Option<String>, at: u64) {
+    let Some(conversation) = state.conversations.by_key.get_mut(key) else { return };
+    if conversation.turns.open.is_none() {
+        begin(conversation, from, at);
+    }
+    if conversation.turns.open.is_some() {
+        keep(inner, state, key);
+    } else {
+        begin_unsent(inner, state, key, at);
+    }
+}
+
+/// Opens a turn that has no snapshot from before it, as one the agent began on its own at `at` (no send), from a snapshot taken now in the background. The agent
 /// may edit before the snapshot is in, and those edits then miss the card: there was no moment before the turn to
 /// take it at.
 pub(super) fn begin_unsent(inner: &Arc<Inner>, state: &State, key: &ConvKey, at: u64) {

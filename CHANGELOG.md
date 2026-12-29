@@ -7,6 +7,7 @@
 #### Fixes
 
 - [Backend only] An internal error in one call to the daemon no longer stops the daemon from answering every call after it.
+- When you send a message to a Codex or ACP agent right after a restart of the daemon, the files that turn changes no longer go missing from the conversation, and they no longer show under the turn before it.
 
 ## [0.1.363] - 2026-12-29
 
