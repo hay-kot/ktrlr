@@ -761,6 +761,7 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                 } else {
                     match msg {
                         GuestMsg::Hello { .. } => true,
+                        GuestMsg::OpenDiffFiles { .. } | GuestMsg::CloseDiffFiles { .. } | GuestMsg::StartDiffThread { .. } | GuestMsg::SendDiffThreads { .. } => true,
                         GuestMsg::Propose { id, text } => {
                             report_in_order(&reports, Report::Propose { share: share.clone(), guest, id, text }).await;
                             continue;

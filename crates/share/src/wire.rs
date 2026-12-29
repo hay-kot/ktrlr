@@ -7,6 +7,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::diff_wire::{
+    DiffFileRef, DiffFileState, DiffHunk, DiffPoint, DiffRow, DiffRowKind, DiffSide, DiffSpan, DiffStatus, MAX_DIFF_ASK, MAX_DIFF_FILES, MAX_DIFF_PATH_BYTES, MAX_DIFF_ROW_BYTES, MAX_DIFF_SPAN_ROWS,
+    clean_diff_hunks, clean_diff_path, valid_diff_version,
+};
+
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The longest proposal id a guest may choose, in characters.
@@ -66,7 +71,7 @@ pub const MAX_TASK_COMMENTS: usize = 200;
 
 /// `text` without the characters that could move the cursor, reorder its neighbours or hide words: every control character but line breaks
 /// and tabs, and every text-direction or zero-width mark.
-fn shown_chars(text: &str) -> impl Iterator<Item = char> {
+pub(crate) fn shown_chars(text: &str) -> impl Iterator<Item = char> {
     text.chars().filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')))
 }
 
@@ -211,6 +216,30 @@ pub enum GuestMsg {
         document: String,
         seen: u64,
     },
+    /// The guest shows these files of the diff: the host sends their hunks, and again when the list moves and the guest asks again. Ids are
+    /// the host's, from the newest `DiffFiles`. The first of these also starts the threads of the diff for this guest. A guest sends these only
+    /// while `About` lists `Diff`: an older host ends the link on them.
+    OpenDiffFiles {
+        ids: Vec<String>,
+    },
+    CloseDiffFiles {
+        ids: Vec<String>,
+    },
+    /// A comment on rows of a file of the diff, from `start` to `end` in one hunk, at the `version` of the file the guest was sent. The host
+    /// takes the quote from its own rows. Sent only with `Comment` in `can` and `Diff` in `About`.
+    StartDiffThread {
+        req: String,
+        file: String,
+        version: String,
+        start: DiffPoint,
+        end: DiffPoint,
+        text: String,
+    },
+    /// The open threads of the whole diff go to the agent, up to revision `seen` as for documents. Sent only with `SendThreads` in `can`.
+    SendDiffThreads {
+        req: String,
+        seen: u64,
+    },
     Leave,
 }
 
@@ -234,6 +263,10 @@ pub enum WireError {
     Answer,
     #[error("an id of a thread, a comment or a request is empty, over {MAX_PROPOSAL_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -")]
     ThreadId,
+    #[error("the frame names no file of the diff, over {MAX_DIFF_ASK} files, or a file id outside A-Z, a-z, 0-9, _ and -")]
+    DiffFiles,
+    #[error("the place on the diff has a side other than new or old, a line 0, or a version that is not 64 hex digits")]
+    DiffPlace,
 }
 
 /// The most questions one `GuestMsg::Answer` answers.
@@ -305,7 +338,9 @@ impl GuestMsg {
             | GuestMsg::EditComment { req, .. }
             | GuestMsg::DeleteComment { req, .. }
             | GuestMsg::ResolveThread { req, .. }
-            | GuestMsg::SendThreads { req, .. } => Some(req),
+            | GuestMsg::SendThreads { req, .. }
+            | GuestMsg::StartDiffThread { req, .. }
+            | GuestMsg::SendDiffThreads { req, .. } => Some(req),
             _ => None,
         }
     }
@@ -326,6 +361,11 @@ impl GuestMsg {
             GuestMsg::StartThread { document, .. } | GuestMsg::SendThreads { document, .. } if !valid_document_id(document) => Err(WireError::DocumentId),
             GuestMsg::Reply { thread, .. } | GuestMsg::ResolveThread { thread, .. } if !valid_thread_id(thread) => Err(WireError::ThreadId),
             GuestMsg::EditComment { thread, comment, .. } | GuestMsg::DeleteComment { thread, comment, .. } if !valid_thread_id(thread) || !valid_thread_id(comment) => Err(WireError::ThreadId),
+            GuestMsg::OpenDiffFiles { ids } | GuestMsg::CloseDiffFiles { ids } if ids.is_empty() || ids.len() > MAX_DIFF_ASK || !ids.iter().all(|id| valid_document_id(id)) => {
+                Err(WireError::DiffFiles)
+            }
+            GuestMsg::StartDiffThread { file, .. } if !valid_document_id(file) => Err(WireError::DiffFiles),
+            GuestMsg::StartDiffThread { version, start, end, .. } if !valid_diff_version(version) || !(DiffSpan { start: *start, end: *end }).valid() => Err(WireError::DiffPlace),
             _ => Ok(()),
         }
     }
@@ -511,6 +551,28 @@ pub enum HostMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<ThreadRefused>,
     },
+    /// The changed files of the shared session's diff, in parts as `Documents`: `from` 0 starts a new list, whole once `total` came.
+    /// `revision` counts up with every new list; a file frame of an older one is stale. `left_out` counts the files past `MAX_DIFF_FILES` and
+    /// the paths no guest may read. A guest that does not know this frame skips it.
+    DiffFiles {
+        revision: u64,
+        from: usize,
+        total: usize,
+        files: Vec<DiffFileRef>,
+        #[serde(default)]
+        left_out: usize,
+    },
+    /// The hunks of one file this guest asked for, as they were at list `revision`. `version` is the one a thread on it names, empty unless
+    /// `state` is `text`.
+    DiffFile {
+        id: String,
+        revision: u64,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        version: String,
+        state: DiffFileState,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hunks: Vec<DiffHunk>,
+    },
 }
 
 /// A thread on a passage of a document: its head, and its comments oldest first.
@@ -538,6 +600,9 @@ pub struct ThreadHead {
     /// The agent has everything people wrote in it.
     #[serde(default)]
     pub sent: bool,
+    /// For a thread on the diff, the rows it covers; `line` is then where they start on their side. An older guest never gets such a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<DiffSpan>,
 }
 
 /// `at` is in milliseconds since 1970, by the host's clock.
@@ -738,6 +803,8 @@ pub enum SharePart {
     People,
     Documents,
     Tasks,
+    /// The diff of the shared session, with its threads.
+    Diff,
     #[serde(other)]
     Other,
 }
@@ -776,7 +843,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 25] = [
+const HOST_MSG_TYPES: [&str; 27] = [
     "welcome",
     "denied",
     "snapshot",
@@ -802,6 +869,8 @@ const HOST_MSG_TYPES: [&str; 25] = [
     "thread_changed",
     "thread_gone",
     "thread_answer",
+    "diff_files",
+    "diff_file",
 ];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
@@ -992,7 +1061,17 @@ mod tests {
             GuestMsg::OpenDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::CloseDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::StartThread { req: id.clone(), document: "d".repeat(MAX_DOCUMENT_ID_CHARS), quote: "\u{1F600}".repeat(MAX_QUOTE_CHARS), line: u32::MAX, text: control(MAX_THREAD_TEXT_BYTES) },
-            GuestMsg::EditComment { req: id.clone(), thread: id.clone(), comment: id, text: control(MAX_THREAD_TEXT_BYTES) },
+            GuestMsg::EditComment { req: id.clone(), thread: id.clone(), comment: id.clone(), text: control(MAX_THREAD_TEXT_BYTES) },
+            GuestMsg::OpenDiffFiles { ids: vec!["d".repeat(MAX_DOCUMENT_ID_CHARS); MAX_DIFF_ASK] },
+            GuestMsg::StartDiffThread {
+                req: id.clone(),
+                file: "d".repeat(MAX_DOCUMENT_ID_CHARS),
+                version: "a".repeat(64),
+                start: DiffPoint { side: DiffSide::Old, line: u32::MAX },
+                end: DiffPoint { side: DiffSide::New, line: u32::MAX },
+                text: control(MAX_THREAD_TEXT_BYTES),
+            },
+            GuestMsg::SendDiffThreads { req: id, seen: u64::MAX },
             GuestMsg::Leave,
             widest_answer(),
         ];
@@ -1227,7 +1306,7 @@ mod tests {
         assert!(
             HOST_MSG_TYPES[..before.len()] == before
                 && HOST_MSG_TYPES[before.len()..]
-                    == ["chat_history", "about", "documents", "document", "tasks", "task", "level", "answered", "threads", "thread_changed", "thread_gone", "thread_answer"],
+                    == ["chat_history", "about", "documents", "document", "tasks", "task", "level", "answered", "threads", "thread_changed", "thread_gone", "thread_answer", "diff_files", "diff_file"],
             "all are new types, so an older guest skips them"
         );
         assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
@@ -1298,7 +1377,7 @@ mod tests {
 
     fn thread() -> Thread {
         let sam = ThreadAuthor { guest: Some(GuestId(2)), name: "Sam".into(), agent: false };
-        let head = ThreadHead { id: "k3f9".into(), revision: 7, quote: "the fields".into(), line: 9, outdated: false, by: sam.clone(), resolved_by: None, sent: false };
+        let head = ThreadHead { id: "k3f9".into(), revision: 7, quote: "the fields".into(), line: 9, outdated: false, by: sam.clone(), resolved_by: None, sent: false, span: None };
         Thread { head, comments: vec![ThreadComment { id: "c1".into(), by: sam, text: "Same order?".into(), at: 5, edited: false, deleted: false }] }
     }
 
@@ -1541,6 +1620,103 @@ mod tests {
         assert_eq!(answer("a1", &[("q", &[half.as_str()])], Some(&half)).validate(), Err(WireError::Answer), "over the bytes with the question");
         assert_eq!(answer("a1", &[], Some(&"x".repeat(MAX_PROPOSAL_BYTES))).validate(), Ok(()));
         assert_eq!(answer("a1", &[], Some(&"x".repeat(MAX_PROPOSAL_BYTES + 1))).validate(), Err(WireError::Answer));
+    }
+
+    #[test]
+    fn the_diff_frames_round_trip_and_an_older_guest_skips_them() {
+        let file = DiffFileRef { id: "f-1".into(), path: "src/a.rs".into(), old_path: None, status: DiffStatus::Added, additions: 2, deletions: 0, binary: false };
+        let list = HostMsg::DiffFiles { revision: 3, from: 0, total: 1, files: vec![file], left_out: 1 };
+        let frame = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            frame,
+            json!({"type": "diff_files", "revision": 3, "from": 0, "total": 1, "left_out": 1, "files": [{"id": "f-1", "path": "src/a.rs", "status": "added", "additions": 2, "deletions": 0, "binary": false}]})
+        );
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(list));
+        let hunks = vec![DiffHunk { header: "@@ -0,0 +1 @@".into(), rows: vec![DiffRow { kind: DiffRowKind::Addition, old: 0, new: 1, text: "x".into() }] }];
+        let one = HostMsg::DiffFile { id: "f-1".into(), revision: 3, version: "a".repeat(64), state: DiffFileState::Text, hunks };
+        assert_eq!(HostMsg::from_frame(serde_json::to_value(&one).unwrap()).unwrap(), Some(one));
+        let newer = json!({"type": "diff_file", "id": "f-1", "revision": 3, "state": "folded", "extra": true});
+        assert!(matches!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::DiffFile { state: DiffFileState::Other, .. })));
+        let older = [
+            "welcome",
+            "denied",
+            "snapshot",
+            "row",
+            "status",
+            "guests",
+            "proposal",
+            "ended",
+            "ends",
+            "image",
+            "role",
+            "typing",
+            "chat",
+            "chat_history",
+            "about",
+            "documents",
+            "document",
+            "tasks",
+            "task",
+            "level",
+            "answered",
+            "threads",
+            "thread_changed",
+            "thread_gone",
+            "thread_answer",
+        ];
+        for new in ["diff_files", "diff_file"] {
+            assert!(!older.contains(&new) && HOST_MSG_TYPES.contains(&new), "{new}: an older guest reads it as unknown and skips it");
+        }
+        let about = json!({"type": "about", "session": "x", "parts": ["agent", "diff"]});
+        assert_eq!(HostMsg::from_frame(about).unwrap(), Some(HostMsg::About { session: "x".into(), parts: vec![SharePart::Agent, SharePart::Diff] }));
+    }
+
+    #[test]
+    fn a_thread_head_on_the_diff_names_its_rows_and_one_from_an_older_host_has_none() {
+        let older = json!({"id": "t1", "revision": 1, "quote": "q", "line": 4, "by": {"name": "Jo"}});
+        let head: ThreadHead = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(head.span, None);
+        assert_eq!(serde_json::to_value(&head).unwrap().get("span"), None, "a document thread looks as it did");
+        let span = DiffSpan { start: DiffPoint { side: DiffSide::Old, line: 4 }, end: DiffPoint { side: DiffSide::New, line: 5 } };
+        let on_diff = ThreadHead { span: Some(span), ..head };
+        let frame = serde_json::to_value(&on_diff).unwrap();
+        assert_eq!(frame["span"], json!({"start": {"side": "old", "line": 4}, "end": {"side": "new", "line": 5}}));
+        assert_eq!(serde_json::from_value::<ThreadHead>(frame).unwrap(), on_diff);
+    }
+
+    #[test]
+    fn a_diff_frame_outside_its_limits_fails_validation() {
+        let ask = |ids: Vec<&str>| GuestMsg::OpenDiffFiles { ids: ids.into_iter().map(Into::into).collect() };
+        assert_eq!(ask(vec!["f-1"]).validate(), Ok(()));
+        assert_eq!(ask(vec![]).validate(), Err(WireError::DiffFiles));
+        assert_eq!(ask(vec!["f-1"; MAX_DIFF_ASK + 1]).validate(), Err(WireError::DiffFiles));
+        for id in ["src/a.rs", "../a", "f 1", ""] {
+            assert_eq!(ask(vec!["f-1", id]).validate(), Err(WireError::DiffFiles), "{id:?}");
+            assert_eq!(GuestMsg::CloseDiffFiles { ids: vec![id.into()] }.validate(), Err(WireError::DiffFiles), "{id:?}");
+        }
+        let at = |side, line| DiffPoint { side, line };
+        let start = |file: &str, version: &str, start: DiffPoint, req: &str| GuestMsg::StartDiffThread {
+            req: req.into(),
+            file: file.into(),
+            version: version.into(),
+            start,
+            end: at(DiffSide::New, 3),
+            text: "x".into(),
+        };
+        let version = "0123456789abcdef".repeat(4);
+        assert_eq!(start("f-1", &version, at(DiffSide::Old, 1), "r1").validate(), Ok(()));
+        assert_eq!(start("src/a.rs", &version, at(DiffSide::Old, 1), "r1").validate(), Err(WireError::DiffFiles));
+        assert_eq!(start("f-1", "", at(DiffSide::Old, 1), "r1").validate(), Err(WireError::DiffPlace));
+        assert_eq!(start("f-1", &version, at(DiffSide::Old, 0), "r1").validate(), Err(WireError::DiffPlace));
+        assert_eq!(start("f-1", &version, at(DiffSide::Other, 1), "r1").validate(), Err(WireError::DiffPlace));
+        assert_eq!(start("f-1", &version, at(DiffSide::Old, 1), "r 1").validate(), Err(WireError::ThreadId));
+        assert_eq!(GuestMsg::SendDiffThreads { req: "r/1".into(), seen: 1 }.validate(), Err(WireError::ThreadId));
+        assert_eq!(GuestMsg::SendDiffThreads { req: "r1".into(), seen: 1 }.thread_request(), Some("r1"));
+        let unknown =
+            json!({"type": "start_diff_thread", "req": "r1", "file": "f-1", "version": version, "start": {"side": "old", "line": 1}, "end": {"side": "new", "line": 1}, "text": "x", "path": "/etc"});
+        assert!(serde_json::from_value::<GuestMsg>(unknown).is_err(), "no path field, nor any other");
+        let branch = json!({"type": "open_diff_files", "ids": ["f-1"], "branch": "main"});
+        assert!(serde_json::from_value::<GuestMsg>(branch).is_err());
     }
 
     #[test]

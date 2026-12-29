@@ -2097,7 +2097,9 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Threads { .. }
         | HostMsg::ThreadChanged { .. }
         | HostMsg::ThreadGone { .. }
-        | HostMsg::ThreadAnswer { .. } => {}
+        | HostMsg::ThreadAnswer { .. }
+        | HostMsg::DiffFiles { .. }
+        | HostMsg::DiffFile { .. } => {}
     }
     None
 }

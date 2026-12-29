@@ -11,7 +11,7 @@ fn sam() -> ThreadAuthor {
 }
 
 fn head_at(id: &str, revision: u64) -> ThreadHead {
-    ThreadHead { id: id.into(), revision, quote: "the fields".into(), line: 3, outdated: false, by: sam(), resolved_by: None, sent: false }
+    ThreadHead { id: id.into(), revision, quote: "the fields".into(), line: 3, outdated: false, by: sam(), resolved_by: None, sent: false, span: None }
 }
 
 fn said(id: &str, text: &str) -> ThreadComment {

@@ -4,6 +4,7 @@
 //! The guest's side of a link speaks only `wire`: it never reaches a daemon socket, the op catalog or a core.
 
 mod code;
+mod diff_wire;
 mod endpoint;
 mod invite;
 mod link;

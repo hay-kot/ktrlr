@@ -131,6 +131,7 @@ impl Held {
             by: self.by.on_the_wire(),
             resolved_by: self.resolved_by.as_ref().map(Author::on_the_wire),
             sent: !self.has_news(),
+            span: None,
         }
     }
 
