@@ -5378,6 +5378,86 @@ fn an_editors_send_goes_straight_once_a_person_said_yes() {
     s.agent_gets(SENT);
 }
 
+/// Who sends the threads, and how the message gets its way to the agent.
+#[derive(Clone, Copy, Debug)]
+enum SendBy {
+    Host,
+    EditorOnACard,
+    EditorStraight,
+}
+
+/// Sends threads to a claude that still owes the mode it had before Skip and never confirms it, between turns and within one. The message has
+/// to wait in the queue, and to go only to the claude that the daemon starts again in the earlier mode.
+fn a_send_waits_for_the_earlier_mode(by: SendBy) {
+    let stub = format!("#!/bin/sh\nprintf 'launched %s\\n' \"$*\" >> \"$0.in\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    for within_a_turn in [false, true] {
+        let case = format!("{by:?}, within a turn: {within_a_turn}");
+        let mut s = DocumentShare::start_stub(&stub);
+        let (share, mut guest, id, _) = s.with_a_thread(if matches!(by, SendBy::Host) { "participant" } else { "editor" });
+        let (share, session) = (share["id"].as_str().unwrap().to_owned(), s.session.clone());
+        if matches!(by, SendBy::EditorStraight) {
+            s.conn.call("share.role", json!({"share": share, "guest": 1, "role": "editor", "straight_to_agent": true})).unwrap();
+        }
+        s.conn.call("conversation.send", json!({"session": session, "text": "first"})).unwrap();
+        conversation_until(&mut s.conn, &session, |v| v["status"] == "blocked");
+        s.host.answer(&mut s.conn, &session);
+        s.conn.call("share.level", json!({"share": share, "level": "skip"})).unwrap();
+        share_until(&mut s.conn, &share, |v| v["skip_state"] == "on");
+        if within_a_turn {
+            s.conn.call("conversation.send", json!({"session": session, "text": "second"})).unwrap();
+            conversation_until(&mut s.conn, &session, |v| v["status"] == "blocked");
+        }
+        s.conn.call("share.level", json!({"share": share, "level": "editors"})).unwrap();
+
+        match by {
+            SendBy::Host => {
+                s.conn.call("share.send_threads", json!({"share": share, "document": "plans/a.md"})).unwrap();
+            }
+            SendBy::EditorOnACard => {
+                guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id, seen: u64::MAX });
+                let shown = share_until(&mut s.conn, &share, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+                let card = listed(&shown)[0].clone();
+                s.conn.call("share.approve", json!({"share": share, "proposal": card["id"], "digest": card["digest"]})).unwrap();
+            }
+            SendBy::EditorStraight => guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id, seen: u64::MAX }),
+        }
+        let queued = |v: &Value| v["queue"].as_array().is_some_and(|queue| queue.len() == 1);
+        conversation_until(&mut s.conn, &session, queued);
+        if within_a_turn {
+            s.host.answer(&mut s.conn, &session);
+            conversation_until(&mut s.conn, &session, queued);
+        }
+        assert!(!s.host.agent_input().contains(SENT), "{case}: claude read it in Bypass");
+        let threads = s.conn.call("share.threads", json!({"share": share})).unwrap();
+        assert_ne!(threads["documents"][0]["threads"][0]["sent"], true, "{case}: nobody reads that it was sent: {threads}");
+
+        s.host.set_clock(T0 + 30_000);
+        wait_for("the threads go to a claude started in its earlier mode", || s.host.agent_input().contains(SENT));
+        let input = s.host.agent_input();
+        let launches: Vec<&str> = input.split("launched ").skip(1).collect();
+        assert_eq!(launches.len(), 2, "{case}: {input}");
+        assert!(!launches[0].contains(SENT) && launches[1].contains(SENT), "{case}: {input}");
+        assert!(!launches[1].contains("bypassPermissions") && !launches[1].contains(" --dangerously-skip-permissions"), "{case}: {}", launches[1]);
+        assert_eq!(input.matches(SENT).count(), 1, "{case}: it went once");
+        guest.heard_until(|m| matches!(m, HostMsg::ThreadChanged { head, .. } if head.sent));
+    }
+}
+
+#[test]
+fn the_hosts_send_of_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
+    a_send_waits_for_the_earlier_mode(SendBy::Host);
+}
+
+#[test]
+fn an_editors_approved_send_of_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
+    a_send_waits_for_the_earlier_mode(SendBy::EditorOnACard);
+}
+
+#[test]
+fn an_editors_straight_send_of_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
+    a_send_waits_for_the_earlier_mode(SendBy::EditorStraight);
+}
+
 #[test]
 fn a_hostile_guest_gets_no_thread_onto_what_it_may_not_read_and_a_bad_id_ends_its_link() {
     let mut s = DocumentShare::start();
