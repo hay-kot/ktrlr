@@ -17,6 +17,7 @@ distribution/core-pin
 distribution/core-version
 vendor/gpui-kit/crates/base/src/text/format/markdown_limits.rs
 src/markdown/depth_sources.rs
+src/sharing/state.rs
 mise.toml
 mise.lock
 scripts/mobile-tests
