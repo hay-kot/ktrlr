@@ -420,9 +420,11 @@ impl AppWindow {
             .map(|(pane, _)| pane)
             .filter(|pane| self.model.tab_of(pane).is_some())
             .collect();
+        let shown = self.model.active.clone();
         for pane in &left {
             self.model.remove_pane(pane);
         }
+        self.keep_ended_session_shown(shown, window, cx);
         let mut restored = false;
         for (space, saved) in layouts::load() {
             let Some(share) = share_of_space(&space) else { continue };

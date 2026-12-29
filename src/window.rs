@@ -22456,6 +22456,17 @@ mod tests {
             this.model.active = Some(shared_space("local/sh-1"));
             this.sync_share_spaces(window, cx);
             assert!(this.model.tab_of("p-chat").is_none(), "the chat beside the conversation in Code goes with the share");
+            let chat = Content::View { view: crate::sharing::chat_view::VIEW.into(), props: crate::sharing::chat_view::props("local/sh-1") };
+            let before = this.model.active.clone();
+            this.model.remove_tab("tb-code");
+            this.model.add_space("s-1", "address-form", "", Tab::with_pane("tb-alone", "", Node::block("p-alone", chat)));
+            this.model.active = Some("s-1".into());
+            this.guest_seen = Default::default();
+            this.sync_share_spaces(window, cx);
+            assert!(this.model.tab_of("p-alone").is_none());
+            assert!(this.empty_session.is_some(), "a session stays shown when the chat was its last pane");
+            this.empty_session = None;
+            this.model.active = before;
         });
         draw(cx);
         view.update(cx, |this, _| assert!(this.model.space(&shared_space("local/sh-1")).is_none() && this.stopped_share.is_some(), "a share that ended leaves no tabs"));

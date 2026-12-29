@@ -52,7 +52,6 @@ pub struct GuestView {
     _composer: Subscription,
     /// A Leave is on its way: its button waits so a second click is not a second call.
     leaving: bool,
-    /// The share's Chat pane is on screen beside this one.
     /// The Chat pane is on screen, and whether it shows the newest line.
     chat_shown: Option<bool>,
     /// Takes the role note off the bar when its time is up. Dropped when a newer note replaces it.

@@ -46,16 +46,31 @@ fn capture(space: &Space) -> Saved {
     }
 }
 
-/// `before` with the shares whose tabs changed in this window since `own`, its last look at them. Every window shows a hosted share, so one
-/// that wrote all it holds would put back the tabs another window closed. A share that is not shown keeps its layout, unless `gone` says
-/// it is over.
+/// `before` with what changed in this window since `own`, its last look. Every window shows a hosted share, so one that wrote all it holds
+/// would put back the tabs another window closed. A share that is not shown keeps its layout, unless `gone` says it is over.
 fn merged(before: &Layouts, own: &mut Layouts, model: &Model, gone: impl Fn(&str) -> bool) -> Layouts {
     let mut next = before.clone();
     let now: Layouts = model.spaces.iter().filter(|s| is_shared_space(&s.id)).map(|s| (s.id.clone(), capture(s))).collect();
-    next.extend(now.iter().filter(|(id, saved)| own.get(*id) != Some(*saved)).map(|(id, saved)| (id.clone(), saved.clone())));
+    let unseen = Saved::default();
+    for (id, now) in &now {
+        let own = own.get(id).unwrap_or(&unseen);
+        if own != now {
+            let changed = with_changes(before.get(id).unwrap_or(&unseen), own, now);
+            next.insert(id.clone(), changed);
+        }
+    }
     *own = now;
-    next.retain(|id, _| !gone(id));
+    next.retain(|id, saved| !saved.tabs.is_empty() && !gone(id));
     next
+}
+
+/// `before` with the tabs this window added, changed or closed between `own` and `now`.
+fn with_changes(before: &Saved, own: &Saved, now: &Saved) -> Saved {
+    let tab = |of: &Saved, id: &str| of.tabs.iter().find(|t| t.id == id).cloned();
+    let here = now.tabs.iter().filter_map(|t| if tab(own, &t.id).as_ref() == Some(t) { tab(before, &t.id) } else { Some(t.clone()) });
+    let elsewhere = before.tabs.iter().filter(|t| tab(own, &t.id).is_none() && tab(now, &t.id).is_none()).cloned();
+    let active = if own.active == now.active { &before.active } else { &now.active };
+    Saved { active: active.clone(), tabs: here.chain(elsewhere).collect() }
 }
 
 pub fn save(own: &mut Layouts, model: &Model, gone: impl Fn(&str) -> bool) {
@@ -136,8 +151,18 @@ mod tests {
         let (mut model, mut own) = (split(), Layouts::default());
         assert_eq!(merged(&Layouts::default(), &mut own, &model, |_| false).len(), 1);
         assert!(merged(&Layouts::default(), &mut own, &model, |_| false).is_empty(), "nothing changed here since, so the other window's close stays");
-        model.remove_tab("t2");
-        assert_eq!(merged(&Layouts::default(), &mut own, &model, |_| false).len(), 1, "a change here is written");
+
+        let ids = |all: &Layouts| all["shared:local/sj-1"].tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let mut other = split();
+        other.remove_tab("t2");
+        other.place_tab("shared:local/sj-1", Tab::with_pane("t3", "", pane("p4")), "", false);
+        let elsewhere = merged(&Layouts::default(), &mut Layouts::default(), &other, |_| false);
+        model.focus_pane("p1");
+        let both = merged(&elsewhere, &mut own, &model, |_| false);
+        assert_eq!(ids(&both), ["t1", "t3"], "a change of t1 brings t2 back no more than it drops t3");
+        assert_eq!(both["shared:local/sj-1"].tabs[0].focused.as_deref(), Some("p1"));
+        model.remove_tab("t1");
+        assert_eq!(ids(&merged(&both, &mut own, &model, |_| false)), ["t3"], "a close here is written");
     }
 
     #[test]

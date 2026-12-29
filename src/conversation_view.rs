@@ -339,7 +339,7 @@ pub struct ConversationView {
     seen_shares: u64,
     /// What this composer last told the share's guests about the host typing.
     typing: crate::sharing::typing::Pinger,
-    /// The shares whose Chat pane is on screen beside this one.
+    /// The shares whose Chat pane is on screen beside this one, and whether it shows the newest line.
     chats_shown: BTreeMap<String, bool>,
     anchors: ui::Anchors,
     /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
