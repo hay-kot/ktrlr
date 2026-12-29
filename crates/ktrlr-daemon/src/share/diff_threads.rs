@@ -37,7 +37,7 @@ pub(super) fn span_place(hunks: &[Hunk], span: DiffSpan) -> Result<Place, Thread
         if rows.len() > MAX_DIFF_SPAN_ROWS || quote.chars().count() > MAX_QUOTE_CHARS {
             return Err(ThreadRefused::TooLong);
         }
-        return Ok(Place { quote, line: span.start.line, span: Some(span) });
+        return Ok(Place { quote, line: span.start.line, span: Some(span), kinds: rows.iter().map(|row| row.kind).collect() });
     }
     Err(ThreadRefused::DocumentChanged)
 }
@@ -50,10 +50,11 @@ fn point_of(row: &Row, was: DiffSide) -> DiffPoint {
     }
 }
 
-/// The rows that hold `quote` in `hunks` now, the run nearest to where `near` started. None when no run of one hunk holds it.
-pub(super) fn find_rows(hunks: &[Hunk], quote: &str, near: DiffSpan) -> Option<DiffSpan> {
+/// The rows that hold `quote` in `hunks` now, the run nearest to where `near` started, and the kind of each row there. Only the text
+/// has to match: a row can be a context row now that was added before. None when no run of one hunk holds it.
+pub(super) fn find_rows(hunks: &[Hunk], quote: &str, near: DiffSpan) -> Option<(DiffSpan, Vec<RowKind>)> {
     let lines: Vec<&str> = quote.split('\n').collect();
-    let mut best: Option<(u32, DiffSpan)> = None;
+    let mut best: Option<(u32, DiffSpan, Vec<RowKind>)> = None;
     for hunk in hunks {
         for (at, run) in hunk.rows.windows(lines.len()).enumerate() {
             if run.iter().zip(&lines).any(|(row, line)| row.text != *line) {
@@ -61,12 +62,12 @@ pub(super) fn find_rows(hunks: &[Hunk], quote: &str, near: DiffSpan) -> Option<D
             }
             let span = DiffSpan { start: point_of(&hunk.rows[at], near.start.side), end: point_of(&hunk.rows[at + lines.len() - 1], near.end.side) };
             let distance = span.start.line.abs_diff(near.start.line);
-            if best.is_none_or(|(closest, _)| distance < closest) {
-                best = Some((distance, span));
+            if best.as_ref().is_none_or(|(closest, ..)| distance < *closest) {
+                best = Some((distance, span, run.iter().map(|row| row.kind).collect()));
             }
         }
     }
-    best.map(|(_, span)| span)
+    best.map(|(_, span, kinds)| (span, kinds))
 }
 
 #[cfg(test)]
@@ -101,6 +102,7 @@ mod tests {
         let place = span_place(&hunks(), span(at(DiffSide::New, 1), at(DiffSide::New, 2))).unwrap();
         assert_eq!(place.quote, "fn main() {\n    old();\n    new();");
         assert_eq!(place.line, 1);
+        assert_eq!(place.kinds, [RowKind::Context, RowKind::Deletion, RowKind::Addition]);
         assert_eq!(span_place(&hunks(), span(at(DiffSide::Old, 2), at(DiffSide::Old, 2))).unwrap().quote, "    old();");
     }
 
@@ -126,9 +128,9 @@ mod tests {
         for row in &mut moved[0].rows {
             row.new_line += if row.new_line > 0 { 10 } else { 0 };
         }
-        assert_eq!(find_rows(&moved, "    new();\n}", was), Some(span(at(DiffSide::New, 12), at(DiffSide::New, 13))));
+        assert_eq!(find_rows(&moved, "    new();\n}", was), Some((span(at(DiffSide::New, 12), at(DiffSide::New, 13)), vec![RowKind::Addition, RowKind::Context])));
         assert_eq!(find_rows(&moved, "    gone();", was), None);
         let twice = vec![hunks()[1].clone(), Hunk { header: "@@".into(), rows: vec![row(RowKind::Context, 2, 2, "// end")] }];
-        assert_eq!(find_rows(&twice, "// end", span(at(DiffSide::Old, 3), at(DiffSide::Old, 3))).map(|found| found.start), Some(at(DiffSide::Old, 2)), "the nearest of two");
+        assert_eq!(find_rows(&twice, "// end", span(at(DiffSide::Old, 3), at(DiffSide::Old, 3))).map(|(found, _)| found.start), Some(at(DiffSide::Old, 2)), "the nearest of two");
     }
 }

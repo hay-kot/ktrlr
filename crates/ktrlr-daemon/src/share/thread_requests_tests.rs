@@ -63,7 +63,7 @@ impl Rig {
         rig.scan();
         let document = rig.document(PATH);
         let who = Who { by: Author::Guest { id: PARTICIPANT, name: "Guest 2".into() }, sees_from: 0 };
-        rig.hosted().threads.held().start(&who, "aaaa".into(), &doc(), Place { quote: "one field".into(), line: 3, span: None }, "Split this?", 1_000).unwrap();
+        rig.hosted().threads.held().start(&who, "aaaa".into(), &doc(), Place { quote: "one field".into(), line: 3, span: None, kinds: Vec::new() }, "Split this?", 1_000).unwrap();
         for guest in &mut rig.hosted().guests {
             guest.open_documents.push(document.clone());
         }
@@ -440,7 +440,7 @@ fn the_hosts_side_works_on_threads_and_not_while_the_documents_are_off() {
     rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Reply("Done".into())).unwrap();
     assert_eq!(rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Edit("c1".into(), "Mine".into())), Err(ThreadRefused::NotAllowed));
     rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Resolve(true)).unwrap();
-    let place = Place { quote: "one field".into(), line: 3, span: None };
+    let place = Place { quote: "one field".into(), line: 3, span: None, kinds: Vec::new() };
     rig.hosted().host_starts(3_000, agent.clone(), "bbbb".into(), &doc(), place.clone(), "And this").unwrap();
     rig.hosted().host_does(3_000, Author::Host { name: "Priya".into() }, "bbbb", HostAct::Delete("c1".into())).unwrap();
     rig.hosted().switch_documents(false);
@@ -667,7 +667,7 @@ fn a_diff_thread_follows_its_rows_and_is_outdated_when_they_go() {
     std::fs::write(checkout.join(FORM), "// form\nfn form() {\n    street_and_number();\n}\n").unwrap();
     d.read_again();
     let (threads, diff) = (d.rig.hosted().threads.clone(), d.diff.clone());
-    let found = found_on_diff(&threads, &diff, FORM, &read_files);
+    let found = found_on_diff(&threads, &diff, FORM, &read_files).unwrap();
     let changes = d.rig.hosted().threads.held().place_at(&Board::Diff(FORM.into()), &found, 3_000);
     assert_eq!(changes.len(), 1);
     let head = d.diff_threads()[0].head.clone();
@@ -675,9 +675,48 @@ fn a_diff_thread_follows_its_rows_and_is_outdated_when_they_go() {
 
     std::fs::write(checkout.join(FORM), "fn form() {\n    street();\n}\n").unwrap();
     d.read_again();
-    let found = found_on_diff(&threads, &diff, FORM, &read_files);
+    let found = found_on_diff(&threads, &diff, FORM, &read_files).unwrap();
     d.rig.hosted().threads.held().place_at(&Board::Diff(FORM.into()), &found, 4_000);
     assert!(d.diff_threads()[0].head.outdated, "the file left the diff, so the thread is outdated and stays on the host");
+}
+
+#[test]
+fn a_git_failure_keeps_the_threads_where_they_were_and_looks_again_later() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let (threads, diff) = (d.rig.hosted().threads.clone(), d.diff.clone());
+    for state in [gitdiff::FileState::Error, gitdiff::FileState::Unavailable] {
+        let failing = |_: &std::path::Path, _: &gitdiff::DiffRange, files: &[gitdiff::ChangedFile]| {
+            files.iter().map(|file| gitdiff::FileDiff { path: file.path.clone(), state, version: String::new(), hunks: Vec::new(), error: Some("index.lock".into()) }).collect()
+        };
+        assert_eq!(found_on_diff(&threads, &diff, FORM, &failing).unwrap_err(), NoRows::Unreadable, "{state:?}");
+    }
+    let binary = |_: &std::path::Path, _: &gitdiff::DiffRange, files: &[gitdiff::ChangedFile]| {
+        files.iter().map(|file| gitdiff::FileDiff { path: file.path.clone(), state: gitdiff::FileState::Binary, version: "v".into(), hunks: Vec::new(), error: None }).collect()
+    };
+    let found = found_on_diff(&threads, &diff, FORM, &binary).unwrap();
+    assert_eq!(found.values().collect::<Vec<_>>(), [&None], "a file with no text is no failure: its threads lose their place at once");
+
+    while d.rig.work.try_recv().is_ok() {}
+    assert!(d.rig.shares.look_at_diff_later("sh-1", FORM, 10_000));
+    d.rig.shares.look_at_diff_again(14_999);
+    assert!(d.rig.work.try_recv().is_err(), "not due yet");
+    d.rig.shares.look_at_diff_again(15_000);
+    assert!(matches!(d.rig.work.try_recv(), Ok(ThreadWork::LookDiff { path, .. }) if path == FORM));
+    d.rig.shares.look_at_diff_again(30_000);
+    assert!(d.rig.work.try_recv().is_err(), "one look at a time");
+    for _ in 1..MAX_FAILED_LOOKS {
+        assert!(d.rig.shares.look_at_diff_later("sh-1", FORM, 10_000));
+    }
+    assert!(!d.rig.shares.look_at_diff_later("sh-1", FORM, 10_000), "a file that stays unreadable is left as it is until it changes");
+    d.rig.shares.look_at_diff_again(u64::MAX / 2);
+    assert!(d.rig.work.try_recv().is_err());
+    assert!(d.rig.shares.look_at_diff_later("sh-1", FORM, 10_000), "a later failure starts over");
+    d.rig.shares.diff_looked_at("sh-1", FORM);
+    d.rig.shares.look_at_diff_again(u64::MAX / 2);
+    assert!(d.rig.work.try_recv().is_err(), "a read that worked ends the looks again");
+    assert!(!d.diff_threads()[0].head.outdated);
 }
 
 #[test]
@@ -692,7 +731,7 @@ fn a_send_of_the_diff_is_a_code_review_card_under_the_same_tickets_and_guests_re
     let card = d.rig.proposal();
     assert_eq!(card.threads, Some(ShareProposalThreads { path: "the diff".into(), count: 1, diff: true }));
     assert!(card.text.starts_with("# Code Review Feedback\n\nI reviewed the changes in this session and have 1 piece of feedback:\n\n## 1. src/form.rs (line 2)\n"), "{}", card.text);
-    assert!(card.text.contains("    |     street_and_number();\n"), "the quote is indented under its heading: {}", card.text);
+    assert!(card.text.contains("    |+    street_and_number();\n"), "the quote is indented under its heading, each row after its mark: {}", card.text);
     assert_eq!(thread_text::for_guests(&card.text).as_deref(), Some("1 thread on the diff"), "guests read the short line only");
     for guest in [PARTICIPANT, VIEWER, LATE] {
         assert!(d.rig.heard(guest).iter().all(|msg| !format!("{msg:?}").contains("Code Review")), "no guest gets the text");

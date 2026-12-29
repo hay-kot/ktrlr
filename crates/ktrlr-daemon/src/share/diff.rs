@@ -555,21 +555,27 @@ impl SharedDiff {
     }
 
     /// The rows of listed `path` as they are now, for a thread. Blocks.
-    /// None for a file that is not listed, has no text, or holds a key nobody said yes to: a thread must not quote one.
-    pub(super) fn rows_of(&self, path: &str, read_files: &dyn Fn(&Path, &DiffRange, &[ChangedFile]) -> Vec<FileDiff>) -> Option<FileDiff> {
+    /// `NoRows::NotShown` for a file that is not listed, has no text, or holds a key nobody said yes to: a thread must not quote one.
+    pub(super) fn rows_of(&self, path: &str, read_files: &dyn Fn(&Path, &DiffRange, &[ChangedFile]) -> Vec<FileDiff>) -> Result<FileDiff, NoRows> {
         let (checkout, range, listing) = {
             let held = lock(&self.held);
-            let listing = held.files.get(path).filter(|_| held.on)?.clone();
-            (held.checkout.clone()?, held.range.clone()?, listing)
+            let listing = held.files.get(path).filter(|_| held.on).ok_or(NoRows::NotShown)?.clone();
+            (held.checkout.clone().ok_or(NoRows::NotShown)?, held.range.clone().ok_or(NoRows::NotShown)?, listing)
         };
-        let diff = read_files(&checkout, &range, std::slice::from_ref(&listing.file)).pop()?;
+        let diff = read_files(&checkout, &range, std::slice::from_ref(&listing.file)).pop().ok_or(NoRows::Unreadable)?;
         let held = lock(&self.held);
+        if !held.on || !held.files.contains_key(path) {
+            return Err(NoRows::NotShown);
+        }
+        if matches!(diff.state, FileState::Unavailable | FileState::Error) {
+            return Err(NoRows::Unreadable);
+        }
         let yes = held.shown.contains(&(path.to_owned(), diff.version.clone()));
         if listing.by_yes && !yes {
-            return None;
+            return Err(NoRows::NotShown);
         }
-        let fine = held.on && held.files.contains_key(path) && diff.state == FileState::Text && (yes || holds_a_key(&outgoing_text(&diff)).is_none());
-        fine.then_some(diff)
+        let fine = diff.state == FileState::Text && (yes || holds_a_key(&outgoing_text(&diff)).is_none());
+        if fine { Ok(diff) } else { Err(NoRows::NotShown) }
     }
 
     /// Whether `listed`, queued a while ago, may still go out.
@@ -792,6 +798,15 @@ impl Hosted {
             came.iter().for_each(|id| out.push_diff_threads(threads.clone(), id, guest.threads_from));
         }
     }
+}
+
+/// Why a listed file gave no rows for a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoRows {
+    /// The file left the list, is held, or has no text: its threads are outdated at once.
+    NotShown,
+    /// The read failed (git's index lock, a file that could not be opened): the rows may be back on the next read.
+    Unreadable,
 }
 
 /// Whose diff to read again.

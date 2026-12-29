@@ -7,6 +7,7 @@ use std::fmt::Write;
 
 use super::proposals::{escape_guest_tags, is_invisible, shown_name};
 use ::share::wire::{DiffSide, DiffSpan};
+use gitdiff::RowKind;
 
 use super::threads::{Author, Named, SendBoard};
 
@@ -27,6 +28,8 @@ pub(super) struct Piece {
     pub(super) path: String,
     pub(super) line: u32,
     pub(super) span: Option<DiffSpan>,
+    /// The kind of each row of `quote` on the diff.
+    pub(super) kinds: Vec<RowKind>,
     pub(super) outdated: bool,
     pub(super) quote: String,
     pub(super) comments: Vec<(Author, String)>,
@@ -94,7 +97,8 @@ fn comments_of(piece: &Piece, used: usize) -> String {
     comments.join(">\n")
 }
 
-/// The lines a thread on the diff is on, worded as `reviews::feedback` words them.
+/// The lines a thread on the diff is on, worded as `reviews::feedback` words them, except that a span across both sides names the side of
+/// each end: "removed line 2 to line 2" read as if both were removed.
 fn rows_label(span: &DiffSpan) -> String {
     let removed = |side: DiffSide| if side == DiffSide::Old { "removed " } else { "" };
     let (start, end) = (span.start, span.end);
@@ -103,14 +107,21 @@ fn rows_label(span: &DiffSpan) -> String {
     } else if start.side == end.side {
         format!("{}lines {}-{}", removed(start.side), start.line, end.line)
     } else {
-        format!("{}line {} to {}line {}", removed(start.side), start.line, removed(end.side), end.line)
+        let side = |side: DiffSide| if side == DiffSide::Old { "removed" } else { "new" };
+        format!("{} line {} to {} line {}", side(start.side), start.line, side(end.side), end.line)
     }
 }
 
-/// A line of a file in a quote: its spaces stay, and it is indented under the heading, so no line of a file reads as a line of the text.
-fn quote_line(line: &str) -> String {
+/// A line of a file in a quote, after the row's mark as a unified diff has it (`+`, `-` or a space): its spaces stay, and it is indented
+/// under the heading, so no line of a file reads as a line of the text.
+fn quote_line(kind: Option<RowKind>, line: &str) -> String {
     let shown: String = line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|&c| !c.is_control() && !is_invisible(c)).collect();
-    format!("    | {}", escape_guest_tags(shown.trim_end()))
+    let mark = match kind {
+        Some(RowKind::Addition) => '+',
+        Some(RowKind::Deletion) => '-',
+        Some(RowKind::Context) | None => ' ',
+    };
+    format!("    |{mark}{}", escape_guest_tags(shown.trim_end()))
 }
 
 /// One thread on the diff as piece `number`: the file, its rows and the quote, then the comments as on a document.
@@ -118,8 +129,12 @@ fn write_diff_piece(number: usize, piece: &Piece) -> String {
     let rows = piece.span.as_ref().map_or_else(|| format!("line {}", piece.line), rows_label);
     let place = if piece.outdated { format!("(was {rows}, the diff changed since)") } else { format!("({rows})") };
     let mut out = format!("\n## {number}. {} {place}\n{THREAD}{}\n", one_line(&piece.path), piece.id);
-    for line in piece.quote.split(is_break) {
-        let _ = writeln!(out, "{}", quote_line(line));
+    // The quote holds one row per `\n`; a break inside a row only ends a line of the text, with no kind of its own.
+    for (at, row) in piece.quote.split('\n').enumerate() {
+        let kind = piece.kinds.get(at).copied();
+        for (part, line) in row.split(is_break).enumerate() {
+            let _ = writeln!(out, "{}", quote_line(if part == 0 { kind } else { None }, line));
+        }
     }
     let comments = comments_of(piece, out.len());
     out + &comments
@@ -185,7 +200,7 @@ mod tests {
     }
 
     fn piece(quote: &str, comments: Vec<(Author, String)>) -> Piece {
-        Piece { id: "k3f9".into(), path: String::new(), line: 12, span: None, outdated: false, quote: quote.into(), comments }
+        Piece { id: "k3f9".into(), path: String::new(), line: 12, span: None, kinds: Vec::new(), outdated: false, quote: quote.into(), comments }
     }
 
     fn text_of(path: &str, pieces: Vec<Piece>) -> String {
@@ -244,7 +259,8 @@ mod tests {
     }
 
     fn diff_piece(path: &str, quote: &str, span: DiffSpan, comments: Vec<(Author, String)>) -> Piece {
-        Piece { id: "k3f9".into(), path: path.into(), line: span.start.line, span: Some(span), outdated: false, quote: quote.into(), comments }
+        let kinds = quote.split('\n').map(|_| RowKind::Context).collect();
+        Piece { id: "k3f9".into(), path: path.into(), line: span.start.line, span: Some(span), kinds, outdated: false, quote: quote.into(), comments }
     }
 
     fn rows(start: (DiffSide, u32), end: (DiffSide, u32)) -> DiffSpan {
@@ -254,17 +270,18 @@ mod tests {
     #[test]
     fn a_send_of_the_diff_reads_as_a_code_review() {
         let named = Named { board: &SendBoard::Diff, file: None };
-        let pieces = vec![
-            diff_piece("src/form.rs", "    street();\n    street_and_number();", rows((DiffSide::Old, 2), (DiffSide::New, 2)), vec![(guest("Sam"), "Two fields?".into())]),
-            diff_piece("src/form.rs", "}", rows((DiffSide::New, 3), (DiffSide::New, 3)), vec![(Author::Host { name: "Priya".into() }, "Fine.".into())]),
-        ];
+        let changed = Piece {
+            kinds: vec![RowKind::Deletion, RowKind::Addition],
+            ..diff_piece("src/form.rs", "    street();\n    street_and_number();", rows((DiffSide::Old, 2), (DiffSide::New, 2)), vec![(guest("Sam"), "Two fields?".into())])
+        };
+        let pieces = vec![changed, diff_piece("src/form.rs", "}", rows((DiffSide::New, 3), (DiffSide::New, 3)), vec![(Author::Host { name: "Priya".into() }, "Fine.".into())])];
         let (text, count) = write(&named, pieces.into_iter());
         assert_eq!(count, 2);
         assert_eq!(
             text,
             "# Code Review Feedback\n\nI reviewed the changes in this session and have 2 pieces of feedback:\n\
              Removed lines are numbered as in the version the diff started from.\n\
-             \n## 1. src/form.rs (removed line 2 to line 2)\nThread: k3f9\n    |     street();\n    |     street_and_number();\n> Sam (guest): Two fields?\n\
+             \n## 1. src/form.rs (removed line 2 to new line 2)\nThread: k3f9\n    |-    street();\n    |+    street_and_number();\n> Sam (guest): Two fields?\n\
              \n## 2. src/form.rs (line 3)\nThread: k3f9\n    | }\n> Priya: Fine.\n\
              \nAnswer in a thread with: ktrl share reply <thread> \"...\"\nResolve one with: ktrl share resolve <thread>\n"
         );
@@ -276,6 +293,15 @@ mod tests {
             None,
             "the Code page's own review is no send of a share"
         );
+    }
+
+    #[test]
+    fn a_heading_names_the_side_of_each_end_only_for_a_span_across_both() {
+        assert_eq!(rows_label(&rows((DiffSide::Old, 2), (DiffSide::Old, 2))), "removed line 2");
+        assert_eq!(rows_label(&rows((DiffSide::Old, 2), (DiffSide::Old, 4))), "removed lines 2-4");
+        assert_eq!(rows_label(&rows((DiffSide::New, 3), (DiffSide::New, 5))), "lines 3-5");
+        assert_eq!(rows_label(&rows((DiffSide::Old, 2), (DiffSide::New, 2))), "removed line 2 to new line 2");
+        assert_eq!(rows_label(&rows((DiffSide::New, 1), (DiffSide::Old, 2))), "new line 1 to removed line 2");
     }
 
     /// The lines of a file are the agent's and the guests' words as much as a comment is: none may read as a line of the text.

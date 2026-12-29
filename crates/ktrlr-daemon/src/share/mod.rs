@@ -645,6 +645,8 @@ pub(crate) struct Shares {
     threads_tx: Option<mpsc::Sender<ThreadWork>>,
     /// The share and path of each document that waits for a look at where its threads are.
     thread_looks: HashSet<(String, String)>,
+    /// The share and path of each diff file whose threads wait for another look after a read of it failed.
+    diff_looks_later: HashMap<(String, String), thread_requests::LookLater>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
     /// The agents that owe their earlier mode after Skip and have not reported it yet.
@@ -675,6 +677,7 @@ impl Shares {
             tasks_tx: None,
             threads_tx: None,
             thread_looks: HashSet::new(),
+            diff_looks_later: HashMap::new(),
             untold: VecDeque::new(),
             restores: skip::Restores::new(),
         }
@@ -1659,6 +1662,8 @@ pub(crate) fn tick(inner: &Arc<Inner>) {
     ids.extend(stuck);
     publish_all(&mut state, ids);
     state.shares.tell_moved_tasks();
+    let now = state.shares.now();
+    state.shares.look_at_diff_again(now);
     drop(state);
     for key in late {
         crate::conversation::mode_switch::restart_unconfirmed(inner, &key);

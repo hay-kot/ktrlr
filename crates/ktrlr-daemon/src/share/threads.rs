@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 use ::share::wire::{DiffSpan, GuestId, HostMsg, MAX_QUOTE_CHARS, MAX_THREAD_BYTES, MAX_THREAD_COMMENTS, Thread, ThreadAuthor, ThreadComment, ThreadHead, ThreadRefused, clean_comment};
+use gitdiff::RowKind;
 use ktrlr_cloud_proto::anchor::Passages;
 
 use super::proposals::shown_name;
@@ -156,6 +157,8 @@ struct Held {
     line: u32,
     /// The rows of the diff the thread is on. None on a document.
     span: Option<DiffSpan>,
+    /// The kind of each row of `quote` on the diff, for the agent's text. Empty on a document.
+    kinds: Vec<RowKind>,
     outdated: bool,
     by: Author,
     resolved_by: Option<Author>,
@@ -229,12 +232,14 @@ pub(super) struct Place {
     pub(super) line: u32,
     /// The rows of a thread on the diff, which `quote` holds.
     pub(super) span: Option<DiffSpan>,
+    /// The kind of each of those rows. Empty on a document.
+    pub(super) kinds: Vec<RowKind>,
 }
 
 /// Finds the passage a guest or the host named in the text of the file. A very long one is cut: it only has to be found again.
 pub(super) fn place(text: &str, quote: &str, line: u32) -> Result<Place, ThreadRefused> {
     let found = Passages::new(text).find(quote, line).ok_or(ThreadRefused::DocumentChanged)?;
-    Ok(Place { quote: found.text.chars().take(MAX_QUOTE_CHARS).collect(), line: found.line, span: None })
+    Ok(Place { quote: found.text.chars().take(MAX_QUOTE_CHARS).collect(), line: found.line, span: None, kinds: Vec::new() })
 }
 
 /// The passage a thread is on, to be looked for in a new text of the file.
@@ -245,13 +250,21 @@ pub(super) struct Quote {
     pub(super) span: Option<DiffSpan>,
 }
 
-/// Where a thread is in a new text of its file: its line, and on the diff its rows. None for one that is not there.
-pub(super) type Found = HashMap<String, Option<(u32, Option<DiffSpan>)>>;
+/// Where a thread is in a new text of its file: its line, and on the diff its rows and their kinds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Spot {
+    pub(super) line: u32,
+    pub(super) span: Option<DiffSpan>,
+    pub(super) kinds: Vec<RowKind>,
+}
+
+/// Where each thread is now, by its id. None for one that is not there.
+pub(super) type Found = HashMap<String, Option<Spot>>;
 
 /// The line each passage is on in `text`, by the thread's id. None for one that is not there.
 pub(super) fn find_again(text: &str, quotes: Vec<Quote>) -> Found {
     let passages = Passages::new(text);
-    quotes.into_iter().map(|Quote { thread, quote, line, .. }| (thread, passages.find(&quote, line).map(|passage| (passage.line, None)))).collect()
+    quotes.into_iter().map(|Quote { thread, quote, line, .. }| (thread, passages.find(&quote, line).map(|passage| Spot { line: passage.line, span: None, kinds: Vec::new() }))).collect()
 }
 
 /// Where `path` is once the document or folder at `from` is at `to`. None when it does not move.
@@ -398,6 +411,7 @@ impl Threads {
             quote: place.quote,
             line: place.line,
             span: place.span,
+            kinds: place.kinds,
             outdated: false,
             by: who.by.clone(),
             resolved_by: None,
@@ -505,9 +519,16 @@ impl Threads {
         let Some(threads) = self.by_board.get_mut(board) else { return Vec::new() };
         let mut changes = Vec::new();
         for thread in threads {
-            let Some(&found) = found.get(&thread.id) else { continue };
-            let ((line, span), outdated) = (found.unwrap_or((thread.line, thread.span)), found.is_none());
-            let span = span.or(thread.span);
+            let Some(found) = found.get(&thread.id) else { continue };
+            let (line, span, outdated) = match found {
+                Some(spot) => {
+                    if !spot.kinds.is_empty() {
+                        thread.kinds.clone_from(&spot.kinds);
+                    }
+                    (spot.line, spot.span.or(thread.span), false)
+                }
+                None => (thread.line, thread.span, true),
+            };
             if (thread.line, thread.span, thread.outdated) == (line, span, outdated) {
                 continue;
             }
@@ -539,7 +560,7 @@ impl Threads {
         self.by_board.get(board).into_iter().flatten().filter(move |thread| thread.seq >= sees_from)
     }
 
-    /// The threads a send of `board` can hold, by board and then oldest first.
+    /// The threads a send of `board` can hold, by board and then oldest first. `written` orders a send of the diff by line.
     fn seen_in<'a>(&'a self, board: &'a SendBoard, scope: &'a Scope) -> impl Iterator<Item = (&'a Board, &'a Held)> {
         self.by_board
             .iter()
@@ -592,12 +613,17 @@ impl Threads {
     }
 }
 
-fn written(named: &Named, threads: Vec<(&Board, &Held)>) -> Option<Sending> {
+/// A send of the diff goes by file, then by line, as a review reads; a document's goes oldest first.
+fn written(named: &Named, mut threads: Vec<(&Board, &Held)>) -> Option<Sending> {
+    if *named.board == SendBoard::Diff {
+        threads.sort_by_key(|(board, thread)| (board.path().to_owned(), thread.line, thread.seq));
+    }
     let piece = |(board, thread): &(&Board, &Held)| Piece {
         id: thread.id.clone(),
         path: board.path().to_owned(),
         line: thread.line,
         span: thread.span,
+        kinds: thread.kinds.clone(),
         outdated: thread.outdated,
         quote: thread.quote.clone(),
         comments: thread.live().map(|comment| (comment.by.clone(), comment.text.clone())).collect(),

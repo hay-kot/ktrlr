@@ -314,7 +314,7 @@ fn a_yes_covers_no_change_made_after_the_list_and_the_list_then_holds_the_new_ve
 
     checkout.write(".env", &format!("TOKEN={TOKEN}\n"));
     assert_eq!(state_of(&diff.read(std::slice::from_ref(&id), &read_files)[0]), DiffFileState::Gone, "read before the list is read again");
-    assert!(diff.rows_of(".env", &read_files).is_none(), "no thread quotes it either");
+    assert!(diff.rows_of(".env", &read_files).is_err(), "no thread quotes it either");
     assert!(matches!(looks.try_recv(), Ok(Look::Share(_))), "the worker reads the list again");
     diff.take(checkout.read(&diff)).unwrap();
     let held = diff.held_back();
@@ -441,5 +441,5 @@ fn a_yes_is_for_the_content_so_a_swap_that_keeps_size_and_time_goes_nowhere() {
     assert_eq!(std::fs::metadata(&full).unwrap().len(), "TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".len() as u64);
     diff.take(checkout.read(&diff)).unwrap();
     assert_eq!(state_of(&diff.read(&[id], &read_files)[0]), DiffFileState::Gone, "the rows are not the ones the yes was for");
-    assert!(diff.rows_of(".env", &read_files).is_none());
+    assert!(diff.rows_of(".env", &read_files).is_err());
 }

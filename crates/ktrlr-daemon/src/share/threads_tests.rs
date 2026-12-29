@@ -109,7 +109,7 @@ fn a_guest_that_came_late_gets_gone_for_an_older_thread_and_no_sign_of_it() {
 #[test]
 fn a_guests_room_depends_on_what_it_wrote_itself() {
     let mut threads = Threads::default();
-    let start = |threads: &mut Threads, who: &Who, n: usize| threads.start(who, format!("t{n}"), &doc(), Place { quote: "q".into(), line: 1, span: None }, "x", 1_000).map(|_| ());
+    let start = |threads: &mut Threads, who: &Who, n: usize| threads.start(who, format!("t{n}"), &doc(), Place { quote: "q".into(), line: 1, span: None, kinds: Vec::new() }, "x", 1_000).map(|_| ());
     (0..GUEST_ROOM.threads).for_each(|n| start(&mut threads, &guest(1), n).unwrap());
     assert_eq!(start(&mut threads, &guest(1), 900), Err(ThreadRefused::TooMany));
     start(&mut threads, &guest(2), 901).unwrap();
@@ -193,7 +193,7 @@ fn a_send_of_the_diff_holds_no_thread_of_a_file_that_is_not_shown_now() {
     let on = |path: &str| Board::Diff(path.into());
     let span =
         ::share::wire::DiffSpan { start: ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line: 1 }, end: ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line: 1 } };
-    let at = || Place { quote: "fn main() {}".into(), line: 1, span: Some(span) };
+    let at = || Place { quote: "fn main() {}".into(), line: 1, span: Some(span), kinds: vec![RowKind::Addition] };
     threads.start(&guest(1), "aaaa".into(), &on("src/a.rs"), at(), "Why?", 1_000).unwrap();
     threads.start(&host(), "bbbb".into(), &on(".env"), at(), "And this?", 1_001).unwrap();
     let none = HashSet::new();
@@ -208,6 +208,45 @@ fn a_send_of_the_diff_holds_no_thread_of_a_file_that_is_not_shown_now() {
     assert_eq!(threads.write_again(&sending, &named, false, &shown).unwrap().ids().collect::<Vec<_>>(), ["aaaa"], "written again, it holds the shown one only");
     let nothing = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| false };
     assert_eq!(threads.to_send(&named, u64::MAX, &nothing), Err(ThreadRefused::NothingNew));
+}
+
+#[test]
+fn a_send_of_the_diff_goes_by_file_then_by_line_and_a_documents_oldest_first() {
+    let mut threads = Threads::default();
+    let at = |line: u32| {
+        let point = ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line };
+        Place { quote: format!("row {line}"), line, span: Some(::share::wire::DiffSpan { start: point, end: point }), kinds: vec![RowKind::Addition] }
+    };
+    for (id, path, line) in [("aaaa", "src/b.rs", 9), ("bbbb", "src/a.rs", 30), ("cccc", "src/b.rs", 2), ("dddd", "src/a.rs", 4)] {
+        threads.start(&guest(1), id.into(), &Board::Diff(path.into()), at(line), "Why?", 1_000).unwrap();
+    }
+    let none = HashSet::new();
+    let all = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| true };
+    let sending = threads.to_send(&Named { board: &SendBoard::Diff, file: None }, u64::MAX, &all).unwrap();
+    assert_eq!(sending.ids().collect::<Vec<_>>(), ["dddd", "bbbb", "cccc", "aaaa"]);
+    let headings: Vec<&str> = sending.text.lines().filter(|line| line.starts_with("## ")).collect();
+    assert_eq!(headings, ["## 1. src/a.rs (line 4)", "## 2. src/a.rs (line 30)", "## 3. src/b.rs (line 2)", "## 4. src/b.rs (line 9)"]);
+
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "late");
+    let first = place(TEXT, "Street and number", 3).unwrap();
+    threads.start(&guest(1), "soon".into(), &doc(), first, "Why?", 1_001).unwrap();
+    assert_eq!(send(&threads, u64::MAX).unwrap().ids().collect::<Vec<_>>(), ["late", "soon"], "a document's send keeps the order threads came in");
+}
+
+#[test]
+fn a_diff_thread_found_again_takes_the_kinds_of_its_rows_there() {
+    let mut threads = Threads::default();
+    let point = ::share::wire::DiffPoint { side: ::share::wire::DiffSide::New, line: 3 };
+    let span = ::share::wire::DiffSpan { start: point, end: point };
+    let board = Board::Diff("src/a.rs".into());
+    threads.start(&guest(1), "aaaa".into(), &board, Place { quote: "}".into(), line: 3, span: Some(span), kinds: vec![RowKind::Addition] }, "Why?", 1_000).unwrap();
+    let found = Found::from([("aaaa".to_owned(), Some(Spot { line: 3, span: Some(span), kinds: vec![RowKind::Context] }))]);
+    assert!(threads.place_at(&board, &found, 1_001).is_empty(), "the kinds are the agent's only, so guests hear of no change");
+    let none = HashSet::new();
+    let all = Scope { sees_from: 0, takes: &|_| true, under_way: &none, shown: &|_| true };
+    let sending = threads.to_send(&Named { board: &SendBoard::Diff, file: None }, u64::MAX, &all).unwrap();
+    assert!(sending.text.contains("\n    | }\n"), "{}", sending.text);
 }
 
 #[test]

@@ -17,15 +17,20 @@ use ktrlr_proto::Topic;
 use serde_json::json;
 
 use super::chat::Rate;
-use super::diff::{SharedDiff, read_files};
+use super::diff::{NoRows, SharedDiff, read_files};
 use super::diff_threads::{find_rows, span_place};
 use super::proposals::{MAX_PROPOSALS_PER_GUEST, digest_of, sent_text};
-use super::threads::{Author, Board, Change, Found, Named, Place, Scope, SendBoard, Sending, SharedThreads, Who, find_again, path_after, place, quote_fits};
+use super::threads::{Author, Board, Change, Found, Named, Place, Scope, SendBoard, Sending, SharedThreads, Spot, Who, find_again, path_after, place, quote_fits};
 use super::{Hosted, ShareRole, Shares, publish_all, roles};
 use crate::{Inner, State};
 
 /// The most requests about threads one guest, or the host's side, makes in the window of `Rate`.
 const REQUESTS_IN_WINDOW: usize = 12;
+
+/// How long after a failed read of a diff file its threads are looked at again, and how many failed reads in a row are looked past. After
+/// that the threads keep their place until the file changes, which looks again too.
+const LOOK_AGAIN_MS: u64 = 5_000;
+const MAX_FAILED_LOOKS: u32 = 12;
 
 /// Messages written for the agent whose delivery can still fail, kept to take the threads back then.
 const KEPT_WRITTEN: usize = 8;
@@ -54,6 +59,13 @@ pub(crate) struct StartingDiff {
     pub(super) version: String,
     pub(super) span: DiffSpan,
     pub(super) text: String,
+}
+
+/// A look at the threads of a diff file that failed: when the next one is due (None while it is handed over), and how many failed in a row.
+#[derive(Debug, Default)]
+pub(crate) struct LookLater {
+    at: Option<u64>,
+    failed: u32,
 }
 
 pub(crate) enum ThreadWork {
@@ -599,6 +611,40 @@ impl Shares {
         }
     }
 
+    /// A look at the threads of diff file `path` could not read it. Answers whether another look comes.
+    pub(super) fn look_at_diff_later(&mut self, share: &str, path: &str, now: u64) -> bool {
+        let key = (share.to_owned(), path.to_owned());
+        let later = self.diff_looks_later.entry(key.clone()).or_default();
+        later.failed += 1;
+        if later.failed > MAX_FAILED_LOOKS {
+            self.diff_looks_later.remove(&key);
+            return false;
+        }
+        later.at = Some(now + LOOK_AGAIN_MS);
+        true
+    }
+
+    /// A look at the threads of diff file `path` read it, or found it left or held.
+    pub(super) fn diff_looked_at(&mut self, share: &str, path: &str) {
+        self.diff_looks_later.remove(&(share.to_owned(), path.to_owned()));
+    }
+
+    /// Hands over the looks again that are due. Run by the timers.
+    pub(super) fn look_at_diff_again(&mut self, now: u64) {
+        let hosted = &self.hosted;
+        self.diff_looks_later.retain(|(share, _), _| hosted.get(share).is_some_and(|hosted| hosted.ended.is_none()));
+        let mut due = Vec::new();
+        for ((share, path), later) in &mut self.diff_looks_later {
+            if later.at.is_some_and(|at| at <= now) {
+                later.at = None;
+                due.push(ThreadWork::LookDiff { share: share.clone(), path: path.clone() });
+            }
+        }
+        for work in due {
+            self.hand_thread_work_over(work);
+        }
+    }
+
     pub(super) fn hand_thread_work_over(&self, work: ThreadWork) {
         if let Some(tx) = &self.threads_tx {
             let _ = tx.send(work);
@@ -683,7 +729,7 @@ pub(super) fn place_on_diff(
     span: DiffSpan,
     read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>,
 ) -> Result<Place, ThreadRefused> {
-    let rows = diff.rows_of(path, read).ok_or(ThreadRefused::Gone)?;
+    let rows = diff.rows_of(path, read).map_err(|_| ThreadRefused::Gone)?;
     if rows.version != version {
         return Err(ThreadRefused::DocumentChanged);
     }
@@ -704,20 +750,29 @@ fn start_diff(inner: &Inner, starting: StartingDiff) {
 }
 
 /// Where each thread on the file of the diff at `path` is now. A file that left the diff or is held has none: its threads are outdated.
-pub(super) fn found_on_diff(threads: &SharedThreads, diff: &SharedDiff, path: &str, read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>) -> Found {
+/// Err when the file could not be read: where its threads are is not known, so they keep their place.
+pub(super) fn found_on_diff(
+    threads: &SharedThreads,
+    diff: &SharedDiff,
+    path: &str,
+    read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>,
+) -> Result<Found, NoRows> {
     let quotes = threads.held().quotes(&Board::Diff(path.to_owned()));
     if quotes.is_empty() {
-        return Found::new();
+        return Ok(Found::new());
     }
-    let rows = diff.rows_of(path, read);
+    let rows = match diff.rows_of(path, read) {
+        Err(NoRows::Unreadable) => return Err(NoRows::Unreadable),
+        rows => rows.ok(),
+    };
     let near = |span: Option<DiffSpan>, line| span.unwrap_or(DiffSpan { start: DiffPoint { side: ::share::wire::DiffSide::New, line }, end: DiffPoint { side: ::share::wire::DiffSide::New, line } });
-    quotes
+    Ok(quotes
         .into_iter()
         .map(|quote| {
             let found = rows.as_ref().and_then(|rows| find_rows(&rows.hunks, &quote.quote, near(quote.span, quote.line)));
-            (quote.thread, found.map(|span| (span.start.line, Some(span))))
+            (quote.thread, found.map(|(span, kinds)| Spot { line: span.start.line, span: Some(span), kinds }))
         })
-        .collect()
+        .collect())
 }
 
 fn look_diff(inner: &Inner, share: &str, path: &str) {
@@ -728,11 +783,21 @@ fn look_diff(inner: &Inner, share: &str, path: &str) {
         (diff, hosted.threads.clone())
     };
     let found = found_on_diff(&threads, &diff, path, &read_files);
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let found = match found {
+        Ok(found) => {
+            state.shares.diff_looked_at(share, path);
+            found
+        }
+        Err(_unreadable) => {
+            state.shares.look_at_diff_later(share, path, now);
+            return;
+        }
+    };
     if found.is_empty() {
         return;
     }
-    let mut state = inner.state();
-    let now = state.shares.now();
     let Some(hosted) = state.shares.hosted.get_mut(share).filter(|hosted| hosted.ended.is_none()) else { return };
     let changes = hosted.threads.held().place_at(&Board::Diff(path.to_owned()), &found, now);
     if !changes.is_empty() {
