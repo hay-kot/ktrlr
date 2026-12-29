@@ -459,7 +459,8 @@ impl Shares {
     }
 }
 
-/// An agent whose share is over and that did not report its earlier mode in time gets one notification that says so. The daemon never stops it.
+/// An agent whose share is over and that did not report its earlier mode in time gets one notification that says so. The daemon stops it only to start it again in its earlier mode, between turns and while
+/// prompts wait (`restart_unconfirmed`).
 /// Returns the live shares whose view now shows Stuck, for the caller to send again, and every agent whose restore is late: a prompt queued
 /// after it turned late still needs the agent started again.
 pub(super) fn tell_stuck(state: &mut State) -> (Vec<String>, Vec<ConvKey>) {

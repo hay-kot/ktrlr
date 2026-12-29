@@ -897,8 +897,6 @@ fn elicitation_content(schema: &Value, answers: &BTreeMap<String, Vec<String>>) 
     Value::Object(content)
 }
 
-/// Builds or updates the tool item of an ACP `tool_call`, `tool_call_update` or a permission's `toolCall`. The tool's
-/// name is ACP's kind, which `tool_kind` groups; its title is the input's `description`, as claude's Bash has it.
 /// Whether the guest's row shows all that a permission request asks: `put_tool` keeps the title, the raw input, text content and one
 /// diff. A field outside this list, a terminal or an image in the content, or a second diff (the row keeps one) makes it the host's.
 fn permission_shown(params: &Value) -> bool {
@@ -918,6 +916,8 @@ fn permission_shown(params: &Value) -> bool {
         && diffs <= 1
 }
 
+/// Builds or updates the tool item of an ACP `tool_call`, `tool_call_update` or a permission's `toolCall`. The tool's
+/// name is ACP's kind, which `tool_kind` groups; its title is the input's `description`, as claude's Bash has it.
 fn put_tool(items: &mut Transcript, call: &Value) -> Option<String> {
     let id = call["toolCallId"].as_str()?.to_owned();
     let item = items.entry(&id, || Item { tool: Some(ToolCall { name: "other".into(), input: json!({}), ..ToolCall::default() }), ..adapter::item(id.clone(), ItemKind::Tool) });

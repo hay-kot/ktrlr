@@ -2730,7 +2730,6 @@ fn later_conversation(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: &
     agent.adapter().store(inner)?.newest(&slot.session.path, since, &held_by_others(inner, &slot.key)).filter(|newest| newest != held)
 }
 
-/// When the agent's own record of conversation `id` last changed, in ms of the wall clock.
 /// The conversation the agent of `key` holds and how long its own record of it is now: what a dropped skip row notes (`skip_left`).
 pub(crate) fn record_len(inner: &Inner, state: &State, key: &ConvKey) -> Option<(String, u64)> {
     let agent = state.conversations.by_key.get(key)?.agent?;

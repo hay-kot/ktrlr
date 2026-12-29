@@ -28,8 +28,6 @@ pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --outpu
 /// claude's tool that ends plan mode. Its approval picks the mode claude goes on in.
 const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 
-/// The longest tool output an item keeps. A build log or a file read can be megabytes; the item is for reading at a glance.
-
 /// The line that runs `agent` (the session's claude command) in structured mode on conversation `id`.
 pub(crate) fn line(agent: &str, id: &str, resume: bool) -> String {
     let conversation = if resume { Conversation::Resume(id) } else { Conversation::New(id) };
