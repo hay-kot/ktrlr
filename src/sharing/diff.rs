@@ -16,6 +16,8 @@ pub const VIEW: &str = "share-diff";
 /// Files a guest's pane asks for at once. The guest's daemon holds the 16 read last, and each pane reads the windows it shows again on
 /// every news: windows of more would push out files still on screen, which the host would then send again, round and round.
 pub const GUEST_WINDOW: usize = 4;
+/// The files a guest's daemon holds at once (`share.joined_diff_files`).
+pub const GUEST_FILES: usize = 16;
 
 type Call = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 

@@ -913,7 +913,8 @@ impl DiffView {
         let window = self.window;
         // A guest's daemon holds only a few files: reading again every file read before would push out those on screen.
         let mut windows: Vec<usize> = if self.is_guest() {
-            stream::windows_of(&self.items, self.visible.clone(), window)
+            // At most what the daemon holds at once: more would push out what this read just asked for, and each push is news again.
+            stream::windows_of(&self.items, self.visible.clone(), window).into_iter().take(crate::sharing::diff::GUEST_FILES / window.max(1)).collect()
         } else {
             changes.files.iter().enumerate().filter(|(_, f)| self.loaded.contains_key(&f.path)).map(|(i, _)| i / window).collect()
         };
@@ -955,7 +956,8 @@ impl DiffView {
 
     fn read_visible(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
         self.visible = visible.clone();
-        for window in stream::windows_of(&self.items, visible, self.window) {
+        let most = if self.is_guest() { crate::sharing::diff::GUEST_FILES / self.window.max(1) } else { usize::MAX };
+        for window in stream::windows_of(&self.items, visible, self.window).into_iter().take(most) {
             self.read_window(window, cx);
         }
     }
@@ -3638,6 +3640,12 @@ impl RowHook {
         div().absolute().inset_0().group_hover(ROW_GROUP, |s| s.bg(c("row_step")))
     }
 
+    /// The tints under a row's text: a share thread's mark, which is opaque, then the hover tint over it.
+    fn under(&self) -> impl Iterator<Item = Div> {
+        let thread = self.thread.map(|active| div().absolute().inset_0().bg(c(if active { "comment_mark_active" } else { "comment_mark" })));
+        thread.into_iter().chain([Self::hover_tint()])
+    }
+
     /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
     fn row(&self, row: Div) -> Div {
         let over = self.over.clone();
@@ -3648,7 +3656,6 @@ impl RowHook {
                     over(cx);
                 }
             })
-            .when_some(self.thread, |d, active| d.child(div().absolute().inset_0().bg(c(if active { "comment_mark_active" } else { "comment_mark" }))))
             .when(self.selected, |d| d.child(div().absolute().inset_0().bg(c("row_step"))).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("focus"))))
     }
 }
@@ -3666,7 +3673,7 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
         .debug_selector(move || format!("diff-gutter-{}-{number}", u8::from(new_side)))
         .child(line_number(number))
         .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
-    let half = half.when_some(bg, |d, bg| d.bg(bg)).when(hook.is_some(), |d| d.child(RowHook::hover_tint())).child(match &hook {
+    let half = half.when_some(bg, |d, bg| d.bg(bg)).when_some(hook.as_ref(), |d, hook| d.children(hook.under())).child(match &hook {
         Some(hook) => hook.gutter(gutter).into_any_element(),
         None => gutter.into_any_element(),
     });
@@ -3729,7 +3736,7 @@ fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)
         .line_height(z(20.0))
         .debug_selector(move || format!("diff-row-{old_line}-{new_line}"))
         .when_some(bg, |d, bg| d.bg(bg))
-        .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
+        .when_some(hook.as_ref(), |d, hook| d.children(hook.under()))
         .child(match &hook {
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),

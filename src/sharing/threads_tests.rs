@@ -191,6 +191,16 @@ fn the_hosts_threads_on_the_diff_make_one_board_file_by_file() {
     assert_eq!(board.threads[0].file.as_deref(), Some("a.rs"));
     let none = Board::of(&Source::Joined("local/sj-1".into()), "", true, &json!({ "listed": false, "threads": [] }));
     assert_eq!(none, None, "the guest waits for the host's list");
+
+    let on = |id: &str, file: &str, line: u32| {
+        let mut one = thread(id, line);
+        one["file"] = json!(file);
+        one
+    };
+    let joined = json!({ "listed": true, "revision": 3, "threads": [on("k1", "f-a", 2), on("k2", "f-b", 9), on("k3", "f-b", 1)] });
+    let mut board = Board::of(&Source::Joined("local/sj-1".into()), "", true, &joined).unwrap();
+    board.sort_by_path(&[("f-a".to_owned(), "src/z.rs".to_owned()), ("f-b".to_owned(), "src/a.rs".to_owned())].into());
+    assert_eq!(board.threads.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(), ["k3", "k2", "k1"], "a guest's cards go by path, not by the host's ids");
 }
 
 #[test]

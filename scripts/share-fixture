@@ -121,7 +121,16 @@ DOC
 diff_repo() {
   local repo=$1 demo=$2
   g() { HOME=$demo git -C "$repo" "$@"; }
-  [[ -n $(g rev-parse -q --verify refs/remotes/origin/main 2>/dev/null) ]] && g checkout -q -f tokenizer-lines && g clean -fdq && g reset -q --hard && return 0
+  if [[ -n $(g rev-parse -q --verify refs/remotes/origin/main 2>/dev/null) ]]; then
+    g checkout -q -f tokenizer-lines
+  else
+    diff_commits
+  fi
+  diff_work
+}
+
+# The two commits of the branch, on top of what becomes origin/main.
+diff_commits() {
   mkdir -p "$repo/src" "$repo/tests"
   cat >"$repo/src/tokenizer.rs" <<'RS'
 pub struct Tokenizer<'a> {
@@ -172,6 +181,10 @@ impl<'a> LineReader<'a> {
 RS
   g rm -q src/lexer.rs
   g add -A && g commit -q -m "Read the input a line at a time"
+}
+
+# The work not committed yet, written again on each up.
+diff_work() {
   cat >"$repo/src/tokenizer.rs" <<'RS'
 use crate::line_reader::LineReader;
 

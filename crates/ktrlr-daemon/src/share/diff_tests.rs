@@ -401,3 +401,45 @@ async fn a_read_that_fails_answers_at_the_list_revision_it_was_asked_at() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_file_held_for_its_rows_leaves_the_list_at_once_and_stays_held_at_later_versions_until_its_rows_are_clean() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").unwrap();
+    checkout.write("a.txt", &format!("one\ntoken {TOKEN}\n"));
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(state_of(&diff.read(std::slice::from_ref(&a), &read_files)[0]), DiffFileState::Gone);
+    assert_eq!(id_of(&diff, "a.txt"), None, "the list a guest gets next no longer names it, before the list is read again");
+    let moved = diff.take(checkout.read(&diff)).unwrap();
+    assert!(moved.held_moved && moved.gone.contains(&"a.txt".to_owned()), "the host's view and the threads hear of it");
+
+    checkout.write("a.txt", &format!("one more\ntoken {TOKEN}\n"));
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(id_of(&diff, "a.txt"), None, "an edit that keeps the key does not put the name back");
+    assert_eq!(held_paths(&diff), ["a.txt"]);
+    checkout.write("a.txt", "one more\n");
+    diff.take(checkout.read(&diff)).unwrap();
+    assert!(id_of(&diff, "a.txt").is_some() && held_paths(&diff).is_empty(), "rows that read clean are listed again");
+}
+
+#[test]
+fn a_yes_is_for_the_content_so_a_swap_that_keeps_size_and_time_goes_nowhere() {
+    let checkout = Checkout::new();
+    checkout.write(".env", "TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    assert!(diff.show(".env", &diff.held_back()[0].version));
+    diff.take(checkout.read(&diff)).unwrap();
+    let id = id_of(&diff, ".env").expect("listed after the yes");
+    let full = checkout.dir.join(".env");
+    let when = std::fs::metadata(&full).unwrap().modified().unwrap();
+    checkout.write(".env", &format!("TOKEN={TOKEN}\n"));
+    std::fs::File::options().write(true).open(&full).unwrap().set_modified(when).unwrap();
+    assert_eq!(std::fs::metadata(&full).unwrap().len(), "TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".len() as u64);
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(state_of(&diff.read(&[id], &read_files)[0]), DiffFileState::Gone, "the rows are not the ones the yes was for");
+    assert!(diff.rows_of(".env", &read_files).is_none());
+}

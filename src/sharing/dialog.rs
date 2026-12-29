@@ -249,6 +249,8 @@ pub struct ShareDialog {
     tasks: bool,
     /// Whether guests see the diff of the session.
     diff: bool,
+    /// The session works in a repository, so it has a diff to show. A chat has none.
+    has_repo: bool,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
@@ -304,6 +306,7 @@ impl ShareDialog {
             }));
         }
         let project = crate::daemon::with_sessions(|sessions| sessions.items.get(&session).and_then(project_of));
+        let has_repo = crate::daemon::with_sessions(|sessions| sessions.items.get(&session).is_none_or(|item| item["kind"] != "chat"));
         let mut dialog = ShareDialog {
             backend,
             session,
@@ -317,6 +320,7 @@ impl ShareDialog {
             ends,
             history: true,
             project,
+            has_repo,
             documents: true,
             tasks: true,
             diff: true,
@@ -487,8 +491,7 @@ impl ShareDialog {
         self.working = Some("Creating...");
         self.failure = None;
         let (role, link) = (self.picked_role(cx), self.picked_link(cx));
-        let mut input =
-            json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "tasks": self.tasks, "diff": self.diff, "link": link.json() });
+        let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "tasks": self.tasks, "diff": self.diff && self.has_repo, "link": link.json() });
         if role != Role::Participant {
             input["role"] = json!(role.word());
         }
@@ -967,11 +970,11 @@ impl ShareDialog {
         };
         let documents = self.project.is_some().then(|| switch("share-documents", "Documents", self.documents, |this, on| this.documents = on).into_any_element());
         let tasks = people::with_tasks_tip("share-tasks-row", switch("share-tasks", "Tasks", self.tasks, |this, on| this.tasks = on)).into_any_element();
-        let diff = switch("share-diff", "Diff", self.diff, |this, on| this.diff = on).into_any_element();
-        let about = people::also_see_words(self.project.as_deref().map(|project| (Some(project), self.documents)), self.tasks, Some(self.diff), None, None);
+        let diff = self.has_repo.then(|| switch("share-diff", "Diff", self.diff, |this, on| this.diff = on).into_any_element());
+        let about = people::also_see_words(self.project.as_deref().map(|project| (Some(project), self.documents)), self.tasks, self.has_repo.then_some(self.diff), None, None);
         // Room for three lines, so the card keeps its height when the words change.
         let about = div().min_h(z(3.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element();
-        ui::setting::row("Guests also see", Some(about), people::part_switches(documents.into_iter().chain([tasks, diff]))).into_any_element()
+        ui::setting::row("Guests also see", Some(about), people::part_switches(documents.into_iter().chain([tasks]).chain(diff))).into_any_element()
     }
 
     /// The invite link: cut short with Copy beside it, how it stands with Turn off beside that, and who asks. The link never shows
@@ -1376,6 +1379,20 @@ mod tests {
         assert_eq!(super::project_of(&json!({ "repo": "acme/web" })).as_deref(), Some("acme/web"));
         assert_eq!(super::project_of(&json!({ "repo": "acme/web", "workspace": "local/workspace/ops" })), None, "an agent workspace has documents of its own");
         assert_eq!(super::project_of(&json!({ "repo": "" })), None, "a chat has no project");
+        {
+            let fake = Fake::new(true);
+            let created = fake.created.clone();
+            let (host, cx) = open(cx, fake, "s-1");
+            dialog(&host, cx).update(cx, |dialog, cx| {
+                dialog.has_repo = false;
+                cx.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("share-diff-switch").is_none(), "a chat has no diff to show");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(created.lock().unwrap()[0]["diff"], json!(false));
+        }
         for off in [false, true] {
             let fake = Fake::new(true);
             let created = fake.created.clone();

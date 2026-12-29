@@ -103,10 +103,16 @@ impl Root {
 /// plain segments; dot names are allowed, since a checkout has them. No segment may be a link: each is checked before the open, the file is
 /// opened without following one, and the walk is checked again against the open file. A pipe or a device is refused, and never waited on.
 pub fn read_in_folder(folder: &Path, path: &str, limit: u64) -> Result<Vec<u8>, DriveError> {
-    read_in_folder_at(folder, path, limit, |_| {})
+    read_in_folder_at(folder, path, limit, true, |_| {})
 }
 
-fn read_in_folder_at(folder: &Path, path: &str, limit: u64, at: impl Fn(Moment)) -> Result<Vec<u8>, DriveError> {
+/// The first `limit` bytes of the regular file at `folder/path`, by the same rules as `read_in_folder`. A larger file is no error.
+pub fn read_head_in_folder(folder: &Path, path: &str, limit: u64) -> Result<Vec<u8>, DriveError> {
+    read_in_folder_at(folder, path, limit, false, |_| {})
+}
+
+/// With `whole`, a file over `limit` is refused; without it, only its first `limit` bytes are read.
+fn read_in_folder_at(folder: &Path, path: &str, limit: u64, whole: bool, at: impl Fn(Moment)) -> Result<Vec<u8>, DriveError> {
     let plain = !path.is_empty() && !path.starts_with('/') && !path.contains(['\\', '\0']) && path.split('/').all(|segment| !matches!(segment, "" | "." | ".."));
     if !plain {
         return Err(DriveError::Invalid(format!("{path:?} must be a plain relative path")));
@@ -140,11 +146,12 @@ fn read_in_folder_at(folder: &Path, path: &str, limit: u64, at: impl Fn(Moment))
         return Err(DriveError::Conflict(format!("{path} changed while it was opened")));
     }
     let too_large = |size| DriveError::TooLarge { path: path.into(), size, limit };
-    if meta.len() > limit {
+    if whole && meta.len() > limit {
         return Err(too_large(meta.len()));
     }
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(|source| DriveError::Io { path: path.into(), source })?;
+    let take = if whole { limit.saturating_add(1) } else { limit };
+    file.take(take).read_to_end(&mut bytes).map_err(|source| DriveError::Io { path: path.into(), source })?;
     if bytes.len() as u64 > limit {
         return Err(too_large(bytes.len() as u64));
     }
@@ -263,7 +270,7 @@ mod tests {
         fs::write(folder.join("src/a.rs"), "inside").unwrap();
         fs::write(outside.join("a.rs"), "outside").unwrap();
         let swapped = std::cell::Cell::new(false);
-        let read = read_in_folder_at(&folder, "src/a.rs", 100, |at| {
+        let read = read_in_folder_at(&folder, "src/a.rs", 100, true, |at| {
             if at == Moment::Checked && !swapped.replace(true) {
                 fs::rename(folder.join("src"), dir.path().join("moved")).unwrap();
                 std::os::unix::fs::symlink(&outside, folder.join("src")).unwrap();

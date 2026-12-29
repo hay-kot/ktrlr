@@ -259,6 +259,13 @@ impl Board {
         })
     }
 
+    /// The threads on the diff in the order of the paths of their files and down each file. A guest's threads name the host's ids of their
+    /// files, which `paths` turns into paths; a host's name paths already.
+    fn sort_by_path(&mut self, paths: &HashMap<String, String>) {
+        let path = |thread: &Thread| thread.file.as_ref().map(|file| paths.get(file).cloned().unwrap_or_else(|| file.clone()));
+        self.threads.sort_by(|a, b| (path(a), a.line).cmp(&(path(b), b.line)));
+    }
+
     /// The threads on the diff, file by file and down each file.
     fn diff(mut threads: Vec<Thread>, one: &Value) -> Board {
         threads.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
@@ -677,6 +684,9 @@ impl Threads {
     pub fn set_diff_files(&mut self, files: HashMap<String, String>, cx: &mut Context<Self>) {
         if self.diff_files != files {
             self.diff_files = files;
+            if let Some(board) = self.board.as_mut().filter(|_| self.diff) {
+                board.sort_by_path(&self.diff_files);
+            }
             cx.notify();
         }
     }
@@ -764,8 +774,11 @@ impl Threads {
                     return this.follow(cx);
                 }
                 match answer {
-                    Ok(board) => {
+                    Ok(mut board) => {
                         this.failed = None;
+                        if let Some(board) = board.as_mut().filter(|_| this.diff) {
+                            board.sort_by_path(&this.diff_files);
+                        }
                         // The host's list is on its way again after the link was lost: what is here stays until it comes.
                         if board.is_some() && this.board != board {
                             this.board = board;

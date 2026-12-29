@@ -795,7 +795,7 @@ fn file_in_the_way(path: &Path) -> Option<PathBuf> {
 pub mod glossary;
 mod index;
 mod inside;
-pub use inside::read_in_folder;
+pub use inside::{read_head_in_folder, read_in_folder};
 mod link;
 pub mod picture;
 mod resolve;
