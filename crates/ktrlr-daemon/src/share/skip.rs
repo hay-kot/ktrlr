@@ -208,32 +208,38 @@ pub(super) fn set_level(inner: &Arc<Inner>, caller: Option<&Caller>, input: &Sha
         let key = hosted.key();
         let skip = crate::conversation::skip_mode_of(&hosted.program);
         let to_skip = input.level == CommandLevel::Skip;
+        let mut already_skips = false;
         if to_skip && let Some(skip) = skip {
             let row = agent_row(&state, &key);
             let earlier_live = crate::conversation::reported_mode(&state, &key).filter(|mode| mode != skip).or_else(|| row.clone()).unwrap_or_else(|| "default".to_owned());
-            let skip_row = ShareSkipRow {
-                machine: LOCAL_MACHINE.to_owned(),
-                session: key.session().to_owned(),
-                agent: key.agent().to_owned(),
-                earlier_mode: row,
-                earlier_live,
-                skip_mode: skip.to_owned(),
-                set_at: now,
-            };
-            state.sessions.put_share_skip(&skip_row).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
-            state.shares.restores.remove(&key);
+            // The host chose the skip mode itself: there is nothing to switch, and nothing owed when the level leaves Skip.
+            already_skips = earlier_live == skip;
+            if !already_skips {
+                let skip_row = ShareSkipRow {
+                    machine: LOCAL_MACHINE.to_owned(),
+                    session: key.session().to_owned(),
+                    agent: key.agent().to_owned(),
+                    earlier_mode: row,
+                    earlier_live,
+                    skip_mode: skip.to_owned(),
+                    set_at: now,
+                };
+                state.sessions.put_share_skip(&skip_row).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+                state.shares.restores.remove(&key);
+            }
         }
         let st = &mut *state;
         let (hosted, store) = (&mut st.shares.hosted, &st.sessions);
         let hosted = hosted.get_mut(&id).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no share {id}")))?;
         let was = hosted.put_level(store, input.level, &by, &host, now);
         if to_skip {
-            hosted.commands.skip_state = Some(SkipState::Starting);
+            hosted.commands.skip_state = Some(if already_skips { SkipState::On } else { SkipState::Starting });
             hosted.commands.level_note = None;
         }
         tracing::info!(share = %id, level = level_word(input.level), by = %by.name, "a share's command level was set");
         changed(&mut state, vec![id.clone()]);
         let action = match (was == CommandLevel::Skip, to_skip) {
+            (false, true) if already_skips => None,
             (false, true) => Some(true),
             (true, false) => Some(false),
             _ => None,

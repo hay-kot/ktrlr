@@ -5812,6 +5812,34 @@ fn the_hosts_own_mode_pick_ends_skip_and_is_what_the_agent_keeps() {
 }
 
 #[test]
+fn a_refused_mode_pick_leaves_skip_and_what_the_agent_owes_in_place() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    let refused = a.conn.call("conversation.mode", json!({"session": a.session, "mode": "nope"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    let still = a.conn.call("share.show", json!({"share": a.share})).unwrap();
+    assert_eq!((still["level"].as_str(), still["skip_state"].as_str()), (Some("skip"), Some("on")), "{still}");
+    a.level("editors");
+    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
+}
+
+#[test]
+fn skip_on_an_agent_the_host_put_in_its_skip_mode_owes_it_nothing() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.conn.call("conversation.mode", json!({"session": a.session, "mode": "bypassPermissions"})).unwrap();
+    wait_for("claude is asked to bypass permissions", || a.switches_to("bypassPermissions") == 1);
+    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "bypassPermissions");
+    let set = a.level("skip");
+    assert_eq!(set["skip_state"], "on", "the agent already runs in its skip mode: {set}");
+    let back = a.level("editors");
+    assert!(back.get("skip_state").is_none(), "{back}");
+    a.marker_after_restore();
+    assert_eq!(a.switches_to("bypassPermissions"), 1, "nothing switched to the skip mode or back to it");
+    assert_eq!(a.stored_mode(), "bypassPermissions", "the host's own pick stays");
+}
+
+#[test]
 fn a_daemon_that_starts_again_gives_an_agent_a_share_left_in_skip_its_earlier_mode() {
     let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
     a.conn.call("conversation.mode", json!({"session": a.session, "mode": "acceptEdits"})).unwrap();
@@ -5968,6 +5996,22 @@ impl EditorShare {
         let last = input.rfind("\"method\":\"initialize\"").unwrap_or(0);
         input[last..].to_owned()
     }
+}
+
+#[test]
+fn the_settings_codex_reports_do_not_become_its_stored_mode() {
+    let host = Host::start();
+    let mut conn = host.conn();
+    let folder = host.dir.path().join("codexwork");
+    std::fs::create_dir_all(&folder).unwrap();
+    let codex = executable(&host.paths.config_home.join("bin/codex"), STUB_CODEX_EDITOR);
+    let created = conn.call("session.create", json!({"name": "Cx", "path": folder.canonicalize().unwrap(), "agent": codex.display().to_string(), "wait": true})).unwrap();
+    let session = bare(created["id"].as_str().unwrap()).to_owned();
+    conn.call("conversation.switch", json!({"session": session, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": session, "text": "first"})).unwrap();
+    wait_for("codex reports its settings", || std::fs::read_to_string(codex.with_extension("in")).is_ok_and(|read| read.contains("thread/start")));
+    let shown = conversation_until(&mut conn, &session, |v| v["status"] == "idle");
+    assert!(shown.get("mode").is_none_or(Value::is_null), "no mode was chosen, and codex's own config decides: {shown}");
 }
 
 #[test]

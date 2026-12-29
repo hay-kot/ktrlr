@@ -28,6 +28,9 @@ pub(crate) enum Switched {
 pub(crate) fn switch(inner: &Arc<Inner>, key: &ConvKey, mode: &str) -> Switched {
     let starting = hold_start(inner, key);
     let mut state = inner.state();
+    // Level changes pick their mode and then let go of the lock, so a later one can land first: what the share owes now wins.
+    let owed = crate::share::skip::owed_live_mode(&state, key);
+    let mode = owed.as_deref().unwrap_or(mode);
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return Switched::NotRunning };
     let Some(agent) = conversation.agent else { return Switched::NotRunning };
     if conversation.process.is_none() {

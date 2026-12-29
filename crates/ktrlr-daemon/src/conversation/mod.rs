@@ -4244,25 +4244,36 @@ fn to_change<'a>(inner: &'a Arc<Inner>, session: &str, agent: Option<&str>) -> R
     Ok((starting, slot, agent))
 }
 
+/// Whether the agent takes `mode` now. codex takes its approval policy and sandbox when the thread opens, so it needs a new process, which a
+/// running turn or a replay holds off.
+fn may_take_mode(conversation: &Conversation, agent: Agent, session: &str, mode: &str) -> Result<(), RpcError> {
+    check_mode(conversation, agent, mode)?;
+    if agent.adapter().sets_mode_live() {
+        return Ok(());
+    }
+    replay_conflict(conversation, session, "change the mode again")?;
+    if conversation.turn_runs() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is working")).hint("change the mode when its turn ends"));
+    }
+    Ok(())
+}
+
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
     let (starting, slot, agent) = to_change(inner, &input.session, input.terminal.as_deref())?;
-    crate::share::skip::host_picked_mode(inner, &slot.key);
     let session = &slot.session;
+    // A pick that is refused must leave a share's Skip as it is: ending it drops what the agent owes, and nothing would switch it back.
+    may_take_mode(entry(&mut inner.state(), &slot.key, agent), agent, &session.id, &input.mode)?;
+    crate::share::skip::host_picked_mode(inner, &slot.key);
     let (live, (stopped, items_changed)) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
-        check_mode(conversation, agent, &input.mode)?;
+        may_take_mode(conversation, agent, &session.id, &input.mode)?;
         conversation.error = None;
         conversation.mode_before = slot.agent.mode.clone();
         if agent.adapter().sets_mode_live() {
             let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
             (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), (None, false))
         } else {
-            // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
-            replay_conflict(conversation, &session.id, "change the mode again")?;
-            if conversation.turn_runs() {
-                return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
-            }
             let taken = conversation.take_process_between_turns();
             // Without a process the unsent messages may not be read in yet, and to keep none would delete them.
             if taken.0.is_some() {
@@ -5171,8 +5182,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut expires = false;
     let mut status_moved = false;
     let mut began_unsent = false;
-    // codex names its mode only through the settings its thread reply reports.
-    let mut mode_seen = news.mode.take().or_else(|| news.approval.as_ref().map(|approval| approval.mode().to_owned()));
+    let mut mode_seen = news.mode.take();
+    // codex names its mode only through the settings its thread reply reports. A share's Skip reads it; the agent's stored mode does not
+    // take it, since codex's own config may set what no preset names.
+    let settings_seen = news.approval.as_ref().map(|approval| approval.mode().to_owned());
     let refused_pick = news.refused_pick.take();
     let mut undone = None;
     let mut mode_refused = None;
@@ -5440,6 +5453,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     if let Some(mode) = mode_seen {
         keep_setting(inner, key, Setting::Mode, Some(&mode));
+        crate::share::skip::mode_seen(inner, key, &mode);
+    } else if let Some(mode) = settings_seen {
         crate::share::skip::mode_seen(inner, key, &mode);
     }
     if let Some(why) = mode_refused {
