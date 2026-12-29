@@ -16,6 +16,7 @@ use ktrlr_ops::agent::share::{
 use ktrlr_ops::agent::share_commands::{ShareAnswer, ShareLevel};
 use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
+use ktrlr_ops::agent::share_threads::{ShareComment, ShareDeleteComment, ShareEditComment, ShareReply, ShareResolve, ShareSendThreads, ShareThreads};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
@@ -23,7 +24,10 @@ use std::sync::Arc;
 
 use super::invites::InviteLink;
 use super::roles::RoleWork;
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, parts, publish_all, roles, working};
+use super::thread_requests::HostAct;
+use super::{
+    CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, parts, publish_all, roles, thread_ops, working,
+};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -85,6 +89,13 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareJoinedDocument>(|inner, _, input| joined_documents::read(inner, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
     router.bind::<ShareChat>(|ctx, input| chat(ctx.state, input));
+    router.bind::<ShareThreads>(|ctx, input| thread_ops::threads(ctx.state, &input));
+    router.bind_free::<ShareComment>(|inner, caller, input| thread_ops::comment(inner, caller, &input));
+    router.bind::<ShareReply>(|ctx, input| thread_ops::act(ctx.state, ctx.caller, input.on_behalf_of.as_ref(), &input.thread, HostAct::Reply(input.text)));
+    router.bind::<ShareResolve>(|ctx, input| thread_ops::act(ctx.state, ctx.caller, input.on_behalf_of.as_ref(), &input.thread, HostAct::Resolve(!input.reopen)));
+    router.bind::<ShareEditComment>(|ctx, input| thread_ops::act(ctx.state, ctx.caller, input.on_behalf_of.as_ref(), &input.thread, HostAct::Edit(input.comment, input.text)));
+    router.bind::<ShareDeleteComment>(|ctx, input| thread_ops::act(ctx.state, ctx.caller, input.on_behalf_of.as_ref(), &input.thread, HostAct::Delete(input.comment)));
+    router.bind_free::<ShareSendThreads>(|inner, _, input| thread_ops::send(inner, &input));
     router.bind::<ShareExtend>(|ctx, input| extend(ctx.state, &input));
     router.bind::<ShareStop>(|ctx, input| stop(ctx.state, &input));
     router.bind_free::<ShareApprove>(|inner, caller, input| approve(inner, caller, &input));
@@ -103,7 +114,7 @@ pub(super) fn own_id(id: &str) -> &str {
     id.strip_prefix(&format!("{LOCAL}/")).unwrap_or(id)
 }
 
-fn not_found(id: &str) -> RpcError {
+pub(super) fn not_found(id: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no share {id}")).hint("ktrl share list shows them; a daemon restart ends every share and forgets it")
 }
 
@@ -592,7 +603,7 @@ fn existing_share(state: &State, key: &ConvKey, role: Option<ShareRole>, link: b
     ))))
 }
 
-fn conflict(message: impl Into<String>) -> RpcError {
+pub(super) fn conflict(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Conflict, message)
 }
 

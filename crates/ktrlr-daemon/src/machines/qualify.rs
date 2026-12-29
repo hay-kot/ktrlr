@@ -440,6 +440,12 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 share_row(machine, joined);
             }
         }
+        "share.thread" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "share");
+        }
         "share.row" | "share.joined.document" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -678,6 +684,13 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.role",
     "share.level",
     "share.chat",
+    "share.threads",
+    "share.comment",
+    "share.reply",
+    "share.resolve",
+    "share.edit_comment",
+    "share.delete_comment",
+    "share.send_threads",
     "share.parts",
     "share.uninvite",
     "share.extend",
@@ -964,6 +977,19 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             set_machine(slot, machine);
         }
         qualify_field(machine, reply, "joined");
+    } else if matches!(method, "share.threads" | "share.comment" | "share.reply" | "share.resolve" | "share.edit_comment" | "share.delete_comment" | "share.send_threads") {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        qualify_field(machine, reply, "share");
+        if let Some(thread) = reply.get_mut("thread") {
+            qualify_field(machine, thread, "id");
+        }
+        for document in reply.get_mut("documents").and_then(Value::as_array_mut).into_iter().flatten() {
+            for thread in document.get_mut("threads").and_then(Value::as_array_mut).into_iter().flatten() {
+                qualify_field(machine, thread, "id");
+            }
+        }
     } else if method.starts_with("share.") {
         share_row(machine, reply);
     } else if method == "ask.list" {

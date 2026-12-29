@@ -5278,6 +5278,102 @@ fn a_guests_thread_reaches_every_guest_at_once_and_goes_outdated_with_the_file()
     assert!(!outdated.is_empty());
 }
 
+impl DocumentShare {
+    /// A share with the document open for one guest of role `role` that started a thread on it: the guest, the document's id and the thread's.
+    fn with_a_thread(&mut self, role: &str) -> (Value, Guest, String, String) {
+        let share = self.create(Some(true));
+        let (mut guest, gid) = self.let_in(&share, "Alex Kim");
+        self.conn.call("share.role", json!({"share": share["id"], "guest": gid, "role": role})).unwrap();
+        let id = guest.list_until(|l| l.contains_key("plans/a.md"))["plans/a.md"].clone();
+        guest.threads_of(&id);
+        let (why, heard) = guest.asks(start_thread(&id, "Plan A"));
+        assert_eq!(why, None);
+        let thread = heard.iter().find_map(|m| if let HostMsg::ThreadChanged { head, .. } = m { Some(head.id.clone()) } else { None }).expect("the guest hears its own thread");
+        (share, guest, id, thread)
+    }
+
+    fn threads(&mut self, share: &Value) -> Value {
+        self.conn.call("share.threads", json!({"share": share["id"]})).unwrap()
+    }
+
+    /// The conversation, once the agent has a message with `text`.
+    fn agent_gets(&mut self, text: &str) -> Value {
+        conversation_until(&mut self.conn, &self.session.clone(), |v| v["items"].to_string().contains(text))
+    }
+}
+
+const SENT: &str = "Alex Kim (guest): Is this right?";
+
+#[test]
+fn the_host_sends_threads_to_the_agent_and_answers_in_them() {
+    let mut s = DocumentShare::start();
+    let (share, mut guest, _, thread) = s.with_a_thread("participant");
+    let seen = s.threads(&share);
+    let document = &seen["documents"][0];
+    assert_eq!((document["document"].as_str(), document["to_send"].as_u64()), (Some("plans/a.md"), Some(1)), "{seen}");
+    assert_eq!(document["threads"][0]["by"], json!({"kind": "guest", "guest": 1, "name": "Alex Kim"}), "{seen}");
+    let sent = s.conn.call("share.send_threads", json!({"share": share["id"], "document": "plans/a.md", "seen": document["revision"]})).unwrap();
+    assert_eq!(sent["threads"], 1, "{sent}");
+    let conversation = s.agent_gets(SENT);
+    let items = conversation["items"].to_string();
+    assert!(items.contains(&format!("Thread: {thread}")) && items.contains("ktrl share reply"), "{items}");
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::ThreadChanged { head, .. } if head.sent));
+    let row = heard.iter().chain(&[]).find_map(|m| if let HostMsg::Row { row } = m { row.text.contains("thread").then(|| row.text.clone()) } else { None });
+    assert!(row.is_none_or(|text| text == "1 thread on plans/a.md"), "guests read no text of a send");
+    let again = s.conn.call("share.send_threads", json!({"share": share["id"], "document": "plans/a.md"})).unwrap_err();
+    assert_eq!(kind(&again), "conflict", "{again}");
+
+    let replied = s.conn.call("share.reply", json!({"thread": thread, "text": "It is.", "on_behalf_of": {"kind": "agent", "name": "claude in Shop (s-1)"}})).unwrap();
+    assert_eq!(replied["thread"]["comments"][1]["by"], json!({"kind": "agent", "name": "claude"}), "the session's name stays here: {replied}");
+    let (_, comment) = guest.changed_thread();
+    assert!(comment.is_some_and(|comment| comment.by.agent && comment.text == "It is."));
+    s.conn.call("share.resolve", json!({"thread": format!("local/{thread}")})).unwrap();
+    assert!(guest.changed_thread().0.resolved_by.is_some());
+    let refused = s.conn.call("share.edit_comment", json!({"thread": thread, "comment": "c1", "text": "Other words"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "the host does not rewrite a guest: {refused}");
+    let gone = s.conn.call("share.delete_comment", json!({"thread": thread, "comment": "c1"})).unwrap();
+    assert_eq!(gone["thread"]["comments"][0]["deleted"], true, "{gone}");
+    let made = s.conn.call("share.comment", json!({"share": share["id"], "document": "plans/a.md", "quote": "Plan A", "text": "From the host"})).unwrap();
+    assert_eq!(made["thread"]["by"]["kind"], "host", "{made}");
+}
+
+#[test]
+fn an_editors_send_waits_for_the_host_and_goes_when_it_approves() {
+    let mut s = DocumentShare::start();
+    let (share, mut guest, id, _) = s.with_a_thread("editor");
+    let id_of_share = share["id"].as_str().unwrap().to_owned();
+    let ask = |req: &str| GuestMsg::SendThreads { req: req.into(), document: id.clone(), seen: u64::MAX };
+    guest.send(ask("s-1"));
+    guest.heard_until(|m| matches!(m, HostMsg::ThreadAnswer { req, waiting: true, why: None } if req == "s-1"));
+    let card = share_until(&mut s.conn, &id_of_share, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+    let card = listed(&card)[0].clone();
+    assert_eq!(card["threads"], json!({"path": "plans/a.md", "count": 1}), "{card}");
+    s.conn.call("share.reject", json!({"share": id_of_share, "proposal": card["id"]})).unwrap();
+    guest.heard_until(|m| matches!(m, HostMsg::ThreadAnswer { req, why: Some(ThreadRefused::TurnedDown), .. } if req == "s-1"));
+
+    guest.send(ask("s-2"));
+    guest.heard_until(|m| matches!(m, HostMsg::ThreadAnswer { req, waiting: true, .. } if req == "s-2"));
+    let card = share_until(&mut s.conn, &id_of_share, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+    let card = listed(&card).iter().find(|p| p["state"] == "waiting").unwrap().clone();
+    s.conn.call("share.approve", json!({"share": id_of_share, "proposal": card["id"], "digest": card["digest"]})).unwrap();
+    s.agent_gets(SENT);
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::ThreadAnswer { req, waiting: false, why: None } if req == "s-2"));
+    assert!(!heard.iter().any(|m| matches!(m, HostMsg::Proposal { .. })), "{heard:?}");
+    let logged = s.conn.call("share.decisions", json!({"share": id_of_share})).unwrap();
+    let decisions = logged["decisions"].as_array().unwrap();
+    assert_eq!(decisions.iter().filter(|d| d["decision"] == "approved").count(), 1, "logged once: {logged}");
+}
+
+#[test]
+fn an_editors_send_goes_straight_once_a_person_said_yes() {
+    let mut s = DocumentShare::start();
+    let (share, mut guest, id, _) = s.with_a_thread("editor");
+    s.conn.call("share.role", json!({"share": share["id"], "guest": 1, "role": "editor", "straight_to_agent": true})).unwrap();
+    let (why, heard) = guest.asks(GuestMsg::SendThreads { req: "s-1".into(), document: id, seen: u64::MAX });
+    assert_eq!(why, None, "{heard:?}");
+    s.agent_gets(SENT);
+}
+
 #[test]
 fn a_hostile_guest_gets_no_thread_onto_what_it_may_not_read_and_a_bad_id_ends_its_link() {
     let mut s = DocumentShare::start();

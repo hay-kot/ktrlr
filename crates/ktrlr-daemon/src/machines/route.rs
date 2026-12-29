@@ -101,7 +101,11 @@ const BY_SHARE: &[&str] = &[
     "share.approve",
     "share.reject",
     "share.level",
+    "share.threads",
+    "share.send_threads",
 ];
+/// Ops whose target is a comment thread's id under `thread`: the thread lives on the machine its id names.
+const BY_THREAD: &[&str] = &["share.reply", "share.resolve", "share.edit_comment", "share.delete_comment"];
 /// Ops whose target is a joined share id under `joined`: the joined share lives on the machine its id names.
 const BY_JOINED: &[&str] = &[
     "share.joined",
@@ -185,6 +189,7 @@ const READS: &[&str] = &[
     "share.joined_documents",
     "share.joined_document",
     "share.joined_tasks",
+    "share.threads",
     "drive.projects",
     "drive.list",
     "drive.read",
@@ -301,7 +306,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.list" => by_machine(inner, method, params),
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
-        "share.approve" | "share.reject" => share_decision(inner, caller, method, params),
+        "share.approve" | "share.reject" | "share.comment" => as_hub_caller(inner, caller, method, "share", params),
+        _ if BY_THREAD.contains(&method) => as_hub_caller(inner, caller, method, "thread", params),
         "share.create" => share_create(inner, params),
         "share.role" => share_role(inner, caller, params),
         "share.parts" => share_parts(inner, caller, params),
@@ -367,10 +373,10 @@ fn by_reference(inner: &Arc<Inner>, method: &str, key: &str, mut params: Value) 
     }
 }
 
-/// `share.approve` and `share.reject` of another machine's share: the hub's link carries no caller, so the hub names its own in `on_behalf_of`,
+/// An op on another machine's share that records who called: the hub's link carries no caller, so the hub names its own in `on_behalf_of`,
 /// when that machine takes the field. An older one gets the call as it was, and records a person.
-fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
-    let remote = params.get("share").and_then(Value::as_str).and_then(|reference| match split(inner, reference) {
+fn as_hub_caller(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, key: &str, mut params: Value) -> Routed {
+    let remote = params.get(key).and_then(Value::as_str).and_then(|reference| match split(inner, reference) {
         (Target::There(machine), _) => Some(machine),
         _ => None,
     });
@@ -379,7 +385,7 @@ fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut
     {
         name_hub_caller(&inner.state(), caller, &ktrlr_proto::host_name(), &mut params);
     }
-    by_reference(inner, method, "share", params)
+    by_reference(inner, method, key, params)
 }
 
 /// `share.create` on another machine. A machine whose ktrl does not know documents or tasks shares without them: the app names both parts

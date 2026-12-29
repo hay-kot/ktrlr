@@ -8329,3 +8329,58 @@ fn two_machines_share_joined_document() {
     let refused = c.f.machines.local.run(&["share", "joined_document", started["id"].as_str().unwrap(), "d-1"]);
     assert!(!refused.status.success() && stderr(&refused).contains("shares no documents"), "box answered: {}", stderr(&refused));
 }
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_threads() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let read = c.f.machines.local.json(&["share", "threads", id]);
+    assert_eq!((read["share"].as_str(), read["machine"].as_str(), read["documents"].clone()), (Some(id), Some(REMOTE), json!([])), "{read}");
+}
+
+/// The remote's share shows no documents, so the refusal is the remote's own: it looked for the share and what it shows.
+#[cfg(unix)]
+fn the_remote_refuses(args: &[&str], why: &str) {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let args: Vec<&str> = args.iter().map(|arg| if *arg == "SHARE" { id } else { arg }).collect();
+    let refused = c.f.machines.local.run(&args);
+    assert!(!refused.status.success() && stderr(&refused).contains(why), "{}", stderr(&refused));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_comment() {
+    the_remote_refuses(&["share", "comment", "SHARE", "plans/a.md", "Hi", "--quote", "Plan"], "is no longer shared");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_send_threads() {
+    the_remote_refuses(&["share", "send_threads", "SHARE", "plans/a.md"], "is no longer shared");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_reply() {
+    the_remote_refuses(&["share", "reply", "box/k3f9", "Hi"], "is no longer shared");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_resolve() {
+    the_remote_refuses(&["share", "resolve", "box/k3f9"], "is no longer shared");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_edit_comment() {
+    the_remote_refuses(&["share", "edit_comment", "box/k3f9", "c1", "Hi"], "is no longer shared");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_delete_comment() {
+    the_remote_refuses(&["share", "delete_comment", "box/k3f9", "c1"], "is no longer shared");
+}

@@ -20,6 +20,7 @@ mod proposals;
 mod roles;
 pub(crate) mod skip;
 mod tasks;
+mod thread_ops;
 mod thread_requests;
 mod thread_text;
 mod threads;
@@ -4576,8 +4577,8 @@ mod tests {
         }
         assert_eq!(
             mentions,
-            [("conversation/mod.rs".to_owned(), "definition"), ("share/ops.rs".to_owned(), "use")],
-            "send_approved is defined in the conversation module and named once outside tests: by share.approve (a call, an import or a path all count)"
+            [("conversation/mod.rs".to_owned(), "definition"), ("share/ops.rs".to_owned(), "use"), ("share/thread_ops.rs".to_owned(), "use")],
+            "send_approved is defined in the conversation module and named twice outside tests: by share.approve and by share.send_threads, whose text the daemon wrote (a call, an import or a path all count)"
         );
 
         let files = [
@@ -4592,11 +4593,16 @@ mod tests {
             ("ops.rs", include_str!("ops.rs")),
             ("answers.rs", include_str!("answers.rs")),
             ("skip.rs", include_str!("skip.rs")),
+            ("threads.rs", include_str!("threads.rs")),
+            ("thread_text.rs", include_str!("thread_text.rs")),
+            ("thread_requests.rs", include_str!("thread_requests.rs")),
+            ("thread_ops.rs", include_str!("thread_ops.rs")),
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
-                "gateway.rs" | "guest.rs" | "typing.rs" | "chat.rs" | "about.rs" => &[],
+                "gateway.rs" | "guest.rs" | "typing.rs" | "chat.rs" | "about.rs" | "threads.rs" | "thread_text.rs" | "thread_requests.rs" => &[],
                 "roles.rs" => &["ConvKey"],
+                "thread_ops.rs" => &["LetThrough", "can_take_message", "still_holds", "send_approved"],
                 "proposals.rs" => &["plain_for_agent"],
                 // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
                 "answers.rs" => &["ConvKey", "answer", "still_holds"],

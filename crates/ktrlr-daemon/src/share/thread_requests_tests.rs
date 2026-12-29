@@ -399,7 +399,7 @@ fn a_send_leaves_out_the_words_of_a_removed_guest_and_the_host_can_send_them() {
     rig.shares.leave("sh-1", PARTICIPANT);
     let send = rig.send();
     assert_eq!(rig.asks(EDITOR, send), Some(Err(ThreadRefused::NothingNew)));
-    let (text, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
+    let (text, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
     assert!(text.contains("> Guest 2 (guest): Split this?"), "{text}");
     assert_eq!(rig.hosted().send_for_host(PATH, u64::MAX), Err(ThreadRefused::AlreadyWaiting));
     assert_eq!(rig.hosted().host_wrote(&ticket, "m-1"), Some(None));
@@ -409,7 +409,7 @@ fn a_send_leaves_out_the_words_of_a_removed_guest_and_the_host_can_send_them() {
 #[test]
 fn a_host_send_that_does_not_go_opens_its_threads_again() {
     let mut rig = Rig::new();
-    let (_, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
+    let (_, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
     assert!(rig.hosted().host_did_not_send(&ticket, "taken out"));
     assert_eq!(rig.hosted().host_would_send(PATH), 1);
 }

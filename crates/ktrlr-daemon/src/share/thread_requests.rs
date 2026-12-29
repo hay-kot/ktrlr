@@ -159,8 +159,8 @@ impl Hosted {
         self.answer(guest, &req, false, why);
     }
 
-    /// The host's own side: its person or an agent. Documents that are off, and a thread nobody can see now, refuse it as they do a guest.
-    pub(super) fn host_does(&mut self, now: u64, by: Author, thread: &str, act: HostAct) -> Result<(), ThreadRefused> {
+    /// The host's own side: its person or an agent. Answers the document. Documents that are off, and a thread nobody can see now, refuse it as they do a guest.
+    pub(super) fn host_does(&mut self, now: u64, by: Author, thread: &str, act: HostAct) -> Result<String, ThreadRefused> {
         let who = Who { by, sees_from: 0 };
         let threads = self.on_a_listed(&who, thread)?;
         self.host_rate(now)?;
@@ -170,8 +170,9 @@ impl Hosted {
             HostAct::Delete(comment) => threads.held().delete(&who, thread, &comment, now),
             HostAct::Resolve(resolved) => threads.held().resolve(&who, thread, resolved, now),
         }?;
+        let path = change.path.clone();
         self.threads_changed(now, vec![change]);
-        Ok(())
+        Ok(path)
     }
 
     pub(super) fn host_starts(&mut self, now: u64, by: Author, id: String, path: &str, place: Place, text: &str) -> Result<(), ThreadRefused> {
@@ -361,14 +362,14 @@ impl Hosted {
         self.shows_documents() && self.threads.held().still_holds(&under.sending, &Scope { sees_from: 0, takes: &takes, under_way: &under_way })
     }
 
-    /// The host's own send of a document's threads: its text, and the ticket its message goes under.
-    pub(super) fn send_for_host(&mut self, path: &str, seen: u64) -> Result<(String, String), ThreadRefused> {
+    /// The host's own send of a document's threads: its text, how many it holds, and the ticket its message goes under.
+    pub(super) fn send_for_host(&mut self, path: &str, seen: u64) -> Result<(String, usize, String), ThreadRefused> {
         self.documents.as_ref().and_then(|documents| documents.id_of(path)).ok_or(ThreadRefused::Gone)?;
         let under_way = self.under_way(None);
         let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
         let sending = self.with_named(path, |named| self.threads.held().to_send(named, seen, &scope))?;
-        let text = sending.text.clone();
-        Ok((text, self.host_ticket(None, Some(sending))))
+        let (text, count) = (sending.text.clone(), sending.count());
+        Ok((text, count, self.host_ticket(None, Some(sending))))
     }
 
     /// How many threads the host's next send of `path` holds.
