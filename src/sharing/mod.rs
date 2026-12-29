@@ -3,6 +3,7 @@
 //! change goes through the `share.*` ops of the machine that hosts the conversation.
 
 pub mod chat;
+pub mod chat_view;
 pub mod dialog;
 pub mod guest_view;
 pub mod join;

@@ -1131,6 +1131,8 @@ pub struct AppWindow {
     guest_views: HashMap<String, (Entity<crate::sharing::guest_view::GuestView>, Subscription)>,
     /// The People pane of a share, by pane.
     people_views: HashMap<String, (Entity<crate::sharing::people::PeopleView>, Subscription)>,
+    /// By pane, the Chat panes of shares.
+    chat_views: HashMap<String, (Entity<crate::sharing::chat_view::ChatView>, Subscription)>,
     /// Joined shares this window is leaving (the person closed their tab or pressed Leave): their tab does not come back while the daemon
     /// still lists them as live.
     left_joined: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
@@ -1464,6 +1466,7 @@ impl AppWindow {
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
             guest_views: HashMap::new(),
             people_views: HashMap::new(),
+            chat_views: HashMap::new(),
             left_joined: Default::default(),
             guest_seen: GuestLook::default(),
             share_toasts: Vec::new(),
@@ -2598,6 +2601,7 @@ impl AppWindow {
         }
         self.sync_guest_views(window, cx);
         self.sync_people_views(window, cx);
+        self.sync_chat_views(window, cx);
         let conversations = self.view_blocks(crate::conversation_view::VIEW);
         // A pane saved before it named its agent gets the name once the session's rows arrive (`session_spaces::converge`),
         // after its view was built with none: that view is rebuilt on the name, else it would show no conversation until a restart.
@@ -2627,7 +2631,7 @@ impl AppWindow {
                         }
                         this.proposal_call(op, params, window, cx)
                     }
-                    crate::conversation_view::ConversationViewEvent::Chat { share, text } => this.proposal_call("share.chat", json!({ "share": share, "text": text }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::ToggleChat { share } => this.toggle_chat(share, &at, window, cx),
                     crate::conversation_view::ConversationViewEvent::Typing { share, on } => this.typing_call("share.typing", json!({ "share": share, "on": on }), cx),
                     crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
@@ -9334,7 +9338,7 @@ impl AppWindow {
                 crate::sharing::guest_view::GuestViewEvent::Leave(joined) => this.leave_joined(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Propose { joined, text } => this.proposal_call("share.propose", json!({ "joined": joined, "text": text }), window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Withdraw { joined, proposal } => this.proposal_call("share.withdraw", json!({ "joined": joined, "proposal": proposal }), window, cx),
-                crate::sharing::guest_view::GuestViewEvent::Chat { joined, text } => this.proposal_call("share.joined_chat", json!({ "joined": joined, "text": text }), window, cx),
+                crate::sharing::guest_view::GuestViewEvent::ToggleChat(joined) => this.toggle_chat(joined, &at, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Typing { joined, on } => this.typing_call("share.joined_typing", json!({ "joined": joined, "on": on }), cx),
                 crate::sharing::guest_view::GuestViewEvent::Stop { joined } => this.joined_stop_call(joined, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
@@ -9563,16 +9567,18 @@ impl AppWindow {
                 view.update(cx, |view, cx| view.proposal_call_failed(share, proposal, cx));
             }
         }
-        if let (false, "share.chat", Some(share), Some(text)) = (ok, op, params["share"].as_str(), params["text"].as_str()) {
-            for (view, _) in self.conversation_views.values() {
-                view.update(cx, |view, cx| view.chat_failed(share, text, window, cx));
+        let joined = params["joined"].as_str().unwrap_or_default();
+        if matches!(op, "share.chat" | "share.joined_chat") {
+            let share = params["share"].as_str().unwrap_or(joined);
+            let showing: Vec<_> = self.chat_views.values().map(|(view, _)| view.clone()).filter(|view| view.read(cx).share() == share).collect();
+            for view in showing {
+                view.update(cx, |view, cx| view.sent(ok, window, cx));
             }
         }
-        let joined = params["joined"].as_str().unwrap_or_default();
         let showing: Vec<_> = self.guest_views.values().map(|(view, _)| view.clone()).filter(|view| view.read(cx).joined_id() == joined).collect();
         for view in showing {
             view.update(cx, |view, cx| match op {
-                "share.propose" | "share.joined_chat" => view.propose_finished(ok, window, cx),
+                "share.propose" => view.propose_finished(ok, window, cx),
                 "share.withdraw" if !ok => view.withdraw_failed(proposal, cx),
                 _ => {}
             });
@@ -15705,6 +15711,7 @@ impl Render for AppWindow {
         window.set_rem_size(px(settings::ui_font_size()));
         self.note_location(cx);
         self.note_shown_sessions(cx);
+        self.note_shown_chats(cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self.terms.iter().find(|(_, t)| t.focus.is_focused(window)).map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
@@ -22351,6 +22358,34 @@ mod tests {
         let pane = view.update(cx, |this, _| this.model.focused_pane().unwrap());
         view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": pane }), window, cx));
         assert_eq!(panes(&view, cx), 1);
+
+        let mut chatting = listed["shares"][0].clone();
+        chatting["chat"] = json!([{ "id": "c1", "from": 2, "name": "Sam", "text": "hi", "at": 7 }]);
+        crate::daemon::apply_share_for_test(chatting);
+        crate::daemon::set_conversation("s-1", "claude", json!({ "session": "s-1", "view": "conversation", "agent": "claude", "status": "idle", "items": [] }));
+        // A test has no daemon news to follow, and the pane is drawn cached.
+        view.update(cx, |this, cx| this.conversation_views.values().for_each(|(view, _)| view.update(cx, |_, cx| cx.notify())));
+        draw(cx);
+        assert!(drawn(cx, "share-tree-local/sh-1-chat-count"), "Sam's line is unread on the row");
+        assert!(drawn(cx, "conversation-chat"), "the conversation has the chat button");
+        assert!(drawn(cx, "conversation-chat-count"), "which counts the line too");
+        click(cx, "conversation-chat");
+        assert_eq!(panes(&view, cx), 2, "the chat opens beside the conversation");
+        draw(cx);
+        assert!(drawn(cx, "share-chat-line-0"), "with its lines");
+        assert!(!drawn(cx, "share-tree-local/sh-1-chat-count") && !drawn(cx, "conversation-chat-count"), "and what it shows is read");
+        view.update_in(cx, |this, window, cx| {
+            let chat = this.chat_views.values().next().expect("a Chat pane").0.clone();
+            chat.update(cx, |_, cx| cx.emit(crate::sharing::chat_view::ChatEvent::Send("hello Sam".into())));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.chat").cloned().collect::<Vec<_>>(),
+            [("share.chat".to_owned(), json!({ "share": "local/sh-1", "text": "hello Sam" }))]
+        );
+        click(cx, "conversation-chat");
+        assert_eq!((panes(&view, cx), view.update(cx, |this, _| this.chat_views.len())), (1, 0), "the button puts it away again");
 
         click(cx, "share-tree-local/sh-1-people");
         assert!(drawn(cx, "share-people") && drawn(cx, "share-people-host-row"), "People opens the share's People pane");

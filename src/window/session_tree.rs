@@ -405,6 +405,10 @@ impl AppWindow {
                 Some((people, _)) => people.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::sharing::chat_view::VIEW => match self.chat_views.get(block) {
+                Some((chat, _)) => chat.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

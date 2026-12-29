@@ -6,11 +6,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 
-use super::chat;
 use super::proposals::{MAX_BYTES, MAX_WAITING, TOO_LONG, waiting_limit_tip};
 use crate::conversation_view::{SEND, space};
 use crate::settings::{color as c, z};
-use crate::ui::{self, Icon, Switch, sidebar_icons, tokens};
+use crate::ui::{self, Icon, sidebar_icons, tokens};
 
 /// What the send button is right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +39,6 @@ pub struct Composer {
     /// The words of a send on its way: a second Send waits, and the box keeps its text until the host's daemon took it.
     sending: Option<String>,
     placeholder: String,
-    /// The Chat switch: Enter sends the words to the people of the share and not to the host's agent.
-    chat: bool,
     _field: Subscription,
 }
 
@@ -66,20 +63,13 @@ impl Composer {
             InputEvent::Blur => cx.emit(ComposerEvent::Blurred),
             _ => {}
         });
-        Composer { field, sending: None, placeholder: String::new(), chat: false, _field: subscription }
+        Composer { field, sending: None, placeholder: String::new(), _field: subscription }
     }
 
     #[cfg(test)]
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_value(text, window, cx));
         cx.notify();
-    }
-
-    /// Enter in the field, as the event the real field emits.
-    #[cfg(test)]
-    pub fn enter_for_test(this: &Entity<Self>, cx: &mut App) {
-        let field = this.read(cx).field.clone();
-        field.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
     }
 
     /// The field loses focus, as the event the real field emits.
@@ -92,17 +82,6 @@ impl Composer {
     #[cfg(test)]
     pub fn placeholder(&self) -> &str {
         &self.placeholder
-    }
-
-    /// Whether the Chat switch is on.
-    pub fn chat_on(&self) -> bool {
-        self.chat
-    }
-
-    fn set_chat(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat = on;
-        self.field.update(cx, |field, cx| field.focus(window, cx));
-        cx.notify();
     }
 
     /// Whether the box holds no words, as typing presence reads it.
@@ -148,9 +127,6 @@ impl Composer {
         match standing {
             Standing::Closed(why) | Standing::ReadOnly(why) => (SendLook::Held, None, why.clone()),
             Standing::Live if self.sending.is_some() => (SendLook::Held, None, "Sending".to_owned()),
-            Standing::Live if self.chat && text.len() > chat::MAX_BYTES => (SendLook::Held, Some(chat::TOO_LONG.to_owned()), chat::TOO_LONG.to_owned()),
-            Standing::Live if self.chat && text.is_empty() => (SendLook::Rest, None, "Send: write a line first".to_owned()),
-            Standing::Live if self.chat => (SendLook::Ready, None, "Send to the people here (Enter) \u{b7} Shift+Enter for a new line".to_owned()),
             Standing::Live if text.len() > MAX_BYTES => (SendLook::Held, Some(TOO_LONG.to_owned()), TOO_LONG.to_owned()),
             Standing::Live if waiting >= MAX_WAITING => (SendLook::Held, None, waiting_limit_tip(host)),
             Standing::Live if text.is_empty() => (SendLook::Rest, None, "Send: write a message first".to_owned()),
@@ -159,13 +135,9 @@ impl Composer {
     }
 
     /// The box and its control row. `host` names who approves; `waiting` is how many of the guest's own messages wait.
-    pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, straight: bool, waiting: usize, can_chat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !can_chat {
-            self.chat = false;
-        }
+    pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, straight: bool, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let words = match standing {
             Standing::ReadOnly(_) => READING_ALONG.to_owned(),
-            Standing::Live if self.chat => chat::placeholder(agent),
             Standing::Live if straight => format!("Write a message. It goes straight to {agent}."),
             _ => format!("Suggest a message. {host} approves it before {agent} sees it."),
         };
@@ -180,75 +152,63 @@ impl Composer {
         };
         self.field.update(cx, |field, cx| field.set_disabled(!live, cx));
         let (look, hint, tip) = self.look(host, standing, waiting, cx);
-        let ink = c("foreground");
-        let (fill, mark) = match look {
-            SendLook::Ready => (ink, ui::button::ink_on(ink)),
-            _ => (c("selected"), c("dim")),
-        };
-        let send = div()
-            .id("guest-composer-send")
-            .debug_selector(move || format!("guest-composer-send-{look:?}").to_lowercase())
-            .flex_none()
-            .size(z(SEND))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(tokens::radius::CONTROL))
-            .bg(fill)
-            .when(look == SendLook::Held, |d| d.opacity(tokens::fade::DISABLED))
-            .child(ui::icon(Icon::ArrowUp, sidebar_icons::HEADER_ICON, mark))
-            .tooltip(ui::tip(tip))
-            .map(|d| match look {
-                SendLook::Ready => d.cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Send))),
-                SendLook::Rest => d.cursor_default(),
-                SendLook::Held => d.cursor(CursorStyle::OperationNotAllowed),
-            });
-        let chat_on = self.chat;
-        let this = cx.entity().downgrade();
-        let switchable = can_chat && live;
-        let chat_tip = if !can_chat {
-            chat::CANNOT.to_owned()
-        } else if !live {
-            "Chat is not available now".to_owned()
-        } else {
-            format!("Chat with the people here. {agent} does not see it.")
-        };
-        let chat_switch = div()
-            .id("guest-chat-switch")
-            .debug_selector(|| "guest-chat-switch".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(space::TIGHT))
-            .text_size(z(tokens::text::DETAIL))
-            .text_color(c("dim"))
-            .when(!switchable, |d| d.opacity(tokens::fade::DISABLED))
-            .tooltip(ui::tip(chat_tip))
-            .child("Chat")
-            .child(Switch::new("guest-chat-toggle", chat_on).label("Chat").disabled(!switchable).on_change(move |on, window, cx| {
-                let _ = this.update(cx, |this, cx| this.set_chat(on, window, cx));
-            }));
-        let hint = hint.map(|words| {
-            div().id("guest-composer-hint").debug_selector(|| "guest-composer-hint".into()).flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(words)
-        });
-        div()
-            .id("guest-composer")
-            .debug_selector(|| "guest-composer".into())
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(z(space::STACK))
-            .px(z(10.0))
-            .pt(z(10.0))
-            .pb(z(8.0))
-            .rounded(z(tokens::radius::XL))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("raised"))
-            .when(!live, |d| d.opacity(tokens::fade::DISABLED))
-            .when_some(read_only, |d, why| d.tooltip(ui::tip(why)))
-            .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.field)))
-            .child(div().flex().items_end().gap(z(space::TIGHT)).children(hint).child(div().flex_1()).child(chat_switch).child(send))
-            .into_any_element()
+        let on_send = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ComposerEvent::Send));
+        frame("guest-composer", &self.field, look, tip, hint, live, on_send).when_some(read_only, |d, why| d.tooltip(ui::tip(why))).into_any_element()
     }
+}
+
+/// The box of a composer for words alone: the field, why it holds the send, and the send button. `id` prefixes its parts' ids.
+pub(super) fn frame(
+    id: &'static str,
+    field: &Entity<TextareaState>,
+    look: SendLook,
+    tip: String,
+    hint: Option<String>,
+    live: bool,
+    on_send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let ink = c("foreground");
+    let (fill, mark) = match look {
+        SendLook::Ready => (ink, ui::button::ink_on(ink)),
+        _ => (c("selected"), c("dim")),
+    };
+    let send = div()
+        .id(SharedString::from(format!("{id}-send")))
+        .debug_selector(move || format!("{id}-send-{look:?}").to_lowercase())
+        .flex_none()
+        .size(z(SEND))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(z(tokens::radius::CONTROL))
+        .bg(fill)
+        .when(look == SendLook::Held, |d| d.opacity(tokens::fade::DISABLED))
+        .child(ui::icon(Icon::ArrowUp, sidebar_icons::HEADER_ICON, mark))
+        .tooltip(ui::tip(tip))
+        .map(|d| match look {
+            SendLook::Ready => d.cursor_pointer().on_click(on_send),
+            SendLook::Rest => d.cursor_default(),
+            SendLook::Held => d.cursor(CursorStyle::OperationNotAllowed),
+        });
+    let hint = hint.map(|words| {
+        let hint_id = format!("{id}-hint");
+        div().id(SharedString::from(hint_id.clone())).debug_selector(move || hint_id.clone()).flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(words)
+    });
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(z(space::STACK))
+        .px(z(10.0))
+        .pt(z(10.0))
+        .pb(z(8.0))
+        .rounded(z(tokens::radius::XL))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("raised"))
+        .when(!live, |d| d.opacity(tokens::fade::DISABLED))
+        .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(field)))
+        .child(div().flex().items_end().gap(z(space::TIGHT)).children(hint).child(div().flex_1()).child(send))
 }

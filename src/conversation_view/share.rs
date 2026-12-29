@@ -1,6 +1,7 @@
 //! The share chip in a shared conversation's bar: the guests who are in, or who types. A click shows the share's People pane. The shares
 //! come from the daemon (`daemon::with_shares`).
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
@@ -10,7 +11,7 @@ use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::typing::typing_names;
-use crate::sharing::{Guest, Share};
+use crate::sharing::{Guest, Share, chat, chat_view};
 use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Icon, sidebar_icons, tokens};
 
@@ -57,6 +58,24 @@ impl ConversationView {
     pub(super) fn sync_share(&mut self) -> bool {
         let seen = daemon::share_changes();
         std::mem::replace(&mut self.seen_shares, seen) != seen
+    }
+
+    /// Which shares have their Chat pane on screen, as the window draws it.
+    pub fn set_chats_shown(&mut self, shown: &BTreeSet<String>, cx: &mut Context<Self>) {
+        if self.chats_shown != *shown {
+            self.chats_shown.clone_from(shown);
+            cx.notify();
+        }
+    }
+
+    /// Opens the share's Chat pane beside this one, or closes it again.
+    pub(super) fn chat_button(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
+        let id = share.qualified_id();
+        let shown = self.chats_shown.contains(&id);
+        let unread = if shown { 0 } else { chat::unread_of(&id) };
+        chat_view::button("conversation-chat", &crate::programs::name(&share.agent), unread, shown)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::ToggleChat { share: id.clone() })))
+            .into_any_element()
     }
 
     /// The chip of a shared conversation: the share mark and the tiles of the guests who are in. It sits in the bar's trailing slot, left of
@@ -146,6 +165,7 @@ mod tests {
             let view = cx.new(|cx| ConversationView::from_props(&props, window, cx));
             let events = cx.subscribe(&view, |this: &mut Host, _, event: &ConversationViewEvent, _| match event {
                 ConversationViewEvent::ShowPeople { share } => this.asked.push(format!("people {share}")),
+                ConversationViewEvent::ToggleChat { share } => this.asked.push(format!("chat {share}")),
                 ConversationViewEvent::Typing { share, on } => this.asked.push(format!("typing {share} {on}")),
                 _ => {}
             });
@@ -165,6 +185,23 @@ mod tests {
 
     fn share_of(session: &str, id: &str, guests: serde_json::Value) -> serde_json::Value {
         json!({ "id": id, "machine": "local", "session": session, "agent": "claude", "state": "live", "history": true, "created_at": 1, "guests": guests })
+    }
+
+    #[gpui::test]
+    fn the_chat_button_counts_unread_lines_and_the_feed_draws_none(cx: &mut TestAppContext) {
+        let mut share = share_of("chat-button", "sh-chat-button", json!([]));
+        share["chat"] = json!([{ "id": "c1", "from": 1, "name": "Mia", "text": "hi", "at": 1 }, { "id": "c2", "from": 0, "name": "Me", "text": "hello", "at": 2 }]);
+        let (host, cx) = open_shared(cx, "chat-button", share);
+        assert!(cx.debug_bounds("conversation-chat-count").is_some(), "Mia's line is unread");
+        let button = cx.debug_bounds("conversation-chat").expect("a shared conversation has the chat button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        assert_eq!(cx.read(|cx| host.read(cx).asked.clone()), ["chat local/sh-chat-button"]);
+
+        let shown = std::collections::BTreeSet::from(["local/sh-chat-button".to_owned()]);
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.set_chats_shown(&shown, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-chat-count").is_none(), "nothing is unread while the pane shows");
+        assert_eq!(cx.debug_bounds("conversation-chat"), Some(button), "and the button stays where it was");
     }
 
     #[gpui::test]

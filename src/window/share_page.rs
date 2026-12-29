@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::settings::z;
+use crate::sharing::chat_view::{self, ChatEvent, ChatView};
 use crate::sharing::owners::{self, Claim};
 use crate::sharing::people::{self, PeopleEvent, PeopleView};
 use crate::sharing::tree::{Part, ShareTree, Side, TreeEvent};
@@ -87,6 +88,7 @@ fn shows(share: &str, kind: &Kind, part: Part, content: Option<&Content>) -> boo
             view == crate::conversation_view::VIEW && props["session"] == session.as_str() && crate::sessions::agents::of_pane(props) == Some(agent.as_str())
         }
         (Part::Agent, Kind::Joined { .. }) => view == guest_view::VIEW && props["joined"] == share,
+        (Part::Chat, _) => view == chat_view::VIEW && props["share"] == share,
         (Part::People, _) => view == people::VIEW && props["share"] == share,
     }
 }
@@ -253,6 +255,9 @@ impl AppWindow {
             part => Some(self.show_share_part(&share, &kind, part.unwrap_or(Part::Agent), split && has_tabs)),
         };
         self.sync_pane_views(window, cx);
+        if let Some((view, _)) = shown.as_ref().and_then(|pane| self.chat_views.get(pane)) {
+            view.clone().update(cx, |view, cx| view.focus(window, cx));
+        }
         if let Some(guest) = args["role_list"].as_u64() {
             let view = shown.as_ref().and_then(|pane| self.people_views.get(pane)).map(|(view, _)| view.clone()).ok_or("share.show: role_list needs part people")?;
             let guest = u8::try_from(guest).map_err(|_| "share.show: role_list is a guest id".to_owned())?;
@@ -266,6 +271,7 @@ impl AppWindow {
         let content = match (part, kind) {
             (Part::Agent, Kind::Hosted { session, agent }) => self.conversation_content(session, agent),
             (Part::Agent, Kind::Joined { .. }) => Content::View { view: guest_view::VIEW.to_owned(), props: json!({ "joined": share }) },
+            (Part::Chat, _) => Content::View { view: chat_view::VIEW.to_owned(), props: chat_view::props(share) },
             (Part::People, _) => Content::View { view: people::VIEW.to_owned(), props: json!({ "share": share }) },
         };
         let beside = self.model.focused_pane().filter(|_| split);
@@ -301,6 +307,59 @@ impl AppWindow {
             let view = cx.new(|cx| PeopleView::new(share.clone(), window, cx));
             let events = cx.subscribe_in(&view, window, move |this, view, event: &PeopleEvent, window, cx| this.people_asked(&share, view, event, window, cx));
             self.people_views.insert(pane, (view, events));
+        }
+    }
+
+    pub(super) fn sync_chat_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<(String, String)> = self.view_blocks(chat_view::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["share"].as_str()?.to_owned()))).collect();
+        self.chat_views.retain(|id, (view, _)| panes.iter().any(|(pane, share)| pane == id && view.read(cx).share() == share));
+        for (pane, share) in panes {
+            if self.chat_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| ChatView::new(share.clone(), window, cx));
+            let events = cx.subscribe_in(&view, window, move |this, _, ChatEvent::Send(text), window, cx| {
+                let hosted = crate::daemon::with_shares(|shares| shares.get(&share).is_some());
+                let (op, key) = if hosted { ("share.chat", "share") } else { ("share.joined_chat", "joined") };
+                this.proposal_call(op, json!({ key: share, "text": text }), window, cx);
+            });
+            self.chat_views.insert(pane, (view, events));
+        }
+    }
+
+    /// The chat button of a conversation's bar: the share's Chat pane beside `pane`, in the tab the person is in, or away again.
+    pub(super) fn toggle_chat(&mut self, share: &str, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.tab_of(pane) else { return };
+        let is_chat = |n: &&Node| matches!(n.content(), Some(Content::View { view, props }) if view == chat_view::VIEW && props["share"] == share);
+        if let Some(open) = tab.root.panes().into_iter().find(is_chat).map(|n| n.id.clone()) {
+            return self.run("pane.close", json!({ "pane": open }), window, cx);
+        }
+        let machine = self.model.space_of(pane).and_then(|s| s.machine.clone());
+        if let Err(why) = self.require_document(machine.as_deref()) {
+            return self.open_error_toast("Couldn't open the chat", &why, window, cx);
+        }
+        let new = self.model.fresh_id_on("p", machine.as_deref());
+        let content = Content::View { view: chat_view::VIEW.to_owned(), props: chat_view::props(share) };
+        self.model.split_with(pane, Axis::Row, Node::block(new.clone(), content));
+        self.model.focus_pane(&new);
+        self.sync(window, cx);
+        if let Some((view, _)) = self.chat_views.get(&new) {
+            view.clone().update(cx, |view, cx| view.focus(window, cx));
+        }
+    }
+
+    /// Tells the conversations of the open tab which Chat panes are beside them, for their chat buttons. Called once a frame, as every way
+    /// of showing a pane ends in one.
+    pub(super) fn note_shown_chats(&self, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.active_tab() else { return };
+        let panes: Vec<&Node> = tab.root.panes().into_iter().filter(|n| tab.zoomed.as_ref().is_none_or(|zoomed| *zoomed == n.id)).collect();
+        let shown: BTreeSet<String> = panes.iter().filter_map(|n| self.chat_views.get(&n.id)).map(|(view, _)| view.read(cx).share().to_owned()).collect();
+        for pane in panes {
+            if let Some((view, _)) = self.conversation_views.get(&pane.id) {
+                view.update(cx, |view, cx| view.set_chats_shown(&shown, cx));
+            } else if let Some((view, _)) = self.guest_views.get(&pane.id) {
+                view.update(cx, |view, cx| view.set_chat_shown(shown.contains(view.joined_id()), cx));
+            }
         }
     }
 

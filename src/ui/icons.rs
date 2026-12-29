@@ -32,6 +32,8 @@ pub enum Icon {
     Play,
     Code,
     Chat,
+    /// One round bubble: what people write to each other, beside `Chat` for a conversation with an agent.
+    Message,
     Document,
     Folder,
     Clock,
@@ -130,6 +132,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
         Icon::Chat => r#"<path d="M2.5 3h8v6h-4l-2.5 2.2V9h-1.5Z"/><path d="M11 6h2.5v6h-1.5v1.8L9.8 12H7"/>"#,
+        Icon::Message => r#"<path d="M8 2.8c3.2 0 5.7 2.1 5.7 4.8S11.2 12.4 8 12.4c-.7 0-1.4-.1-2-.3l-3 1.1.8-2.4C2.8 9.9 2.3 8.8 2.3 7.6c0-2.7 2.5-4.8 5.7-4.8Z"/>"#,
         Icon::Document => r#"<path d="M4 2h5l3 3v9H4Z"/><path d="M9 2v3h3M6 8.5h4M6 11h4"/>"#,
         Icon::Rows => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M2 8h12"/>"#,
         Icon::Columns => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M8 2.7v10.6"/>"#,
@@ -184,7 +187,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 72] = [
+const ALL: [Icon; 73] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -209,6 +212,7 @@ const ALL: [Icon; 72] = [
     Icon::Play,
     Icon::Code,
     Icon::Chat,
+    Icon::Message,
     Icon::Document,
     Icon::Folder,
     Icon::Clock,

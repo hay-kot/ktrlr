@@ -882,7 +882,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "share.show",
         &[req("share"), opt("part"), opt("split"), opt("role_list")],
-        "Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation, or people, who is in it with their roles, the invite and Stop sharing) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.",
+        "Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation; chat, what its people write to each other and the agent never reads; or people, who is in it with their roles, the invite and Stop sharing) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.",
     ),
     cmd("share.stop_all", &[], "End every share this app hosts, on every machine, without a question. Sharing is off by default and not usable yet."),
     cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),

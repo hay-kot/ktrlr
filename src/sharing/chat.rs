@@ -1,11 +1,14 @@
-//! Chat between the people of a share: the line as the daemons send it, the words that go with it, and where each line sits in a
-//! conversation. The agent never reads chat, so nothing here reaches a conversation op: a line is drawn between the rows and that is all.
+//! Chat between the people of a share: the line as the daemons send it, the words that go with it, and how many lines the person has not
+//! seen. The agent never reads chat, so nothing here reaches a conversation op.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde_json::json;
 
 use super::state::{cleaned, shown_name};
+use super::{Joined, Shares};
+use crate::daemon;
 
 /// The longest line, in bytes. The daemon refuses a longer one, so the composers hold the send first.
 pub const MAX_BYTES: usize = 1000;
@@ -16,8 +19,8 @@ pub const CAN: &str = "chat";
 /// What the line under a composer says when a line is over `MAX_BYTES`.
 pub const TOO_LONG: &str = "That line is over 1000 bytes";
 
-/// The tooltip of the Chat switch of a role that cannot chat.
-pub const CANNOT: &str = "Your role cannot chat";
+/// shared.json: the time of the last chat line the person saw, by share.
+const SEEN: &str = "share.chat_seen";
 
 /// One line of chat, as `ShareView.chat` and `JoinedView.chat` have it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -46,82 +49,85 @@ impl ChatLine {
     }
 }
 
-/// The quiet mark every line carries, so nobody reads chat as something the agent got.
-pub fn not_sent_words(agent: &str) -> String {
-    format!("Not sent to {agent}")
+/// What the Chat pane says at its top, so nobody takes chat for something the agent gets.
+pub fn not_read_words(agent: &str) -> String {
+    format!("{agent} does not read this")
 }
 
-/// The composer's placeholder while Chat is on.
-pub fn placeholder(agent: &str) -> String {
-    format!("Message the people here. {agent} does not see it.")
+/// The tooltip of the chat button.
+pub fn button_tip(agent: &str) -> String {
+    format!("Chat with the people here. {agent} does not see it.")
 }
 
-/// Where each chat line sits among the rows. The app keeps it in memory, per view: the daemon holds no place for a line, because a
-/// line has nothing to do with the conversation. A line sits after the row that was last when the app first saw it.
-#[derive(Debug, Default)]
-pub struct Anchors {
-    by_line: HashMap<String, Option<String>>,
-}
+/// Which lines of which shares the person has seen. The daemon that holds the share stamps every line, so one time per share is enough.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen(BTreeMap<String, u64>);
 
-impl Anchors {
-    /// Takes the lines now held, by key. A new line is anchored on `last_row` (none when the conversation has no row yet) and a line
-    /// that went (its share ended) is forgotten. Answers the anchors of every row whose lines changed, so the view measures them again.
-    pub fn follow(&mut self, keys: &[String], last_row: Option<&str>) -> Vec<Option<String>> {
-        let mut touched = Vec::new();
-        self.by_line.retain(|key, anchor| {
-            let kept = keys.contains(key);
-            if !kept {
-                touched.push(anchor.clone());
-            }
-            kept
-        });
-        for key in keys {
-            if !self.by_line.contains_key(key) {
-                let anchor = last_row.map(str::to_owned);
-                touched.push(anchor.clone());
-                self.by_line.insert(key.clone(), anchor);
-            }
+impl Seen {
+    pub fn load() -> Self {
+        Seen(crate::mods::shared(SEEN).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
+    }
+
+    /// The lines of others that came after the last one the person saw. `me` is the person's own place in the share.
+    pub fn unread(&self, share: &str, lines: &[ChatLine], me: Option<u8>) -> usize {
+        let seen = self.0.get(share).copied().unwrap_or(0);
+        lines.iter().filter(|line| line.at > seen && Some(line.from) != me).count()
+    }
+
+    /// Whether this moved the share's mark.
+    fn mark(&mut self, share: &str, at: u64) -> bool {
+        let moved = self.0.get(share).is_none_or(|seen| *seen < at);
+        if moved {
+            self.0.insert(share.to_owned(), at);
         }
-        touched.sort();
-        touched.dedup();
-        touched
+        moved
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.by_line.is_empty()
-    }
+/// How many lines of the share the person has not seen.
+pub fn unread_of(share: &str) -> usize {
+    let seen = Seen::load();
+    daemon::with_sharing(|shares, joined| unread_in(&seen, shares, joined, share))
+}
 
-    /// The row line `key` sits after: none for a line seen before any row.
-    pub fn anchor(&self, key: &str) -> Option<&Option<String>> {
-        self.by_line.get(key)
+/// `unread_of` for a caller that holds the shares already: the daemon state's lock is not reentrant.
+pub fn unread_in(seen: &Seen, shares: &Shares, joined: &Joined, share: &str) -> usize {
+    match shares.get(share) {
+        Some(hosted) => seen.unread(share, &hosted.chat, Some(0)),
+        None => joined.get(share).map_or(0, |view| seen.unread(share, &view.chat, view.you)),
     }
+}
+
+/// The person has every line of this share on screen. Whether that was news. Shares that are gone are forgotten.
+pub fn mark_seen(share: &str) -> bool {
+    let newest = |lines: &[ChatLine]| lines.iter().map(|line| line.at).max();
+    let at = daemon::with_sharing(|shares, joined| shares.get(share).map_or_else(|| joined.get(share).and_then(|view| newest(&view.chat)), |hosted| newest(&hosted.chat)));
+    let Some(at) = at else { return false };
+    let mut seen = Seen::load();
+    if !seen.mark(share, at) {
+        return false;
+    }
+    daemon::with_sharing(|shares, joined| seen.0.retain(|id, _| shares.get(id).is_some() || joined.knows(id)));
+    crate::mods::set_shared(SEEN.to_owned(), json!(seen.0));
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ChatLine, Seen};
 
-    fn keys(list: &[&str]) -> Vec<String> {
-        list.iter().map(|k| (*k).to_owned()).collect()
+    fn line(from: u8, at: u64) -> ChatLine {
+        ChatLine { id: format!("c{at}"), from, name: "Mia".into(), text: "hi".into(), at }
     }
 
     #[test]
-    fn a_new_line_takes_the_row_that_was_last_and_keeps_it() {
-        let mut anchors = Anchors::default();
-        assert_eq!(anchors.follow(&keys(&["a"]), Some("m1")), [Some("m1".to_owned())]);
-        assert!(anchors.follow(&keys(&["a", "b"]), Some("m3")).contains(&Some("m3".to_owned())));
-        assert_eq!(anchors.anchor("a"), Some(&Some("m1".to_owned())), "a later row does not move the first line");
-        assert_eq!(anchors.anchor("b"), Some(&Some("m3".to_owned())));
-        assert!(anchors.follow(&keys(&["a", "b"]), Some("m4")).is_empty(), "nothing new, nothing to measure again");
-    }
-
-    #[test]
-    fn a_line_seen_before_any_row_has_no_anchor_and_an_ended_share_forgets_its_lines() {
-        let mut anchors = Anchors::default();
-        assert_eq!(anchors.follow(&keys(&["a"]), None), [None]);
-        assert_eq!(anchors.anchor("a"), Some(&None));
-        assert_eq!(anchors.follow(&[], Some("m1")), [None], "the row the line was on is measured again when it goes");
-        assert!(anchors.is_empty());
+    fn unread_counts_what_others_wrote_after_the_last_line_seen() {
+        let lines = [line(1, 10), line(0, 20), line(2, 30)];
+        let mut seen = Seen::default();
+        assert_eq!(seen.unread("local/sh-1", &lines, Some(0)), 2, "the person's own line is never unread");
+        assert!(seen.mark("local/sh-1", 10) && !seen.mark("local/sh-1", 10) && !seen.mark("local/sh-1", 5), "the mark only moves forward");
+        assert_eq!(seen.unread("local/sh-1", &lines, Some(0)), 1);
+        assert_eq!(seen.unread("local/sh-2", &lines, None), 3, "each share has its own mark");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::new_session::machine_label;
 use crate::sessions::PaneAgent;
 use crate::sessions::filter::Filter;
 use crate::settings::{color as c, z};
+use crate::sharing::chat::{Seen, unread_in};
 use crate::sharing::joined::JoinedState;
 use crate::sharing::state::Share;
 use crate::sharing::{Joined, JoinedView, Shares};
@@ -39,16 +40,18 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Agent,
+    Chat,
     People,
 }
 
 impl Part {
     /// In the order the tree lists them.
-    pub const ALL: [Part; 2] = [Part::Agent, Part::People];
+    pub const ALL: [Part; 3] = [Part::Agent, Part::Chat, Part::People];
 
     pub fn word(self) -> &'static str {
         match self {
             Part::Agent => "agent",
+            Part::Chat => "chat",
             Part::People => "people",
         }
     }
@@ -61,6 +64,7 @@ impl Part {
     pub fn label(self, agent: &str) -> String {
         match self {
             Part::Agent => agent.to_owned(),
+            Part::Chat => "Chat".to_owned(),
             Part::People => "People".to_owned(),
         }
     }
@@ -81,6 +85,8 @@ pub struct Entry {
     pub waiting: usize,
     /// Guests who ask to get in.
     pub asking: usize,
+    /// Chat lines the person has not seen.
+    pub unread: usize,
     /// Over, or its link is down.
     pub faded: bool,
 }
@@ -89,6 +95,7 @@ impl Entry {
     fn waits_in(&self, part: Part) -> usize {
         match part {
             Part::Agent => self.waiting,
+            Part::Chat => self.unread,
             Part::People => self.asking,
         }
     }
@@ -119,6 +126,7 @@ fn hosted_entry(share: &Share, facts: impl Fn(&str) -> Option<SessionFacts>) -> 
         icon: PaneAgent::of(&share.agent, Some(&share.agent), None).and_then(|a| a.icon()),
         waiting: share.waiting_messages(),
         asking: share.asking(),
+        unread: 0,
         faded: false,
     }
 }
@@ -134,6 +142,7 @@ fn joined_entry(view: &JoinedView) -> Entry {
         agent,
         waiting: 0,
         asking: 0,
+        unread: 0,
         faded: view.state != JoinedState::Live,
     }
 }
@@ -293,7 +302,14 @@ impl ShareTree {
         let sessions: Vec<String> = daemon::with_shares(|shares| shares.hosted().iter().map(|s| s.session.clone()).collect());
         let facts: std::collections::HashMap<String, SessionFacts> = sessions.into_iter().filter_map(|id| session_facts(&id).map(|f| (id, f))).collect();
         let of = |id: &str| facts.get(id).map(|f| SessionFacts { name: f.name.clone(), group: f.group.clone() });
-        daemon::with_sharing(|shares, joined| entries(self.side, shares, joined, of))
+        let seen = Seen::load();
+        daemon::with_sharing(|shares, joined| {
+            let mut listed = entries(self.side, shares, joined, of);
+            for entry in &mut listed {
+                entry.unread = unread_in(&seen, shares, joined, &entry.id);
+            }
+            listed
+        })
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -451,6 +467,7 @@ impl ShareTree {
                 let (id, menu) = (entry.id.clone(), entry.id.clone());
                 let selected = self.selected.as_ref().is_some_and(|(shown, shown_part)| *shown == entry.id && *shown_part == Some(part));
                 let mark = match &entry.icon {
+                    _ if part == Part::Chat => ui::icon(Icon::Message, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     _ if part == Part::People => ui::icon(Icon::User, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
                     None => ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
@@ -604,17 +621,21 @@ mod tests {
                 "# Conversations on box",
                 "s-9",
                 "- claude",
+                "- Chat",
                 "- People",
                 "# acme/web",
                 "address-form",
                 "- claude",
+                "- Chat",
                 "- People",
                 "cart-totals",
                 "- claude",
+                "- Chat",
                 "- People",
                 "# acme/search",
                 "search-index",
                 "- claude",
+                "- Chat",
                 "- People"
             ]
         );
@@ -632,7 +653,7 @@ mod tests {
         let entries = entries(Side::Hosting, &shares(), &joined(), facts);
         let folded = BTreeSet::from(["local/sh-1".to_owned()]);
         assert_eq!(words(&rows(&entries, &Filter::parse("address"), &folded)), ["# acme/web", "address-form"]);
-        assert_eq!(words(&rows(&entries, &Filter::parse("search"), &folded)), ["# acme/search", "search-index", "- claude", "- People"]);
+        assert_eq!(words(&rows(&entries, &Filter::parse("search"), &folded)), ["# acme/search", "search-index", "- claude", "- Chat", "- People"]);
     }
 
     #[test]

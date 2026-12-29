@@ -88,6 +88,7 @@ fn forms(content: &Content) -> Vec<(&'static str, Form)> {
                 crate::drive_view::VIEW => &[("project", Qualified)],
                 crate::run_view::VIEW => &[("run", Bare)],
                 crate::workspace_view::VIEW => &[("workspace", Qualified)],
+                crate::sharing::chat_view::VIEW | crate::sharing::people::VIEW => &[("share", Qualified)],
                 _ => &[],
             };
             let machine = if props["file"].is_string() { MachineWord } else { Machine };
@@ -302,6 +303,7 @@ mod tests {
             ("inbox", json!({ "session": "box/s-1", "open": null }), json!({ "session": "s-1", "open": null }), json!({ "session": "s-1", "open": null })),
             ("diff", json!({ "session": "box/s-1", "machine": "box" }), json!({ "session": "s-1", "machine": null }), json!({ "session": "s-1", "machine": null })),
             ("conversation", json!({ "session": "s-9", "machine": null }), json!({ "session": format!("{HUB}/s-9"), "machine": HUB }), json!({ "session": "desk/s-9", "machine": "desk" })),
+            ("share-chat", json!({ "share": "box/sh-1" }), json!({ "share": "local/sh-1" }), json!({ "share": "local/sh-1" })),
             ("run", json!({ "run": "box/r-1", "machine": "box" }), json!({ "run": "r-1", "machine": null }), json!({ "run": "r-1", "machine": null })),
             (
                 "workspace",

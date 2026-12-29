@@ -6,7 +6,7 @@
 
 use crate::run_view::text_owned;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
 use crate::conversation_draft as draft;
-mod chat;
 mod context_meter;
 mod extension_ui;
 mod find;
@@ -64,10 +63,9 @@ pub enum ConversationViewEvent {
     ShowPeople {
         share: String,
     },
-    /// Enter in the host's composer with Chat on: `share.chat`. The window raises a toast when it fails.
-    Chat {
+    /// The chat button: the share's Chat pane beside this one, or away again.
+    ToggleChat {
         share: String,
-        text: String,
     },
     /// The host started or stopped typing in the composer of a shared conversation: `share.typing`, best effort.
     Typing {
@@ -170,8 +168,8 @@ pub(crate) const SEND: f32 = 28.0;
 /// The composer's bottom row holds what acts on the next message (Hayden, t-du0xurze): attach at the left, the model
 /// and the send button at the right. The controls are shorter than the send button and sit on its bottom edge
 /// (Hayden, t-tnp26qrl).
-fn control_row(attach: AnyElement, chat: Option<AnyElement>, model: Option<AnyElement>, send: AnyElement) -> gpui::Div {
-    div().flex().items_end().gap(z(space::TIGHT)).child(attach).child(div().flex_1()).children(chat).children(model).child(send)
+fn control_row(attach: AnyElement, model: Option<AnyElement>, send: AnyElement) -> gpui::Div {
+    div().flex().items_end().gap(z(space::TIGHT)).child(attach).child(div().flex_1()).children(model).child(send)
 }
 
 /// What the send button is right now.
@@ -341,7 +339,8 @@ pub struct ConversationView {
     seen_shares: u64,
     /// What this composer last told the share's guests about the host typing.
     typing: crate::sharing::typing::Pinger,
-    chat: chat::Chat,
+    /// The shares whose Chat pane is on screen beside this one.
+    chats_shown: BTreeSet<String>,
     anchors: ui::Anchors,
     /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
     asks: Entity<crate::ask_card::AskCards>,
@@ -1151,7 +1150,7 @@ impl ConversationView {
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),
             typing: Default::default(),
-            chat: Default::default(),
+            chats_shown: BTreeSet::new(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
             _watch: watch,
@@ -1289,11 +1288,6 @@ impl ConversationView {
     /// A run of tool calls and thinking is one line: the run's first row draws it, and the other rows have no height
     /// until the run opens.
     fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let row = self.render_plain_item_at(ix, window, cx);
-        self.with_chat(ix, row)
-    }
-
-    fn render_plain_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if ix == self.seen_items.len() {
             return self.tail_row(window, cx);
         }
@@ -1572,7 +1566,7 @@ impl ConversationView {
         if moved {
             self.clear_timeout_notice();
         }
-        if moved | self.close_empty_widgets() | self.sync_name() | self.sync_share() | self.sync_proposals() | self.sync_chat() {
+        if moved | self.close_empty_widgets() | self.sync_name() | self.sync_share() | self.sync_proposals() {
             cx.notify();
         }
     }
@@ -1610,9 +1604,6 @@ impl ConversationView {
         }
         self.history.reset();
         self.stop_typing(cx);
-        if let Some(share) = self.chat_target() {
-            return self.send_chat(share, message, window, cx);
-        }
         if let Some(command) = shell_command(&message) {
             let with = if !self.files.is_empty() { Some("files") } else { (!self.quotes.is_empty()).then_some("quotes") };
             if let Some(with) = with {
@@ -3035,7 +3026,8 @@ impl ConversationView {
                     .flex_none()
                     .items_center()
                     .gap(z(space::HAIR))
-                    .children(shared.map(|share| self.share_chip(&share, cx)))
+                    .children(shared.as_ref().map(|share| self.chat_button(share, cx)))
+                    .children(shared.as_ref().map(|share| self.share_chip(share, cx)))
                     .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
@@ -3083,7 +3075,7 @@ impl ConversationView {
             return false;
         }
         let empty = daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty()));
-        empty && !live(view) && self.asks.read(cx).is_empty() && !self.has_proposal_rows() && !self.has_chat_rows()
+        empty && !live(view) && self.asks.read(cx).is_empty() && !self.has_proposal_rows()
     }
 
     /// The left of the line under the composer while it holds a `!` command: where it runs and when the agent sees it.
@@ -3301,12 +3293,7 @@ impl ConversationView {
             .children(self.quote_cards(cx))
             .children(self.file_chips(cx))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
-            .child(control_row(
-                self.attach_button(can_write, cx),
-                self.chat_switch(cx),
-                (!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)),
-                self.send_button(view, can_write, cx).into_any_element(),
-            ))
+            .child(control_row(self.attach_button(can_write, cx), (!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)), self.send_button(view, can_write, cx).into_any_element()))
     }
 
     /// One square in one place for send and stop. It takes the ink's fill, which stands out on either theme, only
@@ -4362,14 +4349,13 @@ impl Render for ConversationView {
             self.queue_or_send(window, cx);
         }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        let placeholder = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| queue::placeholder(&c.view))).map(|words| if self.chat.on { self.chat_placeholder() } else { words });
+        let placeholder = daemon::with_conversation(&self.session, &self.agent, |c| c.map(|c| queue::placeholder(&c.view)));
         if let Some(words) = placeholder.filter(|words| *words != self.placeholder) {
             self.placeholder.clone_from(&words);
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
         }
         self.sync_list();
         self.sync_proposals();
-        self.sync_chat();
         self.refresh_find(cx);
         self.leave_hidden_tracker(window, cx);
         let padding = self.lane_padding();
@@ -4383,8 +4369,7 @@ impl Render for ConversationView {
             return div().id("conversation-view").size_full().children(note).into_any_element();
         };
         let agent = view["agent"].as_str().unwrap_or_default();
-        let guest_empty =
-            self.guest.is_some() && daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty())) && !self.has_proposal_rows() && !self.has_chat_rows();
+        let guest_empty = self.guest.is_some() && daemon::with_conversation(&self.session, &self.agent, |c| c.is_some_and(|c| c.items.is_empty())) && !self.has_proposal_rows();
         let body: AnyElement = if guest_empty {
             div().id("conversation-guest-empty").flex_1().min_h_0().child(ui::empty_state("Nothing has been said yet", None)).into_any_element()
         } else if agent.is_empty() {
@@ -5128,7 +5113,7 @@ mod tests {
             use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
             let control = |name: &'static str| div().debug_selector(move || name.into()).w(px(40.0)).h(px(20.0)).into_any_element();
             let send = div().debug_selector(|| "send".into()).size(px(super::SEND)).into_any_element();
-            div().w(px(480.0)).child(super::control_row(control("attach"), None, Some(control("model")), send))
+            div().w(px(480.0)).child(super::control_row(control("attach"), Some(control("model")), send))
         }
     }
 
