@@ -2672,6 +2672,8 @@ impl ConversationView {
         let (item, asked) = (item.to_owned(), request.to_owned());
         cx.subscribe(&card, move |this, _, event: &QuestionCardEvent, cx| {
             match event {
+                // Nothing is picked. The daemon takes empty answers as an answer, and a guest's as a decline.
+                QuestionCardEvent::Answered(answers) if answers.merged().is_empty() => return,
                 QuestionCardEvent::Answered(answers) => {
                     this.questions.remove(&asked);
                     this.answer(json!({ "request": asked, "answers": answers.merged() }), cx);
@@ -6854,6 +6856,32 @@ mod tests {
         assert_eq!(answers(&view, cx).expect("the card")["Store"], ["Store B"]);
         assert!(key(&view, cx, "enter"));
         assert!(answers(&view, cx).unwrap_or_default().is_empty(), "Enter answers the one question");
+    }
+
+    /// The daemon takes empty answers as an answer, and a guest's empty answers decline.
+    #[gpui::test]
+    fn enter_with_nothing_picked_sends_nothing_and_keeps_the_card(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = ask_view(cx, "s-ask-empty-test", json!([question("Store", false)]));
+        let card = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.questions.get("r1").map(|card| card.entity_id()));
+        let first = card(cx).expect("the card");
+        assert!(key(&view, cx, "enter"));
+        assert_eq!(card(cx), Some(first), "an answer sent would have taken the card away");
+
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = sent.clone();
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| view.guest = Some("Priya".into()));
+            cx.subscribe(&view, move |_, event: &super::ConversationViewEvent, _| {
+                if let super::ConversationViewEvent::GuestAnswer { allow, answers, .. } = event {
+                    seen.borrow_mut().push((*allow, answers.clone()));
+                }
+            })
+            .detach();
+        });
+        assert!(key(&view, cx, "enter"));
+        assert!(sent.borrow().is_empty(), "a guest's Enter declines nothing");
+        assert!(key(&view, cx, "2") && key(&view, cx, "enter"));
+        assert_eq!(sent.borrow().as_slice(), [(true, [("Store".to_owned(), vec!["Store B".to_owned()])].into())]);
     }
 
     /// t-uld14ueb: Skip question (S or the link) leaves the shown question out of the answers and goes on; the

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Enter on an agent's question in the Conversation View with nothing picked no longer sends an empty answer. The card stays until you pick or type an answer, or press **Decline**. For a guest of a shared conversation, that Enter declined the question.
+
 ### Notifications
 
 #### Features
