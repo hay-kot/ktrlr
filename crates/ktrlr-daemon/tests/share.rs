@@ -6395,6 +6395,67 @@ fn after_a_restart_a_queued_prompt_waits_for_the_earlier_mode_of_an_agent_left_i
     assert!(args.lines().last().is_some_and(|launch| !launch.contains("bypassPermissions")), "{args}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_waits_for_the_earlier_mode_when_the_host_leaves_skip_during_its_snapshot() {
+    let stub = format!("#!/bin/sh\nprintf 'launched %s\\n' \"$*\" >> \"$0.in\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    let mut s = DocumentShare::start_stub(&stub);
+    let share = s.create(None)["id"].as_str().unwrap().to_owned();
+    s.conn.call("conversation.send", json!({"session": s.session, "text": "first"})).unwrap();
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] == "blocked");
+    s.host.answer(&mut s.conn, &s.session);
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] == "idle");
+    let kept = s.host.paths.data_home.join("turn-changes").join(&s.session).join("claude.json");
+    wait_for("the snapshot of the first turn", || std::fs::read_to_string(&kept).is_ok_and(|turns| !turns.contains(r#""open":"#)));
+    s.conn.call("share.level", json!({"share": share, "level": "skip"})).unwrap();
+    share_until(&mut s.conn, &share, |v| v["skip_state"] == "on");
+
+    let (checkout, gate) = (s.host.dir.path().join("shop"), s.host.dir.path().join("gate"));
+    let held = format!("if mkdir '{0}' 2>/dev/null; then n=0; while [ ! -e '{0}.go' ] && [ $n -lt 2400 ]; do n=$((n + 1)); sleep 0.05; done; fi; cat", gate.display());
+    test_support::git(&checkout, &["config", "filter.waits.clean", &held]);
+    std::fs::write(checkout.join(".git/info/attributes"), "a.txt filter=waits\n").unwrap();
+    std::fs::write(checkout.join("a.txt"), "here before\n").unwrap();
+    s.conn.call("conversation.queue", json!({"session": s.session, "id": "q-1", "text": "written at Skip"})).unwrap();
+    wait_for("the snapshot of the queued prompt", || gate.exists());
+    s.conn.call("share.level", json!({"share": share, "level": "editors"})).unwrap();
+    std::fs::write(gate.with_extension("go"), "").unwrap();
+
+    conversation_until(&mut s.conn, &s.session, |v| v["queue"].as_array().is_some_and(|q| q.len() == 1));
+    assert!(!s.host.agent_input().contains("written at Skip"), "claude read it in Bypass: {}", s.host.agent_input());
+    s.host.set_clock(T0 + 30_000);
+    wait_for("the prompt goes to a claude started in its earlier mode", || s.host.agent_input().contains("written at Skip"));
+    let input = s.host.agent_input();
+    let launches: Vec<&str> = input.split("launched ").skip(1).collect();
+    assert!(launches.len() == 2 && launches[1].contains("written at Skip"), "{input}");
+    assert!(!launches[1].contains("bypassPermissions") && !launches[1].contains(" --dangerously-skip-permissions"), "{input}");
+    assert_eq!(input.matches("written at Skip").count(), 1, "it went once: {input}");
+}
+
+#[test]
+fn a_claude_started_after_the_one_at_skip_ended_owes_no_earlier_mode() {
+    let stub = format!("#!/bin/sh\nprintf 'launched %s\\n' \"$*\" >> \"$0.in\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    let mut s = DocumentShare::start_stub(&stub);
+    let share = s.create(None)["id"].as_str().unwrap().to_owned();
+    s.conn.call("conversation.send", json!({"session": s.session, "text": "first"})).unwrap();
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] == "blocked");
+    s.host.answer(&mut s.conn, &s.session);
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] == "idle");
+    s.conn.call("share.level", json!({"share": share, "level": "skip"})).unwrap();
+    share_until(&mut s.conn, &share, |v| v["skip_state"] == "on");
+    s.conn.call("share.level", json!({"share": share, "level": "editors"})).unwrap();
+    let held = s.conn.call("conversation.queue", json!({"session": s.session, "id": "q-1", "text": "held at Skip"})).unwrap();
+    assert_eq!(held["queue"].as_array().unwrap().len(), 1, "claude did not confirm its earlier mode: {held}");
+
+    s.conn.call("session.stop", json!({"session": s.session})).unwrap();
+    s.conn.call("session.start", json!({"session": s.session})).unwrap();
+    s.conn.call("conversation.queue_send", json!({"session": s.session, "id": "q-1"})).unwrap();
+    wait_for("the prompt goes to the new claude", || s.host.agent_input().contains("held at Skip"));
+    let input = s.host.agent_input();
+    let launches: Vec<&str> = input.split("launched ").skip(1).collect();
+    assert!(launches.len() == 2 && launches[1].contains("held at Skip"), "{input}");
+    assert!(!launches[1].contains("bypassPermissions") && !launches[1].contains(" --dangerously-skip-permissions"), "{input}");
+}
+
 #[test]
 fn a_host_pick_that_claude_never_confirms_holds_the_queue_and_starts_claude_again_in_the_pick() {
     let stub = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));

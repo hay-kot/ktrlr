@@ -310,6 +310,15 @@ fn drop_row(inner: &Inner, state: &mut State, key: &ConvKey) {
     state.shares.restores.remove(key);
 }
 
+/// A process of `key` started in the stored mode, so what the one before it owed is settled. claude reports its mode only with its first
+/// message, which would wait for that report.
+pub(crate) fn launched_in_own_mode(inner: &Inner, state: &mut State, key: &ConvKey) {
+    if owes_earlier_mode(state, key) {
+        drop_row(inner, state, key);
+        changed(state, shares_of(state, key));
+    }
+}
+
 /// Gives the agent of `key` back its earlier mode, unless a live share is still at Skip. The stored mode is written straight, past the checks
 /// of `conversation.mode`, which refuses a terminal view, a closed row and a running codex turn.
 pub(crate) fn restore_owed(inner: &Arc<Inner>, key: &ConvKey) {

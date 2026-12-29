@@ -3349,9 +3349,10 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
             queue::deliver_next(inner, &slot.key);
             return view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Became::Queued(queued)));
         }
-        // The queue's own prompts looked for a turn before the snapshot too, and a person's send, Send now or the queue can begin one in it.
+        // The queue's own prompts looked before the snapshot too. A person's send, Send now or the queue can begin a turn in it, and a share
+        // can leave Skip.
         if let Sender::Queue { prompt } = sender
-            && queue::turn_takes_no_prompt(&state, &slot.key)
+            && (queue::turn_takes_no_prompt(&state, &slot.key) || queue::owes_mode(&state, &slot.key) || (ticket.is_some() && queue::owes_mode_to_editors(&state, &slot.key)))
         {
             queue::wait_again(&mut state, &slot.key, prompt)?;
             return view_of(&state, &slot.key, agent.as_str(), false).map(|view| (view, Became::Queued(prompt.to_owned())));
@@ -4545,6 +4546,7 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     let (session, command) = (&slot.session, slot.command.as_str());
     crate::agent_trust::trust_for_claude(inner, slot.identity.as_ref(), std::path::Path::new(&session.path));
     let settings = launch_settings(inner, key, &slot.agent);
+    let in_skip_mode = settings.mode.is_some() && settings.mode == agent.adapter().skip_mode();
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
@@ -4621,6 +4623,9 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
         conversation.asking.clear();
         conversation.replaying = false;
         conversation.refresh_activity();
+        if !in_skip_mode {
+            crate::share::skip::launched_in_own_mode(inner, &mut state, key);
+        }
     }
     start_host_probe(inner, key);
     for record in &opening {

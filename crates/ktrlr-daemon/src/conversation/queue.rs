@@ -115,7 +115,7 @@ pub(super) fn wait_again(state: &mut crate::State, key: &ConvKey, id: &str) -> R
     // Not `put_first`: the messages the person sent meanwhile came after this prompt was on its way. The prompt waits already, so a
     // failure here is no failed write.
     if let Err(e) = state.sessions.queue_reorder(&key.session, &key.agent, &[id.to_owned()]) {
-        tracing::warn!(conversation = %key.address(), "cannot put a prompt that waits for the running turn first in the queue: {e}");
+        tracing::warn!(conversation = %key.address(), "cannot put a prompt that waits again first in the queue: {e}");
     }
     publish_changed(state, key);
     Ok(())
