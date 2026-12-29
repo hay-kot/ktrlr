@@ -88843,7 +88843,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -88899,6 +88899,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -88957,6 +88964,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
@@ -89947,7 +89961,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -90003,6 +90017,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -90061,6 +90082,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
@@ -91056,7 +91084,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -91112,6 +91140,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -91170,6 +91205,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
@@ -92278,7 +92320,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -92334,6 +92376,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -92392,6 +92441,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
@@ -93046,7 +93102,7 @@
                 "type": "array"
               },
               "chat": {
-                "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+                "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
                 "items": {
                   "$ref": "#/$defs/ChatLineView"
                 },
@@ -93102,6 +93158,13 @@
               "name": {
                 "description": "The name this guest joined under: the host shows it.",
                 "type": "string"
+              },
+              "parts": {
+                "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "path": {
                 "anyOf": [
@@ -93160,6 +93223,13 @@
                   "$ref": "#/$defs/Item"
                 },
                 "type": "array"
+              },
+              "session_name": {
+                "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/JoinedState"
@@ -95378,7 +95448,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -95434,6 +95504,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -95492,6 +95569,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"
@@ -101841,7 +101925,7 @@
             "type": "array"
           },
           "chat": {
-            "description": "The chat lines the host sent after this guest was let in, oldest first, at most 200.",
+            "description": "The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.",
             "items": {
               "$ref": "#/$defs/ChatLineView"
             },
@@ -101897,6 +101981,13 @@
           "name": {
             "description": "The name this guest joined under: the host shows it.",
             "type": "string"
+          },
+          "parts": {
+            "description": "What the share holds, as words: `agent`, `chat`, `people`. Absent from a host older than this field, whose shares hold those three.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "anyOf": [
@@ -101955,6 +102046,13 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "session_name": {
+            "description": "What the shared session is called on the host, one clean line. Absent from a host older than this field.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/JoinedState"

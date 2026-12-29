@@ -235,6 +235,7 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
             Err(e) => tracing::error!(error = %e, "cannot serialize a session"),
         }
         state.live.published.insert(session.id.clone(), current.clone());
+        crate::share::session_named(state, &session.id, &session.name);
     }
     current
 }

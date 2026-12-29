@@ -273,11 +273,13 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         }
     };
     let brake = crate::conversation::brake_why(&state, &key);
+    let session_name = state.sessions.get(&conversation.session).ok().and_then(|session| ::share::wire::clean_session(&session.name)).unwrap_or_default();
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
             id: id.clone(),
             session: conversation.session.clone(),
+            session_name,
             conversation: held,
             agent,
             program: conversation.agent.clone(),
@@ -312,6 +314,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             chat: std::collections::VecDeque::new(),
             chat_rates: std::collections::HashMap::new(),
             host_lines: 0,
+            chat_count: 0,
         },
     );
     publish_all(&mut state, [id.clone()]);
@@ -586,7 +589,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
         return Err(conflict(format!("the invite link this guest came by is off, out of time or replaced, so share {id} does not let it in"))
             .hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
-    let (program, ends_at, history) = (hosted.program.clone(), hosted.ends_at, hosted.history);
+    let (program, ends_at, history, about) = (hosted.program.clone(), hosted.ends_at, hosted.history, hosted.about());
     let brake_holds = hosted.brake.is_ok();
     let guest = hosted
         .guests
@@ -611,6 +614,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
         role: Some(roles::wire_role(role)),
         can: roles::can_of(role, brake_holds),
     });
+    out.push(about);
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {
         super::queue_images(out, item, &sources);
@@ -618,6 +622,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     guest.state = ShareGuestState::Allowed;
     let room = guest.from_link.clone();
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };
+    guest.chat_from = if history { 0 } else { hosted.chat_count };
     hosted.working = working(status);
     hosted.link_guest_allowed(room.as_deref());
     hosted.tell_all_to(input.guest);

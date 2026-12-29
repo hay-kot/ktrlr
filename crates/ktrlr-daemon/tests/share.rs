@@ -4461,24 +4461,29 @@ fn chat_goes_between_the_host_and_a_guest_and_never_reaches_the_agent_or_a_propo
 }
 
 #[test]
-fn a_guest_let_in_after_a_line_was_sent_never_sees_it_and_hears_the_next_one() {
+fn a_guest_let_in_late_reads_the_earlier_chat_and_the_sessions_name() {
     let mut p = joined_pair("Ann");
-    p.live("Ann");
+    let (_, live) = p.live("Ann");
+    let name = p.hconn.call("session.show", json!({"session": p.shared})).unwrap()["name"].as_str().unwrap().to_owned();
+    assert!(!name.is_empty());
+    let named = joined_until(&mut p.gconn, &p.joined, |v| v["session_name"] == json!(name));
+    assert_eq!(named["parts"], json!(["agent", "chat", "people"]), "{live}");
     p.hconn.call("share.chat", json!({"share": p.share, "text": "first"})).unwrap();
 
     let invited = p.hconn.call("share.invite", json!({"share": p.share})).unwrap();
     let (mut late, id) = p.host.join(&mut p.hconn, &invited, "Bo");
     p.hconn.call("share.allow", json!({"share": p.share, "guest": id})).unwrap();
     late.welcomed_and_snapshot();
+    let heard = late.heard_until(|m| matches!(m, HostMsg::ChatHistory { .. }));
+    let Some(HostMsg::ChatHistory { lines }) = heard.last() else { panic!("a history: {heard:?}") };
+    assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["first"]);
     p.hconn.call("share.chat", json!({"share": p.share, "text": "second"})).unwrap();
-    let heard = late.heard_until(|m| matches!(m, HostMsg::Chat { line } if line.text == "second"));
-    let lines: Vec<&str> = heard.iter().filter_map(|m| if let HostMsg::Chat { line } = m { Some(line.text.as_str()) } else { None }).collect();
-    assert_eq!(lines, ["second"], "{heard:?}");
+    late.heard_until(|m| matches!(m, HostMsg::Chat { line } if line.text == "second"));
 
-    let host_view = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
-    assert_eq!(chat_texts(&host_view), ["0:first", "0:second"], "the host keeps both");
+    p.hconn.call("session.update", json!({"id": p.shared, "name": "address-form"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["session_name"] == "address-form");
     let early = joined_until(&mut p.gconn, &p.joined, |v| chat_texts(v).len() == 2);
-    assert_eq!(chat_texts(&early), ["0:first", "0:second"]);
+    assert_eq!(chat_texts(&early), ["0:first", "0:second"], "a guest that was there hears each line once");
 }
 
 #[test]

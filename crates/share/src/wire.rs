@@ -52,6 +52,17 @@ pub fn clean_chat_text(text: &str) -> String {
         .collect()
 }
 
+/// The longest session name a guest is told, in characters. The host cuts a longer one.
+pub const MAX_SESSION_CHARS: usize = 120;
+
+/// A session's name as a guest may read it: one line, without the marks `clean_chat_text` drops, cut to `MAX_SESSION_CHARS`. None when
+/// nothing of it shows.
+pub fn clean_session(name: &str) -> Option<String> {
+    let line = clean_chat_text(name).split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().take(MAX_SESSION_CHARS).collect();
+    (!is_blank(&line)).then_some(line)
+}
+
 /// The most line breaks a chat line keeps; later ones read as spaces, so one line cannot fill a screen with empty rows.
 pub const MAX_CHAT_BREAKS: usize = 10;
 
@@ -220,9 +231,22 @@ pub enum HostMsg {
     Typing {
         who: Vec<Typist>,
     },
-    /// A line of chat, sent to every allowed guest, the sender included. A guest sees only the lines sent after it was let in.
+    /// A line of chat, sent to every allowed guest, the sender included. The lines before it come in `ChatHistory`.
     Chat {
         line: ChatLine,
+    },
+    /// The chat so far, oldest first, for a guest that was let in, came back or fell behind: it replaces the lines the guest holds. A guest
+    /// that does not know this frame skips it and has the lines sent from then on.
+    ChatHistory {
+        lines: Vec<ChatLine>,
+    },
+    /// What the share is called and which parts it has, for a guest that was let in, and again when either changes. A guest that does not
+    /// know this frame skips it.
+    About {
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        parts: Vec<SharePart>,
     },
 }
 
@@ -256,6 +280,17 @@ pub enum Role {
     Other,
 }
 
+/// One thing a share holds, which a guest's window has a row for. A newer host may list one this build does not know; it reads as `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharePart {
+    Agent,
+    Chat,
+    People,
+    #[serde(other)]
+    Other,
+}
+
 /// One thing a guest may send or do. A newer host may list a capability this build does not know; it reads as `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,7 +317,7 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 13] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
+const HOST_MSG_TYPES: [&str; 15] = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about"];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -665,6 +700,41 @@ mod tests {
         assert_eq!(frame, json!({"type": "chat", "id": "c-1", "text": "hi"}));
         assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), guest);
         assert!(guest.validate().is_ok());
+    }
+
+    #[test]
+    fn the_earlier_chat_and_what_the_share_is_round_trip_and_an_older_guest_skips_them() {
+        let line = ChatLine { id: "c-1".into(), from: 2, name: "Alex".into(), text: "hi".into(), at: 7 };
+        let history = HostMsg::ChatHistory { lines: vec![line] };
+        let frame = serde_json::to_value(&history).unwrap();
+        assert_eq!(frame, json!({"type": "chat_history", "lines": [{"id": "c-1", "from": 2, "name": "Alex", "text": "hi", "at": 7}]}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(history));
+
+        let about = HostMsg::About { session: "address-form".into(), parts: vec![SharePart::Agent, SharePart::Chat, SharePart::People] };
+        let frame = serde_json::to_value(&about).unwrap();
+        assert_eq!(frame, json!({"type": "about", "session": "address-form", "parts": ["agent", "chat", "people"]}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(about));
+        let newer = json!({"type": "about", "session": "x", "parts": ["agent", "whiteboard"], "extra": 1});
+        assert_eq!(HostMsg::from_frame(newer).unwrap(), Some(HostMsg::About { session: "x".into(), parts: vec![SharePart::Agent, SharePart::Other] }));
+
+        // What v0.1.355 knows. It reads any other type as a frame to skip, which `from_frame` still does.
+        let before = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
+        assert!(HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about"], "both are new types, so an older guest skips them");
+        assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
+    }
+
+    #[test]
+    fn the_longest_chat_history_fits_one_frame() {
+        let line = ChatLine { id: "i".repeat(MAX_PROPOSAL_ID_CHARS), from: 255, name: "\u{1F600}".repeat(MAX_NAME_CHARS), text: "\"".repeat(MAX_CHAT_BYTES), at: u64::MAX };
+        let bytes = serde_json::to_vec(&HostMsg::ChatHistory { lines: vec![line; 200] }).unwrap().len();
+        assert!(bytes < crate::MAX_FRAME as usize, "{bytes} bytes");
+    }
+
+    #[test]
+    fn a_session_name_is_one_clean_line_of_a_limited_length() {
+        assert_eq!(clean_session(" address\n form\u{202e} \u{7}").as_deref(), Some("address form"));
+        assert_eq!(clean_session(&"x".repeat(500)).unwrap().chars().count(), MAX_SESSION_CHARS);
+        assert_eq!(clean_session(" \u{200b}\n"), None);
     }
 
     #[test]

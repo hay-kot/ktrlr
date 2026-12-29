@@ -85,6 +85,8 @@ pub struct Entry {
     pub waiting: usize,
     /// Guests who ask to get in.
     pub asking: usize,
+    /// What the share holds, in the order of `Part::ALL`.
+    pub parts: Vec<Part>,
     /// Chat lines the person has not seen.
     pub unread: usize,
     /// Over, or its link is down.
@@ -126,6 +128,7 @@ fn hosted_entry(share: &Share, facts: impl Fn(&str) -> Option<SessionFacts>) -> 
         icon: PaneAgent::of(&share.agent, Some(&share.agent), None).and_then(|a| a.icon()),
         waiting: share.waiting_messages(),
         asking: share.asking(),
+        parts: Part::ALL.to_vec(),
         unread: 0,
         faded: false,
     }
@@ -136,12 +139,13 @@ fn joined_entry(view: &JoinedView) -> Entry {
     Entry {
         id: view.qualified_id(),
         machine: machine_of(&view.machine),
-        name: "Shared conversation".to_owned(),
+        name: view.session_title(),
         group: grouped(view.host_name(), &view.machine),
         icon: PaneAgent::of(&agent, Some(&agent), None).and_then(|a| a.icon()),
         agent,
         waiting: 0,
         asking: 0,
+        parts: Part::ALL.into_iter().filter(|part| view.has_part(part.word())).collect(),
         unread: 0,
         faded: view.state != JoinedState::Live,
     }
@@ -211,7 +215,7 @@ pub fn rows(entries: &[Entry], filter: &Filter, folded: &BTreeSet<String>) -> Ve
         let open = !folded.contains(&entry.id);
         rows.push(Row::Share { entry: entry.clone(), open });
         if open {
-            rows.extend(Part::ALL.into_iter().enumerate().map(|(i, part)| Row::Part { entry: entry.clone(), part, last: i + 1 == Part::ALL.len() }));
+            rows.extend(entry.parts.iter().enumerate().map(|(i, part)| Row::Part { entry: entry.clone(), part: *part, last: i + 1 == entry.parts.len() }));
         }
     }
     rows
@@ -646,6 +650,24 @@ mod tests {
         let entries = entries(Side::Joined, &shares(), &joined(), facts);
         let seen: Vec<(&str, &str, bool)> = entries.iter().map(|e| (e.group.as_str(), e.id.as_str(), e.faded)).collect();
         assert_eq!(seen, [("Sam", "local/sj-1", false), ("Sam", "local/sj-3", true), ("Jo", "local/sj-2", true)], "a share that still waits for the host has no row");
+    }
+
+    #[test]
+    fn a_joined_share_has_the_hosts_name_for_the_session_and_only_the_parts_it_holds() {
+        let mut joined = Joined::default();
+        let view = |id: &str, extra: serde_json::Value| {
+            let mut view = json!({ "id": id, "machine": "local", "state": "live", "host": "Sam", "agent": "claude", "name": "Me", "revision": 1, "created_at": 1 });
+            view.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            view
+        };
+        joined.apply("local", &view("sj-1", json!({ "session_name": "address-form", "parts": ["agent", "chat", "whiteboard"] })));
+        joined.apply("local", &view("sj-2", json!({})));
+        let entries = entries(Side::Joined, &Shares::default(), &joined, facts);
+        assert_eq!(
+            words(&rows(&entries, &Filter::default(), &BTreeSet::new())),
+            ["# Sam", "address-form", "- claude", "- Chat", "Shared conversation", "- claude", "- Chat", "- People"],
+            "an older host sends neither: its share has the plain name and every part"
+        );
     }
 
     #[test]

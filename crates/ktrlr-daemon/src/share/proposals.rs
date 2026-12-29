@@ -195,12 +195,16 @@ impl Hosted {
         }
     }
 
-    /// One guest hears every proposal it may see: when it is let in, and when it gets the conversation again after it fell behind.
+    /// One guest hears where the share stands -- every proposal it may see and the earlier chat: when it is let in, when it comes back, and when it gets the conversation again after it fell behind.
     pub(super) fn tell_all_to(&self, guest: u8) {
         let Some(guest) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         let Some(out) = &guest.out else { return };
         for proposal in self.proposals.iter().filter(|p| p.seq >= guest.proposals_from) {
             out.push(wire_of(&proposal.view, guest.id));
+        }
+        let lines = self.chat_since(guest.chat_from);
+        if !lines.is_empty() {
+            out.push(HostMsg::ChatHistory { lines });
         }
     }
 

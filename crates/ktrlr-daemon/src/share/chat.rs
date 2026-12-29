@@ -97,6 +97,13 @@ impl Hosted {
         Ok(())
     }
 
+    /// The kept lines from line `from` on, counted since the share began: what a guest that was let in, or came back, may read.
+    pub(super) fn chat_since(&self, from: u64) -> Vec<ChatLine> {
+        let dropped = self.chat_count - self.chat.len() as u64;
+        let skip = usize::try_from(from.saturating_sub(dropped)).unwrap_or(usize::MAX);
+        self.chat.iter().skip(skip).cloned().collect()
+    }
+
     fn add_line(&mut self, line: ChatLine) {
         for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed) {
             if let Some(out) = &guest.out {
@@ -104,6 +111,7 @@ impl Hosted {
             }
         }
         self.chat.push_back(line);
+        self.chat_count += 1;
         while self.chat.len() > KEPT_LINES {
             self.chat.pop_front();
         }

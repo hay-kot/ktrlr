@@ -13,7 +13,7 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, Typist};
+use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, Typist};
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
@@ -29,7 +29,7 @@ use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, chat, roles};
+use super::{Engine, ShareClock, Shares, about, chat, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -182,8 +182,15 @@ pub(crate) enum Event {
     },
     /// Who the host says is typing now, the host and the guests, this guest included.
     Typing(Vec<Typist>),
-    /// A line of chat the host sent after this guest was let in, the guest's own included.
+    /// A line of chat, the guest's own included.
     Chat(ChatLine),
+    /// The chat so far, in place of the lines held.
+    ChatHistory(Vec<ChatLine>),
+    /// What the session is called and which parts the share has.
+    About {
+        session: Option<String>,
+        parts: Vec<SharePart>,
+    },
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -608,7 +615,10 @@ pub(super) struct Joined {
     /// Whether the last typing frame this guest sent said `on`, and when the last `on` went out on the share clock.
     typing_on: bool,
     typing_sent_at: Option<u64>,
-    /// The chat lines that arrived while this share was joined, oldest first, at most `chat::KEPT_LINES`. The host never replays earlier ones.
+    /// The session's name on the host and the parts of the share. None and empty from a host that does not send them.
+    session_name: Option<String>,
+    parts: Vec<SharePart>,
+    /// The chat lines the host let this guest read, oldest first, at most `chat::KEPT_LINES`.
     chat: Vec<ChatLineView>,
     /// When this guest's own lines went out, so that a local caller cannot spend the link's frame budget on chat.
     chat_rate: chat::Rate,
@@ -647,6 +657,19 @@ fn clean_chat_line(line: ChatLine) -> Option<ChatLine> {
     Some(ChatLine { name: shown(name), text, ..line })
 }
 
+/// The newest `chat::KEPT_LINES` of a chat history, each held to the same limits as a live line and each id of a writer once.
+fn clean_history(lines: Vec<ChatLine>) -> Vec<ChatLine> {
+    let too_many = lines.len().saturating_sub(chat::KEPT_LINES);
+    // Not `collect`: it reuses the room of the host's list, which can be a whole frame long.
+    let mut kept: Vec<ChatLine> = Vec::new();
+    for line in lines.into_iter().skip(too_many).filter_map(clean_chat_line) {
+        if !kept.iter().any(|held| held.from == line.from && held.id == line.id) {
+            kept.push(line);
+        }
+    }
+    kept
+}
+
 fn shown(text: String) -> String {
     text.chars().take(MAX_SHOWN_CHARS).collect()
 }
@@ -676,6 +699,8 @@ impl Joined {
             typing: Vec::new(),
             typing_on: false,
             typing_sent_at: None,
+            session_name: None,
+            parts: Vec::new(),
             chat: Vec::new(),
             chat_rate: chat::Rate::default(),
             role_note: None,
@@ -711,6 +736,8 @@ impl Joined {
             role: self.role,
             can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
             typing: self.typing.clone(),
+            session_name: self.session_name.clone(),
+            parts: self.parts.iter().filter_map(|part| about::part_word(*part)).map(str::to_owned).collect(),
             chat: self.chat.clone(),
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
@@ -809,6 +836,19 @@ impl Joined {
                 if self.chat.len() > chat::KEPT_LINES {
                     self.chat.remove(0);
                 }
+            }
+            Event::ChatHistory(lines) => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                self.chat = lines.iter().map(chat::view_of).collect();
+            }
+            Event::About { session, parts } => {
+                if !self.welcomed || (self.session_name == session && self.parts == parts) {
+                    return Applied::Ignored;
+                }
+                self.session_name = session;
+                self.parts = parts;
             }
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
@@ -1717,16 +1757,16 @@ fn plausible_end(ends_at: Option<u64>, now: u64) -> Option<u64> {
     ends_at.filter(|&at| at > now && at <= now.saturating_add(MAX_ENDS_AHEAD_MS))
 }
 
-/// Each capability once, in a list of its own. A host can repeat one until the frame is full, and the guest keeps the list and names every
+/// Each entry once, in a list of its own: the capabilities or the parts. A host can repeat one until the frame is full, and the guest keeps the list and names every
 /// entry in each view of the share.
-fn each_once(listed: Vec<Can>) -> Vec<Can> {
-    let mut can = Vec::new();
+fn each_once<T: PartialEq>(listed: Vec<T>) -> Vec<T> {
+    let mut once = Vec::new();
     for one in listed {
-        if !can.contains(&one) {
-            can.push(one);
+        if !once.contains(&one) {
+            once.push(one);
         }
     }
-    can
+    once
 }
 
 /// Answers the event that ends the share, if the message is one.
@@ -1776,6 +1816,10 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             if let Some(line) = clean_chat_line(line) {
                 session.emit(Event::Chat(line)).await;
             }
+        }
+        HostMsg::ChatHistory { lines } if progress.welcomed => session.emit(Event::ChatHistory(clean_history(lines))).await,
+        HostMsg::About { session: name, parts } if progress.welcomed => {
+            session.emit(Event::About { session: ::share::wire::clean_session(&name), parts: each_once(parts) }).await;
         }
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
@@ -1827,6 +1871,8 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Ends { .. }
         | HostMsg::Typing { .. }
         | HostMsg::Chat { .. }
+        | HostMsg::ChatHistory { .. }
+        | HostMsg::About { .. }
         | HostMsg::Role { .. } => {}
     }
     None
@@ -2322,6 +2368,44 @@ mod tests {
         assert_eq!((shown[0].from, shown[0].name.as_str()), (0, "Priya"));
         joined.apply(Event::Ended(JoinedEndReason::Stopped), 6);
         assert_eq!(joined.view(7).chat.len(), 200, "what was said stays readable after the end");
+    }
+
+    #[test]
+    fn a_chat_history_takes_the_place_of_the_lines_held_and_a_live_line_follows_it() {
+        let history = |lines: &[(&str, &str)]| Event::ChatHistory(lines.iter().map(|(id, text)| line(id, 0, text)).collect());
+        let mut early = joined();
+        assert_eq!(early.apply(history(&[("a", "too early")]), 1), Applied::Ignored);
+        assert_eq!(early.apply(Event::About { session: Some("x".into()), parts: Vec::new() }, 1), Applied::Ignored);
+
+        let mut joined = chat_joined();
+        joined.apply(Event::Chat(line("c2", 0, "two")), 4);
+        joined.apply(history(&[("c1", "one"), ("c2", "two"), ("c3", "missed")]), 5);
+        joined.apply(Event::Chat(line("c4", 0, "four")), 6);
+        assert_eq!(joined.view(7).chat.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["one", "two", "missed", "four"]);
+    }
+
+    #[test]
+    fn a_hostile_chat_history_or_name_is_cut_cleaned_and_kept_in_little_room() {
+        let mut lines: Vec<ChatLine> = (0..5_000).map(|n| line(&format!("c{n}"), 0, "x")).collect();
+        lines.extend([line("bad id", 0, "x"), line("c4999", 0, "again"), line("long", 0, &"x".repeat(::share::wire::MAX_CHAT_BYTES + 1))]);
+        let Event::ChatHistory(kept) = first_event_after_welcome(HostMsg::ChatHistory { lines }) else { panic!("a history") };
+        assert_eq!((kept.len(), kept.last().unwrap().text.as_str()), (chat::KEPT_LINES - 3, "x"));
+        assert!(kept.capacity() < 1_000, "{} lines kept in room for {}", kept.len(), kept.capacity());
+
+        let parts = [SharePart::Chat, SharePart::Other].repeat(10_000);
+        let about = HostMsg::About { session: format!("a\u{202e}\n{}", "b".repeat(5_000)), parts };
+        let Event::About { session, parts } = first_event_after_welcome(about) else { panic!("an about") };
+        assert_eq!(session.unwrap().chars().count(), ::share::wire::MAX_SESSION_CHARS);
+        assert!(parts == [SharePart::Chat, SharePart::Other] && parts.capacity() < 100);
+    }
+
+    #[test]
+    fn a_host_older_than_the_name_and_the_history_leaves_both_out_of_the_view() {
+        let mut joined = chat_joined();
+        joined.apply(Event::Chat(line("c1", 0, "live")), 4);
+        let view = joined.view(5);
+        assert!(view.session_name.is_none() && view.parts.is_empty() && view.chat.len() == 1);
+        assert!(serde_json::to_value(&view).unwrap().get("parts").is_none());
     }
 
     #[test]

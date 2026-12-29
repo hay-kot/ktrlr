@@ -101,7 +101,13 @@ pub struct JoinedView {
     /// The names of the others typing now: never this guest's own.
     #[serde(default)]
     pub typing: Vec<String>,
-    /// The chat lines the host sent after this guest was let in, oldest first.
+    /// What the session is called on the host. Absent from an older host.
+    #[serde(default)]
+    pub session_name: Option<String>,
+    /// What the share holds, as the words of `tree::Part`. Empty from an older host, whose shares hold all this app shows.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    /// The chat lines this guest may read, oldest first.
     #[serde(default)]
     pub chat: Vec<super::chat::ChatLine>,
     /// This guest's place in the share, from the welcome: the chat line it sent has this `from`.
@@ -174,6 +180,14 @@ impl JoinedView {
     }
 
     /// The host's name as every screen shows it: cleaned, or "the host" while the welcome has not come.
+    pub fn session_title(&self) -> String {
+        self.session_name.as_deref().map(super::state::clean_message).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Shared conversation".to_owned())
+    }
+
+    pub fn has_part(&self, word: &str) -> bool {
+        self.parts.is_empty() || self.parts.iter().any(|part| part == word)
+    }
+
     pub fn host_name(&self) -> String {
         self.host.as_deref().map(clean_text).filter(|name| !name.is_empty()).unwrap_or_else(|| "the host".to_owned())
     }
