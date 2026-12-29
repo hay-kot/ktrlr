@@ -34,9 +34,6 @@ fn relative(path: &Path) -> String {
 
 // ---- Op names: the app and mods call only catalog ops ------------------------
 
-/// Methods the daemon serves outside the catalog (docs/ktrl-protocol.md, "Daemon methods").
-const PROTOCOL_METHODS: &[&str] = &["hello", "events.subscribe", "daemon.status", "daemon.stop"];
-
 /// Receivers that hold a herdr-core connection: their calls are core's methods, not daemon ops.
 const CORE_RECEIVERS: &[&str] = &["core.", "connected."];
 
@@ -80,7 +77,7 @@ fn daemon_call_names(text: &str) -> Vec<String> {
 
 #[test]
 fn the_app_and_mods_call_only_catalog_ops() {
-    let known: BTreeSet<String> = catalog_ops().into_iter().chain(PROTOCOL_METHODS.iter().map(|m| (*m).to_owned())).collect();
+    let known: BTreeSet<String> = catalog_ops().into_iter().chain(ktrlr_proto::DAEMON_PROTOCOL_METHODS.iter().map(|m| (*m).to_owned())).collect();
     let mut sources = Vec::new();
     files(&root().join("src"), &["rs"], &mut sources);
     files(&root().join("defaults"), &["js", "ts"], &mut sources);

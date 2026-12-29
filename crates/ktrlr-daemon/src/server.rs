@@ -9,14 +9,12 @@ use std::time::{Duration, Instant};
 
 use ktrlr_ops::agent::asks::{AskActor, AskActorKind};
 use ktrlr_ops::{Catalog, Effect};
-use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
+use ktrlr_proto::{DAEMON_PROTOCOL_METHODS, ErrorKind, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
 use crate::platform::{Listener, READ_POLL, Stream, peer_pid};
 use crate::{Caller, Daemon, Inner, lock};
-
-const DAEMON_METHODS: [&str; 5] = ["hello", "events.subscribe", "daemon.status", "daemon.stop", "daemon.surface"];
 
 /// How long a stopping daemon waits for calls that only read. A client gives the whole stop 5 s.
 const READS_GRACE: Duration = Duration::from_secs(1);
@@ -467,7 +465,7 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     inner.machines.owner.hello(params.client.as_deref(), params.channel.as_deref());
     let (owner, channel) = inner.machines.owner.owner();
-    let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
+    let mut methods: Vec<String> = DAEMON_PROTOCOL_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
     let result = HelloResult {
         // The client's own generation, inside the bridge window too: it reads the answer by that generation's rules.

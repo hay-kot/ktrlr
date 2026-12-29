@@ -33,6 +33,9 @@ pub const GENERATION: u32 = 1;
 /// Hayden's call (t-duqvynoj, `.hive/design-docs/2026-12-09-daemon-compatibility.html` section 7).
 pub const SUPPORTED_GENERATIONS: &[u32] = &[GENERATION];
 
+/// Daemon methods for connection setup, inspection and shutdown, outside the op catalog.
+pub const DAEMON_PROTOCOL_METHODS: &[&str] = &["hello", "events.subscribe", "daemon.status", "daemon.stop", "daemon.surface"];
+
 /// The longest line either side accepts, in bytes.
 pub const MAX_LINE: usize = 16 << 20;
 
