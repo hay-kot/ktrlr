@@ -286,6 +286,11 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
                 let by = asked_by(caller.as_ref(), client.as_deref(), device.as_deref());
                 fields.insert("by".to_owned(), json!(by));
             }
+            if VOUCHED_BY.contains(&method.as_str())
+                && let Some(fields) = params.as_object_mut()
+            {
+                vouch_for_caller(inner, caller.as_ref(), from_hub, fields);
+            }
             let outcome = dispatch(inner, caller.as_ref(), from_hub, &method, params);
             drop(running);
             if !matches!(outcome, Outcome::Stop) {
@@ -388,6 +393,20 @@ fn log_op(op: &OpLog, result: &Result<Value, RpcError>) {
 
 /// The ops whose `by` this edge writes, over anything the caller put there.
 const SETTLES_ASK: &[&str] = &["ask.answer", "ask.reply", "ask.cancel", "ask.withdraw"];
+
+/// Share ops whose effect depends on who called: an Editor a person made answers the agent, and only a person sets the level.
+const VOUCHED_BY: &[&str] = &["share.role", "share.level"];
+
+/// Writes `by`, who made the call, as this edge saw it: a caller never chooses it. A hub's `by` stands, since only the hub saw its caller;
+/// a hub too old to write one vouches for nobody, so the call counts as no person's.
+fn vouch_for_caller(inner: &Inner, caller: Option<&Caller>, from_hub: bool, fields: &mut serde_json::Map<String, Value>) {
+    use ktrlr_ops::agent::share::{ShareDecider, ShareDeciderKind};
+    if !from_hub {
+        fields.insert("by".to_owned(), json!(crate::share::caller_decider(&inner.state(), caller)));
+    } else if !fields.contains_key("by") {
+        fields.insert("by".to_owned(), json!(ShareDecider { kind: ShareDeciderKind::Other, name: "a call through an older hub".to_owned() }));
+    }
+}
 
 /// Who a call that settles an ask comes from: the app and the phone act for a person, a caller that proved its session is its
 /// agent, and everything else is unknown.

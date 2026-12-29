@@ -16,7 +16,7 @@ use core_client::watch::Change;
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
-use share::wire::{EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart};
+use share::wire::{Can, EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart};
 use share::{Code, EndpointConfig, Link, LinkError, Mailbox, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, websocket_builder};
 use test_support::wait_for;
@@ -267,6 +267,17 @@ impl Host {
             std::fs::remove_file(&decide_gap).unwrap();
             let (share, proposal) = marker.split_once(' ').unwrap();
             common::Conn::greeted(&socket).call("share.approve", json!({"share": share, "proposal": proposal})).unwrap();
+        }));
+        // The host lowers a guest in the gap between its answer arriving and the worker deciding it (the marker holds "share role").
+        let (answer_gap, socket) = (paths.data_home.join("answer-decide-gap"), paths.socket.clone());
+        options.before_answer_decide = Some(Arc::new(move || {
+            let Ok(marker) = std::fs::read_to_string(&answer_gap) else { return };
+            std::fs::remove_file(&answer_gap).unwrap();
+            let (share, guest, role) = {
+                let mut parts = marker.split(' ');
+                (parts.next().unwrap().to_owned(), parts.next().unwrap().parse::<u8>().unwrap(), parts.next().unwrap().to_owned())
+            };
+            common::Conn::greeted(&socket).call("share.role", json!({"share": share, "guest": guest, "role": role})).unwrap();
         }));
         let daemon = Daemon::open(options).unwrap();
         common::serve(&daemon, paths);
@@ -4278,7 +4289,11 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
     assert!(raised["editors"]["yes_by"].is_null() && raised["editors"]["unasked"].is_string(), "nobody said yes, so the app warns first: {raised}");
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Editor, .. }));
     let Some(HostMsg::Role { can, .. }) = heard.last() else { unreachable!() };
-    assert_eq!(*can, [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Chat, share::wire::Can::Typing], "claude is not a mode in which the agent asks, so Send stays off");
+    assert_eq!(
+        *can,
+        [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Chat, share::wire::Can::Typing, share::wire::Can::Answer],
+        "claude is not a mode in which the agent asks, so Send stays off; a person made the Editor, so it answers the agent"
+    );
 
     let before = item_ids(&mut conn, &shared);
     waiting_proposal(&mut conn, &share, &mut guest, "p1");
@@ -5449,4 +5464,203 @@ fn the_documents_stay_those_of_the_repo_the_share_was_made_with() {
     s.switch(&share, false);
     s.switch(&share, true);
     assert_eq!(guest.list_until(|_| true).keys().collect::<Vec<_>>(), ["plans/a.md"]);
+}
+
+/// A shared claude conversation that waits on its Write, with one guest let in who reads the whole conversation.
+struct Asked {
+    h: Host,
+    conn: Conn,
+    session: String,
+    share: String,
+    guest: Guest,
+    gid: u8,
+    /// The share's id for the open ask, from the row the guest got.
+    ask: String,
+}
+
+impl Asked {
+    fn start() -> Asked {
+        Self::start_stub(STUB_CLAUDE)
+    }
+
+    fn start_stub(stub: &str) -> Asked {
+        let h = Host::start_stub(true, stub);
+        let mut conn = h.conn();
+        let session = h.chat(&mut conn, "Shared", "make a file");
+        let created = conn.call("share.create", json!({"session": session, "history": true})).unwrap();
+        let share = created["id"].as_str().unwrap().to_owned();
+        let (mut guest, gid) = h.join(&mut conn, &created, "Alex Kim");
+        conn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
+        let rows = guest.welcomed_and_snapshot();
+        let ask = rows.iter().find_map(|row| row.tool.as_ref().and_then(|tool| tool.ask.clone())).unwrap_or_else(|| panic!("an open ask in {rows:?}"));
+        Asked { h, conn, session, share, guest, gid, ask }
+    }
+
+    /// The host makes the guest an Editor, and the guest reads what it may do now.
+    fn editor(&mut self) -> Vec<Can> {
+        self.conn.call("share.role", json!({"share": self.share, "guest": self.gid, "role": "editor"})).unwrap();
+        self.role_frame()
+    }
+
+    fn role_frame(&mut self) -> Vec<Can> {
+        let heard = self.guest.heard_until(|m| matches!(m, HostMsg::Role { .. }));
+        let Some(HostMsg::Role { can, .. }) = heard.into_iter().last() else { unreachable!() };
+        can
+    }
+
+    /// The guest answers and reads how the host took it.
+    fn answer(&mut self, msg: GuestMsg) -> (bool, Option<String>) {
+        self.guest.send(msg);
+        let heard = self.guest.heard_until(|m| matches!(m, HostMsg::Answered { .. }));
+        let Some(HostMsg::Answered { ok, why, .. }) = heard.into_iter().last() else { unreachable!() };
+        (ok, why)
+    }
+
+    fn allow(&self) -> GuestMsg {
+        GuestMsg::Answer { ask: self.ask.clone(), allow: true, answers: Default::default(), message: None }
+    }
+
+    fn status(&mut self) -> Value {
+        self.conn.call("conversation.show", json!({"session": self.session})).unwrap()
+    }
+
+    fn still_waits(&mut self) {
+        let view = self.status();
+        assert_eq!(view["status"], "blocked", "the agent still waits for an answer: {view}");
+        assert!(!self.h.agent_input().contains("\"behavior\""), "nothing answered the agent: {}", self.h.agent_input());
+    }
+}
+
+#[test]
+fn an_editor_a_person_made_allows_the_agents_write_once_and_the_conversation_says_who() {
+    let mut a = Asked::start();
+    assert!(a.editor().contains(&Can::Answer), "a person made the Editor, at the start level");
+    let shown = a.conn.call("share.show", json!({"share": a.share})).unwrap();
+    assert_eq!(guest_of(&shown, a.gid)["answers"], true, "{shown}");
+    assert_eq!(a.answer(a.allow()), (true, None));
+    let done = conversation_until(&mut a.conn, &a.session, |v| v["status"] == "idle");
+    let write = done["items"].as_array().unwrap().iter().find(|item| item["tool"]["name"] == "Write").unwrap_or_else(|| panic!("{done}"));
+    assert_eq!(write["tool"]["answered_by"]["name"], "Alex Kim", "{write}");
+    let input = a.h.agent_input();
+    assert_eq!(input.matches("\"behavior\":\"allow\"").count(), 1, "{input}");
+    assert!(!input.contains("updatedPermissions"), "a guest's allow never changes the agent's mode or rules: {input}");
+
+    let (ok, why) = a.answer(a.allow());
+    assert!(!ok && why.is_some(), "the ask is gone, so a second allow does nothing");
+    assert_eq!(a.h.agent_input().matches("\"behavior\":\"allow\"").count(), 1);
+}
+
+#[test]
+fn a_participant_and_an_editor_an_unverified_claim_made_cannot_answer_and_the_host_reads_why() {
+    let mut a = Asked::start();
+    let (ok, why) = a.answer(a.allow());
+    assert!(!ok, "a participant cannot answer: {why:?}");
+    a.still_waits();
+
+    let mut claimant = Conn::connect(&a.h.paths.socket);
+    claimant.call("hello", json!({"caller": a.session})).unwrap();
+    let forged = json!({"kind": "person", "name": "Hayden"});
+    let raised = claimant.call("share.role", json!({"share": a.share, "guest": a.gid, "role": "editor", "by": forged})).unwrap();
+    let shown = guest_of(&raised, a.gid).clone();
+    assert_eq!(shown["role_by"]["kind"], "unverified", "the daemon's edge writes who called, not the caller: {raised}");
+    assert_ne!(shown["answers"], true, "{shown}");
+    assert!(shown["answer_note"].as_str().is_some_and(|note| note.contains("set the role again")), "{shown}");
+    assert!(!a.role_frame().contains(&Can::Answer));
+    let (ok, _) = a.answer(a.allow());
+    assert!(!ok, "an Editor no person made does not answer");
+    a.still_waits();
+
+    assert!(a.editor().contains(&Can::Answer), "a person setting the role again lets it answer");
+    assert_eq!(a.answer(a.allow()).0, true);
+}
+
+#[test]
+fn an_answer_from_an_editor_the_host_lowers_before_the_worker_decides_it_does_nothing() {
+    let mut a = Asked::start();
+    a.editor();
+    std::fs::write(a.h.paths.data_home.join("answer-decide-gap"), format!("{} {} participant", a.share, a.gid)).unwrap();
+    let (ok, why) = a.answer(a.allow());
+    assert!(!ok, "the role changed under the same lock that decides the answer: {why:?}");
+    assert!(!a.h.paths.data_home.join("answer-decide-gap").exists(), "the host lowered the guest inside the gap");
+    a.still_waits();
+    a.h.answer(&mut a.conn, &a.session);
+}
+
+#[test]
+fn a_deny_with_answers_on_a_command_stays_a_deny_and_a_made_up_ask_does_nothing() {
+    let mut a = Asked::start();
+    a.editor();
+    let made_up = GuestMsg::Answer { ask: "a0123456789abcdef01234567".into(), allow: true, answers: Default::default(), message: None };
+    assert!(!a.answer(made_up).0, "no ask of this share has that id");
+    a.still_waits();
+    let with_answers = GuestMsg::Answer { ask: a.ask.clone(), allow: false, answers: [("q".to_owned(), vec!["yes".to_owned()])].into(), message: None };
+    let (ok, why) = a.answer(with_answers);
+    assert!(!ok, "{why:?}");
+    a.still_waits();
+    let typed = GuestMsg::Answer { ask: a.ask.clone(), allow: false, answers: Default::default(), message: Some("use b.txt".into()) };
+    let (ok, why) = a.answer(typed);
+    assert!(!ok && why.is_some_and(|why| why.contains("Typed")), "words to the agent need the host's yes");
+    a.still_waits();
+    let deny = GuestMsg::Answer { ask: a.ask.clone(), allow: false, answers: Default::default(), message: None };
+    assert_eq!(a.answer(deny).0, true);
+    conversation_until(&mut a.conn, &a.session, |v| v["status"] != "blocked");
+    let input = a.h.agent_input();
+    assert!(input.contains("\"behavior\":\"deny\"") && !input.contains("\"behavior\":\"allow\""), "{input}");
+}
+
+#[test]
+fn a_write_whose_input_was_cut_for_the_guests_is_the_hosts_to_allow() {
+    let long = "x".repeat(40 * 1024);
+    let stub = STUB_CLAUDE.replace("{\"file_path\":\"a.txt\"}", &format!("{{\"file_path\":\"a.txt\",\"content\":\"{long}\"}}"));
+    let mut a = Asked::start_stub(&stub);
+    a.editor();
+    let (ok, why) = a.answer(a.allow());
+    assert!(!ok && why.is_some_and(|why| why.contains("Only the host")), "the guest did not read it whole");
+    a.still_waits();
+    let deny = GuestMsg::Answer { ask: a.ask.clone(), allow: false, answers: Default::default(), message: None };
+    assert_eq!(a.answer(deny).0, true, "a deny needs no whole read");
+}
+
+#[test]
+fn a_role_through_a_hub_counts_as_who_the_hub_vouches_for_and_an_older_hub_vouches_for_nobody() {
+    let mut a = Asked::start();
+    let mut hub = Conn::connect(&a.h.paths.socket);
+    hub.call("hello", json!({"generation": ktrlr_proto::GENERATION, "client": format!("{}test", ktrlr_proto::HUB_CLIENT)})).unwrap();
+    let older = hub.call("share.role", json!({"share": a.share, "guest": a.gid, "role": "editor"})).unwrap();
+    assert_eq!(guest_of(&older, a.gid)["role_by"]["kind"], "other", "a hub that wrote no `by` vouches for nobody: {older}");
+    assert!(!a.role_frame().contains(&Can::Answer));
+    let by_agent = hub.call("share.role", json!({"share": a.share, "guest": a.gid, "role": "editor", "by": {"kind": "agent", "name": "s-1 (mac)"}})).unwrap();
+    assert_ne!(guest_of(&by_agent, a.gid)["answers"], true, "{by_agent}");
+    assert!(!a.role_frame().contains(&Can::Answer));
+    let by_person = hub.call("share.role", json!({"share": a.share, "guest": a.gid, "role": "editor", "by": {"kind": "person", "name": "hayden"}})).unwrap();
+    assert_eq!(guest_of(&by_person, a.gid)["role_by"]["kind"], "person", "{by_person}");
+    assert!(a.role_frame().contains(&Can::Answer), "the hub saw a person make the call");
+    assert_eq!(a.answer(a.allow()).0, true);
+}
+
+#[test]
+fn a_joined_editor_answers_with_share_answer_and_a_participant_cannot() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let shared = host.chat(&mut hconn, "Shared", "make a file");
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let created = hconn.call("share.create", json!({"session": shared, "history": true})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": created["code"], "name": "Alex Kim"})).unwrap();
+    let mut p = Pair { share: created["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared };
+    let (gid, live) = p.live("Alex Kim");
+    let rows = joined_until(&mut p.gconn, &p.joined, |v| v["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["tool"]["share_ask"].is_string())));
+    let ask = rows["rows"].as_array().unwrap().iter().find_map(|row| row["tool"]["share_ask"].as_str()).unwrap().to_owned();
+    assert!(!live["can"].as_array().unwrap().contains(&json!("answer")), "{live}");
+    let refused = p.gconn.call("share.answer", json!({"joined": p.joined, "ask": ask, "allow": true})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "a participant sends no answer: {refused}");
+
+    p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "editor"})).unwrap();
+    joined_until(&mut p.gconn, &p.joined, |v| v["can"].as_array().is_some_and(|can| can.contains(&json!("answer"))));
+    p.gconn.call("share.answer", json!({"joined": p.joined, "ask": ask, "allow": true})).unwrap();
+    let done = conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle");
+    let write = done["items"].as_array().unwrap().iter().find(|item| item["tool"]["name"] == "Write").unwrap();
+    assert_eq!(write["tool"]["answered_by"]["name"], "Alex Kim", "{write}");
+    let seen = joined_until(&mut p.gconn, &p.joined, |v| v["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["tool"]["answered_by"]["name"] == "Alex Kim")));
+    assert!(seen.get("answer_note").is_none(), "{seen}");
 }

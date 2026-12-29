@@ -5,7 +5,7 @@
 //! thread reads and applies under the state lock. No op and no state lock waits on the network.
 
 mod about;
-mod answers;
+pub(crate) mod answers;
 mod chat;
 mod documents;
 mod gateway;
@@ -405,6 +405,8 @@ struct Hosted {
     documents: Option<Arc<SharedDocuments>>,
     /// The tasks of the session, on or off.
     tasks: Arc<tasks::SharedTasks>,
+    /// Who answers the agent, and the share's ids for its asks.
+    commands: answers::Commands,
 }
 
 impl Hosted {
@@ -519,8 +521,8 @@ impl Hosted {
                     typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                     approval_on: self.approval_on(g),
                     editor_effect: roles::editor_effect(&self.program, &g.name, self.brake.as_ref().err().map(String::as_str)),
-                    answers: false,
-                    answer_note: None,
+                    answers: self.answers(g),
+                    answer_note: self.answer_note(g),
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -543,7 +545,7 @@ impl Hosted {
     }
 
     fn rows_for(&self, guest: &Guest, items: &[Item]) -> Vec<Row> {
-        items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &self.id)).collect()
+        items.iter().filter(|item| guest.shows(item)).map(|item| self.row(item)).collect()
     }
 
     /// Queues the images of the rows `guest` gets, after the snapshot: a guest let in later never gets the image of a row it does not see.
@@ -718,11 +720,18 @@ impl Shares {
             let mut row = None;
             for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.shows(item)) {
                 if let Some(out) = &guest.out {
-                    let row = row.get_or_insert_with(|| gateway::row_of(item, &share.id));
+                    let row = row.get_or_insert_with(|| share.row(item));
                     out.push(HostMsg::Row { row: row.clone() });
                     queue_images(out, item, sources);
                 }
             }
+        }
+    }
+
+    /// The run of conversation `key`'s agent process: the ask ids of rows sent from now on bind to it.
+    pub(crate) fn note_run(&mut self, key: &ConvKey, run: Option<&str>) {
+        for share in self.hosted.values_mut().filter(|h| h.is_for(key)) {
+            share.note_run(run);
         }
     }
 
@@ -1116,6 +1125,14 @@ impl Shares {
                 }
                 Vec::new()
             }
+            Report::Answer(work) => {
+                let Some(hosted) = self.hosted.get(&work.share) else { return Vec::new() };
+                match answers::may_queue(hosted, work.guest) {
+                    Ok(()) => self.role_work.push(RoleWork::Answer(work)),
+                    Err(why) => answers::refuse(hosted, work.guest, &work.asked.ask, why),
+                }
+                Vec::new()
+            }
             Report::Stop { share, guest } => {
                 let may = self.hosted.get(&share).is_some_and(|hosted| hosted.may_stop(guest));
                 let queued = self.role_work.iter().any(|work| matches!(work, RoleWork::Stop { share: s, guest: g } if *s == share && *g == guest));
@@ -1282,7 +1299,7 @@ impl Shares {
                 you: GuestId(id),
                 share: hosted.id.clone(),
                 role: Some(roles::wire_role(role)),
-                can: hosted.can(role),
+                can: hosted.can_for(&hosted.guests[at]),
                 level: None,
             });
             out.push(hosted.about());
@@ -1707,7 +1724,7 @@ mod tests {
         rt.block_on(async { ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap().id() })
     }
 
-    fn hosted_of(id: &str, session: &str, guests: Vec<Guest>) -> Hosted {
+    pub(super) fn hosted_of(id: &str, session: &str, guests: Vec<Guest>) -> Hosted {
         Hosted {
             id: id.into(),
             session: session.into(),
@@ -1749,6 +1766,7 @@ mod tests {
             chat_count: 0,
             session_name: "address-form".into(),
             documents: None,
+            commands: answers::Commands::default(),
         }
     }
 
@@ -2733,7 +2751,7 @@ mod tests {
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         hosted.set_role(1, ShareRole::Editor, by("hayden"), Some(by("hayden")), now, "Priya").unwrap();
-        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing];
+        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Answer];
         assert_eq!(roles_heard(&mut queue), [(Role::Editor, send.clone(), "Priya".to_owned())], "the guest hears Send once, from its own role frame");
         let view = hosted.view(now);
         assert_eq!((view.guests[0].approval_on.clone(), view.editors.unwrap().yes_by.map(|by| by.name)), (None, Some("hayden".to_owned())));
@@ -4448,11 +4466,16 @@ mod tests {
             ("about.rs", include_str!("about.rs")),
             ("mod.rs", include_str!("mod.rs")),
             ("ops.rs", include_str!("ops.rs")),
+            ("answers.rs", include_str!("answers.rs")),
+            ("skip.rs", include_str!("skip.rs")),
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
                 "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" | "chat.rs" | "about.rs" => &[],
                 "proposals.rs" => &["plain_for_agent"],
+                // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
+                "answers.rs" => &["ConvKey", "answer", "still_holds"],
+                "skip.rs" => &[],
                 "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed"],
                 _ => &[
                     "ConvKey",

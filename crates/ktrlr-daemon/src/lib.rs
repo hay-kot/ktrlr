@@ -311,6 +311,9 @@ pub struct DaemonOptions {
     /// Called on the share worker after an Editor's proposal was found waiting and before the worker decides it, with no lock held.
     /// Production: unset. Tests let the host approve in this gap, to prove the worker backs off and the agent gets the message once.
     pub before_role_decide: Option<RoleWriteHook>,
+    /// Called on the share worker after an Editor's answer arrived and before the worker decides it, with no lock held. Production: unset.
+    /// Tests lower the guest, change the level or answer as the host in this gap, to prove the answer then does nothing.
+    pub before_answer_decide: Option<RoleWriteHook>,
     /// Called where an agent's process or its terminal is started (`AgentStartStep`), on the caller's thread with no lock held.
     /// Production: unset. Tests hold a start in it, to prove a second caller waits for that start instead of starting another.
     pub agent_start_hook: Option<AgentStartHook>,
@@ -367,6 +370,7 @@ impl DaemonOptions {
             replay_hook: None,
             before_role_write: None,
             before_role_decide: None,
+            before_answer_decide: None,
             agent_start_hook: None,
             file_events: true,
             share_clock: None,

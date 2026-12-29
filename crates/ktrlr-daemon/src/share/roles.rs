@@ -15,6 +15,8 @@ pub(crate) enum RoleWork {
     Approve { share: String, proposal: String },
     /// Stop the agent of `share` for guest `guest`, if it is still an allowed Editor.
     Stop { share: String, guest: u8 },
+    /// Decide an Editor's answer to the agent (`answers::answer_by_role`).
+    Answer(Box<super::answers::AnswerWork>),
 }
 
 /// A mode in which an agent asks the host before it changes anything, with the words the host reads about what an Editor gets in it.
@@ -211,10 +213,9 @@ impl Hosted {
         if was == self.editors_straight() {
             return;
         }
-        let can = self.can(ShareRole::Editor);
         for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor && Some(g.id) != told) {
             if let Some(out) = &guest.out {
-                out.push(HostMsg::Role { role: Role::Editor, can: can.clone(), by: host.to_owned() });
+                out.push(HostMsg::Role { role: Role::Editor, can: self.can_for(guest), by: host.to_owned() });
             }
         }
     }
@@ -266,14 +267,14 @@ impl Hosted {
         if self.editor_yes.is_none() {
             self.editor_yes = yes;
         }
-        let can = self.can(role);
         let Some(found) = self.guests.iter_mut().find(|g| g.id == guest) else { return Ok(()) };
         found.role = role;
         found.role_by = Some(by);
-        if found.state == ShareGuestState::Allowed
+        if let Some(found) = self.guests.iter().find(|g| g.id == guest)
+            && found.state == ShareGuestState::Allowed
             && let Some(out) = &found.out
         {
-            out.push(HostMsg::Role { role: wire_role(role), can, by: host.to_owned() });
+            out.push(HostMsg::Role { role: wire_role(role), can: self.can_for(found), by: host.to_owned() });
         }
         if role != ShareRole::Editor {
             self.take_back_tickets(|p| p.guest == guest);

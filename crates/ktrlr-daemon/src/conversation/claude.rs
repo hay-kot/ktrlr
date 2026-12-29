@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, item};
 use super::attachments::Attachments;
+
+/// claude's tool that ends plan mode. Its approval picks the mode claude goes on in.
+const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Dropped, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, RefusedPick, Settings, Signal, Slot, Transcript, skills};
@@ -924,6 +927,7 @@ impl Fold {
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
+                    tool.host_only = tool.name == PLAN_EXIT_TOOL;
                     if tool.input.is_null() {
                         tool.input = request["input"].clone();
                     }
@@ -1694,6 +1698,18 @@ impl FoldApi for Fold {
 
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {
         answer(request, held, allow, message, answers, mode)
+    }
+
+    /// claude allows on any answers, so a guest's answers go only with its allow. The end of a plan picks the mode the agent goes on in,
+    /// which is the host's.
+    fn guest_answer(&self, request: &str, held: &Value, tool: &ToolCall, answer: &adapter::GuestAnswer) -> Result<Value, &'static str> {
+        if answer.allow && tool.name == PLAN_EXIT_TOOL {
+            return Err("Only the host can approve a plan");
+        }
+        if !answer.allow && answer.answers.is_some() {
+            return Err("A decline takes no answers");
+        }
+        Ok(self::answer(request, held, answer.allow, answer.message.as_deref(), answer.answers.as_ref(), None))
     }
 
     fn at_rest(&self) -> bool {

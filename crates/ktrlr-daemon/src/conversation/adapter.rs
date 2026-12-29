@@ -16,6 +16,18 @@ use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
 use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, Steer, SubagentStatus, TodoStatus, TodoStep, ToolCall, ToolKind, ToolStatus};
 
+/// A share guest's answer, as the daemon passes it to the agent's fold: `answers` only with an allow of a question tool, and typed text already
+/// carries its author where the model reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GuestAnswer {
+    pub(crate) allow: bool,
+    pub(crate) answers: Option<BTreeMap<String, Vec<String>>>,
+    pub(crate) message: Option<String>,
+}
+
+/// Why a guest may not answer an ask of an agent that keeps them all for the host.
+pub(crate) const HOST_ANSWERS: &str = "Only the host can answer this agent";
+
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
 pub(crate) trait AgentAdapter: Sync {
@@ -274,6 +286,19 @@ pub(crate) trait Fold: Send {
     /// The record that answers the approval `request`. `held` is what `held_for` kept for it. `mode` is a permission mode
     /// the agent takes with the allow; only an agent that `takes_mode_with_answer` is given one.
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
+
+    /// The record for a share guest's answer to the held request `request` of tool call `tool`, or why a guest may not give it, in words for the
+    /// guest. Never a mode, a permission update or a standing rule, and allow comes only from `answer.allow`. The answers are already checked
+    /// against the question's options (`answer::check_picks`). An agent that does not say keeps every ask for the host.
+    fn guest_answer(&self, _request: &str, _held: &Value, _tool: &ToolCall, _answer: &GuestAnswer) -> Result<Value, &'static str> {
+        Err(HOST_ANSWERS)
+    }
+
+    /// Whether typed text in an answer reaches the agent as a value its code reads (pi's dialogs) rather than as words the model reads. Words
+    /// a guest typed carry its name as an approved message does; a value stays as typed.
+    fn answer_text_is_data(&self) -> bool {
+        false
+    }
 
     /// The records that interrupt the running turn; none when there is nothing to interrupt. Not asked for during a replay, whose end
     /// tells what runs: then before `caught_up`.

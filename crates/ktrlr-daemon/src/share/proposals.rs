@@ -130,7 +130,7 @@ fn starts_guest_tag(after: &[char]) -> bool {
     next.is_some() && visible.take(5).map(char::to_ascii_lowercase).eq("guest".chars())
 }
 
-fn escape_attribute(value: &str) -> String {
+pub(super) fn escape_attribute(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 

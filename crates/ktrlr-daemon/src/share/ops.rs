@@ -330,6 +330,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             tasks,
             chat_count: 0,
             documents,
+            commands: super::answers::Commands::default(),
         },
     );
     state.shares.look_at_documents(documents::Look::Share(id.clone()));
@@ -600,8 +601,10 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let key = ConvKey::new(&hosted.session, &hosted.agent);
     let (items, status) = crate::conversation::items_and_status(state, &key).ok_or_else(|| conflict("the conversation is gone"))?;
     let sources = crate::conversation::image_sources(state, &key, &items);
+    let run = super::answers::run_of(state, &key);
 
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    hosted.note_run(run.as_deref());
     if hosted.guest_link_used_up(input.guest) {
         return Err(conflict(format!("the invite link of share {id} let in all its guests already")).hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
@@ -610,19 +613,22 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
             .hint("ktrl share deny turns this guest away; share.invite makes a new link"));
     }
     let (program, ends_at, history, about) = (hosted.program.clone(), hosted.ends_at, hosted.history, hosted.about());
-    let can = hosted.guests.iter().find(|g| g.id == input.guest).map(|g| hosted.can(g.role)).unwrap_or_default();
+    let can = hosted.guests.iter().find(|g| g.id == input.guest).map(|g| hosted.can_for(g)).unwrap_or_default();
     let guest = hosted
         .guests
         .iter_mut()
         .find(|g| g.id == input.guest)
         .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("share {id} has no guest {}", input.guest)).hint("ktrl share show lists the guests"))?;
-    let Some(out) = guest.out.as_ref().filter(|_| guest.state == ShareGuestState::Requesting) else {
+    if guest.out.is_none() || guest.state != ShareGuestState::Requesting {
         return Err(conflict(format!("guest {} of share {id} is not asking to join", input.guest)).hint("ktrl share show says where each guest stands"));
-    };
+    }
     if !history {
         guest.shown_after = Some(u64::try_from(crate::now_ms()).unwrap_or(0));
     }
-    let rows = items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &id)).collect();
+    let hosted = state.shares.hosted.get(&id).ok_or_else(|| not_found(&id))?;
+    let guest = hosted.guests.iter().find(|g| g.id == input.guest).ok_or_else(|| not_found(&id))?;
+    let out = guest.out.as_ref().ok_or_else(|| not_found(&id))?;
+    let rows = items.iter().filter(|item| guest.shows(item)).map(|item| hosted.row(item)).collect();
     let role = guest.role;
     out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can, level: None });
     out.push(about);
@@ -630,6 +636,8 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     for item in items.iter().filter(|item| guest.shows(item)) {
         super::queue_images(out, item, &sources);
     }
+    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
+    let guest = hosted.guests.iter_mut().find(|g| g.id == input.guest).ok_or_else(|| not_found(&id))?;
     guest.state = ShareGuestState::Allowed;
     let room = guest.from_link.clone();
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };
@@ -708,7 +716,8 @@ fn set_role(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ShareRoleIn) ->
     let id = own_id(&input.share).to_owned();
     let mut state = inner.state();
     let yes = if input.straight_to_agent { Some(person_says_yes(&state, caller)?) } else { None };
-    let (by, _) = decider(&state, caller, None);
+    // The socket's edge wrote `by` (`server::vouch_for_caller`); a call made inside this daemon has none and is read here.
+    let by = input.by.clone().unwrap_or_else(|| decider(&state, caller, None).0);
     let host = state.user.clone();
     let now = state.shares.now();
     let hosted = state.shares.hosted.get_mut(&id).ok_or_else(|| not_found(&id))?;
@@ -931,6 +940,7 @@ pub(super) fn role_work(inner: &Arc<Inner>, work: RoleWork) {
             }
         }
         RoleWork::Stop { share, guest } => stop_by_role(inner, &share, guest),
+        RoleWork::Answer(work) => super::answers::answer_by_role(inner, *work),
     }
 }
 

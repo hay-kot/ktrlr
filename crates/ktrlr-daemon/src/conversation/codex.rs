@@ -5,7 +5,7 @@
 //! codex picks the conversation id itself (`thread/start`), so the first id comes back in a reply: the fold queues
 //! messages sent before it and the runtime stores the id in the agent's row when it arrives.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -324,6 +324,8 @@ pub(crate) struct Fold {
     pub(crate) news: ModelNews,
     /// Each skill's name to its SKILL.md path, from `skills/list`: a turn that names `$name` sends the skill too.
     skills: HashMap<String, String>,
+    /// The file change approvals that also grant write access to a folder (`grantRoot`), by request: only the host answers them.
+    grant_root: HashSet<String>,
 }
 
 impl Fold {
@@ -351,6 +353,7 @@ impl Fold {
             effort,
             news: ModelNews::default(),
             skills: HashMap::new(),
+            grant_root: HashSet::new(),
         }
     }
 
@@ -607,6 +610,11 @@ impl Fold {
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
+                let grants_root = params["grantRoot"].as_str().is_some_and(|root| !root.is_empty());
+                call.host_only = grants_root;
+                if grants_root {
+                    self.grant_root.insert(request.clone());
+                }
                 (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
             }
             // EXPERIMENTAL in codex's schema; the question card answers it through `conversation.answer`'s answers.
@@ -772,6 +780,25 @@ impl FoldApi for Fold {
 
     fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, _mode: Option<&str>) -> Value {
         if held["questions"] == true { answer_questions(&held["id"], answers) } else { answer(&held["id"], allow) }
+    }
+
+    /// An approval allows this one call (`accept`), never the session. A file change that also grants a folder is the host's, and a decline of
+    /// questions sends no answers.
+    fn guest_answer(&self, request: &str, held: &Value, _tool: &ToolCall, answer: &adapter::GuestAnswer) -> Result<Value, &'static str> {
+        if answer.allow && self.grant_root.contains(request) {
+            return Err("Only the host can let codex write to a new folder");
+        }
+        if held["questions"] == true {
+            return Ok(answer_questions(&held["id"], answer.answers.as_ref().filter(|_| answer.allow)));
+        }
+        if answer.answers.is_some() {
+            return Err("This approval takes no answers");
+        }
+        Ok(self::answer(&held["id"], answer.allow))
+    }
+
+    fn closed(&mut self, request: &str) {
+        self.grant_root.remove(request);
     }
 
     fn ready_on_record(&self) -> bool {
@@ -1952,5 +1979,30 @@ mod tests {
         assert_eq!(newest_thread(home.path(), "/work", epoch, &[]).as_deref(), Some("th-b"));
         assert_eq!(newest_thread(home.path(), "/work", epoch, &["th-b".to_owned()]).as_deref(), Some("th-a"), "the main agent holds th-b");
         assert_eq!(newest_thread(home.path(), "/work", epoch, &["th-a".to_owned(), "th-b".to_owned()]), None);
+    }
+
+    #[test]
+    fn a_guest_allows_one_call_and_never_a_change_that_grants_a_folder() {
+        use super::adapter::GuestAnswer;
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "fileChange", "id": "f", "changes": [], "status": "inProgress"}}}));
+        run(&mut fold, &mut items, json!({"method": "item/fileChange/requestApproval", "id": 4, "params": {"itemId": "f", "grantRoot": "/etc"}}));
+        let tool = items.get("f").unwrap().tool.clone().unwrap();
+        assert!(tool.host_only, "the guests' row says only the host answers it");
+        let held = json!({"id": 4, "questions": false});
+        let allow = GuestAnswer { allow: true, ..GuestAnswer::default() };
+        assert!(fold.guest_answer("4", &held, &tool, &allow).is_err());
+        assert_eq!(fold.guest_answer("4", &held, &tool, &GuestAnswer::default()), Ok(json!({"id": 4, "result": {"decision": "decline"}})));
+        fold.closed("4");
+        assert_eq!(fold.guest_answer("4", &held, &tool, &allow), Ok(json!({"id": 4, "result": {"decision": "accept"}})), "a later request with the same id is its own");
+
+        run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "ls", "commandActions": [], "status": "inProgress"}}}));
+        run(&mut fold, &mut items, json!({"method": "item/commandExecution/requestApproval", "id": 5, "params": {"itemId": "x", "command": "ls"}}));
+        let command = items.get("x").unwrap().tool.clone().unwrap();
+        assert!(!command.host_only);
+        let with_answers = GuestAnswer { allow: true, answers: Some([("q".to_owned(), vec!["a".to_owned()])].into()), message: None };
+        assert!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &with_answers).is_err(), "an approval takes no answers");
+        assert_eq!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &allow).unwrap()["result"]["decision"], "accept", "never acceptForSession");
     }
 }

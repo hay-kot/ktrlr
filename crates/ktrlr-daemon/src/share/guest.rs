@@ -20,8 +20,8 @@ use ::share::wire::{
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
-    ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedTypist,
-    JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
+    ChatLineView, CommandLevel, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn,
+    JoinedTypist, JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
 };
 use ktrlr_ops::agent::share_tasks::JoinedTask;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -213,6 +213,13 @@ pub(crate) enum Event {
         left_out: usize,
     },
     Task(Box<JoinedTask>),
+    /// Who answers the host's agent now. None from a host that does not say, or with a level this ktrlr does not know.
+    Level(Option<CommandLevel>),
+    /// How the host took this guest's answer: `why` is the host's word when it did not reach the agent.
+    Answered {
+        ok: bool,
+        why: Option<String>,
+    },
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -651,10 +658,26 @@ pub(super) struct Joined {
     chat_rate: chat::Rate,
     /// The host's last role change as a line, with the time it arrived on the share clock. Views carry it for `ROLE_NOTE_KEPT_MS`.
     role_note: Option<(String, u64)>,
+    /// Who answers the host's agent, as the host last said.
+    level: Option<CommandLevel>,
+    /// Why the host turned down this guest's last answer, kept until the next answer goes.
+    answer_note: Option<String>,
     task: Option<Task>,
-    commands: mpsc::UnboundedSender<Command>,
+    pub(super) commands: mpsc::UnboundedSender<Command>,
     /// How the task ended, if it did: a leave that races the end of the task keeps the real reason.
     finale: Finale,
+}
+
+/// The longest refusal of an answer a guest shows: the host's words are a line, never a page.
+const MAX_ANSWER_NOTE_CHARS: usize = 200;
+
+fn level_of_wire(level: ::share::wire::CommandLevel) -> Option<CommandLevel> {
+    match level {
+        ::share::wire::CommandLevel::OnlyMe => Some(CommandLevel::OnlyMe),
+        ::share::wire::CommandLevel::Editors => Some(CommandLevel::Editors),
+        ::share::wire::CommandLevel::Skip => Some(CommandLevel::Skip),
+        ::share::wire::CommandLevel::Other => None,
+    }
 }
 
 /// The last event of a task, kept where the daemon side can read it before the report has been applied.
@@ -735,6 +758,8 @@ impl Joined {
             chat: Vec::new(),
             chat_rate: chat::Rate::default(),
             role_note: None,
+            level: None,
+            answer_note: None,
             task,
             commands,
             finale,
@@ -776,9 +801,23 @@ impl Joined {
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
-            level: None,
-            answer_note: None,
+            level: self.level,
+            answer_note: self.answer_note.clone(),
         }
+    }
+
+    pub(super) fn state(&self) -> JoinedState {
+        self.state
+    }
+
+    /// Whether the host's last `can` lets this guest answer the agent.
+    pub(super) fn can_answer(&self) -> bool {
+        self.can.contains(&Can::Answer)
+    }
+
+    /// An answer went to the host: what the host said of the last one no longer applies.
+    pub(super) fn answer_sent(&mut self) {
+        self.answer_note = None;
     }
 
     /// What ends this share when the person leaves: how the task ended, if it already did, else the leave.
@@ -925,6 +964,18 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 return if self.told_proposal(*proposal) { Applied::Changed } else { Applied::Ignored };
+            }
+            Event::Level(level) => {
+                if !self.welcomed || self.level == level {
+                    return Applied::Ignored;
+                }
+                self.level = level;
+            }
+            Event::Answered { ok, why } => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                self.answer_note = if ok { None } else { Some(why.unwrap_or_else(|| "The host did not take your answer".to_owned())) };
             }
             Event::Role { role, can, note } => {
                 if !self.welcomed {
@@ -1859,7 +1910,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         session.emit(backlog.into_event()).await;
     }
     match message {
-        HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can, .. } => {
+        HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can, level } => {
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
@@ -1882,6 +1933,16 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
                 (role, _) => (role.and_then(roles::role_of_wire), each_once(can)),
             };
             session.emit(Event::Welcomed { host, agent, ends_at, you: you.0, role, can }).await;
+            if let Some(level) = level {
+                session.emit(Event::Level(level_of_wire(level))).await;
+            }
+        }
+        HostMsg::Level { level } if progress.welcomed => session.emit(Event::Level(level.and_then(level_of_wire))).await,
+        HostMsg::Answered { ask, ok, why } if progress.welcomed => {
+            if ::share::wire::valid_proposal_id(&ask) {
+                let why = why.map(|why| ::share::wire::clean_chat_text(&why).chars().take(MAX_ANSWER_NOTE_CHARS).collect::<String>()).filter(|why| !why.trim().is_empty());
+                session.emit(Event::Answered { ok, why }).await;
+            }
         }
         HostMsg::Role { role: wire_role, can, by } if progress.welcomed => {
             let by = ::share::wire::clean_name(&by).unwrap_or_default();

@@ -13,6 +13,7 @@
 pub(crate) mod acp;
 pub(crate) mod acp_list;
 pub(crate) mod adapter;
+pub(crate) mod answer;
 pub(crate) mod attachments;
 pub(crate) mod braking;
 pub(crate) mod claude;
@@ -2157,6 +2158,8 @@ fn publish_restarted(state: &mut State, key: &ConvKey) {
     let Ok(view) = view_of(state, key, agent_word(state, key), true) else { return };
     let shared = for_guests(state, key, view.items.clone());
     let sources = image_sources(state, key, &shared);
+    let run = answer::run_of(state, key);
+    state.shares.note_run(key, run.as_deref());
     state.shares.restarted(key, &shared, share_status(view.status, view.turn_started_at), &sources);
     let bytes = serde_json::to_vec(&view).map_or(0, |line| line.len());
     let pause = list_pause(bytes, state.shares.is_for(key));
@@ -2187,6 +2190,8 @@ fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
     let item = &item;
     if !held_from_guests(state, key, &item.id) {
         let sources = image_sources(state, key, std::slice::from_ref(item));
+        let run = answer::run_of(state, key);
+        state.shares.note_run(key, run.as_deref());
         state.shares.item(key, item, &sources);
     }
     let data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "agent_name": key.agent, "terminal": key.agent, "item": item });
@@ -2290,6 +2295,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
     images::check_files(&mut transcript.items);
     let mut state = inner.state();
+    crate::share::answers::mark_answered(&state, &slot.key, &mut transcript.items);
     let conversation = entry(&mut state, &slot.key, agent);
     if !conversation.history_read {
         // The history has no run that still waits for its message: its row goes after the history.

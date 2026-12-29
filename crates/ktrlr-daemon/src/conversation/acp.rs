@@ -652,6 +652,7 @@ impl Fold {
                     call.request = Some(request.clone());
                     // What the answer needs later: `held_for` takes it from the input.
                     call.input["acpOptions"] = params["options"].clone();
+                    call.host_only = call.name == MODE_SWITCH_KIND || once_option(&json!({ "options": params["options"] }), "allow_once").is_none();
                 }
                 self.open = None;
                 self.asking.insert(tool.clone(), json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } }));
@@ -839,6 +840,14 @@ fn choices(schema: &Value) -> (Vec<Choice>, bool) {
 
 /// The form as questions in codex's shape. A form of one property takes the elicitation's message as its question;
 /// a longer form puts the message before the first question.
+/// The tool kind of an ACP ask that switches the agent's mode.
+const MODE_SWITCH_KIND: &str = "switch_mode";
+
+/// The id of the held ask's option of `kind` (`allow_once`, `reject_once`).
+fn once_option<'a>(held: &'a Value, kind: &str) -> Option<&'a str> {
+    held["options"].as_array()?.iter().find(|o| o["kind"] == kind)?["optionId"].as_str()
+}
+
 fn elicitation_questions(message: &str, schema: &Value) -> Vec<Value> {
     let properties = schema["properties"].as_object().cloned().unwrap_or_default();
     let alone = properties.len() == 1;
@@ -1010,6 +1019,30 @@ impl FoldApi for Fold {
             None => json!({ "outcome": "cancelled" }),
         };
         json!({ "jsonrpc": "2.0", "id": held["id"], "result": { "outcome": outcome } })
+    }
+
+    /// A guest picks only the agent's once options: its allow and its reject never stand for later calls. A mode switch is the host's.
+    fn guest_answer(&self, _request: &str, held: &Value, tool: &ToolCall, answer: &adapter::GuestAnswer) -> Result<Value, &'static str> {
+        if let Some(schema) = held.get("elicitation") {
+            let result = match answer.answers.as_ref().filter(|_| answer.allow) {
+                Some(answers) => json!({ "action": "accept", "content": elicitation_content(schema, answers) }),
+                None => json!({ "action": "decline" }),
+            };
+            return Ok(json!({ "jsonrpc": "2.0", "id": held["id"], "result": result }));
+        }
+        if answer.answers.is_some() {
+            return Err("This approval takes no answers");
+        }
+        if answer.allow && tool.name == MODE_SWITCH_KIND {
+            return Err("Only the host can switch the agent's mode");
+        }
+        let kind = if answer.allow { "allow_once" } else { "reject_once" };
+        let option = once_option(held, kind).ok_or(if answer.allow {
+            "The agent offers no allow for this call alone, so only the host can answer"
+        } else {
+            "The agent offers no decline for this call alone, so only the host can answer"
+        })?;
+        Ok(json!({ "jsonrpc": "2.0", "id": held["id"], "result": { "outcome": { "outcome": "selected", "optionId": option } } }))
     }
 
     fn take_news(&mut self) -> ModelNews {
@@ -1709,5 +1742,45 @@ mod tests {
         let error = |message: &str| Fold::new("gemini", None, "/w").refusal(&json!({ "code": AUTH_REQUIRED, "message": message }));
         assert_eq!(error("Authentication required"), "gemini needs a login: switch to its terminal and log in there, then send again.");
         assert_eq!(error("cannot reach the login server"), "gemini needs a login: switch to its terminal and log in there, then send again. It said: cannot reach the login server");
+    }
+
+    #[test]
+    fn a_guest_picks_only_the_once_options_and_never_a_mode_switch() {
+        use super::adapter::GuestAnswer;
+        let (mut fold, mut items) = opened();
+        let options = json!([
+            { "optionId": "yes-always", "name": "Always allow", "kind": "allow_always" },
+            { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "no-always", "name": "Never", "kind": "reject_always" },
+        ]);
+        run(&mut fold, &mut items, json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": { "toolCall": { "toolCallId": "c1", "kind": "edit" }, "options": options } }));
+        let tool = items.get("c1").unwrap().tool.clone().unwrap();
+        assert!(!tool.host_only);
+        let first = held(&fold, &items, "c1", "7");
+        let allow = GuestAnswer { allow: true, ..GuestAnswer::default() };
+        assert_eq!(fold.guest_answer("7", &first, &tool, &allow).unwrap()["result"]["outcome"]["optionId"], "yes", "never allow_always");
+        assert!(fold.guest_answer("7", &first, &tool, &GuestAnswer::default()).is_err(), "no reject for this call alone, so a guest cannot pick reject_always");
+
+        let only_always = json!([{ "optionId": "yes-always", "kind": "allow_always" }, { "optionId": "no", "kind": "reject_once" }]);
+        run(
+            &mut fold,
+            &mut items,
+            json!({ "jsonrpc": "2.0", "id": 8, "method": "session/request_permission", "params": { "toolCall": { "toolCallId": "c2", "kind": "edit" }, "options": only_always } }),
+        );
+        let tool = items.get("c2").unwrap().tool.clone().unwrap();
+        assert!(tool.host_only, "an agent that offers only allow_always is the host's to allow");
+        let second = held(&fold, &items, "c2", "8");
+        assert!(fold.guest_answer("8", &second, &tool, &allow).is_err());
+        assert_eq!(fold.guest_answer("8", &second, &tool, &GuestAnswer::default()).unwrap()["result"]["outcome"]["optionId"], "no");
+
+        let once = json!([{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }]);
+        run(
+            &mut fold,
+            &mut items,
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": { "toolCall": { "toolCallId": "c3", "kind": "switch_mode" }, "options": once } }),
+        );
+        let tool = items.get("c3").unwrap().tool.clone().unwrap();
+        assert!(tool.host_only);
+        assert!(fold.guest_answer("9", &held(&fold, &items, "c3", "9"), &tool, &allow).is_err(), "a guest never switches the agent's mode");
     }
 }

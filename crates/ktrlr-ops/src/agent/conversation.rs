@@ -327,7 +327,8 @@ pub struct ToolCall {
     /// On a guest's machine, the share's id for this ask while it is `asking`: `share.answer` takes it. Never the host's `request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_ask: Option<String>,
-    /// On a guest's machine: the guest may decline this ask but not allow it, because no guest read it whole or the agent keeps it for the host.
+    /// Only the host may allow this ask; a guest may decline it. On the host, the agent's own asks that stand for more than one call (a plan, a
+    /// folder grant, a mode switch, an allow with no once option). On a guest's machine also an ask whose input no guest read whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_only: bool,
     /// The guest who answered it through a share. Absent when the host answered and from an older daemon. On a guest's machine, someone on

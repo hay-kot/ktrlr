@@ -403,6 +403,13 @@ fn share_role(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) ->
         (Target::There(machine), _) => Some(machine),
         _ => None,
     });
+    // A remote too old to take `by` would refuse the whole call for it; there the role works as it always did and makes no answering Editor.
+    if let Some(machine) = &remote
+        && !inner.machines.conn(machine).is_some_and(|conn| conn.takes("share.role", "by"))
+        && let Some(map) = params.as_object_mut()
+    {
+        map.remove("by");
+    }
     if let Some(machine) = remote
         && params.get("straight_to_agent").and_then(Value::as_bool) == Some(true)
     {

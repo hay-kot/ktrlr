@@ -1132,6 +1132,18 @@ impl FoldApi for Fold {
         }
     }
 
+    /// A dialog's answer goes to an extension's code. A guest's decline cancels it, as the host's does.
+    fn guest_answer(&self, request: &str, held: &Value, _tool: &ToolCall, answer: &adapter::GuestAnswer) -> Result<Value, &'static str> {
+        if !answer.allow && answer.answers.is_some() {
+            return Err("A decline takes no answers");
+        }
+        Ok(self.answer(request, held, answer.allow, None, answer.answers.as_ref(), None))
+    }
+
+    fn answer_text_is_data(&self) -> bool {
+        true
+    }
+
     fn doing(&self) -> Option<&str> {
         self.doing.as_deref()
     }

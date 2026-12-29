@@ -152,6 +152,9 @@ pub(crate) enum Report {
         share: String,
         guest: u8,
     },
+    /// The guest answers the agent. The daemon thread hands it to the role worker only for a guest that may answer now; any other gets
+    /// `Answered` with ok false and keeps its link.
+    Answer(Box<super::answers::AnswerWork>),
     /// The guest writes a line of chat. The daemon thread keeps it only if the guest is allowed in, its role lists chat and it is under its rate.
     Chat {
         share: String,
@@ -735,8 +738,12 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                             report_in_order(&reports, Report::Stop { share: share.clone(), guest }).await;
                             continue;
                         }
-                        // No host gives `Can::Answer` yet, so an honest guest never sends it; it changes nothing and keeps the link.
-                        GuestMsg::Answer { .. } => continue,
+                        msg @ GuestMsg::Answer { .. } => {
+                            if let Some(work) = super::answers::AnswerWork::of(share.clone(), guest, msg) {
+                                report_in_order(&reports, Report::Answer(Box::new(work))).await;
+                            }
+                            continue;
+                        }
                         GuestMsg::Leave => {
                             report_in_order(&reports, Report::Left { share, guest }).await;
                             return;
@@ -1070,6 +1077,11 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// A tool's input as it is, or as a clipped string of its JSON when it is large.
+/// Whether `clip_input` keeps `input` whole.
+pub(super) fn input_whole(input: &Value) -> bool {
+    input.to_string().len() <= MAX_ROW_INPUT
+}
+
 fn clip_input(input: &Value) -> Value {
     let text = input.to_string();
     if text.len() <= MAX_ROW_INPUT { input.clone() } else { Value::String(clip(&text, MAX_ROW_INPUT)) }
