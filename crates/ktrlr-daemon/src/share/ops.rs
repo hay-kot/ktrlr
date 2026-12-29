@@ -14,6 +14,7 @@ use ktrlr_ops::agent::share::{
     ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
+use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, json};
@@ -21,7 +22,7 @@ use std::sync::Arc;
 
 use super::invites::InviteLink;
 use super::roles::RoleWork;
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, publish_all, roles, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -67,6 +68,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareJoin>(|inner, _, input| guest::join(inner, input));
     router.bind_free::<ShareJoined>(|inner, _, input| guest::joined_with_rows(inner, &input.joined));
     router.bind::<ShareJoinedImage>(|ctx, input| guest::joined_image(ctx.state, &input));
+    router.bind::<ShareJoinedTasks>(|ctx, input| joined_tasks::read(ctx.state, &input));
     router.bind_free::<ShareLeave>(|inner, _, input| guest::leave(inner, input));
     router.bind::<ShareShow>(|ctx, input| show(ctx.state, &input));
     router.bind::<ShareDecisions>(|ctx, input| decisions(ctx.state, &input));

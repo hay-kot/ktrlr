@@ -374,6 +374,7 @@ impl Catalog {
                 info::<agent::share::ShareJoinedImage>(),
                 info::<agent::share_documents::ShareJoinedDocuments>(),
                 info::<agent::share_documents::ShareJoinedDocument>(),
+                info::<agent::share_tasks::ShareJoinedTasks>(),
                 info::<agent::share::ShareLeave>(),
                 info::<agent::share::SharePropose>(),
                 info::<agent::share::ShareWithdraw>(),

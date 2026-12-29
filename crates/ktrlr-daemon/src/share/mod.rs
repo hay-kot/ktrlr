@@ -12,6 +12,7 @@ pub(crate) mod guest;
 mod images;
 mod invites;
 mod joined_documents;
+mod joined_tasks;
 mod ops;
 mod proposals;
 mod roles;

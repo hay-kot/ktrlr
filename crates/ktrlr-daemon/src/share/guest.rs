@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::share::wire::{
-    Can, ChatLine, DocumentRef, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, NoDocument, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, Typist,
+    Can, ChatLine, DocumentRef, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES, NoDocument, PROTOCOL_VERSION, Proposal, ProposalState as WireState, Row, RowKind, RowToolStatus, SharePart, TaskRef,
+    Typist,
 };
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
@@ -22,6 +23,7 @@ use ktrlr_ops::agent::share::{
     ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedTypist,
     JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
 };
+use ktrlr_ops::agent::share_tasks::JoinedTask;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -32,7 +34,7 @@ use tokio::time::timeout;
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::joined_documents::Asks;
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, about, chat, joined_documents, roles};
+use super::{Engine, ShareClock, Shares, about, chat, joined_documents, joined_tasks, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -205,6 +207,12 @@ pub(crate) enum Event {
         text: String,
         why: Option<NoDocument>,
     },
+    /// The tasks the host shares now, in place of the ones held.
+    Tasks {
+        tasks: Vec<TaskRef>,
+        left_out: usize,
+    },
+    Task(Box<JoinedTask>),
     /// The host changed this guest's role. `note` is the line the guest reads about it.
     Role {
         role: Option<ShareRole>,
@@ -633,6 +641,7 @@ pub(super) struct Joined {
     session_name: Option<String>,
     pub(super) parts: Vec<SharePart>,
     pub(super) documents: joined_documents::Held,
+    pub(super) tasks: joined_tasks::Held,
     /// The chat lines the host let this guest read, oldest first, at most `chat::KEPT_LINES`.
     chat: Vec<ChatLineView>,
     /// When this guest's own lines went out, so that a local caller cannot spend the link's frame budget on chat.
@@ -719,6 +728,7 @@ impl Joined {
             session_name: None,
             parts: Vec::new(),
             documents: joined_documents::Held::default(),
+            tasks: joined_tasks::Held::default(),
             chat: Vec::new(),
             chat_rate: chat::Rate::default(),
             role_note: None,
@@ -757,6 +767,7 @@ impl Joined {
             typists: self.typing.clone(),
             session_name: self.session_name.clone(),
             parts: self.parts.iter().filter_map(|part| about::part_word(*part)).map(str::to_owned).collect(),
+            tasks_revision: self.tasks.revision,
             chat: self.chat.clone(),
             documents_revision: self.documents.revision,
             role_note: role_note.map(|(note, _)| note.clone()),
@@ -870,6 +881,7 @@ impl Joined {
                 }
                 self.session_name = session;
                 self.documents_named(&parts);
+                self.tasks_named(&parts);
                 self.parts = parts;
             }
             Event::Documents { documents, left_out } => {
@@ -879,6 +891,8 @@ impl Joined {
                 return self.documents_listed(documents, left_out);
             }
             Event::Document { id, text, why } => return self.document_came(id, text, why),
+            Event::Tasks { tasks, left_out } => return self.tasks_listed(tasks, left_out),
+            Event::Task(task) => return self.task_came(*task),
             Event::Offline { error } => {
                 self.state = JoinedState::Offline;
                 self.typing.clear();
@@ -1345,6 +1359,8 @@ impl Event {
             Event::Documents { documents, .. } => joined_documents::list_weight(documents),
             Event::Document { text, .. } => text.len(),
             Event::ChatHistory(lines) => lines.iter().map(|line| std::mem::size_of::<ChatLine>() + line.id.len() + line.name.len() + line.text.len()).sum(),
+            Event::Tasks { tasks, .. } => joined_tasks::list_weight(tasks),
+            Event::Task(task) => joined_tasks::weight(task),
             _ => 0,
         }
     }
@@ -1888,6 +1904,11 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             }
         }
         HostMsg::Document { id, text, why } if progress.welcomed => session.emit(Event::Document { id, text, why }).await,
+        HostMsg::Tasks { tasks, left_out } if progress.welcomed => session.emit(joined_tasks::list_event(tasks, left_out)).await,
+        HostMsg::Task { id, text, comments, earlier, cut } if progress.welcomed => {
+            let now = session.now();
+            session.emit(joined_tasks::task_event(id, &text, comments, earlier, cut, now)).await;
+        }
         HostMsg::Ends { ends_at } if progress.welcomed => {
             if let Some(ends_at) = plausible_end(Some(ends_at), session.now()) {
                 session.emit(Event::Ends(ends_at)).await;
@@ -2468,6 +2489,18 @@ mod tests {
         let Event::About { session, parts } = first_event_after_welcome(about) else { panic!("an about") };
         assert_eq!(session.unwrap().chars().count(), ::share::wire::MAX_SESSION_CHARS);
         assert!(parts == [SharePart::Chat, SharePart::Other] && parts.capacity() < 100);
+    }
+
+    #[test]
+    fn a_hosts_task_frames_reach_the_daemon_cleaned() {
+        use ::share::wire::{TaskComment, TaskState};
+        let entry = |title: &str| TaskRef { id: "k-1".into(), parent: Some("k-none".into()), title: title.into(), state: TaskState::Open, epic: None };
+        let Event::Tasks { tasks, left_out: 2 } = first_event_after_welcome(HostMsg::Tasks { tasks: vec![entry("a\u{202e}\nb")], left_out: 2 }) else { panic!("a list") };
+        assert_eq!(tasks, [TaskRef { parent: None, ..entry("a b") }]);
+        let frame = HostMsg::Task { id: "k-1".into(), text: "one\u{202e}\ntwo".into(), comments: vec![TaskComment { text: "\u{1b}hi".into(), at: u64::MAX }], earlier: 1, cut: false };
+        let Event::Task(task) = first_event_after_welcome(frame) else { panic!("a task") };
+        assert_eq!((task.text.as_str(), task.comments[0].text.as_str(), task.earlier, task.cut), ("one\ntwo", "hi", 1, false));
+        assert!(task.comments[0].at < u64::MAX, "a time after now is cut to now");
     }
 
     #[test]

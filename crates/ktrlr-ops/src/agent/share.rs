@@ -1405,9 +1405,12 @@ pub struct JoinedView {
     /// What the shared session is called on the host, one clean line. Absent from a host older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    /// What the share holds, as words: `agent`, `chat`, `people`, `documents`. Absent from a host older than this field, whose shares hold those three.
+    /// What the share holds, as words: `agent`, `chat`, `people`, `documents`, `tasks`. Absent from a host older than this field, whose shares hold those three.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+    /// Rises each time the tasks the host shares change: `share.joined_tasks` reads them.
+    #[serde(default)]
+    pub tasks_revision: u64,
     /// The chat lines this guest may read, oldest first, at most 200: with the ones from before it was let in, unless the share hides its history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLineView>,

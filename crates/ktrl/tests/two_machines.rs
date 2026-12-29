@@ -5835,6 +5835,18 @@ fn two_machines_share_joined_image() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_joined_tasks() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    let read = c.f.machines.local.json(&["share", "joined_tasks", id, "k-none"]);
+    assert_eq!((read["joined"].as_str(), read["machine"].as_str(), read["listed"].as_bool(), read["tasks"].clone()), (Some(id), Some(REMOTE), Some(false), json!([])), "{read}");
+    let bare = id.strip_prefix("box/").unwrap();
+    let here = c.f.machines.local.run(&["share", "joined_tasks", bare]);
+    assert!(!here.status.success(), "this machine joined no such share: {}", stderr(&here));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_leave() {
     let (c, _server, started) = remote_joining();
     let id = started["id"].as_str().unwrap();
