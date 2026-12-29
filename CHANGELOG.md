@@ -7,6 +7,7 @@
 #### Fixes
 
 - **Send now** on a queued prompt for an ACP agent, just as another turn starts, now keeps the prompt first in the queue until that turn ends. Before, the agent could get the prompt in the middle of the turn.
+- **Send now** on a queued prompt for an ACP agent, while the agent works on your late answer to one of its questions after a Stop, now sends the prompt when that turn ends, and the queue goes on. Before, the prompt stayed in the queue.
 
 ## [0.1.364] - 2026-12-29
 

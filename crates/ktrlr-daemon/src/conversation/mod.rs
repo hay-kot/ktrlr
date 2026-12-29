@@ -789,6 +789,8 @@ struct Conversation {
     unbegun: bool,
     /// A queued prompt was taken and its write has not ended: no other one goes until it does (`queue::deliver_next`).
     queue_writing: bool,
+    /// How often the queue was stopped or let go on, so that Send now sees a Stop that came after it.
+    stop_changes: u64,
     /// The item each queued prompt became when it left the queue, sent or not, by the prompt's id. A send that waits looks its own up.
     left_queue_as: HashMap<String, String>,
     /// What the finished turns changed in the checkout, and the snapshot the running turn began from.

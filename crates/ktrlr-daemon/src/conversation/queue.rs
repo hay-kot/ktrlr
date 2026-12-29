@@ -331,17 +331,20 @@ pub(super) fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: Convers
 }
 
 /// `conversation.queue_send`: writes the prompt now, whatever the turn does. An agent without a steer and a running turn
-/// cannot take it: the prompt goes first in the queue instead.
+/// cannot take it: the prompt goes first in the queue instead. The queue then goes on after a Stop, as it does when the prompt begins a turn.
 pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Result<ConversationView, RpcError> {
     let (key, ..) = key_of(inner, &input.session, input.terminal.as_deref())?;
-    {
+    let stop_changes = |state: &crate::State| state.conversations.by_key.get(&key).map_or(0, |c| c.stop_changes);
+    let stops_before = {
         let mut state = inner.state();
         if waits_for_turn_end(&state, &key) {
             put_first(&mut state, &key, &input.id)?;
+            set_stopped(&mut state, &key, false);
             publish_changed(&mut state, &key);
             return view_of(&state, &key, agent_word(&state, &key), false);
         }
-    }
+        stop_changes(&state)
+    };
     let prompt = {
         let mut state = inner.state();
         let prompt = state.sessions.queue_take(&key.session, &key.agent, &input.id).map_err(store_error)?;
@@ -358,9 +361,17 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
     } else if let Err(e) = state.sessions.queue_release(&prompt.id) {
         tracing::warn!(conversation = %key.address(), "cannot put a queued prompt back: {e}");
     }
+    let waits_again = matches!(outcome, Ok(None));
+    if waits_again && stop_changes(&state) == stops_before {
+        set_stopped(&mut state, &key, false);
+    }
     publish_changed(&mut state, &key);
     drop(state);
     outcome?;
+    if waits_again {
+        // What it waited for can be over already, while the queue was still stopped.
+        deliver_next(inner, &key);
+    }
     let state = inner.state();
     view_of(&state, &key, agent_word(&state, &key), false)
 }
@@ -368,6 +379,9 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
 /// Keeps that the person stopped the turn, so the queue waits also after a restart of the daemon or the agent, or that it goes on again.
 pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool) {
     state.conversations.answered_since_stop.remove(key);
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.stop_changes += 1;
+    }
     if let Err(e) = state.sessions.queue_set_stopped(&key.session, &key.agent, stopped) {
         tracing::warn!(conversation = %key.address(), stopped, "cannot keep whether the queue is stopped: {e}");
     }

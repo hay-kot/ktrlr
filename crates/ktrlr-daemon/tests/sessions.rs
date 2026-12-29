@@ -30145,6 +30145,57 @@ fn a_late_answer_leaves_the_prompts_of_a_stopped_queue_held() {
     assert_eq!(read_prompts(&acp)[3], "two");
 }
 
+/// Send now asks the queue to go on, also when the prompt has to wait for the turn of a late answer, which does not.
+#[cfg(unix)]
+#[test]
+fn send_now_during_the_turn_of_a_late_answer_goes_out_after_it() {
+    for during_the_snapshot in [false, true] {
+        let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+        let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "late-now", &[("q-x", "ex"), ("q-a", "aye")], u32::from(during_the_snapshot));
+        let sending = during_the_snapshot.then(|| {
+            let sending = send_now_beside(&h, &id, "q-a");
+            wait_until("the snapshot of Send now", || flagged(&acp, "snapshot-1"));
+            sending
+        });
+        asked_and_answered(&h, &id, "gemini", "Ship it?");
+        wait_until("the late answer", || read_prompts(&acp).len() == 2);
+        flag(&acp, "go-1");
+        let view = sending.unwrap_or_else(|| send_now_beside(&h, &id, "q-a")).join().unwrap();
+        assert_eq!(queued_texts(&view), ["aye", "ex"], "{during_the_snapshot}: {view}");
+
+        end_turn(&acp, 2);
+        wait_until("the prompt of Send now", || read_prompts(&acp).len() >= 3);
+        let prompts = read_prompts(&acp);
+        assert!(prompts[1].starts_with("Late answer to") && prompts[2] == "aye", "{during_the_snapshot}: {prompts:?}");
+        end_turn(&acp, 3);
+        wait_until("the queue to go on after it", || read_prompts(&acp).last().is_some_and(|text| text == "ex"));
+        assert!(!flagged(&acp, "midturn"), "{during_the_snapshot}: no second session/prompt went to the agent during a turn");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_after_send_now_keeps_its_waiting_prompt_in_the_queue() {
+    let h = Harness::start();
+    let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "stop-after-now", &[("q-a", "aye")], 1);
+    let mut conn = h.conn();
+    let sending = send_now_beside(&h, &id, "q-a");
+    wait_until("the snapshot of Send now", || flagged(&acp, "snapshot-1"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_for_prompts(&acp, &["one", "two"]);
+    flag(&acp, "holds");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    flag(&acp, "go-1");
+    let view = sending.join().unwrap();
+    assert_eq!((queued(&view), view["status"].as_str()), (vec!["q-a".to_owned()], Some("working")), "{view}");
+    std::fs::remove_file(format!("{}.holds", acp.display())).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v) == ["q-a"]);
+
+    // A queue that went on would have written "aye" before this.
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    wait_for_prompts(&acp, &["one", "two", "three"]);
+}
+
 /// The answer starts the agent here, so it is held until the agent is ready and only then begins its turn.
 #[cfg(unix)]
 #[test]
