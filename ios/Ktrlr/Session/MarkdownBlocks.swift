@@ -36,12 +36,11 @@ struct MarkdownBlockView: View {
         case .code(let language, let text):
             MarkdownCode(language: language, text: text, id: path)
         case .quote(let blocks):
-            HStack(alignment: .top, spacing: 10) {
+            Beside(spacing: 10, alignment: .top) {
                 Rectangle().fill(theme.color("border")).frame(width: 3)
                 MarkdownBlocksView(blocks: blocks, path: path, spacing: 8)
                     .foregroundStyle(theme.color("muted"))
             }
-            .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
@@ -72,7 +71,7 @@ private struct MarkdownListItem: View {
     let path: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Beside(spacing: 8, alignment: .firstTextBaseline) {
             leading
             MarkdownBlocksView(blocks: item.blocks, path: path, spacing: 6)
         }
@@ -208,5 +207,32 @@ struct CappedWidth: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// A mark (a quote's bar, a list item's bullet) with its blocks to the right of it. A stack asks each child for its size several times,
+/// which multiplies with every nested quote or list; this asks once per width.
+struct Beside: Layout {
+    let spacing: CGFloat
+    let alignment: VerticalAlignment
+
+    private func parts(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (gutter: CGFloat, content: ProposedViewSize, drop: CGFloat, lift: CGFloat, size: CGSize) {
+        let mark = subviews[0].dimensions(in: .unspecified)
+        let gutter = mark.width + spacing
+        let content = ProposedViewSize(width: proposal.width.map { max(0, $0 - gutter) }, height: nil)
+        let body = subviews[1].dimensions(in: content)
+        guard alignment == .firstTextBaseline else { return (gutter, content, 0, 0, CGSize(width: gutter + body.width, height: body.height)) }
+        let shift = body[alignment] - mark[alignment]
+        let drop = max(0, shift), lift = max(0, -shift)
+        return (gutter, content, drop, lift, CGSize(width: gutter + body.width, height: max(drop + mark.height, lift + body.height)))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { parts(proposal, subviews).size }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let p = parts(ProposedViewSize(width: bounds.width, height: nil), subviews)
+        let markHeight = alignment == .firstTextBaseline ? nil : bounds.height
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + p.drop), proposal: ProposedViewSize(width: nil, height: markHeight))
+        subviews[1].place(at: CGPoint(x: bounds.minX + p.gutter, y: bounds.minY + p.lift), proposal: p.content)
     }
 }

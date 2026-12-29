@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- On the iPhone, a long line in a list inside a list wraps. Before, it could end in "...".
+
 ## [0.1.358] - 2026-12-29
 
 ### Drive
