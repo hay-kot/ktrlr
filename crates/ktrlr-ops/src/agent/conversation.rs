@@ -324,6 +324,16 @@ pub struct ToolCall {
     /// own record. Absent for a call the agent made itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_in: Option<String>,
+    /// On a guest's machine, the share's id for this ask while it is `asking`: `share.answer` takes it. Never the host's `request`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_ask: Option<String>,
+    /// On a guest's machine: the guest may decline this ask but not allow it, because no guest read it whole or the agent keeps it for the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_only: bool,
+    /// The guest who answered it through a share. Absent when the host answered and from an older daemon. On a guest's machine, someone on
+    /// another share of the conversation has a neutral name and no place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<MessageFrom>,
 }
 
 /// Where a subagent stands.

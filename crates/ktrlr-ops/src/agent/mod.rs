@@ -22,6 +22,7 @@ pub mod schedules;
 pub mod sessions;
 pub mod setup;
 pub mod share;
+pub mod share_commands;
 pub mod share_documents;
 pub mod share_tasks;
 pub mod ship;

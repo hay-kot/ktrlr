@@ -19,6 +19,7 @@ pub mod push;
 pub mod queue;
 pub mod remote;
 pub mod screen;
+pub mod share_actions;
 pub mod share_decisions;
 pub mod ship;
 mod store;

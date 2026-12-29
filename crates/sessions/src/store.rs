@@ -357,6 +357,21 @@ CREATE TABLE asks (
   created_at INTEGER NOT NULL, expires_at INTEGER, settled_at INTEGER, details TEXT NOT NULL);
 CREATE INDEX asks_by_status ON asks (status, expires_at);
 ",
+    // What a share changed besides messages. `share_skips`: an agent a share switched to its skip mode, so the daemon owes it its earlier mode, also
+    // after a crash; while a row exists the agent's stored mode is never the skip mode. `share_actions`: the guests' answers to the agent and the
+    // level changes, an audit trail that outlives its session as `share_decisions` does.
+    "
+CREATE TABLE share_skips (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  earlier_mode TEXT, earlier_live TEXT NOT NULL, skip_mode TEXT NOT NULL, set_at INTEGER NOT NULL,
+  PRIMARY KEY (session, agent));
+CREATE TABLE share_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine TEXT NOT NULL, share TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('answer','level')), item TEXT, tool TEXT, outcome TEXT NOT NULL,
+  guest INTEGER, guest_name TEXT, guest_role TEXT, decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, item);
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -433,6 +448,7 @@ impl SessionStore {
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![old_id])?;
+        tx.execute("DELETE FROM share_skips WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         insert_session(&tx, "INSERT", next)?;
         write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
@@ -454,6 +470,7 @@ impl SessionStore {
         tx.execute("DELETE FROM session_agents WHERE session = ?", params![id])?;
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![id])?;
         tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![id])?;
+        tx.execute("DELETE FROM share_skips WHERE session = ?", params![id])?;
         tx.commit()?;
         Ok(())
     }
@@ -975,11 +992,15 @@ fn read_agents(conn: &Connection, session: &str) -> Result<Vec<AgentRecord>, Ses
 
 fn write_agent(conn: &Connection, a: &AgentRecord) -> Result<(), SessionError> {
     let identity = a.identity.as_ref().map(|identity| serde_json::to_string(identity).expect("an identity serializes"));
+    // A share's skip mode never reaches the row while a skip row exists (`share_actions`): the row keeps the earlier mode, so a crash, or an older
+    // ktrlr started on this database, cannot start the agent in the skip mode.
+    let skip = "SELECT earlier_mode FROM share_skips s WHERE s.session = ?1 AND s.agent = ?2 AND s.skip_mode = ?7";
     conn.execute(
         &format!(
-            "INSERT INTO session_agents ({AGENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO session_agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN EXISTS ({skip}) THEN ({skip}) ELSE ?7 END, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (session, name) DO UPDATE SET command = excluded.command, identity = excluded.identity, conversation = excluded.conversation, view = excluded.view,
-               mode = excluded.mode, model = excluded.model, effort = excluded.effort, state = excluded.state, active_at = excluded.active_at"
+               mode = CASE WHEN EXISTS ({skip}) THEN session_agents.mode ELSE excluded.mode END,
+               model = excluded.model, effort = excluded.effort, state = excluded.state, active_at = excluded.active_at"
         ),
         params![a.session, a.name, a.command, identity, a.conversation, a.view, a.mode, a.model, a.effort, a.state.as_str(), a.created_at.0, a.active_at.0],
     )?;

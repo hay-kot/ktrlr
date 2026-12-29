@@ -313,6 +313,9 @@ pub(super) fn item_of(row: Row) -> Item {
         background: None,
         subagents: Vec::new(),
         nested_in: tool.nested_in,
+        share_ask: tool.ask.filter(|ask| ::share::wire::valid_proposal_id(ask)),
+        host_only: tool.host_only,
+        answered_by: tool.by.map(|by| MessageFrom { guest: by.guest.map(|guest| guest.0), share: None, name: ::share::wire::clean_name(&by.name).unwrap_or_else(|| "someone".to_owned()) }),
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
     // A host names only the sender of a user row, with a name it cleaned; a guest cleans it again, as it does a proposal's author.
@@ -773,6 +776,8 @@ impl Joined {
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
+            level: None,
+            answer_note: None,
         }
     }
 
@@ -1854,7 +1859,7 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         session.emit(backlog.into_event()).await;
     }
     match message {
-        HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can } => {
+        HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can, .. } => {
             if version > PROTOCOL_VERSION {
                 return Some(Event::Failed("The host uses a newer version of sharing than this ktrlr. Update ktrlr and join again.".to_owned()));
             }
@@ -1965,7 +1970,9 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Document { .. }
         | HostMsg::Tasks { .. }
         | HostMsg::Task { .. }
-        | HostMsg::Role { .. } => {}
+        | HostMsg::Role { .. }
+        | HostMsg::Level { .. }
+        | HostMsg::Answered { .. } => {}
     }
     None
 }
@@ -2021,6 +2028,9 @@ mod tests {
                 output: "a.txt".into(),
                 status: RowToolStatus::Asking,
                 nested_in: Some("t0".into()),
+                ask: None,
+                host_only: false,
+                by: None,
             }),
             event: None,
             streaming: true,
@@ -2052,7 +2062,11 @@ mod tests {
     }
 
     fn tool_row(input: Value) -> Row {
-        Row { kind: RowKind::Tool, tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done, nested_in: None }), ..row("t", "") }
+        Row {
+            kind: RowKind::Tool,
+            tool: Some(RowTool { name: "Bash".into(), kind: None, input, output: String::new(), status: RowToolStatus::Done, nested_in: None, ask: None, host_only: false, by: None }),
+            ..row("t", "")
+        }
     }
 
     #[test]
@@ -2393,7 +2407,17 @@ mod tests {
             id: "x".into(),
             kind: RowKind::Other,
             text: "hello".into(),
-            tool: Some(RowTool { name: "Mystery".into(), kind: Some("teleport".into()), input: Value::Null, output: String::new(), status: RowToolStatus::Other, nested_in: None }),
+            tool: Some(RowTool {
+                name: "Mystery".into(),
+                kind: Some("teleport".into()),
+                input: Value::Null,
+                output: String::new(),
+                status: RowToolStatus::Other,
+                nested_in: None,
+                ask: None,
+                host_only: false,
+                by: None,
+            }),
             event: Some(RowEvent { kind: "hologram".into(), summary: "s".into(), failed: false }),
             streaming: false,
             parent: None,
@@ -2802,7 +2826,7 @@ mod tests {
     }
 
     fn welcome() -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new() }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: "hayden".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new(), level: None }
     }
 
     /// Keeps the host's side of a link open until the guest closes it: closing it first could cut the last frames off.
@@ -2932,9 +2956,19 @@ mod tests {
 
         let rig = Rig::start(true, fast(), |host, _guest| async move {
             let mut link = accepted(&host).await;
-            link.send(&HostMsg::Welcome { version: PROTOCOL_VERSION + 1, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new() })
-                .await
-                .unwrap();
+            link.send(&HostMsg::Welcome {
+                version: PROTOCOL_VERSION + 1,
+                host: "h".into(),
+                agent: "claude".into(),
+                ends_at: None,
+                you: GuestId(1),
+                share: "sh-1".into(),
+                role: None,
+                can: Vec::new(),
+                level: None,
+            })
+            .await
+            .unwrap();
             until_the_guest_closes(link).await;
         });
         let Event::Failed(text) = rig.event() else { panic!("a failure") };
@@ -3053,7 +3087,7 @@ mod tests {
     }
 
     fn welcome_with(host: &str, agent: &str, ends_at: Option<u64>, you: u8) -> HostMsg {
-        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you), share: "sh-1".into(), role: None, can: Vec::new() }
+        HostMsg::Welcome { version: PROTOCOL_VERSION, host: host.into(), agent: agent.into(), ends_at, you: GuestId(you), share: "sh-1".into(), role: None, can: Vec::new(), level: None }
     }
 
     #[test]
@@ -3613,7 +3647,7 @@ mod tests {
         let repeated: Vec<Can> = [Can::Typing, Can::Propose, Can::Other].repeat(10_000);
         let once = [Can::Typing, Can::Propose, Can::Other];
         let HostMsg::Welcome { version, host, agent, ends_at, you, share, role, .. } = welcome() else { unreachable!() };
-        let Event::Welcomed { can, .. } = first_event(HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can: repeated.clone() }) else { panic!("a welcome") };
+        let Event::Welcomed { can, .. } = first_event(HostMsg::Welcome { version, host, agent, ends_at, you, share, role, can: repeated.clone(), level: None }) else { panic!("a welcome") };
         assert!(can == once && can.capacity() < 100, "{} kept in room for {}", can.len(), can.capacity());
 
         let Event::Role { can, .. } = first_event_after_welcome(HostMsg::Role { role: ::share::wire::Role::Participant, can: repeated, by: "h".into() }) else { panic!("a role") };

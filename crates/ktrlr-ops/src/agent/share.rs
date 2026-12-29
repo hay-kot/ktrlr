@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::conversation::Item;
+pub use super::share_commands::{CommandLevel, SkipState};
 use crate::core::machines::{LOCAL, MachineStatus};
 use crate::invalid;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -455,6 +456,13 @@ pub struct ShareGuest {
     /// words it from what the agent's modes allow (the one table in its share roles), so the app names no agent program. Empty from an older daemon.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub editor_effect: String,
+    /// The guest may answer the agent's questions and command approvals now: it is an Editor a person made, and the level lets Editors answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers: bool,
+    /// Why an Editor does not answer the agent, in the words the host reads: an agent, a relayed call or an unverified claim made it an Editor, so
+    /// a person has to set the role again. Absent for every other guest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -603,6 +611,31 @@ pub struct ShareDecision {
     /// The role the guest held when the host decided. Absent in a decision from before roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_role: Option<ShareRole>,
+    /// What was decided: a proposed `message` (the fields above), a guest's `answer` to the agent, or a `level` change. An older daemon logs messages only.
+    #[serde(default, skip_serializing_if = "ShareDecisionKind::is_message")]
+    pub kind: ShareDecisionKind,
+    /// For an answer: the tool the agent asked about (`Bash`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// For an answer, `allowed`, `denied` or `answered`; for a level, the new level (`skip`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+/// What one entry of the decision log is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareDecisionKind {
+    #[default]
+    Message,
+    Answer,
+    Level,
+}
+
+impl ShareDecisionKind {
+    fn is_message(&self) -> bool {
+        *self == ShareDecisionKind::Message
+    }
 }
 
 /// A message a guest proposed, as the host sees it.
@@ -726,6 +759,22 @@ pub struct ShareView {
     /// Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<bool>,
+    /// Who answers the agent's questions and command approvals (`share.level`). Absent for an agent that never asks (pi) and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<CommandLevel>,
+    /// The levels this agent has, for the host's select: skip only for an agent with a mode that never asks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<CommandLevel>,
+    /// The agent's own name for its skip mode, as its mode list words it (`Bypass permissions`), for the host's warning. Absent without skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_mode: Option<String>,
+    /// Where the switch to or from the skip mode stands. Absent while the agent runs in its own mode and nothing is owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_state: Option<SkipState>,
+    /// A line for the host about the level, in words for people: why a switch was refused, that codex finishes its turn in Full access, that the
+    /// agent never asks, or that it is still in its skip mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_note: Option<String>,
 }
 
 /// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person
@@ -854,6 +903,11 @@ pub struct ShareRoleIn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
     pub straight_to_agent: bool,
+    /// Who made the call. The daemon that took the call from its client writes it and replaces any value the client sent; a hub passes on
+    /// the one its own edge wrote. Only an Editor a person made answers the agent. Leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub by: Option<ShareDecider>,
 }
 
 impl Validate for ShareRoleIn {
@@ -1433,6 +1487,12 @@ pub struct JoinedView {
     /// The conversation as the host shares it, oldest first. Only `share.joined` fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Item>,
+    /// Who answers the host's agent, as the host last said. Absent from an older host and for an agent that never asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<CommandLevel>,
+    /// How the host took this guest's last answer when it did not reach the agent, in words for the guest (`Only Priya can answer now`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_note: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Args)]

@@ -128,7 +128,8 @@ fn a_host_cannot_make_a_joined_share_take_the_memory_of_many_costly_frames() {
         host.allow(paired.peer.id());
         let mut link = host.accept().await.unwrap();
         assert!(matches!(link.recv::<GuestMsg>().await, Ok(GuestMsg::Hello { .. })));
-        let welcome = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "host".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new() };
+        let welcome =
+            HostMsg::Welcome { version: PROTOCOL_VERSION, host: "host".into(), agent: "claude".into(), ends_at: None, you: GuestId(1), share: "sh-1".into(), role: None, can: Vec::new(), level: None };
         link.send(&welcome).await.unwrap();
         (host, link)
     });

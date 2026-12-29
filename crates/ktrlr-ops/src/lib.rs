@@ -381,6 +381,8 @@ impl Catalog {
                 info::<agent::share::ShareJoinedTyping>(),
                 info::<agent::share::ShareJoinedChat>(),
                 info::<agent::share::ShareJoinedStop>(),
+                info::<agent::share_commands::ShareLevel>(),
+                info::<agent::share_commands::ShareAnswer>(),
                 info::<agent::driver_ops::AgentCheck>(),
                 info::<agent::driver_ops::AgentRender>(),
                 info::<agent::setup::SetupCheck>(),

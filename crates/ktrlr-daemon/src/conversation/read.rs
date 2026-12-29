@@ -140,6 +140,9 @@ mod tests {
                 background: None,
                 subagents: Vec::new(),
                 nested_in: None,
+                share_ask: None,
+                host_only: false,
+                answered_by: None,
             }),
             ..item(ItemKind::Tool, "")
         }

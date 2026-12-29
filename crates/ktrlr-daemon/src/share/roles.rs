@@ -102,6 +102,7 @@ pub(super) fn can_word(can: Can) -> &'static str {
         Can::Stop => "stop",
         Can::Chat => "chat",
         Can::Typing => "typing",
+        Can::Answer => "answer",
         Can::Other => "other",
     }
 }

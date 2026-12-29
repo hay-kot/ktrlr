@@ -735,6 +735,8 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                             report_in_order(&reports, Report::Stop { share: share.clone(), guest }).await;
                             continue;
                         }
+                        // No host gives `Can::Answer` yet, so an honest guest never sends it; it changes nothing and keeps the link.
+                        GuestMsg::Answer { .. } => continue,
                         GuestMsg::Leave => {
                             report_in_order(&reports, Report::Left { share, guest }).await;
                             return;
@@ -1034,6 +1036,9 @@ fn tool_of(tool: &ToolCall) -> RowTool {
             ToolStatus::Lost => RowToolStatus::Lost,
         },
         nested_in: tool.nested_in.clone(),
+        ask: None,
+        host_only: false,
+        by: None,
     }
 }
 
@@ -1166,6 +1171,9 @@ mod tests {
             }),
             subagents: vec![Subagent { id: "0".into(), title: "private child".into(), has_transcript: true, ..Subagent::default() }],
             nested_in: Some("t0".into()),
+            share_ask: None,
+            host_only: false,
+            answered_by: None,
         });
         let row = serde_json::to_value(row_of(&shell, "sh-1")).unwrap();
         assert_eq!(
@@ -1608,6 +1616,9 @@ mod tests {
             background: None,
             subagents: Vec::new(),
             nested_in: None,
+            share_ask: None,
+            host_only: false,
+            answered_by: None,
         });
         let row = row_of(&shell, "sh-1");
         assert!(serde_json::to_vec(&row).unwrap().len() < (::share::MAX_FRAME / 2) as usize);
@@ -1633,6 +1644,9 @@ mod tests {
             background: None,
             subagents: Vec::new(),
             nested_in: None,
+            share_ask: None,
+            host_only: false,
+            answered_by: None,
         });
         let row = row_of(&shell, "sh-1");
         let frame = serde_json::to_vec(&HostMsg::Row { row: row.clone() }).unwrap().len();
@@ -1703,6 +1717,9 @@ mod tests {
             background: None,
             subagents: Vec::new(),
             nested_in: None,
+            share_ask: None,
+            host_only: false,
+            answered_by: None,
         });
         items.push(tool);
         outbox.push_snapshot(items.iter().map(|item| row_of(item, "sh-1")).collect(), ::share::wire::Status { working: false });

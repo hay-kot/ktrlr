@@ -5,6 +5,7 @@
 //! thread reads and applies under the state lock. No op and no state lock waits on the network.
 
 mod about;
+mod answers;
 mod chat;
 mod documents;
 mod gateway;
@@ -18,6 +19,7 @@ mod parts;
 mod proposals;
 mod roles;
 mod tasks;
+mod skip;
 mod typing;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -517,6 +519,8 @@ impl Hosted {
                     typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                     approval_on: self.approval_on(g),
                     editor_effect: roles::editor_effect(&self.program, &g.name, self.brake.as_ref().err().map(String::as_str)),
+                    answers: false,
+                    answer_note: None,
                 })
                 .collect(),
             proposals: self.proposal_views(),
@@ -530,6 +534,11 @@ impl Hosted {
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
             tasks: Some(self.tasks.on()),
+            level: None,
+            levels: Vec::new(),
+            skip_mode: None,
+            skip_state: None,
+            level_note: None,
         }
     }
 
@@ -1274,6 +1283,7 @@ impl Shares {
                 share: hosted.id.clone(),
                 role: Some(roles::wire_role(role)),
                 can: hosted.can(role),
+                level: None,
             });
             out.push(hosted.about());
             out.push_snapshot(rows, Status { working: working(conversation.status) });

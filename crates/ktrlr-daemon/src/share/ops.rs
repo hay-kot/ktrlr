@@ -8,11 +8,12 @@ use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Status};
 use ::share::{Code, EndpointConfig, Invite, Mailbox, MailboxChannel, Nameplate, RelayUrl, RoomHost, ShareEndpoint, Task, WsChannel, WsListener, WsMailbox};
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::share::{
-    ProposalState, ShareAllow, ShareApprove, ShareChat, ShareChatIn, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisions, ShareDecisionsIn, ShareDecisionsOut,
-    ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedChat, ShareJoinedImage, ShareJoinedStop, ShareJoinedTyping, ShareLeave,
-    ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn, ShareSetRole, ShareSettings,
-    ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
+    ProposalState, ShareAllow, ShareApprove, ShareChat, ShareChatIn, ShareCreate, ShareCreateIn, ShareDecider, ShareDeciderKind, ShareDecision, ShareDecisionKind, ShareDecisions, ShareDecisionsIn,
+    ShareDecisionsOut, ShareDeny, ShareExtend, ShareGuestIn, ShareGuestState, ShareInvite, ShareInviteIn, ShareJoin, ShareJoined, ShareJoinedChat, ShareJoinedImage, ShareJoinedStop,
+    ShareJoinedTyping, ShareLeave, ShareLink, ShareLinkIn, ShareLinkOut, ShareList, ShareListOut, ShareProposalRef, SharePropose, ShareRef, ShareReject, ShareRemove, ShareRole, ShareRoleIn,
+    ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
+use ktrlr_ops::agent::share_commands::{ShareAnswer, ShareLevel};
 use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
 use ktrlr_ops::core::machines::LOCAL;
@@ -93,6 +94,8 @@ pub fn share_handlers(router: &mut Router) {
     router.bind_free::<ShareJoinedTyping>(|inner, _, input| guest::joined_typing(inner, &input));
     router.bind_free::<ShareJoinedStop>(|inner, _, input| guest::joined_stop(inner, &input));
     router.bind_free::<ShareWithdraw>(|inner, _, input| guest::withdraw(inner, input));
+    router.bind_free::<ShareLevel>(|inner, caller, input| super::skip::set_level(inner, caller, &input));
+    router.bind_free::<ShareAnswer>(|inner, _, input| super::answers::joined_answer(inner, &input));
 }
 
 /// A share's id as this daemon keeps it: a hub forwards `local/<id>`.
@@ -527,6 +530,9 @@ fn decision_view(row: sessions::share_decisions::ShareDecisionRow) -> ShareDecis
         decided_at: row.decided_at,
         item: row.item,
         guest_role: row.guest_role.as_deref().map(role_of_word),
+        kind: ShareDecisionKind::Message,
+        tool: None,
+        outcome: None,
     }
 }
 
@@ -618,7 +624,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     }
     let rows = items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &id)).collect();
     let role = guest.role;
-    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can });
+    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can, level: None });
     out.push(about);
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {

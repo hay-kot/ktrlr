@@ -328,3 +328,16 @@ CREATE TABLE asks (
   created_at INTEGER NOT NULL, expires_at INTEGER, settled_at INTEGER, details TEXT NOT NULL);
 CREATE INDEX asks_by_status ON asks (status, expires_at);
 
+-- ktrlr migration 35
+
+CREATE TABLE share_skips (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  earlier_mode TEXT, earlier_live TEXT NOT NULL, skip_mode TEXT NOT NULL, set_at INTEGER NOT NULL,
+  PRIMARY KEY (session, agent));
+CREATE TABLE share_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine TEXT NOT NULL, share TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('answer','level')), item TEXT, tool TEXT, outcome TEXT NOT NULL,
+  guest INTEGER, guest_name TEXT, guest_role TEXT, decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, item);
+

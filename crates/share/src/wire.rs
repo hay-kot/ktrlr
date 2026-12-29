@@ -2,6 +2,8 @@
 //! rows and status out, proposed text in. These types are this crate's own, not the daemon's conversation items, so a
 //! new item field never reaches guests until the gateway maps it on purpose.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -136,6 +138,19 @@ pub enum GuestMsg {
         id: String,
         text: String,
     },
+    /// The guest answers a question or a command approval the host's agent asks, by the share's id for it (`RowTool.ask`). Only a guest whose
+    /// `can` lists `Answer` sends it, so a host that does not know this frame never gets it. The host decides it against the guest's role and
+    /// the share's command level when it arrives, and says how it went in `HostMsg::Answered`.
+    Answer {
+        ask: String,
+        allow: bool,
+        /// By question, the picked options or typed text. Empty for a plain allow or deny.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        answers: BTreeMap<String, Vec<String>>,
+        /// Why it is denied, for the agent to read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// The guest asks the host's agent to stop. Only a guest whose `can` lists `Stop` sends it. The host ignores it from a guest that is no Editor
     /// when it arrives, and keeps the link.
     Stop,
@@ -165,6 +180,27 @@ pub enum WireError {
     ShareId,
     #[error("the document id is empty, over {MAX_DOCUMENT_ID_CHARS} characters or has a character outside A-Z, a-z, 0-9, _ and -")]
     DocumentId,
+    #[error(
+        "the answer names no ask of A-Z, a-z, 0-9, _ and - up to {MAX_PROPOSAL_ID_CHARS} characters, answers over {MAX_ANSWER_QUESTIONS} questions or {MAX_ANSWER_PICKS} picks for one, or holds over {MAX_PROPOSAL_BYTES} bytes of text"
+    )]
+    Answer,
+}
+
+/// The most questions one `GuestMsg::Answer` answers.
+pub const MAX_ANSWER_QUESTIONS: usize = 8;
+/// The most options or lines one question's answer holds.
+pub const MAX_ANSWER_PICKS: usize = 16;
+
+/// Whether an answer stays inside its limits: a valid ask id, at most `MAX_ANSWER_QUESTIONS` questions of at most `MAX_ANSWER_PICKS` picks, no blank
+/// question or pick, and at most `MAX_PROPOSAL_BYTES` of text in the questions, the picks and the message together, so the frame stays under
+/// `MAX_GUEST_FRAME` as a proposal does.
+fn answer_fits(ask: &str, answers: &BTreeMap<String, Vec<String>>, message: Option<&str>) -> bool {
+    let bytes: usize = answers.iter().map(|(question, picks)| question.len() + picks.iter().map(String::len).sum::<usize>()).sum::<usize>() + message.map_or(0, str::len);
+    valid_proposal_id(ask)
+        && answers.len() <= MAX_ANSWER_QUESTIONS
+        && answers.iter().all(|(question, picks)| !is_blank(question) && !picks.is_empty() && picks.len() <= MAX_ANSWER_PICKS && picks.iter().all(|pick| !is_blank(pick)))
+        && message.is_none_or(|message| !is_blank(message))
+        && bytes <= MAX_PROPOSAL_BYTES
 }
 
 /// Whether `text` shows nothing: only whitespace, control and format characters, and the fillers that render blank (Hangul fillers,
@@ -208,6 +244,7 @@ impl GuestMsg {
             GuestMsg::Propose { text, .. } if is_blank(text) || text.len() > MAX_PROPOSAL_BYTES => Err(WireError::Text),
             GuestMsg::Chat { id, text } if !valid_proposal_id(id) || is_blank(text) || text.len() > MAX_CHAT_BYTES => Err(WireError::Chat),
             GuestMsg::OpenDocument { id } | GuestMsg::CloseDocument { id } if !valid_document_id(id) => Err(WireError::DocumentId),
+            GuestMsg::Answer { ask, answers, message, .. } if !answer_fits(ask, answers, message.as_deref()) => Err(WireError::Answer),
             _ => Ok(()),
         }
     }
@@ -233,6 +270,9 @@ pub enum HostMsg {
         /// The capabilities of `role` right now. A guest draws and sends only what this lists.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         can: Vec<Can>,
+        /// Who answers the agent's questions and command approvals. Absent from an older host, and for an agent that never asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<CommandLevel>,
     },
     Denied,
     /// The whole transcript the guest may see; `Row` and `Status` updates follow. A transcript too big for one frame
@@ -346,6 +386,20 @@ pub enum HostMsg {
         #[serde(default)]
         cut: bool,
     },
+    /// The share's command level changed. Sent to every allowed guest; an Editor gets a `Role` with its new `can` before it. `None`: the agent never
+    /// asks, so the share has no level. A guest that does not know this frame skips it.
+    Level {
+        #[serde(default)]
+        level: Option<CommandLevel>,
+    },
+    /// How the host took this guest's `GuestMsg::Answer`. `ok` false: nothing reached the agent, and `why` says why in words for the guest's
+    /// screen. A guest that does not know this frame skips it.
+    Answered {
+        ask: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
 }
 
 /// One document of the list. `folder` is where it is in the project (`plans/old`, empty at the top) and `name` its file name. A guest reads
@@ -445,6 +499,19 @@ pub struct TaskComment {
     pub at: u64,
 }
 
+/// Who answers the agent's questions and command approvals in a share. A newer host may send a level this build does not know; it reads as `Other`,
+/// which a guest treats as `OnlyMe`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandLevel {
+    OnlyMe,
+    Editors,
+    /// The agent runs in its own mode that never asks. Editors answer what it still asks, such as codex until its turn ends.
+    Skip,
+    #[serde(other)]
+    Other,
+}
+
 /// One line of chat as the host keeps and sends it. `from` is the sender's place in the share, and 0 is the host. `name` is the host's cleaned
 /// copy of the sender's name, and `at` is the host's clock in milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,6 +564,8 @@ pub enum Can {
     Stop,
     Chat,
     Typing,
+    /// Answer the agent's questions and command approvals (`GuestMsg::Answer`).
+    Answer,
     #[serde(other)]
     Other,
 }
@@ -514,8 +583,29 @@ impl HostMsg {
     }
 }
 
-const HOST_MSG_TYPES: [&str; 19] =
-    ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about", "documents", "document", "tasks", "task"];
+const HOST_MSG_TYPES: [&str; 21] = [
+    "welcome",
+    "denied",
+    "snapshot",
+    "row",
+    "status",
+    "guests",
+    "proposal",
+    "ended",
+    "ends",
+    "image",
+    "role",
+    "typing",
+    "chat",
+    "chat_history",
+    "about",
+    "documents",
+    "document",
+    "tasks",
+    "task",
+    "level",
+    "answered",
+];
 
 /// One transcript entry, as a guest may see it: no attachments, file paths of the host's own or session facts. An image goes as a
 /// `RowImage` here and its bytes follow in a `HostMsg::Image`.
@@ -591,6 +681,18 @@ pub struct RowTool {
     /// The call that made this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_in: Option<String>,
+    /// The share's id for this ask while it is `Asking`: what a guest answers with. It is never the agent's own request id, which numbers the
+    /// host's process. Absent once it is settled, and from an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    /// A guest may deny this ask but not allow it: a part of it was cut to fit the wire, so no guest read it whole, or the agent keeps it for the
+    /// host (a plan's end, a mode switch, a standing rule).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_only: bool,
+    /// Who answered it, once settled: a guest by its place in this share, or a name with no place (the host, or someone on another share of the
+    /// conversation, who reads as a neutral name). Absent from an older host and while nobody answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<RowFrom>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,11 +795,12 @@ mod tests {
             GuestMsg::OpenDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::CloseDocument { id: "d".repeat(MAX_DOCUMENT_ID_CHARS) },
             GuestMsg::Leave,
+            widest_answer(),
         ];
         let sizes: Vec<usize> = honest.iter().map(|msg| serde_json::to_vec(msg).unwrap().len()).collect();
         assert!(honest.iter().all(|msg| msg.validate().is_ok()));
         let largest = *sizes.iter().max().unwrap();
-        assert_eq!(largest, sizes[1], "a proposal is the largest: {sizes:?}");
+        assert!(largest == sizes[1] || largest == sizes[sizes.len() - 1], "a proposal or an answer is the largest: {sizes:?}");
         assert!(largest > 48 * 1024 && largest <= MAX_GUEST_FRAME as usize, "{sizes:?}");
     }
 
@@ -758,7 +861,8 @@ mod tests {
         assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), again);
         assert_eq!(serde_json::from_value::<GuestMsg>(first).unwrap(), GuestMsg::Hello { version: PROTOCOL_VERSION, share: None });
 
-        let welcome = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: "sh-1".into(), role: None, can: Vec::new() };
+        let welcome =
+            HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: "sh-1".into(), role: None, can: Vec::new(), level: None };
         assert_eq!(HostMsg::from_frame(serde_json::to_value(&welcome).unwrap()).unwrap(), Some(welcome));
         let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2});
         assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { share, .. }) if share.is_empty()), "a host that sends no share still decodes");
@@ -833,7 +937,8 @@ mod tests {
     fn a_welcome_without_a_role_is_a_participant() {
         let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2});
         assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { role: None, can, .. }) if can.is_empty()));
-        let plain = HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: String::new(), role: None, can: Vec::new() };
+        let plain =
+            HostMsg::Welcome { version: PROTOCOL_VERSION, host: "h".into(), agent: "claude".into(), ends_at: None, you: GuestId(2), share: String::new(), role: None, can: Vec::new(), level: None };
         let frame = serde_json::to_value(&plain).unwrap();
         assert!(frame.get("role").is_none() && frame.get("can").is_none(), "{frame}");
     }
@@ -849,6 +954,7 @@ mod tests {
             share: String::new(),
             role: Some(Role::Viewer),
             can: vec![Can::Propose],
+            level: None,
         };
         assert_eq!(HostMsg::from_frame(serde_json::to_value(&welcome).unwrap()).unwrap(), Some(welcome));
         let newer = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 2, "role": "moderator", "can": ["propose", "dance"]});
@@ -920,7 +1026,7 @@ mod tests {
         // What v0.1.355 knows. It reads any other type as a frame to skip, which `from_frame` still does.
         let before = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat"];
         assert!(
-            HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..] == ["chat_history", "about", "documents", "document", "tasks", "task"],
+            HOST_MSG_TYPES[..before.len()] == before && HOST_MSG_TYPES[before.len()..before.len() + 6] == ["chat_history", "about", "documents", "document", "tasks", "task"],
             "all are new types, so an older guest skips them"
         );
         assert_eq!(HostMsg::from_frame(json!({"type": "from_a_newer_host", "lines": []})).unwrap(), None);
@@ -1074,5 +1180,154 @@ mod tests {
         assert!(HostMsg::from_frame(json!({"type": "row"})).is_err());
         let row = HostMsg::from_frame(json!({"type": "row", "row": {"id": "i1", "kind": "hologram"}})).unwrap();
         assert!(matches!(row, Some(HostMsg::Row { row }) if row.kind == RowKind::Other));
+    }
+
+    /// An answer at its limits, of the characters JSON writes longest: every question with every pick, and the rest of the bytes in one pick.
+    fn widest_answer() -> GuestMsg {
+        let control = |bytes: usize| format!("x{}", "\u{1}".repeat(bytes - 1));
+        let mut answers = BTreeMap::new();
+        for q in 0..MAX_ANSWER_QUESTIONS {
+            answers.insert(format!("{q}"), (0..MAX_ANSWER_PICKS).map(|_| "y".to_owned()).collect::<Vec<_>>());
+        }
+        let used: usize = answers.iter().map(|(q, picks)| q.len() + picks.len()).sum();
+        answers.get_mut("0").unwrap()[0] = control(MAX_PROPOSAL_BYTES - used + 1);
+        GuestMsg::Answer { ask: "a".repeat(MAX_PROPOSAL_ID_CHARS), allow: true, answers, message: None }
+    }
+
+    fn answer(ask: &str, answers: &[(&str, &[&str])], message: Option<&str>) -> GuestMsg {
+        GuestMsg::Answer {
+            ask: ask.into(),
+            allow: true,
+            answers: answers.iter().map(|(q, picks)| ((*q).to_owned(), picks.iter().map(|p| (*p).to_owned()).collect())).collect(),
+            message: message.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_answer_round_trips_and_a_plain_allow_carries_no_answers_or_message() {
+        let plain = GuestMsg::Answer { ask: "a1".into(), allow: false, answers: BTreeMap::new(), message: None };
+        let frame = serde_json::to_value(&plain).unwrap();
+        assert_eq!(frame, json!({"type": "answer", "ask": "a1", "allow": false}));
+        assert_eq!(serde_json::from_value::<GuestMsg>(frame).unwrap(), plain);
+        let picked = answer("a1", &[("Which database?", &["Postgres"])], Some("not that one"));
+        assert_eq!(serde_json::from_value::<GuestMsg>(serde_json::to_value(&picked).unwrap()).unwrap(), picked);
+    }
+
+    #[test]
+    fn an_answer_frame_carries_no_mode_level_or_rule_and_a_host_refuses_one_that_tries() {
+        for extra in [json!({"mode": "bypassPermissions"}), json!({"level": "skip"}), json!({"updated_permissions": []}), json!({"request": "7"})] {
+            let mut frame = json!({"type": "answer", "ask": "a1", "allow": true});
+            frame.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<GuestMsg>(frame.clone()).is_err(), "{frame}");
+        }
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "level", "level": "skip"})).is_err(), "no guest frame sets a level");
+        assert!(serde_json::from_value::<GuestMsg>(json!({"type": "answer", "allow": true})).is_err(), "an answer names its ask");
+    }
+
+    #[test]
+    fn an_answer_outside_the_limits_fails_validation() {
+        assert_eq!(answer("a1", &[], None).validate(), Ok(()));
+        assert_eq!(answer("a1", &[("q", &["Yes"])], Some("why")).validate(), Ok(()));
+        assert!(widest_answer().validate().is_ok());
+        for bad_ask in ["", "a b", "a/1", "a\u{202e}", &"a".repeat(MAX_PROPOSAL_ID_CHARS + 1)] {
+            assert_eq!(answer(bad_ask, &[], None).validate(), Err(WireError::Answer), "{bad_ask:?}");
+        }
+        let many: Vec<(String, Vec<String>)> = (0..=MAX_ANSWER_QUESTIONS).map(|q| (format!("q{q}"), vec!["y".to_owned()])).collect();
+        let many = GuestMsg::Answer { ask: "a1".into(), allow: true, answers: many.into_iter().collect(), message: None };
+        assert_eq!(many.validate(), Err(WireError::Answer), "too many questions");
+        let picks = vec!["y"; MAX_ANSWER_PICKS + 1];
+        assert_eq!(answer("a1", &[("q", &picks)], None).validate(), Err(WireError::Answer), "too many picks");
+        assert_eq!(answer("a1", &[("q", &[])], None).validate(), Err(WireError::Answer), "a question with no pick");
+        assert_eq!(answer("a1", &[("q", &["\u{200b}"])], None).validate(), Err(WireError::Answer), "a blank pick");
+        assert_eq!(answer("a1", &[(" ", &["y"])], None).validate(), Err(WireError::Answer), "a blank question");
+        assert_eq!(answer("a1", &[], Some("  ")).validate(), Err(WireError::Answer), "a blank message");
+        let half = "x".repeat(MAX_PROPOSAL_BYTES / 2);
+        assert_eq!(answer("a1", &[("q", &[half.as_str()])], Some(&half)).validate(), Err(WireError::Answer), "over the bytes with the question");
+        assert_eq!(answer("a1", &[], Some(&"x".repeat(MAX_PROPOSAL_BYTES))).validate(), Ok(()));
+        assert_eq!(answer("a1", &[], Some(&"x".repeat(MAX_PROPOSAL_BYTES + 1))).validate(), Err(WireError::Answer));
+    }
+
+    #[test]
+    fn the_level_and_how_an_answer_went_round_trip_and_an_older_guest_skips_them() {
+        let level = HostMsg::Level { level: Some(CommandLevel::Skip) };
+        let frame = serde_json::to_value(&level).unwrap();
+        assert_eq!(frame, json!({"type": "level", "level": "skip"}));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(level));
+        assert_eq!(HostMsg::from_frame(json!({"type": "level"})).unwrap(), Some(HostMsg::Level { level: None }), "no level: the agent never asks");
+        assert_eq!(HostMsg::from_frame(json!({"type": "level", "level": "sudo"})).unwrap(), Some(HostMsg::Level { level: Some(CommandLevel::Other) }));
+        let answered = HostMsg::Answered { ask: "a1".into(), ok: false, why: Some("Only Jo can answer now".into()) };
+        let frame = serde_json::to_value(&answered).unwrap();
+        assert_eq!(HostMsg::from_frame(frame.clone()).unwrap(), Some(answered));
+        assert!(HostMsg::from_frame(json!({"type": "answered"})).is_err(), "a known type that does not decode is an error");
+        let older = ["welcome", "denied", "snapshot", "row", "status", "guests", "proposal", "ended", "ends", "image", "role", "typing", "chat", "chat_history", "about"];
+        for new in ["level", "answered"] {
+            assert!(!older.contains(&new) && HOST_MSG_TYPES.contains(&new), "{new}: an older guest reads it as unknown and skips it");
+        }
+    }
+
+    #[test]
+    fn a_welcome_carries_the_level_and_one_from_an_older_host_has_none() {
+        let welcome = HostMsg::Welcome {
+            version: PROTOCOL_VERSION,
+            host: "h".into(),
+            agent: "claude".into(),
+            ends_at: None,
+            you: GuestId(1),
+            share: "sh-1".into(),
+            role: Some(Role::Editor),
+            can: vec![Can::Send, Can::Answer],
+            level: Some(CommandLevel::Editors),
+        };
+        let frame = serde_json::to_value(&welcome).unwrap();
+        assert_eq!(frame["level"], "editors");
+        assert_eq!(frame["can"], json!(["send", "answer"]));
+        assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(welcome));
+        let old = json!({"type": "welcome", "version": PROTOCOL_VERSION, "host": "h", "agent": "claude", "ends_at": null, "you": 1, "role": "editor", "can": ["send"]});
+        assert!(matches!(HostMsg::from_frame(old).unwrap(), Some(HostMsg::Welcome { level: None, .. })));
+    }
+
+    /// `Can` as a build from before `Answer` has it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OlderCan {
+        Propose,
+        Send,
+        Stop,
+        Chat,
+        Typing,
+        #[serde(other)]
+        Other,
+    }
+
+    #[test]
+    fn an_older_guest_reads_answer_as_a_capability_it_does_not_know() {
+        let can = serde_json::to_value([Can::Send, Can::Answer]).unwrap();
+        assert_eq!(can, json!(["send", "answer"]));
+        assert_eq!(serde_json::from_value::<Vec<OlderCan>>(can).unwrap(), [OlderCan::Send, OlderCan::Other]);
+        let _ = (OlderCan::Propose, OlderCan::Stop, OlderCan::Chat, OlderCan::Typing);
+    }
+
+    #[test]
+    fn an_ask_row_carries_the_share_id_and_who_answered_and_an_older_row_has_neither() {
+        let tool = RowTool {
+            name: "Bash".into(),
+            kind: Some("shell".into()),
+            input: json!({"command": "ls"}),
+            output: String::new(),
+            status: RowToolStatus::Asking,
+            nested_in: None,
+            ask: Some("a1".into()),
+            host_only: true,
+            by: Some(RowFrom { guest: Some(GuestId(2)), name: "Alex".into() }),
+        };
+        let frame = serde_json::to_value(&tool).unwrap();
+        assert_eq!((&frame["ask"], &frame["host_only"], &frame["by"]["name"]), (&json!("a1"), &json!(true), &json!("Alex")));
+        assert_eq!(serde_json::from_value::<RowTool>(frame).unwrap(), tool);
+        let older = json!({"name": "Bash", "input": {}, "status": "asking"});
+        let read: RowTool = serde_json::from_value(older).unwrap();
+        assert_eq!((read.ask, read.host_only, read.by), (None, false, None));
+        let plain = RowTool { ask: None, host_only: false, by: None, ..tool };
+        let frame = serde_json::to_value(&plain).unwrap();
+        assert!(frame.get("ask").is_none() && frame.get("host_only").is_none() && frame.get("by").is_none(), "{frame}");
     }
 }

@@ -189,6 +189,8 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("share.joined_typing", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_chat", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_stop", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
+    ("share.level", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
+    ("share.answer", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_image", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_documents", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),

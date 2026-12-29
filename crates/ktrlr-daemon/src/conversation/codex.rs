@@ -1051,6 +1051,9 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 background: None,
                 subagents: Vec::new(),
                 nested_in: None,
+                share_ask: None,
+                host_only: false,
+                answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -1072,6 +1075,9 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 background: None,
                 subagents: Vec::new(),
                 nested_in: None,
+                share_ask: None,
+                host_only: false,
+                answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -1097,6 +1103,9 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 background: None,
                 subagents: Vec::new(),
                 nested_in: None,
+                share_ask: None,
+                host_only: false,
+                answered_by: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
