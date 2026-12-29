@@ -84,10 +84,16 @@ export function plugins(): { changed: number };
 /** `changed` is a counter that moves whenever a `share.changed` event arrives from any machine, when this
  *  computer's daemon.json changes, and on every reconnect to the daemon. A page reads the sharing settings
  *  through `daemonCall("share.settings")` and loads them again when `changed` moves. The shares themselves
- *  are not here, except `waiting`: how many guests ask to get in and how many of their messages wait for an
- *  answer, across every share this app hosts on every machine. The page bar's Share button counts it. `on` is whether
- *  sharing is announced: it is on for a machine this app reaches, or a share is hosted or joined. The Share button shows either way. */
+ *  are not here, except `waiting`: how many guests ask to get in, how many of their messages wait for an
+ *  answer and how many diff files are held back from them, across every share this app hosts on every machine. `on` is whether
+ *  sharing is announced: it is on for a machine this app reaches, or a share is hosted or joined. */
 export function sharing(): { changed: number; waiting: number; on: boolean };
+
+/** What the Needs you button in the page bar draws. `count` is everything that still waits for the person on every machine: open
+ *  questions, agents that wait on a permission, and what a share asks of its host (guests who ask to join, messages they suggest,
+ *  diff files held back). The notification settings do not change it.
+ *  `shown` says whether the button shows. `run("needs_you.open")` opens its pop-over. */
+export function needsYou(): { count: number; shown: boolean };
 
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
