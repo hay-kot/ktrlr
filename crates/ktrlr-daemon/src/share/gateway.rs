@@ -1076,12 +1076,12 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}\n[... {} more bytes not shared]", &text[..end], text.len() - end)
 }
 
-/// A tool's input as it is, or as a clipped string of its JSON when it is large.
 /// Whether `clip_input` keeps `input` whole.
 pub(super) fn input_whole(input: &Value) -> bool {
     input.to_string().len() <= MAX_ROW_INPUT
 }
 
+/// A tool's input as it is, or as a clipped string of its JSON when it is large.
 fn clip_input(input: &Value) -> Value {
     let text = input.to_string();
     if text.len() <= MAX_ROW_INPUT { input.clone() } else { Value::String(clip(&text, MAX_ROW_INPUT)) }

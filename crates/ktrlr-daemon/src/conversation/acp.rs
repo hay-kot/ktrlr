@@ -838,8 +838,6 @@ fn choices(schema: &Value) -> (Vec<Choice>, bool) {
     }
 }
 
-/// The form as questions in codex's shape. A form of one property takes the elicitation's message as its question;
-/// a longer form puts the message before the first question.
 /// The tool kind of an ACP ask that switches the agent's mode.
 const MODE_SWITCH_KIND: &str = "switch_mode";
 
@@ -848,6 +846,8 @@ fn once_option<'a>(held: &'a Value, kind: &str) -> Option<&'a str> {
     held["options"].as_array()?.iter().find(|o| o["kind"] == kind)?["optionId"].as_str()
 }
 
+/// The form as questions in codex's shape. A form of one property takes the elicitation's message as its question;
+/// a longer form puts the message before the first question.
 fn elicitation_questions(message: &str, schema: &Value) -> Vec<Value> {
     let properties = schema["properties"].as_object().cloned().unwrap_or_default();
     let alone = properties.len() == 1;

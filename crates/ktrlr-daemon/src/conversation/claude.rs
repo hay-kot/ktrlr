@@ -17,8 +17,6 @@ use serde_json::{Value, json};
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, item};
 use super::attachments::Attachments;
 
-/// claude's tool that ends plan mode. Its approval picks the mode claude goes on in.
-const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 use super::history::{Scope, Summary};
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Dropped, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refused, RefusedPick, Settings, Signal, Slot, Transcript, skills};
@@ -26,6 +24,9 @@ use super::{Agent, Dropped, Inner, Left, MESSAGE_ID, ModelNews, REQUESTS, Refuse
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
 pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --include-hook-events --permission-prompt-tool stdio";
+
+/// claude's tool that ends plan mode. Its approval picks the mode claude goes on in.
+const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 
 /// The longest tool output an item keeps. A build log or a file read can be megabytes; the item is for reading at a glance.
 
