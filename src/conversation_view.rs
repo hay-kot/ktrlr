@@ -1567,7 +1567,7 @@ impl ConversationView {
         if moved {
             self.clear_timeout_notice();
         }
-        if moved | self.close_empty_widgets() | self.sync_name() | self.sync_share() | self.sync_proposals() {
+        if moved | self.close_empty_widgets() | self.sync_name() | self.sync_share() | self.sync_proposals(cx) {
             cx.notify();
         }
     }
@@ -4365,7 +4365,7 @@ impl Render for ConversationView {
             self.composer.update(cx, |s, cx| s.set_placeholder(words, window, cx));
         }
         self.sync_list();
-        self.sync_proposals();
+        self.sync_proposals(cx);
         self.refresh_find(cx);
         self.leave_hidden_tracker(window, cx);
         let padding = self.lane_padding();

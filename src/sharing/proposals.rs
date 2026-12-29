@@ -509,7 +509,7 @@ pub struct Card {
     pub digest: Option<String>,
     pub at: u64,
     pub look: CardLook,
-    /// The card left while the pointer was over the cards: it keeps its place, faded and inert, until the pointer leaves.
+    /// The card left while the pointer was over the cards: it keeps its place for a while, faded and inert (`holding`).
     pub ghost: bool,
     /// What the card warns about in the text and in what goes along with it, one line each.
     pub notes: Vec<String>,
@@ -581,9 +581,9 @@ pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&
 }
 
 /// The cards to draw while the pointer may be over them. A card that left (answered, taken back, dropped) keeps its place as a
-/// faded, inert copy of itself until the pointer leaves, so the card under the pointer never moves and a click never lands on another
-/// card. With the pointer away the cards are `fresh`. `held` is what was drawn the last time.
-pub fn holding(fresh: Vec<Card>, held: &[Card], hovering: bool) -> Vec<Card> {
+/// faded, inert copy of itself while `keeps` says so of its key, so a click on its way to it does not land on another card. With the
+/// pointer away the cards are `fresh`. `held` is what was drawn the last time.
+pub fn holding(fresh: Vec<Card>, held: &[Card], hovering: bool, keeps: impl Fn(&str) -> bool) -> Vec<Card> {
     if !hovering {
         return fresh;
     }
@@ -591,8 +591,8 @@ pub fn holding(fresh: Vec<Card>, held: &[Card], hovering: bool) -> Vec<Card> {
     for old in held {
         match fresh.iter().find(|card| card.key == old.key) {
             Some(now) if now.look != CardLook::Sent || old.look == CardLook::Sent => out.push(now.clone()),
-            _ if old.look == CardLook::Sent => {}
-            _ => out.push(Card { ghost: true, ..old.clone() }),
+            _ if old.look != CardLook::Sent && keeps(&old.key) => out.push(Card { ghost: true, ..old.clone() }),
+            now => out.extend(now.cloned()),
         }
     }
     out.extend(fresh.into_iter().filter(|card| !held.iter().any(|old| old.key == card.key)));
@@ -993,14 +993,17 @@ mod tests {
         };
         let held = vec![card("a", CardLook::Waiting), card("b", CardLook::Waiting), card("c", CardLook::Waiting)];
         let fresh = vec![card("b", CardLook::Waiting), card("c", CardLook::Waiting), card("d", CardLook::Waiting)];
-        let off = holding(fresh.clone(), &held, false);
+        let off = holding(fresh.clone(), &held, false, |_| true);
         assert_eq!(off.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["b", "c", "d"], "with the pointer away the slot collapses");
-        let on = holding(fresh.clone(), &held, true);
+        let on = holding(fresh.clone(), &held, true, |_| true);
         assert_eq!(on.iter().map(|c| (c.id.as_str(), c.ghost)).collect::<Vec<_>>(), [("a", true), ("b", false), ("c", false), ("d", false)], "a stays as a copy, d comes last");
-        let again = holding(fresh.clone(), &on, true);
+        let again = holding(fresh.clone(), &on, true, |_| true);
         assert_eq!(again, on, "holding is stable");
+        assert_eq!(holding(fresh.clone(), &on, true, |_| false), fresh, "a copy goes when nothing keeps it, also under the pointer");
+        let approved = vec![card("a", CardLook::Sent), card("b", CardLook::Waiting)];
+        assert_eq!(holding(approved.clone(), &held[..2], true, |_| false), approved, "the message that went out takes its copy's place");
         let sent = vec![card("b", CardLook::Sent), card("c", CardLook::Waiting)];
-        let answered = holding(sent, &held[1..], true);
+        let answered = holding(sent, &held[1..], true, |_| true);
         assert!(answered[0].ghost && answered[0].look == CardLook::Waiting, "an approved card holds its place as the card it was, not as the smaller stand-in");
     }
 }

@@ -4,7 +4,7 @@
 //! them and never move the composer. The conversation never answers a proposal itself: it asks the window, which runs the
 //! `share.*` op, and the daemon's news changes the rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -24,6 +24,8 @@ const CARD_TEXT_CAP: f32 = 160.0;
 const MORE_SLOT: f32 = 16.0;
 /// The line a waiting card keeps for the shell note, empty or not, so the note appearing never moves the buttons.
 const SHELL_SLOT: f32 = 16.0;
+/// How long a card that left keeps its place while the pointer is over the cards: a click already on its way still lands on it.
+const GHOST_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
 /// What the overflow line says: the card's box measured taller content than it shows.
 const MORE_BELOW: &str = "More below, scroll to read";
 /// The room of each of the card's answers. Reject and Dismiss, and Approve with or without its border when it fades, end at the same edge,
@@ -42,9 +44,11 @@ pub(super) struct Proposals {
     shown: Vec<Card>,
     /// Whether the pointer is over the host's cards.
     hovering: bool,
+    /// The timer (`GHOST_HOLD`) of each card that left and is held in place, by qualified key. None once it ran out.
+    leaving: HashMap<String, Option<Task<()>>>,
     /// Whether each card's box measured content below its edge when the card was last drawn, by qualified key. A change asks for one more
     /// frame, because the box is measured as it is drawn and the line that says so can only follow.
-    measured: std::cell::RefCell<std::collections::HashMap<String, bool>>,
+    measured: std::cell::RefCell<HashMap<String, bool>>,
     /// What the tail drew last, so a change remeasures the row that holds it.
     drawn: String,
     /// The captions the transcript rows drew last, by item id: a row grows by a line when its caption comes, so it is measured again.
@@ -115,11 +119,16 @@ impl ConversationView {
         Some(approval_line(&format!("conversation-approval-{}", slug(item)), words))
     }
 
-    /// The cards to draw: the fresh ones, with a card that left kept in place while the pointer is over the cards.
+    /// The cards to draw: the fresh ones, with a card that left kept in place while the pointer is over the cards. While one of them can be
+    /// answered no copy goes, wherever it is: a short feed closes the gap from below and a full one from above, so another card's Approve
+    /// could slide under a resting pointer and send words the host never read. With none left to answer a copy goes after `GHOST_HOLD`.
     fn hosted_cards(&self) -> Vec<Card> {
         // A card the host dismissed is not held: Dismiss is the host's own answer, and nothing waits under the pointer for it.
         let held: Vec<Card> = self.proposals.shown.iter().filter(|card| !self.proposals.dismissed.contains(&card.key)).cloned().collect();
-        holding(self.fresh_cards(), &held, self.proposals.hovering)
+        let fresh = self.fresh_cards();
+        let answerable = fresh.iter().any(|card| card.look != CardLook::Sent && !card.by_role);
+        let timed_out = |key: &str| matches!(self.proposals.leaving.get(key), Some(None));
+        holding(fresh, &held, self.proposals.hovering, |key| answerable || !timed_out(key))
     }
 
     fn tail(&self) -> Option<Tail> {
@@ -142,7 +151,7 @@ impl ConversationView {
 
     /// Takes the daemons' proposals in: notes the ones that start to wait, and remeasures the feed's last row when what it draws
     /// changed. Whether it did.
-    pub(super) fn sync_proposals(&mut self) -> bool {
+    pub(super) fn sync_proposals(&mut self, cx: &mut Context<Self>) -> bool {
         let shared_moved = self.sync_shared();
         let held = self.held_proposals();
         let known: HashSet<String> = held.iter().map(|(owner, p)| p.qualified(owner)).collect();
@@ -154,6 +163,7 @@ impl ConversationView {
         if self.proposals.shown.is_empty() {
             self.proposals.hovering = false;
         }
+        self.time_ghosts(cx);
         let captions = self.approval_captions();
         let captioned_moved = captions != self.proposals.captions;
         if captioned_moved {
@@ -174,6 +184,24 @@ impl ConversationView {
         let tail = self.seen_items.len();
         self.list.remeasure_items(tail..tail + 1);
         true
+    }
+
+    fn time_ghosts(&mut self, cx: &mut Context<Self>) {
+        let ghosts: HashSet<String> = self.proposals.shown.iter().filter(|card| card.ghost).map(|card| card.key.clone()).collect();
+        self.proposals.leaving.retain(|key, _| ghosts.contains(key));
+        for key in ghosts {
+            self.proposals.leaving.entry(key.clone()).or_insert_with(|| {
+                Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(GHOST_HOLD).await;
+                    this.update(cx, |this, cx| {
+                        this.proposals.leaving.insert(key, None);
+                        this.sync_proposals(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }))
+            });
+        }
     }
 
     /// The proposals' rows for the feed's last row, or none.
@@ -218,7 +246,7 @@ impl ConversationView {
                 .when(hosted, |d| {
                     d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if std::mem::replace(&mut this.proposals.hovering, *hovered) != *hovered {
-                            this.sync_proposals();
+                            this.sync_proposals(cx);
                             cx.notify();
                         }
                     }))
@@ -472,7 +500,7 @@ impl ConversationView {
     /// Hides a row or card. Only the app forgets it: the daemon keeps the proposal until it trims its old ones.
     fn dismiss_proposal(&mut self, key: &str, cx: &mut Context<Self>) {
         self.proposals.dismissed.insert(key.to_owned());
-        self.sync_proposals();
+        self.sync_proposals(cx);
         cx.notify();
     }
 
@@ -548,6 +576,7 @@ pub(super) fn slug(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::CardLook;
+    use super::GHOST_HOLD;
     use crate::conversation_view::{ConversationView, ConversationViewEvent};
     use crate::settings::z;
     use gpui::Focusable as _;
@@ -792,6 +821,119 @@ mod tests {
         assert!(!drawn(cx, "conversation-card-1-p1"), "the slot collapses once the pointer leaves");
         assert!(cx.debug_bounds("conversation-card-2-q1").unwrap().origin.y < below.origin.y, "and the card below moves up");
         assert!(cx.read(|cx| host.read(cx).view.read(cx).ghost_cards()).is_empty());
+    }
+
+    fn ghosts(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<String> {
+        draw(cx);
+        cx.read(|cx| host.read(cx).view.read(cx).ghost_cards())
+    }
+
+    #[gpui::test]
+    fn an_approved_card_under_a_resting_pointer_goes_once_its_message_landed(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let (host, cx) = open(cx, "card-rest", arr(vec![alex.clone()]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "one")]));
+        // Near its lower edge: the row that lands pushes the card down, and the pointer has to stay on it.
+        let card = cx.debug_bounds("conversation-card-1-p1").unwrap();
+        cx.simulate_mouse_move(card.bottom_left() + gpui::point(z(20.0), z(-4.0)), None::<gpui::MouseButton>, Modifiers::none());
+        news(&host, cx, arr(vec![alex]), approved("p1", "one"));
+        hold_items("card-rest", items(&[("u1", "user", "Fix the QC checkout"), ("a1", "assistant", "Mapped QC to CA-QC."), ("u2", "user", "one")]));
+        follow(&host, cx);
+        assert_eq!(ghosts(&host, cx), ["p1"], "a click on its way still meets the card it was aimed at");
+        cx.executor().advance_clock(GHOST_HOLD);
+        assert!(ghosts(&host, cx).is_empty(), "the pointer never moved");
+        assert!(!drawn(cx, "conversation-card-1-p1") && drawn(cx, "conversation-bubble-u2"));
+    }
+
+    #[gpui::test]
+    fn a_copy_that_goes_before_its_message_landed_leaves_the_message_in_its_place(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let mut two = proposal("p2", 1, "Alex Kim", "waiting", "two");
+        two["by_role"] = json!(true);
+        let (host, cx) = open(cx, "card-queued", arr(vec![alex.clone()]), arr(vec![proposal("p1", 1, "Alex Kim", "waiting", "one"), two.clone()]));
+        pointer_to(cx, "conversation-card-1-p2", (8.0, 8.0));
+        news(&host, cx, arr(vec![alex]), arr(vec![queued_proposal("p1", "one"), two]));
+        assert_eq!(ghosts(&host, cx), ["p1"]);
+        cx.executor().advance_clock(GHOST_HOLD);
+        draw(cx);
+        assert_eq!(cards(&host, cx), [("p1".to_owned(), CardLook::Sent), ("p2".to_owned(), CardLook::Waiting)]);
+    }
+
+    #[gpui::test]
+    fn a_copy_does_not_stay_for_a_card_whose_buttons_are_off(cx: &mut TestAppContext) {
+        let alex = guest(1, "Alex Kim", "allowed");
+        let mut editors = proposal("p2", 1, "Alex Kim", "waiting", "two");
+        editors["by_role"] = json!(true);
+        let states = |p1: &str| arr(vec![proposal("p1", 1, "Alex Kim", p1, "one"), editors.clone()]);
+        let (host, cx) = open(cx, "card-role-rest", arr(vec![alex.clone()]), states("waiting"));
+        pointer_to(cx, "conversation-card-1-p1", (8.0, 8.0));
+        news(&host, cx, arr(vec![alex]), states("withdrawn"));
+        assert_eq!(ghosts(&host, cx), ["p1"]);
+        cx.executor().advance_clock(GHOST_HOLD);
+        assert!(ghosts(&host, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn no_card_slides_under_a_pointer_that_rests_on_the_cards_while_one_can_be_answered(cx: &mut TestAppContext) {
+        let (alex, sam) = (guest(1, "Alex Kim", "allowed"), guest(2, "Sam Ortiz", "allowed"));
+        let guests = || arr(vec![alex.clone(), sam.clone()]);
+        let without = |left: Option<usize>| {
+            let state = |ix| if left == Some(ix) { "withdrawn" } else { "waiting" };
+            arr(vec![proposal("p1", 1, "Alex Kim", state(0), "one"), proposal("p2", 1, "Alex Kim", state(1), "two"), proposal("q1", 2, "Sam Ortiz", state(2), "three")])
+        };
+        let selectors = ["conversation-card-1-p1", "conversation-card-1-p2", "conversation-card-2-q1"];
+        let (host, cx) = open(cx, "card-slide", guests(), without(None));
+        let mut slid = Vec::new();
+        for full in [false, true] {
+            if full {
+                let rows: Vec<Value> = (0..40).map(|ix| json!({ "id": format!("r{ix}"), "kind": "user", "text": format!("message {ix}") })).collect();
+                hold_items("card-slide", Value::Array(rows));
+                follow(&host, cx);
+            }
+            for on in 0..3 {
+                for left in 0..3 {
+                    let composer = cx.debug_bounds("conversation-composer-area").unwrap();
+                    cx.simulate_mouse_move(composer.center(), None::<gpui::MouseButton>, Modifiers::none());
+                    news(&host, cx, guests(), without(None));
+                    pointer_to(cx, selectors[on], (20.0, 20.0));
+                    let before = selectors.map(|selector| cx.debug_bounds(selector));
+                    assert!(before.iter().all(Option::is_some), "full: {full}, all three are drawn");
+                    news(&host, cx, guests(), without(Some(left)));
+                    cx.executor().advance_clock(GHOST_HOLD);
+                    draw(cx);
+                    draw(cx);
+                    if selectors.map(|selector| cx.debug_bounds(selector)) != before {
+                        slid.push((full, on, left, cx.debug_bounds(selectors[on]).map(|now| now.origin.y - before[on].unwrap().origin.y)));
+                    }
+                }
+            }
+        }
+        assert!(slid.is_empty(), "(full feed, pointer on, card that left, how far the pointed card moved): {slid:?}");
+    }
+
+    #[gpui::test]
+    fn copies_stay_while_a_card_can_be_answered_and_go_with_the_pointer_or_the_last_such_card(cx: &mut TestAppContext) {
+        let (alex, sam) = (guest(1, "Alex Kim", "allowed"), guest(2, "Sam Ortiz", "allowed"));
+        let guests = || arr(vec![alex.clone(), sam.clone()]);
+        let states = |p1: &str, q1: &str| arr(vec![proposal("p1", 1, "Alex Kim", p1, "one"), proposal("q1", 2, "Sam Ortiz", q1, "two")]);
+        let (host, cx) = open(cx, "card-own", guests(), states("waiting", "waiting"));
+        pointer_to(cx, "conversation-card-2-q1", (8.0, 8.0));
+        news(&host, cx, guests(), states("withdrawn", "waiting"));
+        cx.executor().advance_clock(GHOST_HOLD);
+        assert_eq!(ghosts(&host, cx), ["p1"], "Sam's card would move under the pointer");
+        let composer = cx.debug_bounds("conversation-composer-area").unwrap();
+        cx.simulate_mouse_move(composer.center(), None::<gpui::MouseButton>, Modifiers::none());
+        assert!(ghosts(&host, cx).is_empty(), "the pointer left");
+
+        pointer_to(cx, "conversation-card-2-q1", (8.0, 8.0));
+        news(&host, cx, guests(), states("waiting", "waiting"));
+        news(&host, cx, guests(), states("withdrawn", "waiting"));
+        cx.executor().advance_clock(GHOST_HOLD);
+        assert_eq!(ghosts(&host, cx).len(), 1);
+        news(&host, cx, guests(), states("waiting", "waiting"));
+        news(&host, cx, guests(), states("withdrawn", "withdrawn"));
+        assert_eq!(ghosts(&host, cx).len(), 2, "a card that came back has its whole time when it leaves again");
+        cx.executor().advance_clock(GHOST_HOLD);
+        assert!(ghosts(&host, cx).is_empty(), "nothing is left to answer");
     }
 
     fn settle(cx: &mut VisualTestContext) {
