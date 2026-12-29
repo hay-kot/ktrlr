@@ -30173,6 +30173,133 @@ fn send_now_during_the_turn_of_a_late_answer_goes_out_after_it() {
     }
 }
 
+/// The end of a stopped turn holds the queue, also for what the person sent while it ended.
+#[cfg(unix)]
+#[test]
+fn a_message_or_send_now_while_a_stop_ends_an_acp_turn_leaves_the_queue_stopped() {
+    let h = Harness::start();
+    let (id, acp) = queue_acp(&h, "typed-in-stop");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    queue_up(&mut conn, &id, "q-x", "ex");
+    flag(&acp, "holds");
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "typed"})).unwrap();
+    let view = conn.call("conversation.queue_send", json!({"session": id, "id": "q-x"})).unwrap();
+    assert_eq!((queued_texts(&view), view["status"].as_str()), (vec!["typed".to_owned(), "ex".to_owned()], Some("working")), "{view}");
+    assert!(queue_is_stopped(&h.paths, &id, "gemini"), "a daemon that restarts now would let the queue go on");
+}
+
+/// As Send now: a typed message asks the queue to go on also when it has to wait for the turn of a late answer. A Stop after it holds both.
+#[cfg(unix)]
+#[test]
+fn a_message_typed_during_the_turn_of_a_late_answer_goes_out_after_it_unless_a_stop_follows() {
+    for (during_the_snapshot, stops) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("during the snapshot: {during_the_snapshot}, stops: {stops}");
+        let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+        let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "late-typed", &[("q-x", "ex")], u32::from(during_the_snapshot));
+        let mut conn = h.conn();
+        let type_it = || {
+            let (mut conn, id) = (h.conn(), id.clone());
+            std::thread::spawn(move || conn.call("conversation.send", json!({"session": id, "text": "typed"})).unwrap())
+        };
+        let sending = during_the_snapshot.then(|| {
+            let sending = type_it();
+            wait_until("the snapshot of the message", || flagged(&acp, "snapshot-1"));
+            sending
+        });
+        asked_and_answered(&h, &id, "gemini", "Ship it?");
+        wait_until("the late answer", || read_prompts(&acp).len() == 2);
+        let sending = sending.or_else(|| {
+            type_it().join().unwrap();
+            None
+        });
+        if stops {
+            flag(&acp, "holds");
+            conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+        }
+        flag(&acp, "go-1");
+        sending.into_iter().for_each(|sending| drop(sending.join().unwrap()));
+        let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+        assert_eq!((queued_texts(&view), view["status"].as_str()), (vec!["typed".to_owned(), "ex".to_owned()], Some("working")), "{case}: {view}");
+
+        let next = if stops {
+            std::fs::remove_file(format!("{}.holds", acp.display())).unwrap();
+            conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["typed", "ex"]);
+            // A queue that went on would have written "typed" before this.
+            conn.call("conversation.send", json!({"session": id, "text": "later"})).unwrap();
+            ["later", "typed"]
+        } else {
+            end_turn(&acp, 2);
+            ["typed", "ex"]
+        };
+        wait_until(&format!("the next prompt, {case}"), || read_prompts(&acp).len() >= 3);
+        end_turn(&acp, 3);
+        wait_until(&format!("the one after it, {case}"), || read_prompts(&acp).len() >= 4);
+        let prompts = read_prompts(&acp);
+        assert!(prompts[1].starts_with("Late answer to") && prompts[2..] == next, "{case}: {prompts:?}");
+        assert!(!flagged(&acp, "midturn"), "{case}: no second session/prompt went to the agent during a turn");
+    }
+}
+
+/// The process ends before its replay does, so nothing takes up the Stop. It must not count as one in progress for the next process.
+#[cfg(unix)]
+#[test]
+fn a_stop_in_a_replay_that_was_cut_does_not_hold_a_message_typed_later() {
+    let mut h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let (id, acp) = queue_acp(&h, "typed-after-cut");
+    h.conn().call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    queue_up(&mut h.conn(), &id, "q-x", "ex");
+    let held = restart_into_a_held_replay(&mut h, |r| r["result"]["agentCapabilities"].is_object(), || {});
+    let mut conn = h.conn();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    held.send(()).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["ex"]);
+
+    asked_and_answered(&h, &id, "gemini", "Ship it?");
+    wait_until("the late answer", || read_prompts(&acp).len() == 2);
+    let view = conn.call("conversation.send", json!({"session": id, "text": "typed"})).unwrap();
+    assert_eq!((queued_texts(&view), view["status"].as_str()), (vec!["typed".to_owned(), "ex".to_owned()], Some("working")), "{view}");
+    end_turn(&acp, 1);
+    wait_until("the typed message", || read_prompts(&acp).len() >= 3);
+    end_turn(&acp, 2);
+    wait_until("the prompt after it", || read_prompts(&acp).len() >= 4);
+    assert_eq!(read_prompts(&acp)[2..], ["typed", "ex"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_that_ended_a_turn_during_the_snapshot_of_a_message_holds_it() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "typed-then-stop", &[("q-x", "ex")], 1);
+    let mut conn = h.conn();
+    let sending = {
+        let (mut conn, id) = (h.conn(), id.clone());
+        std::thread::spawn(move || conn.call("conversation.send", json!({"session": id, "text": "typed"})).unwrap())
+    };
+    wait_until("the snapshot of the message", || flagged(&acp, "snapshot-1"));
+    asked_and_answered(&h, &id, "gemini", "Ship it?");
+    wait_until("the first late answer", || read_prompts(&acp).len() == 2);
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    asked_and_answered(&h, &id, "gemini", "And now?");
+    wait_until("the second late answer", || read_prompts(&acp).len() == 3);
+    flag(&acp, "go-1");
+    let view = sending.join().unwrap();
+    assert_eq!((queued_texts(&view), view["status"].as_str()), (vec!["typed".to_owned(), "ex".to_owned()], Some("working")), "{view}");
+
+    end_turn(&acp, 3);
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued_texts(v) == ["typed", "ex"]);
+    // A queue that went on would have written "typed" before this.
+    conn.call("conversation.send", json!({"session": id, "text": "later"})).unwrap();
+    wait_until("the next prompt", || read_prompts(&acp).len() >= 4);
+    assert_eq!(read_prompts(&acp)[3], "later");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stop_after_send_now_keeps_its_waiting_prompt_in_the_queue() {

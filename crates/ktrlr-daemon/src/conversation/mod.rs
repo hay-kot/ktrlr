@@ -789,7 +789,7 @@ struct Conversation {
     unbegun: bool,
     /// A queued prompt was taken and its write has not ended: no other one goes until it does (`queue::deliver_next`).
     queue_writing: bool,
-    /// How often the queue was stopped or let go on, so that Send now sees a Stop that came after it.
+    /// How often the queue was stopped or let go on (`queue::stop_changes`).
     stop_changes: u64,
     /// The item each queued prompt became when it left the queue, sent or not, by the prompt's id. A send that waits looks its own up.
     left_queue_as: HashMap<String, String>,
@@ -1009,6 +1009,7 @@ impl Conversation {
             self.transcript.put_last(waiting);
         }
         self.replaying = false;
+        self.stop_waits = None;
         self.replay_requests.clear();
         self.statuses.clear();
         self.widgets.clear();
@@ -3324,7 +3325,11 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     // Before the agent starts for a message that cannot go: the check under the lock below is the one that counts.
-    may_go(&inner.state(), &slot.key, braked, ticket)?;
+    let stops_before = {
+        let state = inner.state();
+        may_go(&state, &slot.key, braked, ticket)?;
+        queue::stop_changes(&state, &slot.key)
+    };
     let attachments = Attachments { verbatim, ..Attachments::read(&input.attachments, agent.adapter().takes_image_bytes())? };
     load(inner, &slot, agent)?;
     let from = turn_changes::before_send(inner, &slot.key);
@@ -3342,6 +3347,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
             // The message is in the queue, so a failure here is no failed send: the person would send it twice.
             if turn_began && let Err(e) = queue::put_first(&mut state, &slot.key, &queued) {
                 tracing::warn!(conversation = %slot.key.address(), "cannot put a message for the running turn first in the queue: {}", e.message);
+            }
+            if queue::stop_changes(&state, &slot.key) == stops_before {
+                queue::go_on_for_message(&mut state, &slot.key, &input.text);
             }
             if let Sender::Approved { share, proposal } = sender {
                 crate::share::bind_approval(&state, share, proposal, &queued);

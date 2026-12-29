@@ -188,6 +188,7 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
         carry_unsent_guest(&state, &key, replaces, &input.text, &new.id);
     }
     take_replaced(inner, &mut state, &key, input)?;
+    go_on_for_message(&mut state, &key, &input.text);
     publish_changed(&mut state, &key);
     view_of(&state, &key, agent_word(&state, &key), false).map(Some)
 }
@@ -334,16 +335,15 @@ pub(super) fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: Convers
 /// cannot take it: the prompt goes first in the queue instead. The queue then goes on after a Stop, as it does when the prompt begins a turn.
 pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Result<ConversationView, RpcError> {
     let (key, ..) = key_of(inner, &input.session, input.terminal.as_deref())?;
-    let stop_changes = |state: &crate::State| state.conversations.by_key.get(&key).map_or(0, |c| c.stop_changes);
     let stops_before = {
         let mut state = inner.state();
         if waits_for_turn_end(&state, &key) {
             put_first(&mut state, &key, &input.id)?;
-            set_stopped(&mut state, &key, false);
+            go_on_for_waiting(&mut state, &key);
             publish_changed(&mut state, &key);
             return view_of(&state, &key, agent_word(&state, &key), false);
         }
-        stop_changes(&state)
+        stop_changes(&state, &key)
     };
     let prompt = {
         let mut state = inner.state();
@@ -362,8 +362,8 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
         tracing::warn!(conversation = %key.address(), "cannot put a queued prompt back: {e}");
     }
     let waits_again = matches!(outcome, Ok(None));
-    if waits_again && stop_changes(&state) == stops_before {
-        set_stopped(&mut state, &key, false);
+    if waits_again && stop_changes(&state, &key) == stops_before {
+        go_on_for_waiting(&mut state, &key);
     }
     publish_changed(&mut state, &key);
     drop(state);
@@ -384,6 +384,27 @@ pub(super) fn set_stopped(state: &mut crate::State, key: &ConvKey, stopped: bool
     }
     if let Err(e) = state.sessions.queue_set_stopped(&key.session, &key.agent, stopped) {
         tracing::warn!(conversation = %key.address(), stopped, "cannot keep whether the queue is stopped: {e}");
+    }
+}
+
+/// How often the queue of `key` was stopped or let go on. A change since a send began can be a Stop that came after it, which holds.
+pub(super) fn stop_changes(state: &crate::State, key: &ConvKey) -> u64 {
+    state.conversations.by_key.get(key).map_or(0, |c| c.stop_changes)
+}
+
+/// The queue goes on after a Stop for a prompt of the person that waits in it, as it does for one that begins a turn. Not while the stopped
+/// turn still ends: that end does not start the next prompt, and a daemon that restarts before it must find the mark.
+fn go_on_for_waiting(state: &mut crate::State, key: &ConvKey) {
+    let stop_in_progress = state.conversations.by_key.get(key).is_some_and(|c| c.stopping.is_some() || c.stop_waits.is_some());
+    if !stop_in_progress {
+        set_stopped(state, key, false);
+    }
+}
+
+/// As `go_on_for_waiting`, for a message with `text`. A late answer asks only for itself.
+pub(super) fn go_on_for_message(state: &mut crate::State, key: &ConvKey, text: &str) {
+    if !crate::late_answers::is_late_answer(text) {
+        go_on_for_waiting(state, key);
     }
 }
 
