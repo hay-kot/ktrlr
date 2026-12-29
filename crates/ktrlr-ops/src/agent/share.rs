@@ -1326,6 +1326,14 @@ pub struct JoinedPath {
     pub rtt_ms: u64,
 }
 
+/// Someone who types in a joined share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinedTypist {
+    /// Its place in the share: 0 is the host, a guest counts from 1.
+    pub id: u8,
+    pub name: String,
+}
+
 /// One share this machine joined as a guest, as `share.join`, `share.joined` and `share.list` have it and `share.joined.changed` carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct JoinedView {
@@ -1377,6 +1385,10 @@ pub struct JoinedView {
     /// The names of the others who are typing a message now, as the host sent them: never this guest's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub typing: Vec<String>,
+    /// The same people as `typing`, each with its place in the share, so a client draws each one as the host's surfaces do. Absent from a
+    /// daemon older than the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typists: Vec<JoinedTypist>,
     /// What the shared session is called on the host, one clean line. Absent from a host older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,

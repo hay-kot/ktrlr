@@ -11,7 +11,7 @@ use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
 use crate::sharing::state::GuestState;
-use crate::sharing::typing::typing_names;
+use crate::sharing::typing::{Typist, typing_line};
 use crate::sharing::{Guest, Share, chat, chat_view};
 use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Icon, sidebar_icons, tokens};
@@ -29,7 +29,7 @@ fn tiles_room() -> f32 {
 /// about 200 px, and the name needs room beside them.
 const NARROW: f32 = 300.0;
 
-/// The room of the folded chip's count: a share has at most four guests, so one digit or the dots of someone who types.
+/// The room of the folded chip's count: a share has at most four guests, so one digit.
 const COUNT_ROOM: f32 = 12.0;
 
 impl ConversationView {
@@ -102,9 +102,7 @@ impl ConversationView {
             .map(|g| guest_avatar(g.initials(), Some(g.id), ("conversation-share-tile", usize::from(g.id))).when(g.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE)))
             .collect::<Vec<_>>();
         let more = guests.len().saturating_sub(TILES);
-        let typing = typing_line(share);
         let tip = match guests.len() {
-            _ if typing.is_some() => typing.clone().unwrap_or_default(),
             0 => "Shared: no guest is in yet".to_owned(),
             1 => format!("Shared with {}", guests[0].shown_name()),
             n => format!("Shared with {n} guests"),
@@ -131,28 +129,32 @@ impl ConversationView {
             .aria_label(label)
             .child(div().flex_none().debug_selector(|| "conversation-share-mark".into()).child(ui::icon(Icon::Share, sidebar_icons::ROW_ICON, c("dim"))))
             .child(div().flex().items_center().justify_start().gap(z(space::ROW)).min_w(z(if folded { COUNT_ROOM } else { tiles_room() })).map(|d| {
-                match typing {
-                    _ if folded => d.child(div().debug_selector(|| "conversation-share-folded".into()).child(if typing.is_some() { "\u{2026}".to_owned() } else { guests.len().to_string() })),
-                    Some(_) => d.w(z(tiles_room())).child(div().id("conversation-share-typing").debug_selector(|| "conversation-share-typing".into()).child(CHIP_TYPING)),
-                    None => d
-                        .children(shown)
+                if folded {
+                    d.child(div().debug_selector(|| "conversation-share-folded".into()).child(guests.len().to_string()))
+                } else {
+                    d.children(shown)
                         .when(more > 0, |d| d.child(div().flex_none().debug_selector(|| "conversation-share-more".into()).child(format!("+{more}"))))
-                        .when(guests.is_empty(), |d| d.child("Waiting")),
+                        .when(guests.is_empty(), |d| d.child("Waiting"))
                 }
             }))
             .child(self.anchors.track(ANCHOR))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::ShowPeople { share: id.clone() })))
             .into_any_element()
     }
+
+    /// The line above the message box while the conversation is shared: who of its guests types (`typing::typing_line`).
+    pub(super) fn host_typing_line(&self) -> Option<AnyElement> {
+        let shares = self.live_shares();
+        if shares.is_empty() {
+            return None;
+        }
+        Some(typing_line("conversation-typing-line", &shares.iter().flat_map(typists).collect::<Vec<_>>()))
+    }
 }
 
-/// What the chip's text slot reads while allowed guests type. The slot holds the tiles' width, so the chip shows this short word and its
-/// tooltip and accessible label name who types (`typing_line`): a name never shows clipped.
-const CHIP_TYPING: &str = "typing";
-
-/// Who types among the allowed guests, every one by name, for the chip's tooltip and accessible label.
-fn typing_line(share: &Share) -> Option<String> {
-    typing_names(&share.allowed().filter(|g| g.typing).map(Guest::shown_name).collect::<Vec<_>>())
+/// The allowed guests who type, in their colours. The host never sees itself.
+fn typists(share: &Share) -> Vec<Typist> {
+    share.allowed().filter(|g| g.typing).map(|g| Typist { name: g.shown_name(), guest: Some(g.id) }).collect()
 }
 
 #[cfg(test)]
@@ -417,35 +419,56 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_chip_shows_that_someone_types_and_keeps_its_place(cx: &mut TestAppContext) {
+    fn the_line_above_the_box_names_who_types_while_the_chip_stays_put(cx: &mut TestAppContext) {
         let (host, cx) = open_shared(cx, "tw-s", share_of("tw-s", "sh-tw", typing_guests(&[])));
-        let chip = cx.debug_bounds("conversation-share");
-        assert!(chip.is_some() && cx.debug_bounds("conversation-share-typing").is_none());
-        for (who, words) in [(&[1u8][..], "Alex is typing"), (&[1, 2][..], "Alex and Sam are typing"), (&[1, 2, 3][..], "Alex, Sam and Jo are typing")] {
+        draw(cx);
+        let rest: Vec<_> = ["conversation-share", "conversation-share-tile-1", "conversation-typing-line", "conversation-composer-area"].iter().map(|s| (*s, cx.debug_bounds(s))).collect();
+        assert!(rest.iter().all(|(_, b)| b.is_some()), "the chip, its tiles and the reserved line are drawn: {rest:?}");
+        assert!(cx.debug_bounds("conversation-typing-line-words").is_none(), "nobody types: the line is empty");
+        for (who, words) in [(&[1u8][..], "Alex is typing"), (&[1, 2][..], "Alex and Sam are typing"), (&[1, 2, 3][..], "3 people are typing")] {
             news(&host, cx, share_of("tw-s", "sh-tw", typing_guests(who)));
             let share = view_of(&host, cx).read_with(cx, |view, _| view.live_share().expect("the share"));
-            assert_eq!(super::typing_line(&share).as_deref(), Some(words));
-            assert!(cx.debug_bounds("conversation-share-typing").is_some());
-            assert_eq!(cx.debug_bounds("conversation-share"), chip, "the chip keeps its bounds while {words}");
+            let typists = super::typists(&share);
+            assert_eq!(typists.iter().map(|t| t.guest).collect::<Vec<_>>(), who.iter().map(|id| Some(*id)).collect::<Vec<_>>(), "each typist in its guest colour");
+            let names: Vec<String> = typists.iter().map(|t| t.name.clone()).collect();
+            assert_eq!(crate::sharing::typing::typing_words(&names).as_deref(), Some(words));
+            assert!(cx.debug_bounds("conversation-typing-line-words").is_some(), "the line shows the words");
+            let tiles = ["conversation-typing-tile-0", "conversation-typing-tile-1", "conversation-typing-tile-2"];
+            assert_eq!(tiles.iter().filter(|tile| cx.debug_bounds(tile).is_some()).count(), who.len(), "a disc per typist");
+            for (selector, before) in &rest {
+                assert_eq!(cx.debug_bounds(selector), *before, "{selector} keeps its bounds while {words}");
+            }
         }
         news(&host, cx, share_of("tw-s", "sh-tw", typing_guests(&[])));
-        assert!(cx.debug_bounds("conversation-share-typing").is_none(), "when the typing stops the chip is as it was");
+        assert!(cx.debug_bounds("conversation-typing-line-words").is_none(), "when the typing stops the line is empty again");
+        for (selector, before) in &rest {
+            assert_eq!(cx.debug_bounds(selector), *before, "{selector}");
+        }
     }
 
     #[gpui::test]
-    fn a_long_name_typing_shows_the_short_word_in_the_chip_and_the_whole_name_in_its_tooltip_and_label(cx: &mut TestAppContext) {
-        let long = "Maximiliana Featherstonehaugh-Smythe";
+    fn a_long_name_typing_is_cut_in_the_line_and_whole_in_its_tooltip_and_label(cx: &mut TestAppContext) {
+        let long = "Maximiliana Featherstonehaugh-Delacroix";
         let guests = |typing: bool| json!([{ "id": 1, "name": long, "state": "allowed", "words": ["a", "b"], "typing": typing }, { "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"], "typing": typing }]);
         let (host, cx) = open_shared(cx, "tl-s", share_of("tl-s", "sh-tl", guests(false)));
         draw(cx);
-        let chip = cx.debug_bounds("conversation-share").expect("the chip");
-
+        let line = cx.debug_bounds("conversation-typing-line").expect("the reserved line");
         news(&host, cx, share_of("tl-s", "sh-tl", guests(true)));
-        let word = cx.debug_bounds("conversation-share-typing").expect("the short word");
-        assert_eq!(cx.debug_bounds("conversation-share"), Some(chip), "the chip keeps its bounds");
-        assert!(word.left() >= chip.left() && word.right() <= chip.right(), "the word fits inside the chip: {word:?} in {chip:?}");
+        let words = cx.debug_bounds("conversation-typing-line-words").expect("the words");
+        assert_eq!(cx.debug_bounds("conversation-typing-line"), Some(line), "the line keeps its bounds");
+        assert!(words.right() <= line.right(), "the words are cut at the line's end: {words:?} in {line:?}");
         let share = view_of(&host, cx).read_with(cx, |view, _| view.live_share().expect("the share"));
-        assert_eq!(super::typing_line(&share).as_deref(), Some(format!("{long} and Sam are typing").as_str()), "the tooltip and label name everyone, whole");
-        assert_eq!(super::CHIP_TYPING, "typing");
+        let names: Vec<String> = super::typists(&share).into_iter().map(|t| t.name).collect();
+        assert_eq!(crate::sharing::typing::typing_names(&names), Some(format!("{long} and Sam are typing")), "the tooltip and label name everyone, whole");
+    }
+
+    #[gpui::test]
+    fn a_conversation_with_no_live_share_reserves_no_typing_line(cx: &mut TestAppContext) {
+        let mut ended = share_of("tn-s", "sh-tn", typing_guests(&[1]));
+        ended["state"] = json!("ended");
+        let (_host, cx) = open_shared(cx, "tn-s", ended);
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-composer-area").is_some());
+        assert!(cx.debug_bounds("conversation-typing-line").is_none(), "an unshared conversation looks as it did");
     }
 }

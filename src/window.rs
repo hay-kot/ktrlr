@@ -22361,6 +22361,9 @@ mod tests {
         });
         assert_eq!(panes(&view, cx), 2, "the splits of a share come back");
         assert_eq!(view.update(cx, |this, _| this.model.active.clone()), Some(shared_space("local/sh-1")), "and the page shows them");
+        click(cx, "share-tree-local/sj-p1");
+        draw(cx);
+        assert!(drawn(cx, "guest-typing-line") && !drawn(cx, "conversation-typing-line"), "a joined share's pane has the one line above its box");
 
         view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1" }), window, cx));
         let pane = view.update(cx, |this, _| this.model.focused_pane().unwrap());
@@ -22376,6 +22379,8 @@ mod tests {
         draw(cx);
         assert!(drawn(cx, "share-tree-local/sh-1-chat-count"), "Sam's line is unread on the row");
         assert!(drawn(cx, "conversation-chat"), "the conversation has the chat button");
+        assert!(drawn(cx, "conversation-typing-line") && !drawn(cx, "guest-typing-line"), "a hosted share's pane has the one line above its box");
+        assert!(!drawn(cx, "conversation-share-typing"), "and the chip names nobody");
         assert!(drawn(cx, "conversation-chat-count"), "which counts the line too");
         click(cx, "conversation-chat");
         assert_eq!(panes(&view, cx), 2, "the chat opens beside the conversation");

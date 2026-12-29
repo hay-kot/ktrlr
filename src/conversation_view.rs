@@ -4432,6 +4432,7 @@ impl Render for ConversationView {
                 .flex_col()
                 .gap(z(space::STACK))
                 .children(self.queue_strip(&view, cx))
+                .children(self.host_typing_line())
                 .child(self.composer_box(&view, can_write, cx))
                 .child(self.context_line(&view, can_write, cx))
         });

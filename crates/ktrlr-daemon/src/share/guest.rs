@@ -17,8 +17,8 @@ use ::share::wire::{Can, ChatLine, EndReason, GuestMsg, HostMsg, MAX_ROW_IMAGES,
 use ::share::{EndpointConfig, KnockError, Link, LinkError, MailboxError, PairError, Password, PeerAddr, RoomGuest, ShareEndpoint, Task, Ticket, WsMailbox, pairing};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, MessageFrom, ToolCall, ToolKind, ToolStatus};
 use ktrlr_ops::agent::share::{
-    ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedView,
-    MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
+    ChatLineView, JoinedChatIn, JoinedEndReason, JoinedEnded, JoinedImage, JoinedImageIn, JoinedPath, JoinedProposal, JoinedProposalRef, JoinedRef, JoinedState, JoinedTypingIn, JoinedTypist,
+    JoinedView, MAX_PROPOSAL_BYTES, MAX_WAITING_PER_GUEST, ProposalState, ShareJoinIn, ShareProposeIn, ShareRole, ShareTypingOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
@@ -610,8 +610,8 @@ pub(super) struct Joined {
     proposals: Vec<JoinedProposal>,
     role: Option<ShareRole>,
     can: Vec<Can>,
-    /// The names of the others who type, from the host's last typing frame.
-    typing: Vec<String>,
+    /// The others who type, from the host's last typing frame.
+    typing: Vec<JoinedTypist>,
     /// Whether the last typing frame this guest sent said `on`, and when the last `on` went out on the share clock.
     typing_on: bool,
     typing_sent_at: Option<u64>,
@@ -735,7 +735,8 @@ impl Joined {
             proposals: self.proposals.clone(),
             role: self.role,
             can: self.can.iter().map(|can| roles::can_word(*can).to_owned()).collect(),
-            typing: self.typing.clone(),
+            typing: self.typing.iter().map(|t| t.name.clone()).collect(),
+            typists: self.typing.clone(),
             session_name: self.session_name.clone(),
             parts: self.parts.iter().filter_map(|part| about::part_word(*part)).map(str::to_owned).collect(),
             chat: self.chat.clone(),
@@ -822,11 +823,11 @@ impl Joined {
                     return Applied::Ignored;
                 }
                 let you = self.you;
-                let names: Vec<String> = who.into_iter().filter(|t| Some(t.id) != you).map(|t| shown(t.name)).collect();
-                if names == self.typing {
+                let typists: Vec<JoinedTypist> = who.into_iter().filter(|t| Some(t.id) != you).map(|t| JoinedTypist { id: t.id, name: shown(t.name) }).collect();
+                if typists == self.typing {
                     return Applied::Ignored;
                 }
-                self.typing = names;
+                self.typing = typists;
             }
             Event::Chat(line) => {
                 if !self.welcomed {
@@ -2463,6 +2464,7 @@ mod tests {
         let typist = |id: u8, name: &str| Typist { id, name: name.into() };
         assert_eq!(joined.apply(Event::Typing(vec![typist(0, "Priya"), typist(2, "Alex"), typist(3, "Dana")]), 4), Applied::Changed);
         assert_eq!(joined.view(5).typing, ["Priya", "Dana"], "this guest is guest 2");
+        assert_eq!(joined.view(5).typists, [JoinedTypist { id: 0, name: "Priya".into() }, JoinedTypist { id: 3, name: "Dana".into() }], "each with its place, the host 0");
         assert_eq!(joined.apply(Event::Typing(vec![typist(0, "Priya"), typist(3, "Dana")]), 5), Applied::Ignored, "the same names change nothing");
         assert_eq!(joined.apply(Event::Typing(vec![typist(2, "Alex")]), 6), Applied::Changed);
         assert!(joined.view(6).typing.is_empty());

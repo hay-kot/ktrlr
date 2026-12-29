@@ -60,6 +60,13 @@ pub struct Ended {
     pub at: u64,
 }
 
+/// Someone who types in a joined share (`JoinedView::typists`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct JoinedTypist {
+    pub id: u8,
+    pub name: String,
+}
+
 /// One joined share, as `JoinedView` has it on the wire, without its rows.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct JoinedView {
@@ -101,6 +108,9 @@ pub struct JoinedView {
     /// The names of the others typing now: never this guest's own.
     #[serde(default)]
     pub typing: Vec<String>,
+    /// The same people with their places: 0 the host, a guest from 1. Empty from a daemon older than the field.
+    #[serde(default)]
+    pub typists: Vec<JoinedTypist>,
     /// What the session is called on the host. Absent from an older host.
     #[serde(default)]
     pub session_name: Option<String>,

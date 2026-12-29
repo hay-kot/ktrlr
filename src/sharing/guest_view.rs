@@ -15,7 +15,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::{CONVERSATION_AGENT, JoinedState, JoinedView, conversation_session};
 use crate::sharing::proposals::{MAX_BYTES, MAX_WAITING, own_waiting};
 use crate::sharing::propose::{Composer, ComposerEvent, Standing};
-use crate::sharing::typing::{Pinger, typing_words};
+use crate::sharing::typing::{Pinger, Typist, typing_line};
 use crate::sharing::{chat, chat_view};
 use crate::ui::guest_avatar::guest_avatar;
 use crate::ui::{self, Button, ButtonKind, shell, tokens};
@@ -326,9 +326,18 @@ impl GuestView {
     }
 }
 
-/// The footer's first item: who types while anyone does, else whose agent this is.
+/// The footer's first item: whose agent this is.
 fn lead_words(view: &JoinedView) -> String {
-    typing_words(&view.typing).unwrap_or_else(|| format!("{}'s agent {}", view.host_name(), view.agent_name()))
+    format!("{}'s agent {}", view.host_name(), view.agent_name())
+}
+
+/// The others who type, as the line above the box draws them: the host on the neutral disc, a guest in its colour. A daemon older than
+/// `typists` sends names only, which draw on the neutral disc.
+fn typists_of(view: &JoinedView) -> Vec<Typist> {
+    if view.typists.is_empty() {
+        return view.typing.iter().map(|name| Typist { name: name.clone(), guest: None }).collect();
+    }
+    view.typists.iter().map(|t| Typist { name: t.name.clone(), guest: Some(t.id).filter(|id| *id > 0) }).collect()
 }
 
 /// What the footer says about who decides on a guest's messages.
@@ -383,7 +392,7 @@ impl Render for GuestView {
             .justify_center()
             .px(z(space::TOP))
             .pb(z(space::TOP))
-            .child(div().w_full().max_w(lane).child(composer));
+            .child(div().w_full().max_w(lane).flex().flex_col().child(typing_line("guest-typing-line", &typists_of(&view))).child(composer));
         root.child(self.bar(&view, over, cx)).child(transcript).child(composer_area).child(self.footer(&view))
     }
 }
@@ -1180,21 +1189,39 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_footers_first_item_names_who_types_and_the_footer_keeps_its_bounds(cx: &mut TestAppContext) {
+    fn the_line_above_the_box_names_who_types_and_nothing_moves(cx: &mut TestAppContext) {
         let extra: Value = serde_json::from_str(CAN_TYPE).unwrap();
         let id = hold("sj-foot", "live", extra.clone(), vec![]);
         let (host, cx) = open(cx, &id);
-        let rest = (bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area"));
+        let selectors = ["guest-info", "guest-info-lead", "guest-approves", "guest-composer-area", "guest-typing-line"];
+        let rest: Vec<_> = selectors.iter().map(|s| bounds_of(cx, s)).collect();
         let lead = || daemon::with_joined(|joined| joined.get(&id).map(super::lead_words)).unwrap();
-        assert_eq!(lead(), "Priya's agent claude");
-        for (typing, words) in [(json!(["Priya"]), "Priya is typing"), (json!(["Priya", "Sam"]), "Priya and Sam are typing"), (json!(["A", "B", "C"]), "3 people are typing")] {
+        let typists = || daemon::with_joined(|joined| joined.get(&id).map(super::typists_of)).unwrap();
+        assert!(!drawn(cx, "guest-typing-line-words"), "nobody types: the line is empty");
+        let who = |id: u8, name: &str| json!({ "id": id, "name": name });
+        for (typists_in, words) in
+            [(vec![who(0, "Priya")], "Priya is typing"), (vec![who(0, "Priya"), who(3, "Sam")], "Priya and Sam are typing"), (vec![who(0, "A"), who(3, "B"), who(4, "C")], "3 people are typing")]
+        {
             let mut with = extra.clone();
-            with["typing"] = typing;
+            with["typing"] = json!(typists_in.iter().map(|t| t["name"].clone()).collect::<Vec<_>>());
+            with["typists"] = json!(typists_in);
             news(&host, cx, "sj-foot", "live", with);
-            assert_eq!(lead(), words);
-            assert_eq!((bounds_of(cx, "guest-info"), bounds_of(cx, "guest-info-lead"), bounds_of(cx, "guest-approves"), bounds_of(cx, "guest-composer-area")), rest, "{words}: nothing moves");
+            assert!(drawn(cx, "guest-typing-line-words"), "{words}: the line shows it");
+            let names: Vec<String> = typists().into_iter().map(|t| t.name).collect();
+            assert_eq!(crate::sharing::typing::typing_words(&names).as_deref(), Some(words));
+            assert_eq!(typists()[0].guest, None, "the host is on the neutral disc");
+            assert_eq!(lead(), "Priya's agent claude", "the footer no longer says who types");
+            assert_eq!(selectors.iter().map(|s| bounds_of(cx, s)).collect::<Vec<_>>(), rest, "{words}: nothing moves");
         }
+        assert_eq!(typists().iter().map(|t| t.guest).collect::<Vec<_>>(), [None, Some(3), Some(4)], "a guest in its own colour");
         news(&host, cx, "sj-foot", "live", extra);
-        assert_eq!(lead(), "Priya's agent claude", "the footer goes back when the typing stops");
+        assert!(!drawn(cx, "guest-typing-line-words"), "the line empties when the typing stops");
+    }
+
+    #[test]
+    fn a_daemon_that_sends_names_only_draws_everyone_on_the_neutral_disc() {
+        use crate::sharing::typing::Typist;
+        let view: crate::sharing::joined::JoinedView = serde_json::from_value(json!({ "id": "sj-1", "machine": "local", "state": "live", "typing": ["Priya", "Sam"] })).unwrap();
+        assert_eq!(super::typists_of(&view), [Typist { name: "Priya".into(), guest: None }, Typist { name: "Sam".into(), guest: None }]);
     }
 }

@@ -131,6 +131,8 @@ pub mod size {
     pub const GUEST_TILE: f32 = 22.0;
     /// The initials in that disc. Under the text scale on purpose: at a caption's size two wide letters ("WM") touch the edge.
     pub const GUEST_INITIALS: f32 = 9.0;
+    /// The line above a shared conversation's message box that says who types: a guest's tile with room around it.
+    pub const TYPING_LINE: f32 = 24.0;
     /// A section's header inside a detail pane (a memory's Feedback, Uses and History), and a row of a table there.
     pub const DETAIL_ROW: f32 = 28.0;
     /// Under a sidebar section's last row: the row's own 4 px gap above the first, mirrored, so a

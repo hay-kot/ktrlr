@@ -5,7 +5,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::state::{clean_text, shown_name};
+use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div};
+
+use super::state::{clean_text, initials_of, shown_name};
+use crate::settings::{color as c, z};
+use crate::ui::guest_avatar::guest_avatar;
+use crate::ui::tokens;
 
 /// The least time between two pings while the text keeps changing. The daemon lets a ping last five seconds.
 pub const REPEAT: Duration = Duration::from_secs(3);
@@ -58,6 +63,36 @@ pub fn typing_names(names: &[String]) -> Option<String> {
         [one] => Some(format!("{one} is typing")),
         [rest @ .., last] => Some(format!("{} and {last} are typing", rest.join(", "))),
     }
+}
+
+/// Someone the typing line shows: the name, and the guest place that colours the disc as the share chip and the guest rows do (none: the
+/// host's neutral disc, or a daemon that sent no places).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typist {
+    pub name: String,
+    pub guest: Option<u8>,
+}
+
+/// The most discs the typing line draws; the words still count everyone.
+const TILES: usize = 3;
+
+/// The line right above a shared conversation's message box: a disc for each person who types, then "Alex is typing". The caller draws it
+/// for as long as the conversation is shared, typing or not, so the box and the feed never move when typing starts or stops. Nothing moves
+/// in it, so reduced motion needs nothing. A long name is cut at the line's end; the tooltip and the accessible label name everyone whole.
+pub fn typing_line(id: &'static str, typists: &[Typist]) -> AnyElement {
+    let names: Vec<String> = typists.iter().map(|t| t.name.clone()).collect();
+    let line = div().id(id).debug_selector(move || id.into()).flex().flex_none().items_center().h(z(tokens::size::TYPING_LINE));
+    let (Some(words), Some(whole)) = (typing_words(&names), typing_names(&names)) else { return line.into_any_element() };
+    let discs = typists.iter().take(TILES).enumerate().map(|(at, t)| guest_avatar(initials_of(&t.name), t.guest, ("conversation-typing-tile", at)));
+    line.gap(z(crate::conversation_view::space::ROW))
+        .min_w_0()
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("muted"))
+        .tooltip(crate::ui::tip(whole.clone()))
+        .aria_label(whole)
+        .child(div().flex().flex_none().gap(z(crate::conversation_view::space::TIGHT)).children(discs))
+        .child(div().debug_selector(move || format!("{id}-words")).min_w_0().truncate().child(words))
+        .into_any_element()
 }
 
 #[cfg(test)]
