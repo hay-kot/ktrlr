@@ -2,12 +2,16 @@
 //! host gave it. The host is a stranger's machine: the list and the texts are cut to the limits an honest host keeps, and a text nobody here
 //! asked for is dropped.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use ::share::wire::{DocumentKind, DocumentRef, GuestMsg, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, SharePart};
 use ktrlr_ops::agent::share_documents::{JoinedDocument, JoinedDocumentIn, JoinedDocumentKind, JoinedDocumentRef, JoinedDocumentState, JoinedDocuments};
 use ktrlr_proto::{ErrorKind, RpcError};
 
+use tokio::time::Instant;
+
+use super::gateway::RateBucket;
 use super::guest::{Applied, Event, Joined, not_found};
 use super::ops::own_id;
 use crate::{Inner, State};
@@ -44,6 +48,65 @@ pub(super) fn list_weight(documents: &[DocumentRef]) -> usize {
     documents.iter().map(|document| size_of::<DocumentRef>() + document.id.len() + document.title.len() + document.folder.len() + document.name.len()).sum()
 }
 
+/// What this guest asks about documents on one link: about `ASK_BURST` frames at once, then one a second. Any local caller can open documents, and the
+/// host ends the link of a guest that sends more than 30 such frames at once or two a second.
+const ASK_BURST: u64 = 12;
+const ASKS_PER_SEC: u64 = 1;
+
+/// The document frames that wait for their turn on a link.
+pub(super) struct Asks {
+    waiting: VecDeque<GuestMsg>,
+    /// The documents the host holds open for this link.
+    told: HashSet<String>,
+    rate: RateBucket,
+    next_at: Instant,
+}
+
+impl Asks {
+    pub(super) fn new() -> Asks {
+        Asks { waiting: VecDeque::new(), told: HashSet::new(), rate: RateBucket::new(ASKS_PER_SEC, ASK_BURST), next_at: Instant::now() }
+    }
+
+    /// The host named its parts without the documents: it forgot what was open, and nothing that waits means anything to it.
+    pub(super) fn forget(&mut self) {
+        self.waiting.clear();
+        self.told.clear();
+    }
+
+    /// Queues a document frame, or gives back a frame of another kind. Of the frames for one document only the last counts, and a close of one
+    /// the host was never asked for is not sent, so at most `MAX_OPEN_DOCUMENTS` opens wait.
+    pub(super) fn take(&mut self, msg: GuestMsg) -> Option<GuestMsg> {
+        let (GuestMsg::OpenDocument { id } | GuestMsg::CloseDocument { id }) = &msg else { return Some(msg) };
+        self.waiting.retain(|waiting| !matches!(waiting, GuestMsg::OpenDocument { id: other } | GuestMsg::CloseDocument { id: other } if other == id));
+        if matches!(msg, GuestMsg::OpenDocument { .. }) || self.told.contains(id) {
+            self.waiting.push_back(msg);
+        }
+        None
+    }
+
+    /// The next frame, once it may go. Never ready while none waits. A close goes first: the host ignores an open past `MAX_OPEN_DOCUMENTS`.
+    pub(super) async fn next(&mut self) -> GuestMsg {
+        if self.waiting.is_empty() {
+            return std::future::pending().await;
+        }
+        tokio::time::sleep_until(self.next_at).await;
+        let now = Instant::now();
+        self.next_at = now + self.rate.charge(now, 1);
+        let close = self.waiting.iter().position(|waiting| matches!(waiting, GuestMsg::CloseDocument { .. }));
+        let msg = self.waiting.remove(close.unwrap_or(0)).expect("one waits");
+        match &msg {
+            GuestMsg::CloseDocument { id } => {
+                self.told.remove(id);
+            }
+            GuestMsg::OpenDocument { id } => {
+                self.told.insert(id.clone());
+            }
+            _ => {}
+        }
+        msg
+    }
+}
+
 struct Opened {
     id: String,
     state: JoinedDocumentState,
@@ -53,6 +116,8 @@ struct Opened {
 
 #[derive(Default)]
 pub(super) struct Held {
+    /// The host's list came since it last named the documents.
+    listed: bool,
     list: Arc<Vec<DocumentRef>>,
     left_out: usize,
     pub(super) revision: u64,
@@ -79,7 +144,7 @@ impl Joined {
 
     /// The parts of the share as the host names them now. Without the documents, this guest drops the list and every text.
     pub(super) fn documents_named(&mut self, parts: &[SharePart]) {
-        if !parts.contains(&SharePart::Documents) && (!self.documents.list.is_empty() || !self.documents.opened.is_empty()) {
+        if !parts.contains(&SharePart::Documents) && (self.documents.listed || !self.documents.opened.is_empty()) {
             self.documents = Held { revision: self.documents.revision + 1, ..Held::default() };
         }
     }
@@ -88,6 +153,7 @@ impl Joined {
         if !self.parts.contains(&SharePart::Documents) {
             return Applied::Ignored;
         }
+        self.documents.listed = true;
         self.documents.list = Arc::new(documents);
         self.documents.left_out = left_out;
         self.documents.revision += 1;
@@ -152,7 +218,7 @@ pub(super) fn list(state: &State, joined: &str) -> Result<JoinedDocuments, RpcEr
         DocumentKind::Other => JoinedDocumentKind::Other,
     };
     let documents = held.list.iter().map(|d| JoinedDocumentRef { id: d.id.clone(), title: d.title.clone(), folder: d.folder.clone(), name: d.name.clone(), kind: kind(d.kind) }).collect();
-    Ok(JoinedDocuments { joined: id.to_owned(), machine: sessions::LOCAL_MACHINE.to_owned(), documents, left_out: held.left_out, revision: held.revision })
+    Ok(JoinedDocuments { joined: id.to_owned(), machine: sessions::LOCAL_MACHINE.to_owned(), documents, left_out: held.left_out, listed: held.listed, revision: held.revision })
 }
 
 /// `share.joined_document`. The front matter is read off the state lock: the text is a stranger's, up to 1 MiB.
@@ -237,6 +303,45 @@ mod tests {
         sent(&mut commands);
         joined.read_document("d-16").unwrap();
         assert_eq!(sent(&mut commands), [GuestMsg::CloseDocument { id: "d-1".into() }, open("d-16")]);
+    }
+
+    async fn all_of(asks: &mut Asks) -> Vec<GuestMsg> {
+        let mut sent = Vec::new();
+        while !asks.waiting.is_empty() {
+            sent.push(asks.next().await);
+        }
+        sent
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_waits_for_the_host_is_one_frame_per_document_with_the_closes_first() {
+        let close = |id: &str| GuestMsg::CloseDocument { id: id.into() };
+        let mut asks = Asks::new();
+        let chat = GuestMsg::Typing { on: true };
+        assert_eq!(asks.take(chat.clone()), Some(chat), "other frames do not wait");
+        for msg in [open("a"), open("b"), close("b")] {
+            asks.take(msg);
+        }
+        assert_eq!(all_of(&mut asks).await, [open("a")], "the host never heard of b");
+        for msg in [close("a"), open("c"), open("a"), close("a")] {
+            asks.take(msg);
+        }
+        assert_eq!(all_of(&mut asks).await, [close("a"), open("c")]);
+        asks.take(open("d"));
+        asks.forget();
+        asks.take(close("c"));
+        assert_eq!(all_of(&mut asks).await, [], "the host closed everything itself");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_opens_documents_in_a_loop_stays_under_what_the_host_allows() {
+        let mut asks = Asks::new();
+        let started = Instant::now();
+        for n in 0..40 {
+            asks.take(open(&n.to_string()));
+        }
+        assert_eq!(all_of(&mut asks).await.len(), 40);
+        assert!(started.elapsed().as_secs() >= 40 - ASK_BURST - 1, "{:?}", started.elapsed());
     }
 
     #[test]

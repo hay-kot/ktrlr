@@ -5918,7 +5918,8 @@ impl AppWindow {
         let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
         let needs_you = || self.needs_you_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let chat = || self.chat_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
-        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you).or_else(chat)
+        let documents = || self.document_views.get(pane).map(|v| v.read(cx).focus_target());
+        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you).or_else(chat).or_else(documents)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {

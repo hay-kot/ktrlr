@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
+use super::joined_documents::Asks;
 use super::ops::{endpoint_config, own_id};
 use super::{Engine, ShareClock, Shares, about, chat, joined_documents, roles};
 use crate::{Inner, State, lock};
@@ -1698,6 +1699,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
     // Past the snapshot limit the frames after a snapshot wait, and the person's own messages still go out.
     let mut resume_at = tokio::time::Instant::now();
     let in_flight = session.in_flight.clone();
+    let mut asks = Asks::new();
     let mut path_tick = tokio::time::interval(timing.path_every);
     path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let end = loop {
@@ -1722,6 +1724,9 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                             let now = tokio::time::Instant::now();
                             resume_at = now + snapshot_rate.charge(now, 1);
                         }
+                        if matches!(&message, HostMsg::About { parts, .. } if !parts.contains(&SharePart::Documents)) {
+                            asks.forget();
+                        }
                         if let Some(event) = on_message(session, progress, &mut pending, message).await {
                             break Over::Event(event);
                         }
@@ -1730,6 +1735,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
             }
             command = session.commands.recv() => {
                 if let Some(Command::Send(message)) = command {
+                    let Some(message) = asks.take(message) else { continue };
                     if !matches!(timeout(timing.send_wait, writer.send(&message)).await, Ok(Ok(()))) {
                         undelivered(session, message).await;
                         break Over::Lost;
@@ -1740,6 +1746,12 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                 let _ = timeout(timing.send_wait, writer.send(&GuestMsg::Leave)).await;
                 let _ = timeout(timing.leave_linger, handle.closed()).await;
                 break Over::Event(leaving(command));
+            }
+            ask = asks.next() => {
+                // What is open is asked for again on the next link.
+                if !matches!(timeout(timing.send_wait, writer.send(&ask)).await, Ok(Ok(()))) {
+                    break Over::Lost;
+                }
             }
             _ = path_tick.tick() => {
                 progress.settle(session.now(), &timing);

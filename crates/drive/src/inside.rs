@@ -7,6 +7,8 @@ use std::path::Path;
 
 use super::{DriveError, Entry, EntryKind, Root, TITLE_PEEK_BYTES, io_error, title_in, walk};
 
+const OPEN_TRIES: usize = 4;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Moment {
     Checked,
@@ -17,7 +19,7 @@ impl Root {
     /// The bytes of the regular file at `project/path`, at most `limit`. The path rules are those of `read`, and they hold for the file
     /// the bytes came from, whatever happens to the folder meanwhile. A pipe or a device is refused, and never waited on.
     pub fn read_inside(&self, project: &str, path: &str, limit: u64) -> Result<Vec<u8>, DriveError> {
-        let (file, meta) = self.open_inside(project, path, |_| {})?;
+        let (file, meta) = self.open_settled(project, path, |_| {})?;
         let too_large = |size| DriveError::TooLarge { path: path.into(), size, limit };
         if meta.len() > limit {
             return Err(too_large(meta.len()));
@@ -41,7 +43,15 @@ impl Root {
             }
         })?;
         found.retain_mut(|entry| {
-            let Ok((file, _)) = self.open_inside(project, &entry.path, |_| {}) else { return false };
+            let file = match self.open_settled(project, &entry.path, |_| {}) {
+                Ok((file, _)) => file,
+                // Still a file of the project, only never the same one for long enough.
+                Err(DriveError::Conflict(_)) => {
+                    entry.title = title_in("", entry.kind, Path::new(&entry.path));
+                    return true;
+                }
+                Err(_) => return false,
+            };
             let mut head = Vec::new();
             if file.take(TITLE_PEEK_BYTES).read_to_end(&mut head).is_err() {
                 return false;
@@ -51,6 +61,17 @@ impl Root {
         });
         found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
+    }
+
+    /// `open_inside`, again when the file was replaced meanwhile: a program that saves by a rename does that on every write.
+    fn open_settled(&self, project: &str, path: &str, at: impl Fn(Moment)) -> Result<(File, Metadata), DriveError> {
+        for _ in 1..OPEN_TRIES {
+            match self.open_inside(project, path, &at) {
+                Err(DriveError::Conflict(_)) => {}
+                settled => return settled,
+            }
+        }
+        self.open_inside(project, path, &at)
     }
 
     /// `at` runs after the first check and again after the open: a test changes the folder there.
@@ -140,6 +161,41 @@ mod tests {
         let (_dir, root) = vault();
         let found: Vec<_> = root.documents_inside(PROJECT).unwrap().into_iter().map(|e| (e.path, e.title.unwrap())).collect();
         assert_eq!(found, [("plans/a.md".to_owned(), "Plan A".to_owned()), ("plans/page.html".to_owned(), "A page".to_owned())]);
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_rename_while_it_is_opened_is_read_as_the_new_one() {
+        let (dir, root) = vault();
+        let (file, new) = (dir.path().join(PROJECT).join("plans/a.md"), dir.path().join("new"));
+        let replaced = std::cell::Cell::new(false);
+        let (mut opened, _) = root
+            .open_settled(PROJECT, "plans/a.md", |at| {
+                if at == Moment::Opened && !replaced.replace(true) {
+                    fs::write(&new, "# Plan B, and longer\n").unwrap();
+                    fs::rename(&new, &file).unwrap();
+                }
+            })
+            .unwrap();
+        let mut text = String::new();
+        opened.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "# Plan B, and longer\n");
+    }
+
+    #[test]
+    fn a_folder_that_goes_during_the_walk_leaves_the_rest_listed() {
+        let (dir, _root) = vault();
+        let project = dir.path().join(PROJECT);
+        fs::create_dir(project.join("gone")).unwrap();
+        let mut seen = Vec::new();
+        walk(&project, "", &mut |walked| {
+            if walked.rel == "gone" {
+                fs::remove_dir(&walked.full).unwrap();
+            }
+            seen.push(walked.rel.clone());
+        })
+        .unwrap();
+        assert!(seen.contains(&"plans/a.md".to_owned()), "{seen:?}");
+        assert!(matches!(walk(&project.join("none"), "", &mut |_| {}), Err(DriveError::NotFound(_))));
     }
 
     #[cfg(unix)]

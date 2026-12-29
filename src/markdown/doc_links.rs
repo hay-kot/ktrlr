@@ -116,9 +116,10 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
     let mut rest = body;
     while let Some(open) = rest.find("[[") {
         let after = &rest[open + 2..];
-        let Some(close) = after.find("]]") else { break };
+        // The first of these ends the name or shows there is none, so each byte is looked at once, also in a stranger's megabyte of `[`.
+        let Some(close) = after.find(['[', ']', '\n', '\r']) else { break };
         let inner = &after[..close];
-        if !inner.contains(['[', ']', '\n', '\r']) {
+        if after[close..].starts_with("]]") {
             let name = inner.split('|').next().unwrap_or_default().trim();
             if !name.is_empty() && seen.insert(name) {
                 names.push(name.to_owned());
@@ -258,6 +259,13 @@ mod tests {
         let (names, paths) = scan(body);
         assert_eq!(names, ["ui-audit", "design-docs/plan"]);
         assert_eq!(paths, ["../research/notes.md", "my doc.md"]);
+    }
+
+    #[test]
+    fn a_megabyte_of_brackets_is_scanned_in_one_pass() {
+        let body = format!("{}[[last]]", "[".repeat(1 << 20));
+        assert_eq!(scan(&body).0, ["last"]);
+        assert_eq!(scan(&format!("{}]]", "[[x".repeat(300_000))).0, ["x"]);
     }
 
     #[test]

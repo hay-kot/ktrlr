@@ -30,6 +30,9 @@ pub const VIEW: &str = "share-documents";
 
 const TREE: Spec = Spec { key: "share.documents.tree", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
 
+/// The most folders the tree makes. A project of 5,000 documents has far fewer, and every draw walks them all.
+const MAX_FOLDERS: usize = 5_000;
+
 /// The most folders a document may sit in. A stranger's list must not be able to make a tree of a million rows.
 const MAX_DEPTH: usize = 32;
 
@@ -60,18 +63,19 @@ impl Listing {
         let mut listing = Listing { left_out: answer["left_out"].as_u64().unwrap_or(0) as usize, ..Listing::default() };
         let mut folders = HashSet::new();
         for document in documents {
-            if document.folder.split('/').count() > MAX_DEPTH {
-                listing.left_out += 1;
-                continue;
-            }
             let path = if document.folder.is_empty() { document.name.clone() } else { format!("{}/{}", document.folder, document.name) };
             if listing.ids.contains_key(&path) {
                 continue;
             }
-            for (at, _) in path.match_indices('/') {
-                if folders.insert(path[..at].to_owned()) {
-                    listing.entries.push(entry(path[..at].to_owned(), Kind::Dir, None));
-                }
+            let depth = path.matches('/').count();
+            let new: Vec<String> = path.match_indices('/').take(MAX_DEPTH).map(|(at, _)| path[..at].to_owned()).filter(|folder| !folders.contains(folder)).collect();
+            if depth > MAX_DEPTH || folders.len() + new.len() > MAX_FOLDERS {
+                listing.left_out += 1;
+                continue;
+            }
+            for folder in new {
+                listing.entries.push(entry(folder.clone(), Kind::Dir, None));
+                folders.insert(folder);
             }
             let kind = match document.kind.as_str() {
                 "markdown" => Kind::Markdown,
@@ -87,6 +91,10 @@ impl Listing {
         }
         data::sort_tree(&mut listing.entries);
         listing
+    }
+
+    fn title<'a>(&'a self, path: &'a str) -> &'a str {
+        self.entries.iter().find(|entry| entry.path == path).map_or(path, |entry| entry.label())
     }
 
     fn known(&self, path: &str) -> Option<String> {
@@ -155,7 +163,6 @@ struct Open {
     id: String,
     /// Its place in the tree when it was last listed: the bar keeps the name of a document that is gone.
     path: String,
-    title: String,
     /// Failed when the daemon could not be asked; it is asked again at the next news.
     shown: Load<State>,
 }
@@ -270,7 +277,9 @@ impl DocumentsView {
         self.list_reading = true;
         self.list_asked = Some(now.revision);
         let (calls, share) = (self.calls.clone(), self.share.clone());
-        let read = cx.background_executor().spawn(async move { calls.lifecycle("share.joined_documents", json!({ "joined": share })).map(|answer| Arc::new(Listing::of(&answer))) });
+        let read = cx
+            .background_executor()
+            .spawn(async move { calls.lifecycle("share.joined_documents", json!({ "joined": share })).map(|answer| (answer["listed"] != false).then(|| Arc::new(Listing::of(&answer)))) });
         cx.spawn(async move |this, cx| {
             let answer = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -280,7 +289,12 @@ impl DocumentsView {
                     return this.follow(cx);
                 }
                 match answer {
-                    Ok(listing) => {
+                    // The host's list is on its way, and the next revision brings it.
+                    Ok(None) => {
+                        this.listing = Load::Loading;
+                        this.follow(cx);
+                    }
+                    Ok(Some(listing)) => {
                         this.listing = Load::Ready(listing);
                         // Its links lead to what the list holds now.
                         this.text_asked = None;
@@ -307,11 +321,11 @@ impl DocumentsView {
         }
         self.text_reading = true;
         self.text_asked = Some(now.news);
-        let (calls, share, listing, id, path, title) = (self.calls.clone(), self.share.clone(), listing.clone(), open.id.clone(), open.path.clone(), open.title.clone());
+        let (calls, share, listing, id, path) = (self.calls.clone(), self.share.clone(), listing.clone(), open.id.clone(), open.path.clone());
         let asked = id.clone();
         let read = cx.background_executor().spawn(async move {
             let answer = calls.lifecycle("share.joined_document", json!({ "joined": share, "document": id }));
-            answer.map(|answer| text_of(&answer, &listing, &path, &title, &share))
+            answer.map(|answer| text_of(&answer, &listing, &path, &share))
         });
         cx.spawn(async move |this, cx| {
             let answer = read.await;
@@ -356,12 +370,20 @@ impl DocumentsView {
         if failed { cx.notify() } else { self.follow(cx) }
     }
 
-    /// Opens the document at `path` of the list, once there is one.
-    pub fn show(&mut self, path: &str, cx: &mut Context<Self>) {
-        match self.listing {
-            Load::Ready(_) => self.open_path(path, cx),
-            _ => self.wanted = Some(path.to_owned()),
+    /// Opens the document at `path` of the list, once there is one. Answers false when the list has no such document.
+    pub fn show(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        if let Load::Ready(listing) = &self.listing {
+            let listed = listing.ids.contains_key(path);
+            self.open_path(path, cx);
+            return listed;
         }
+        self.wanted = Some(path.to_owned());
+        true
+    }
+
+    /// The tree takes the keys: the reader has none of its own.
+    pub fn focus_target(&self) -> FocusHandle {
+        self.tree_focus.clone()
     }
 
     fn open_path(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -370,8 +392,7 @@ impl DocumentsView {
         if self.open.as_ref().is_some_and(|open| open.id == *id) {
             return;
         }
-        let title = listing.entries.iter().find(|entry| entry.path == path).map_or(path, |entry| entry.label()).to_owned();
-        self.open = Some(Open { id: id.clone(), path: path.to_owned(), title, shown: Load::Loading });
+        self.open = Some(Open { id: id.clone(), path: path.to_owned(), shown: Load::Loading });
         self.cursor = Some(path.to_owned());
         self.folded = data::folds_showing(&listing.entries, &self.folded, path, false);
         let at = data::tree_rows(&listing.entries, &self.folded).iter().position(|entry| entry.path == path);
@@ -595,13 +616,13 @@ impl Render for DocumentsView {
     }
 }
 
-fn text_of(answer: &Value, listing: &Listing, path: &str, title: &str, share: &str) -> Text {
+fn text_of(answer: &Value, listing: &Listing, path: &str, share: &str) -> Text {
     let state = serde_json::from_value(answer["state"].clone()).unwrap_or(State::Unreadable);
     if state != State::Ready {
         return Text { state, markdown: String::new(), links: Vec::new() };
     }
     let body = answer["body"].as_str().unwrap_or_default();
-    let title = answer["front_matter"]["title"].as_str().unwrap_or(title);
+    let title = answer["front_matter"]["title"].as_str().unwrap_or_else(|| listing.title(path));
     let header = reader::Header {
         title: Some(title.to_owned()).filter(|title| !crate::drive_view::starts_with_heading(body, title)),
         updated: None,
@@ -627,7 +648,7 @@ mod tests {
     use ktrlr_proto::{ErrorKind, RpcError};
     use serde_json::{Value, json};
 
-    use super::{DocumentsView, Listing, MAX_DEPTH, State, beside};
+    use super::{DocumentsView, Listing, MAX_DEPTH, MAX_FOLDERS, State, beside, text_of};
     use crate::daemon;
     use crate::sessions::calls::SessionCalls;
     use crate::ui::Load;
@@ -732,6 +753,37 @@ mod tests {
         let paths: Vec<&str> = listing.entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "readme.md"]);
         assert_eq!((listing.ids["readme.md"].as_str(), listing.left_out), ("d-1", 5));
+    }
+
+    #[test]
+    fn a_list_of_folders_without_end_makes_a_tree_of_a_bounded_size() {
+        let documents: Vec<Value> = (0..400).map(|n| row(&format!("d-{n}"), &vec![format!("f{n}"); MAX_DEPTH].join("/"), "a.md", "A")).collect();
+        let listing = Listing::of(&json!({ "documents": documents, "left_out": 0 }));
+        let kept = MAX_FOLDERS / MAX_DEPTH;
+        assert_eq!((listing.ids.len(), listing.left_out, listing.entries.len()), (kept, 400 - kept, kept * (MAX_DEPTH + 1)));
+    }
+
+    #[gpui::test]
+    fn a_list_that_is_on_its_way_shows_loading_and_opens_what_was_asked_when_it_comes(cx: &mut TestAppContext) {
+        let daemon = Arc::new(Daemon { list: Mutex::new(json!({ "documents": [], "left_out": 0, "listed": false })), ..Daemon::default() });
+        let (view, cx) = open(cx, "sj-doc-wait", &daemon);
+        view.update(cx, |view, cx| {
+            assert!(matches!(view.listing, Load::Loading));
+            assert!(view.show("readme.md", cx), "it may still come");
+        });
+        *daemon.list.lock().unwrap() = list();
+        joined("sj-doc-wait", 2, json!(["agent", "documents"]));
+        news(&view, cx);
+        assert_eq!(daemon.reads(), ["d-1"]);
+        assert!(!view.update(cx, |view, cx| view.show("none.md", cx)));
+    }
+
+    #[test]
+    fn a_changed_heading_is_not_drawn_under_the_old_title() {
+        let mut answer = list();
+        answer["documents"][0]["title"] = json!("Plan B");
+        let text = text_of(&json!({ "state": "ready", "body": "# Plan B\n" }), &Listing::of(&answer), "readme.md", "local/sj-1");
+        assert_eq!(text.markdown.matches("Plan B").count(), 1, "{}", text.markdown);
     }
 
     #[test]

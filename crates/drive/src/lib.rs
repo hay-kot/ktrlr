@@ -679,7 +679,11 @@ fn walk(dir: &Path, rel: &str, visit: &mut impl FnMut(&Walked)) -> Result<(), Dr
         let kind = if file_type.is_dir() { EntryKind::Dir } else { kind_of(&full) };
         visit(&Walked { full: full.clone(), rel: child_rel.clone(), kind, modified: modified_of(&meta), size: if file_type.is_dir() { 0 } else { meta.len() } });
         if file_type.is_dir() {
-            walk(&full, &child_rel, visit)?;
+            match walk(&full, &child_rel, visit) {
+                // It went since its parent was read. Not found is for a project with no folder.
+                Err(DriveError::NotFound(_)) => {}
+                walked => walked?,
+            }
         }
     }
     Ok(())
@@ -755,24 +759,31 @@ fn html_title(text: &str) -> Option<String> {
 /// The YAML block between a leading `---` line and the next `---` line, and the text after it.
 /// A block that is not a YAML mapping, or never closes, is not front matter: the body is the whole text.
 pub fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
-    let Some(first_end) = text.find('\n') else { return (None, text) };
-    if text[..first_end].trim_end() != "---" {
+    let Some((yaml, body)) = front_matter_block(text) else { return (None, text) };
+    if ktrlr_proto::yaml::check_size(yaml).is_err() {
         return (None, text);
     }
-    let mut offset = first_end + 1;
-    for line in text[offset..].split_inclusive('\n') {
+    match serde_yaml::from_str::<serde_json::Value>(yaml) {
+        Ok(value @ serde_json::Value::Object(_)) => (Some(value), body),
+        Ok(serde_json::Value::Null) => (Some(serde_json::Value::Object(Default::default())), body),
+        _ => (None, text),
+    }
+}
+
+/// The text between a leading `---` line and the next one, not parsed, and what follows it.
+fn front_matter_block(text: &str) -> Option<(&str, &str)> {
+    let start = text.find('\n')? + 1;
+    if text[..start].trim_end() != "---" {
+        return None;
+    }
+    let mut offset = start;
+    for line in text[start..].split_inclusive('\n') {
         if line.trim_end() == "---" {
-            let yaml = &text[first_end + 1..offset];
-            let body = &text[offset + line.len()..];
-            return match serde_yaml::from_str::<serde_json::Value>(yaml) {
-                Ok(value @ serde_json::Value::Object(_)) => (Some(value), body),
-                Ok(serde_json::Value::Null) => (Some(serde_json::Value::Object(Default::default())), body),
-                _ => (None, text),
-            };
+            return Some((&text[start..offset], &text[offset + line.len()..]));
         }
         offset += line.len();
     }
-    (None, text)
+    None
 }
 
 /// The nearest existing ancestor of `path`, when that is a file. Unix reports a file in the middle of a path as an error

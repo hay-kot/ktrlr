@@ -288,7 +288,9 @@ impl AppWindow {
             view.update(cx, |view, cx| view.open_role_list(guest, window, cx))?;
         }
         if let (Some(path), Some(view)) = (document, shown.as_ref().and_then(|pane| self.document_views.get(pane))) {
-            view.clone().update(cx, |view, cx| view.show(&path, cx));
+            if !view.clone().update(cx, |view, cx| view.show(&path, cx)) {
+                return Err(format!("share.show: the share lists no document {path}"));
+            }
         }
         Ok(json!({ "space": space, "pane": shown }))
     }

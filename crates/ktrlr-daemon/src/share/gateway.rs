@@ -527,6 +527,8 @@ async fn write_loop(
         tokio::spawn(documents::feed(documents, asked, queue.documents_waiting.clone(), read_tx));
     }
     let mut document_under_way: Option<oneshot::Sender<()>> = None;
+    // The list its frames were cut from last.
+    let mut listing: Option<Listed> = None;
     'frames: loop {
         // What the last round sent is out, so the next document may be read.
         drop(document_under_way.take());
@@ -538,7 +540,12 @@ async fn write_loop(
                 break 'frames;
             }
             out = queue.frames.recv() => match out {
-                Some(out) => frames_of(out),
+                Some(out) => {
+                    if let Out::Documents(listed) = &out {
+                        listing = Some(listed.clone());
+                    }
+                    frames_of(out)
+                }
                 None => break 'frames,
             },
             Some(documents::Read { msg, sent }) = read.recv() => {
@@ -558,6 +565,10 @@ async fn write_loop(
             },
         };
         for msg in msgs {
+            let may_list = || documents.as_ref().zip(listing.as_ref()).is_some_and(|(documents, listing)| documents.may_list(listing));
+            if matches!(msg, HostMsg::Documents { .. }) && !may_list() {
+                break;
+            }
             let send = timeout(timing.send_wait, writer.send(&msg));
             tokio::pin!(send);
             let sent = tokio::select! {
@@ -660,9 +671,12 @@ impl RateBucket {
 /// daemon thread, so a guest cannot make it work by flooding.
 async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports, share: String, guest: u8, timing: Timing, _guard: Guard) {
     let mut budget = Budget::new(timing);
+    // Documents have a budget of their own, so a guest that reads many cannot use up what chat and typing need.
+    let mut document_budget = Budget::new(timing);
     loop {
         let broke = match reader.recv::<GuestMsg>().await {
             Ok(msg) => {
+                let budget = if matches!(msg, GuestMsg::OpenDocument { .. } | GuestMsg::CloseDocument { .. }) { &mut document_budget } else { &mut budget };
                 if !budget.take() || msg.validate().is_err() {
                     true
                 } else {
@@ -1216,6 +1230,36 @@ mod tests {
         (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default(), None), received, drained)
     }
 
+    #[test]
+    fn a_list_that_waited_while_the_documents_went_off_is_not_sent_also_when_they_are_on_again() {
+        let documents = Arc::new(SharedDocuments::new("acme/api".into(), true));
+        let root = ktrlr_drive::Root::new("/nowhere");
+        let entry = ktrlr_drive::Entry { path: "plan.md".into(), kind: ktrlr_drive::EntryKind::Markdown, title: None, modified: String::new(), size: 1 };
+        documents.scanned(&root, vec![entry.clone()]);
+        let before = documents.listed().unwrap();
+        documents.switch(false);
+
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
+        let (guard, _drained) = mpsc::channel(1);
+        let outbox = serve(&rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::default(), Some(documents.clone()));
+        let mut next = || {
+            let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
+            HostMsg::from_frame(frame).unwrap().expect("a known frame")
+        };
+        outbox.push_list(before.clone());
+        outbox.push(status(true));
+        assert_eq!(next(), status(true), "off");
+
+        documents.switch(true);
+        documents.scanned(&root, vec![entry]);
+        outbox.push_list(before);
+        outbox.push_list(documents.listed().unwrap());
+        let HostMsg::Documents { documents: sent, .. } = next() else { panic!("the new list") };
+        assert_eq!(sent, *documents.listed().unwrap().documents());
+    }
+
     fn start_with_images(rt: &ShareRuntime, wired: &mut Wired, cache: ImageCache) -> Outbox {
         let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, _drained) = mpsc::channel(1);
@@ -1391,6 +1435,27 @@ mod tests {
         }
         assert!(proposed <= timing.burst, "no more than the burst reached the daemon thread: {proposed}");
         assert!(reports.try_recv().is_err(), "the link's end is the last report");
+    }
+
+    #[test]
+    fn documents_do_not_use_up_what_a_guest_may_say_and_have_a_limit_too() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        // No refill during the test.
+        let timing = Timing { refill: Duration::from_secs(3_600), ..Timing::default() };
+        let (_outbox, reports, _drained) = start(&rt, &mut wired, timing);
+        rt.block_on(async {
+            for n in 0..timing.burst {
+                wired.guest.send(&GuestMsg::OpenDocument { id: format!("d{n}") }).await.unwrap();
+                wired.guest.send(&GuestMsg::Propose { id: format!("p{n}"), text: "x".into() }).await.unwrap();
+            }
+            wired.guest.send(&GuestMsg::CloseDocument { id: "d0".into() }).await.unwrap();
+        });
+        let mut heard = 0;
+        while !matches!(test_support::wait_for_some("the host reports", || reports.try_recv().ok()), Report::LinkEnded { broke: true, .. }) {
+            heard += 1;
+        }
+        assert_eq!(heard, timing.burst * 2, "both bursts went through, and the next document frame ends the link");
     }
 
     #[test]

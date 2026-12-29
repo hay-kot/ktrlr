@@ -5229,6 +5229,46 @@ fn a_joined_share_lists_and_reads_the_hosts_documents_and_drops_them_when_they_g
 }
 
 #[test]
+fn a_caller_that_reads_every_document_in_a_loop_keeps_the_guests_link() {
+    let mut s = DocumentShare::start();
+    (0..40).for_each(|n| s.write(&format!("{n:02}.md"), &format!("text {n}\n")));
+    let guest = Host::start_joining(&s.host);
+    let mut gconn = guest.conn();
+    let share = s.create(Some(true));
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (gid, _) = s.host.asking(&mut s.conn, share["id"].as_str().unwrap(), "Alex Kim");
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+    joined_until(&mut gconn, &joined, |v| v["documents_revision"].as_u64().unwrap() > 0);
+    let list = gconn.call("share.joined_documents", json!({"joined": joined})).unwrap();
+    assert_eq!(list["listed"], true, "{list}");
+    let ids: Vec<Value> = list["documents"].as_array().unwrap().iter().map(|d| d["id"].clone()).collect();
+    for id in &ids {
+        gconn.call("share.joined_document", json!({"joined": joined, "document": id})).unwrap();
+    }
+    until_showing("the last document comes", || gconn.call("share.joined_document", json!({"joined": joined, "document": ids[39]})).unwrap(), |d| d["body"] == "text 39\n");
+    joined_until(&mut gconn, &joined, |v| v["state"] == "live");
+    assert_eq!(s.conn.call("share.show", json!({"share": share["id"]})).unwrap()["guests"][0]["state"], "allowed");
+}
+
+#[test]
+fn front_matter_whose_aliases_repeat_too_much_reaches_the_guest_as_text() {
+    let mut s = DocumentShare::start();
+    let levels: String = (1..40).map(|n| format!("k{n}: &l{n} [*l{0}, *l{0}]\n", n - 1)).collect();
+    let text = format!("---\nk0: &l0 [1]\n{levels}---\nbody\n");
+    s.write("a.md", &text);
+    let guest = Host::start_joining(&s.host);
+    let mut gconn = guest.conn();
+    let share = s.create(Some(true));
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (gid, _) = s.host.asking(&mut s.conn, share["id"].as_str().unwrap(), "Alex Kim");
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+    joined_until(&mut gconn, &joined, |v| v["documents_revision"].as_u64().unwrap() > 0);
+    let id = gconn.call("share.joined_documents", json!({"joined": joined})).unwrap()["documents"][0]["id"].clone();
+    let read = until_showing("the document comes", || gconn.call("share.joined_document", json!({"joined": joined, "document": id})).unwrap(), |d| d["state"] == "ready");
+    assert_eq!((read["body"].as_str(), read["front_matter"].is_null()), (Some(text.as_str()), true), "{read}");
+}
+
+#[test]
 fn only_a_person_switches_documents_on_for_a_running_share_and_anyone_switches_them_off() {
     let mut s = DocumentShare::start_stub(&stub_that_shows_its_env());
     let env = test_support::wait_for_some("the agent wrote its session and token", || {

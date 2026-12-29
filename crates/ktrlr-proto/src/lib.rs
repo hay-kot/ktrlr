@@ -19,6 +19,7 @@ mod paths;
 pub mod slug;
 pub mod surface;
 pub mod version;
+pub mod yaml;
 pub use host::host_name;
 pub use paths::Paths;
 

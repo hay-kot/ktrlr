@@ -91700,6 +91700,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "listed": {
+            "description": "False until the host's list came: `documents` is empty because it is on its way.",
+            "type": "boolean"
+          },
           "machine": {
             "type": "string"
           },
@@ -91714,6 +91718,7 @@
           "joined",
           "machine",
           "documents",
+          "listed",
           "revision"
         ],
         "title": "JoinedDocuments",

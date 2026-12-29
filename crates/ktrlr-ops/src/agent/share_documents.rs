@@ -89,6 +89,8 @@ pub struct JoinedDocuments {
     /// How many documents the host has past the ones it lists.
     #[serde(default)]
     pub left_out: usize,
+    /// False until the host's list came: `documents` is empty because it is on its way.
+    pub listed: bool,
     /// `documents_revision` of the joined share when this was read.
     pub revision: u64,
 }

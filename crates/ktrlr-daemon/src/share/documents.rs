@@ -53,6 +53,8 @@ pub(crate) struct SharedDocuments {
 #[derive(Default)]
 struct Held {
     on: bool,
+    /// Counts the switches, so a list made before one is told from a list made after it.
+    switches: u64,
     root: PathBuf,
     by_id: HashMap<String, Known>,
     /// The id of each path that is in the project now.
@@ -74,6 +76,15 @@ struct Known {
 pub(crate) struct Listed {
     documents: Arc<Vec<DocumentRef>>,
     left_out: usize,
+    /// `Held::switches` when it was made.
+    switches: u64,
+}
+
+#[cfg(test)]
+impl Listed {
+    pub(super) fn documents(&self) -> &[DocumentRef] {
+        &self.documents
+    }
 }
 
 /// What a scan found different from the one before.
@@ -102,7 +113,7 @@ impl SharedDocuments {
         if held.on == on {
             return false;
         }
-        *held = Held { on, ..Held::default() };
+        *held = Held { on, switches: held.switches + 1, ..Held::default() };
         true
     }
 
@@ -122,7 +133,7 @@ impl SharedDocuments {
         std::mem::replace(&mut held.problem, problem.clone()) != problem
     }
 
-    fn listed(&self) -> Option<Listed> {
+    pub(super) fn listed(&self) -> Option<Listed> {
         lock(&self.held).list.clone()
     }
 
@@ -167,7 +178,7 @@ impl SharedDocuments {
             held.by_id.remove(&id);
             touched.push(id);
         }
-        let now = Listed { documents: Arc::new(documents), left_out };
+        let now = Listed { documents: Arc::new(documents), left_out, switches: held.switches };
         let list = (held.list.as_ref() != Some(&now)).then(|| now.clone());
         held.list = Some(now);
         Some(Moved { list, touched })
@@ -194,6 +205,12 @@ impl SharedDocuments {
         // JSON writes some characters as six bytes, so a text under the limit can still pass the frame.
         let fits = serde_json::to_vec(&msg).is_ok_and(|frame| frame.len() <= MAX_FRAME as usize);
         if fits { msg } else { without_text(id, NoDocument::TooBig) }
+    }
+
+    /// Whether `listed`, queued a while ago, may still go out: a guest that reads slowly must not get names after the documents went off.
+    pub(super) fn may_list(&self, listed: &Listed) -> bool {
+        let held = lock(&self.held);
+        held.on && held.switches == listed.switches
     }
 
     /// Whether `msg`, read a moment ago, may still go out: a text only while its document is shared, and nothing once the documents are off.

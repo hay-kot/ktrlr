@@ -178,6 +178,11 @@ pub enum Fence {
 
 pub fn parse(lang: &str, body: &str) -> Option<Fence> {
     let kind = Kind::of(lang)?;
+    if kind != Kind::Mermaid
+        && let Err(error) = ktrlr_proto::yaml::check_size(body)
+    {
+        return Some(Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() });
+    }
     let parsed = match kind {
         Kind::Tree => serde_yaml::from_str::<Tree>(body).map(Fence::Tree),
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
@@ -778,6 +783,14 @@ pub(crate) mod tests {
     use std::collections::HashSet;
 
     use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, top_level_fences, tree_rows};
+
+    #[test]
+    fn a_body_whose_aliases_repeat_too_much_shows_its_error() {
+        let levels: String = (1..40).map(|n| format!("  - &l{n} {{name: b, calls: [*l{0}, *l{0}]}}\n", n - 1)).collect();
+        let body = format!("name: a\ncalls:\n  - &l0 {{name: b}}\n{levels}");
+        assert!(matches!(parse("ktrlr-calls", &body), Some(Fence::Invalid { error, .. }) if error.contains("aliases")));
+        assert!(matches!(parse("ktrlr-calls", "name: a\ncalls:\n  - name: b\n    note: returns &mut T\n  - name: c\n    note: takes *mut T\n"), Some(Fence::Calls(_))));
+    }
 
     #[test]
     fn a_compact_tree_folds_its_folders_only_when_it_runs_long() {
