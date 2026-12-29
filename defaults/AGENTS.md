@@ -950,7 +950,7 @@ The main ones:
   "never"` still apply), `mute` delivers nothing; the history keeps the rows. An agent's own mode wins over its session's. A daemon session keeps the mode
   in its props as `ktrlr.notify`; `spaces()[i].notify` and `agents()[i].notify` give it, and
   "Notify me" in the right-click menu sets it),
-  `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active),
+  `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active; with no `agent` or `resume`, an agent the active session runs already is shown instead of a second one: its conversation, or its terminal when a tab has it),
   `session.tasks {id?}` (show the session's own Tasks pane inside it: the tab that
   has one, else a new tab, filtered to the session's repository, or in a chat to the
   tasks assigned to it (`session:<id>`), so an orchestrator chat sees its backlog; a task

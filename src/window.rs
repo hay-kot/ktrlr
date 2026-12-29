@@ -7589,6 +7589,42 @@ impl AppWindow {
         Ok(json!({ "space": session, "tab": ctx, "pane": pane, "conversation": { "agent": agent } }))
     }
 
+    /// The agent of the active session `id` that runs, changed last and the window can show: in the conversation view, or in a
+    /// terminal the window has a pane for. A terminal agent with no pane yet (the session's tabs were closed, or its terminal is not
+    /// adopted yet) is left to the daemon, as the empty session view's Start agent needs.
+    fn running_agent(&self, id: &str) -> Option<RunningAgent> {
+        let agent = crate::daemon::with_sessions(|d| d.items.get(id).filter(|s| s["state"] == "active").and_then(crate::sessions::agents::last_running).cloned())?;
+        let name = agent["name"].as_str()?.to_owned();
+        if crate::sessions::agents::in_conversation(&agent) {
+            return Some(RunningAgent::Conversation(name));
+        }
+        let on = self.machine_of(id);
+        let terminal = crate::mirror::qualify(crate::mirror::local(agent["terminal"].as_str()?, on.as_deref()), on.as_deref());
+        let pane = self.model.pane_of(&terminal).filter(|pane| self.model.tab_of(pane).is_some())?;
+        Some(RunningAgent::Terminal { name, terminal, pane })
+    }
+
+    /// Shows an agent that runs: its conversation tab, made when no tab has it, or its terminal's pane.
+    fn show_running_agent(&mut self, session: &str, agent: &RunningAgent, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        match agent {
+            RunningAgent::Conversation(name) => match self.open_conversation_tab(session, name, None, true) {
+                Ok(shown) => {
+                    self.sync_pane_views(window, cx);
+                    self.sync(window, cx);
+                    shown
+                }
+                Err(e) => json!({ "error": e }),
+            },
+            RunningAgent::Terminal { name, terminal, pane } => {
+                let focused = self.run_as("pane.focus", json!({ "pane": pane }), false, window, cx);
+                if focused.get("error").is_some() {
+                    return focused;
+                }
+                json!({ "space": session, "terminal": terminal, "agent": name })
+            }
+        }
+    }
+
     /// A daemon session's name, None when `id` is no session.
     /// Why the daemon session `id` does not support `command`, when its kind
     /// refuses it (the view's `refuses`, from `sessions::KIND_ONLY`).
@@ -9945,6 +9981,14 @@ impl AppWindow {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can open a terminal"));
                 }
                 let terminal = Self::owned(a, "terminal").unwrap_or_else(|| "agent".into());
+                let own_agent = terminal == "agent" && Self::owned(a, "agent").is_none() && Self::owned(a, "resume").is_none();
+                if own_agent && let Some(running) = self.running_agent(&id) {
+                    let shown = self.show_running_agent(&id, &running, window, cx);
+                    return self.answer(match shown.get("error").and_then(Value::as_str) {
+                        Some(error) => Err(error.to_owned()),
+                        None => Ok(shown),
+                    });
+                }
                 let mut params = json!({ "session": id, "terminal": terminal });
                 for key in ["agent", "resume"] {
                     if let Some(value) = Self::owned(a, key) {
@@ -15193,6 +15237,12 @@ fn program_name(program: &str) -> String {
     // session.open's rule for names: letters, digits, - and _, up to 40.
     let name: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(40).collect();
     if name.is_empty() { "shell".into() } else { name }
+}
+
+/// An agent that runs, as `session.open` of the session's own agent shows it.
+enum RunningAgent {
+    Conversation(String),
+    Terminal { name: String, terminal: String, pane: String },
 }
 
 #[cfg(not(test))]
@@ -21362,6 +21412,67 @@ mod tests {
         calls.sort_by_key(|(name, args)| (name != "session.open", args.get("resume").is_none()));
         assert_eq!(calls, [resumed, started, ("session.stop".to_owned(), json!({ "session": "c-1" }))], "the agent starts and the history resume reached the daemon, then the chat's stop");
         assert!(fake.risked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn opening_a_sessions_agent_shows_the_one_that_runs_and_starts_no_second() {
+        in_own_process("open_running_agent");
+    }
+
+    /// `ktrl session create --agent codex`, then `session.open` from the app: the daemon would start codex-2 beside the codex that runs
+    /// (t-h7r4vpv3), so the window shows the running one. Naming an agent or a conversation still asks the daemon.
+    #[gpui::test]
+    fn open_running_agent(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("open_running_agent") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "terminals": [], "agents": [{"name": "codex", "state": "running", "view": "conversation"}]}),
+            json!({"id": "s-2", "name": "api", "state": "active", "path": "/r/api", "terminals": [{"name": "claude", "role": "agent", "address": "t1"}],
+                "agents": [{"name": "claude", "state": "running", "view": "terminal", "terminal": "t1"}]}),
+            json!({"id": "s-3", "name": "web", "state": "stopped", "path": "/r/web", "terminals": [], "agents": [{"name": "pi", "state": "stopped", "view": "conversation"}]}),
+            json!({"id": "s-4", "name": "cli", "state": "active", "path": "/r/cli", "terminals": [{"name": "claude", "role": "agent", "address": "t4"}],
+                "agents": [{"name": "claude", "state": "running", "view": "terminal", "terminal": "t4"}]}),
+        ]);
+        let fake = FakeCalls::new();
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-2", "api", "/r/api", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("s-9", "", "/r/other", crate::model::Tab::new("b", "b", "pb", "t9"));
+
+            let reply = this.run_as("session.open", json!({ "id": "s-1" }), false, window, cx);
+            assert_eq!(reply["conversation"]["agent"], "codex", "{reply}");
+            assert_eq!(this.model.active.as_deref(), Some("s-1"));
+            let again = this.run_as("session.open", json!({ "id": "s-1", "terminal": "agent" }), false, window, cx);
+            assert_eq!(again["pane"], reply["pane"], "a second open shows the same tab");
+
+            let reply = this.run_as("session.open", json!({ "id": "s-2" }), false, window, cx);
+            assert_eq!(reply["terminal"], "t1", "{reply}");
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+
+            // s-4's terminal has no pane (its tabs were closed): the empty session view's Start agent still reaches the daemon.
+            for asks in [json!({ "id": "s-1", "agent": "codex" }), json!({ "id": "s-1", "resume": "c-1" }), json!({ "id": "s-1", "terminal": "shell" }), json!({ "id": "s-3" }), json!({ "id": "s-4" })]
+            {
+                let reply = this.run_as("session.open", asks.clone(), false, window, cx);
+                assert!(reply.get("error").is_none(), "{asks}: {reply}");
+            }
+        });
+        cx.run_until_parked();
+        let mut opened: Vec<serde_json::Value> = fake.calls.lock().unwrap().iter().filter(|(name, _)| name == "session.open").map(|(_, args)| args.clone()).collect();
+        opened.sort_by_key(serde_json::Value::to_string);
+        let mut wanted = vec![
+            json!({ "session": "s-1", "terminal": "agent", "agent": "codex" }),
+            json!({ "session": "s-1", "terminal": "agent", "resume": "c-1" }),
+            json!({ "session": "s-1", "terminal": "shell" }),
+            json!({ "session": "s-3", "terminal": "agent" }),
+            json!({ "session": "s-4", "terminal": "agent" }),
+        ];
+        wanted.sort_by_key(serde_json::Value::to_string);
+        assert_eq!(opened, wanted, "only an open that names an agent, a conversation or a shell, of a stopped session, or of an agent without a pane, reaches the daemon");
     }
 
     #[test]

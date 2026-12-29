@@ -62,6 +62,13 @@ fn newest(item: &Value, keep: fn(&Value) -> bool) -> Option<String> {
     agents.last().and_then(|a| a["name"].as_str()).map(str::to_owned)
 }
 
+/// The running agent that changed last: the one an open of the session's own agent shows, since the daemon's `session.open` starts a
+/// second agent beside one that runs (t-h7r4vpv3).
+pub fn last_running(item: &Value) -> Option<&Value> {
+    let name = newest(item, is_running)?;
+    named(item, &name)
+}
+
 /// The agent in the conversation view that changed last and is not closed (it runs, or ran when the session stopped): the one a session
 /// that has no terminal to adopt opens, and the one a stopped session shows read-only.
 pub fn last_active_in_conversation(item: &Value) -> Option<String> {
