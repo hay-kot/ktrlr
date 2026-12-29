@@ -144,8 +144,8 @@ fn hides(c: char) -> bool {
         || super::state::is_invisible(c)
         || (c.is_whitespace() && c != ' ' && c != '\n')
         || matches!(c,
-            '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{2800}' | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+            '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{2065}' | '\u{2800}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// A stretch of the card's text and how the card draws it. `shown` pieces are the card's own words about the text (a hidden character as its
@@ -799,6 +799,10 @@ mod tests {
             '\u{202E}',
             '\u{2066}',
             '\u{00AD}',
+            '\u{180F}',
+            '\u{2065}',
+            '\u{FFF0}',
+            '\u{FFF8}',
         ] {
             let shown = revealed(&format!("a{c}b"));
             assert_eq!(shown, format!("a\\u{{{:04X}}}b", c as u32), "U+{:04X}", c as u32);
