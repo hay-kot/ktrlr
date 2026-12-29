@@ -121,7 +121,8 @@ fn card_words(items: &[Value], ix: usize) -> (String, Option<String>) {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts = bubble_segments(items[ix]["text"].as_str().unwrap_or_default());
     let typed = parts.iter().find_map(|part| if let Segment::Text(text) = part { Some(one_line(text)) } else { None });
-    let message = typed.unwrap_or_else(|| if parts.is_empty() { "Attached files" } else { "Pasted text" }.to_owned());
+    let caption = || parts.iter().find_map(|part| if let Segment::Caption(line) = part { Some(one_line(line)) } else { None });
+    let message = typed.or_else(caption).unwrap_or_else(|| if parts.is_empty() { "Attached files" } else { "Pasted text" }.to_owned());
     let turn = items[ix + 1..].iter().take_while(|i| i["kind"] != "user");
     let answer = turn.filter(|i| i["kind"] == "assistant" && !is_subagents(i)).filter_map(|i| i["text"].as_str()).filter(|t| !t.trim().is_empty()).last();
     let answer = answer.map(|text| one_line(&markdown_to_plain(&text.chars().take(ANSWER_CHARS).collect::<String>())));

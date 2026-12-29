@@ -3,8 +3,10 @@
 //! daemon (`inbox::card`).
 
 mod ask;
+mod late;
 
 pub use ask::{NOT_ANSWERED, Settled, settled, who_asks};
+pub use late::{LateAnswer, asked_line, late_answer};
 use serde_json::Value;
 
 /// One choice of a feed's setting: the daemon's word, the label, and what it does.

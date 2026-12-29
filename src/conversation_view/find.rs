@@ -55,7 +55,7 @@ pub(super) fn parts(item: &Value) -> Vec<String> {
             .into_iter()
             .filter_map(|segment| match segment {
                 Segment::Text(words) => Some(crate::markdown::body::shown_text(&words, true)),
-                Segment::Pasted(_) => None,
+                Segment::Pasted(_) | Segment::Caption(_) => None,
             })
             .collect(),
         Some("assistant") => vec![crate::markdown::body::shown_text(text, false)],

@@ -614,7 +614,24 @@ fn clip_lines(text: &str, limit: usize) -> (String, usize) {
 
 /// A subagent's own records belong to the run of the call that started it, whatever their kind.
 fn is_run_item(item: &Value) -> bool {
-    (matches!(item["kind"].as_str(), Some("tool" | "thinking")) && !is_person_shell(item)) || is_subagents(item)
+    (matches!(item["kind"].as_str(), Some("tool" | "thinking")) && !is_person_shell(item) && asked_line(item).is_none()) || is_subagents(item)
+}
+
+/// What the row of a call says that asked the person and went on. It stands between the runs, so the person finds the place later.
+fn asked_line(item: &Value) -> Option<String> {
+    let is_own_call = item["kind"] == "tool" && !is_subagents(item) && !item["tool"]["nested_in"].is_string();
+    is_own_call.then(|| ktrlr_card::asked_line(&item["tool"])).flatten()
+}
+
+/// The rows to measure again when the rows `changed`: a run's first row draws the run's line, so a run counts as a whole. A call that
+/// turns out to be an ask leaves its run and splits it, so the runs on both its sides count too.
+fn rows_to_measure(items: &[Value], changed: Range<usize>) -> Range<usize> {
+    let mut rows = run_bounds(items, changed.start).start..changed.end;
+    if items[changed].iter().any(|item| asked_line(item).is_some()) {
+        rows.start = run_bounds(items, rows.start.saturating_sub(1)).start;
+        rows.end = run_bounds(items, rows.end).end.min(items.len());
+    }
+    rows
 }
 
 /// A reply, or a thought that is over, with no words: a model that hides its reasoning sends such thoughts. There is nothing to read, so it
@@ -1262,7 +1279,7 @@ impl ConversationView {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
                 let marks = c.item_marks.clone();
                 let (added, changed) = row_changes(&self.seen_items, &marks);
-                let mut range = changed.map(|r| run_bounds(&c.items, r.start).start..r.end);
+                let mut range = changed.map(|r| rows_to_measure(&c.items, r));
                 for at in added.iter().map(|rows| rows.start).filter(|at| *at > 0) {
                     if is_run_item(&c.items[at]) && is_run_item(&c.items[at - 1]) {
                         let join = run_bounds(&c.items, at - 1).start..at;
@@ -2162,9 +2179,36 @@ impl ConversationView {
             }
             "event" => self.render_event(&id, item, cx),
             "assistant" => self.render_reply(&id, text_owned(item, "text"), window, cx),
-            "thinking" | "tool" => self.render_card(item, window, cx),
+            "thinking" | "tool" => match asked_line(item) {
+                Some(line) => self.render_asked(&id, line, item, window, cx),
+                None => self.render_card(item, window, cx),
+            },
             _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text_owned(item, "text")).into_any_element(),
         }
+    }
+
+    /// Where the agent asked and went on: one dim row that opens to the call.
+    fn render_asked(&mut self, id: &str, line: String, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("{id}\u{0}asked");
+        let open = self.open.contains(&key);
+        let (item_id, selector) = (id.to_owned(), format!("conversation-asked-{id}"));
+        let row = div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .flex()
+            .items_center()
+            .gap(z(space::ROW))
+            .min_h(z(DIM_ROW))
+            .cursor_pointer()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .hover(|s| s.text_color(c("foreground")))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&item_id, &key, cx)))
+            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+            .child(ui::icon(Icon::Message, sidebar_icons::ROW_ICON, c("dim")))
+            .child(div().flex_1().min_w_0().truncate().child(line));
+        let call = open.then(|| div().pl(z(RUN_INSET)).child(self.render_card(item, window, cx)));
+        div().flex().flex_col().gap(z(space::TIGHT)).child(row).children(call).into_any_element()
     }
 
     /// The machine the session runs on, `None` for this computer: its links name that machine's ports.
@@ -2255,6 +2299,7 @@ impl ConversationView {
         for segment in segments {
             match segment {
                 Segment::Text(words) => widest = widest.max(words_width(words, f32::from(z(text_size)), &measure)),
+                Segment::Caption(line) => widest = widest.max(measure(line, false)),
                 Segment::Pasted(pasted) => {
                     pastes += 1;
                     if self.open.contains(&format!("{id}\u{0}paste{pastes}")) {
@@ -2282,6 +2327,7 @@ impl ConversationView {
                     let words = user_words(format!("conversation-user-{id}-{texts}"), words).find(self.body_find(id, texts - 1));
                     self.link_context(words, cx).into_any_element()
                 }
+                Segment::Caption(line) => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(line).into_any_element(),
                 Segment::Pasted(pasted) => {
                     pastes += 1;
                     let key = format!("{id}\u{0}paste{pastes}");
@@ -3839,6 +3885,8 @@ fn send_again_params(row: &str, not_sent: &Value) -> Value {
 /// A part of the person's message: their words, or a block they pasted.
 #[derive(Debug, PartialEq)]
 enum Segment {
+    /// What the words above it answer: the question of a late answer.
+    Caption(String),
     Text(String),
     Pasted(String),
 }
@@ -3947,6 +3995,9 @@ fn file_badge(ix: usize, chip: &attach::Chip, picture: Option<AnyElement>, on_re
 /// The person's message as the bubble shows it: claude's `[Image #N]` placeholders dropped (the thumbnails show the
 /// images) and each `<pasted_content>` block its own part.
 fn bubble_segments(text: &str) -> Vec<Segment> {
+    if let Some(late) = ktrlr_card::late_answer(text) {
+        return late.said().into_iter().flat_map(|(words, answers)| [words.map(Segment::Text), answers.map(Segment::Caption)]).flatten().collect();
+    }
     let mut segments = Vec::new();
     let words = |part: &str, segments: &mut Vec<Segment>| {
         let part = without_image_tokens(part);

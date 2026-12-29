@@ -1,0 +1,9 @@
+Late answer to ask-1: the person answered your question.
+
+Question: Which store?
+Answer: Table, with[31m an index
+
+Question: Ship it?
+Answer: (left out)
+
+Note: after lunch

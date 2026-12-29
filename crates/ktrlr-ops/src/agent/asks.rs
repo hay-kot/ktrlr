@@ -799,10 +799,7 @@ mod tests {
         );
         let text = ask.late_answer().unwrap();
         assert!(text.starts_with(&late_answer_start("ask-1")), "{text}");
-        assert_eq!(
-            text,
-            "Late answer to ask-1: the person answered your question.\n\nQuestion: Which store?\nAnswer: Table, with[31m an index\n\nQuestion: Ship it?\nAnswer: (left out)\n\nNote: after lunch"
-        );
+        assert_eq!(text, include_str!("../../../card/tests/late-answer.txt"), "`ktrlr_card::late_answer` reads this message back for the transcript");
     }
 
     #[test]

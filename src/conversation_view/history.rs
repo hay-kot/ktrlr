@@ -31,11 +31,12 @@ pub enum Step {
 }
 
 /// The messages the person sent, oldest first: their replies and their `!` commands. A message sent twice in a row
-/// shows once, as in a shell.
+/// shows once, as in a shell. A late answer is the daemon's text, not one they typed.
 pub fn sent_messages(items: &[Value]) -> Vec<String> {
     let mut sent: Vec<String> = Vec::new();
     for item in items {
         let text = match item["kind"].as_str() {
+            Some("user") if item["text"].as_str().is_some_and(|text| ktrlr_card::late_answer(text).is_some()) => continue,
             Some("user") => super::without_image_tokens(item["text"].as_str().unwrap_or_default()).trim().to_owned(),
             Some("tool") if super::is_person_shell(item) => match item["tool"]["input"]["command"].as_str() {
                 Some(command) => format!("!{}", command.trim()),

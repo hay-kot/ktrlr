@@ -276,4 +276,43 @@ mod tests {
         assert_eq!(act(Some(true), cx)["shown"], true);
         assert_eq!(act(Some(false), cx)["shown"], false);
     }
+
+    const LATE: &str = "Late answer to ask-1: the person answered your question.\n\nQuestion: Which store?\nAnswer: Join table\n\nNote: with an index";
+
+    #[gpui::test]
+    fn the_feed_marks_where_the_agent_asked_and_shows_the_answer_as_a_message(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-feed";
+        let (view, cx) = pane(cx, session);
+        let call = |id: &str, tool: Value| json!({"id": id, "kind": "tool", "tool": tool});
+        let read = |id: &str| call(id, json!({"name": "Read", "kind": "read", "status": "done", "input": {"file_path": "a.rs"}}));
+        let asks = |status: &str| call("t2", json!({"name": "Bash", "kind": "shell", "status": status, "input": {"command": "ktrl ask create 'Which store?' --wait 0"}}));
+        let show = |items: Value, cx: &mut VisualTestContext| {
+            daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items}));
+            view.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+        };
+        show(json!([{"id": "u1", "kind": "user", "text": "Add limits"}, read("t1"), asks("running"), read("t3")]), cx);
+        assert!(cx.debug_bounds("conversation-asked-t2").is_none(), "no question before the call is over");
+        assert!(cx.debug_bounds("conversation-run-fold-t3").is_none(), "one run");
+
+        let late = json!({"id": "u2", "kind": "user", "text": LATE});
+        show(json!([{"id": "u1", "kind": "user", "text": "Add limits"}, read("t1"), asks("done"), read("t3"), late]), cx);
+        let row = |selector, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
+        let (before, asked, after) = (row("conversation-run-fold-t1", cx), row("conversation-asked-t2", cx), row("conversation-run-fold-t3", cx));
+        assert!(before.bottom() <= asked.top() && asked.bottom() <= after.top(), "it stands between the calls before and after it");
+        let folded = row("conversation-run-fold-t3", cx).top();
+        click(cx, "conversation-asked-t2");
+        assert!(row("conversation-run-fold-t3", cx).top() > folded, "it opens to the call");
+        assert!(cx.debug_bounds("conversation-bubble-u2").is_some());
+        press(cx, "up");
+        assert_eq!(typed(&view, cx), "Add limits", "the daemon's text is not one the person typed");
+    }
+
+    #[test]
+    fn a_late_answer_reads_as_its_words_with_the_question_under_them() {
+        use super::super::{Segment, bubble_segments, find};
+        let said = [Segment::Text("Join table\n\nwith an index".into()), Segment::Caption("Answer to: Which store?".into())];
+        assert_eq!(bubble_segments(LATE), said);
+        assert_eq!(find::parts(&json!({"kind": "user", "text": LATE})).len(), 1, "a search counts what the person said");
+    }
 }
