@@ -185,7 +185,7 @@ fn an_answer_reaches_its_asker_and_a_lost_link_leaves_none_waiting() {
 #[test]
 fn a_send_shows_until_the_agent_has_it_and_a_refusal_stays() {
     let (mut joined, _sent) = with_threads(everything());
-    let shown = |joined: &Joined| joined.requests.sends.iter().map(|send| (send.state, send.why)).collect::<Vec<_>>();
+    let shown = |joined: &Joined| joined.requests.sends.iter().filter(|send| !send.unsure).map(|send| (send.state, send.why)).collect::<Vec<_>>();
     let answer = |req: &str, waiting, why| Event::ThreadAnswer { req: req.into(), waiting, why };
     joined.keep_send("r1".into(), "d-1".into());
     assert!(joined.thread_frame(&asking(JoinedThreadAct::Send), 9).is_err(), "one send of a document at a time");
@@ -200,4 +200,8 @@ fn a_send_shows_until_the_agent_has_it_and_a_refusal_stays() {
     joined.keep_send("r3".into(), "d-1".into());
     welcome(&mut joined, everything());
     assert_eq!(shown(&joined), [], "the host tells again of the ones that wait");
+    joined.apply(answer("r3", true, None), 9);
+    assert_eq!(shown(&joined), [(JoinedSendState::Waiting, None)]);
+    joined.apply(answer("r3", false, Some(ThreadRefused::TurnedDown)), 9);
+    assert_eq!(shown(&joined), [(JoinedSendState::Refused, Some(ThreadRefused::TurnedDown))]);
 }

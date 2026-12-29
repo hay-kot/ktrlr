@@ -4262,7 +4262,7 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
     assert_eq!((who["role"].as_str(), who["role_by"]["kind"].as_str()), (Some("viewer"), Some("person")), "{lowered}");
     assert_eq!(proposal_in(&lowered, "p1")["state"], "dropped", "what waited is dropped: {lowered}");
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p1" && proposal.state == share::wire::ProposalState::Dropped));
-    assert!(heard.iter().any(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Viewer, can, .. } if can.is_empty())), "the guest hears its new role: {heard:?}");
+    assert!(heard.iter().any(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Viewer, can, .. } if *can == [share::wire::Can::ReadThreads])), "the guest hears its new role: {heard:?}");
 
     guest.send(GuestMsg::Propose { id: "p2".into(), text: "may I?".into() });
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Proposal { proposal } if proposal.id == "p2"));
@@ -4273,7 +4273,10 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
 
     conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Participant, .. }));
-    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Chat, share::wire::Can::Typing, share::wire::Can::Comment]), "{heard:?}");
+    assert!(
+        matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Chat, share::wire::Can::Typing, share::wire::Can::ReadThreads, share::wire::Can::Comment]),
+        "{heard:?}"
+    );
     waiting_proposal(&mut conn, &share, &mut guest, "p3");
     let log = conn.call("share.decisions", json!({"share": share})).unwrap();
     assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
@@ -4311,6 +4314,7 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
             share::wire::Can::Stop,
             share::wire::Can::Chat,
             share::wire::Can::Typing,
+            share::wire::Can::ReadThreads,
             share::wire::Can::Comment,
             share::wire::Can::SendThreads,
             share::wire::Can::Answer
@@ -4376,13 +4380,13 @@ fn only_a_person_says_yes_and_then_an_editors_message_goes_straight_to_claude() 
 fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose() {
     let mut p = joined_pair("Alex Kim");
     let (gid, live) = p.live("Alex Kim");
-    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "chat", "typing", "comment"])), "{live}");
+    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "chat", "typing", "read_threads", "comment"])), "{live}");
     let id = p.propose("one");
     p.host_sees(&id, "waiting");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "viewer"})).unwrap();
     let seen = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "viewer");
-    assert!(seen.get("can").is_none_or(|can| can.as_array().is_some_and(Vec::is_empty)), "{seen}");
+    assert_eq!(seen["can"], json!(["read_threads"]), "{seen}");
     assert!(seen["role_note"].as_str().is_some_and(|note| note.ends_with("made you a Viewer")), "{seen}");
     assert!(seen["role_note_at"].is_u64(), "{seen}");
     p.guest_sees(&id, "dropped");
@@ -4390,7 +4394,7 @@ fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose
     assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
-    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "chat", "typing", "comment"]));
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "chat", "typing", "read_threads", "comment"]));
     let id = p.propose("three");
     p.host_sees(&id, "waiting");
 
@@ -4616,7 +4620,7 @@ fn a_code_made_for_a_viewer_lets_in_a_guest_that_reads_only() {
     hconn.call("share.allow", json!({"share": share, "guest": gid})).unwrap();
     let live = joined_until(&mut gconn, &joined, |v| v["state"] == "live" && v["revision"].as_u64().unwrap() >= 1);
     assert_eq!(live["role"], "viewer", "{live}");
-    assert!(live.get("can").is_none_or(|can| can.as_array().is_some_and(Vec::is_empty)), "{live}");
+    assert_eq!(live["can"], json!(["read_threads"]), "{live}");
     let refused = gconn.call("share.propose", json!({"joined": joined, "text": "hi"})).unwrap_err();
     assert_eq!(kind(&refused), "conflict", "{refused}");
 }

@@ -74,10 +74,10 @@ pub(crate) fn asks_before_changes(program: &str, mode: &str) -> bool {
 /// the agent asks the host before it changes anything, or a person at the host said yes for the share.
 pub(super) fn can_of(role: ShareRole, straight: bool) -> Vec<Can> {
     match role {
-        ShareRole::Viewer => Vec::new(),
-        ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing, Can::Comment],
-        ShareRole::Editor if straight => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads],
-        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads],
+        ShareRole::Viewer => vec![Can::ReadThreads],
+        ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment],
+        ShareRole::Editor if straight => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads],
+        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads],
     }
 }
 
@@ -107,6 +107,7 @@ pub(super) fn can_word(can: Can) -> &'static str {
         Can::Chat => "chat",
         Can::Typing => "typing",
         Can::Answer => "answer",
+        Can::ReadThreads => "read_threads",
         Can::Comment => "comment",
         Can::SendThreads => "send_threads",
         Can::Other => "other",
@@ -319,17 +320,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_viewer_can_do_nothing_and_a_participant_can_propose_and_type() {
+    fn a_viewer_only_reads_and_a_participant_can_propose_and_type() {
         for holds in [false, true] {
-            assert!(can_of(ShareRole::Viewer, holds).is_empty());
-            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Chat, Can::Typing, Can::Comment]);
+            assert_eq!(can_of(ShareRole::Viewer, holds), [Can::ReadThreads]);
+            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment]);
         }
     }
 
     #[test]
     fn an_editor_can_send_only_while_its_messages_go_straight_and_can_always_stop() {
-        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads]);
-        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads]);
+        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads]);
+        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads]);
     }
 
     #[test]

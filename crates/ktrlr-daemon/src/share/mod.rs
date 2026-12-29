@@ -625,6 +625,8 @@ pub(crate) struct Shares {
     tasks_tx: Option<mpsc::SyncSender<()>>,
     /// To the `share-threads` thread, by the same rule.
     threads_tx: Option<mpsc::Sender<ThreadWork>>,
+    /// The share and path of each document that waits for a look at where its threads are.
+    thread_looks: HashSet<(String, String)>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
     /// The agents that owe their earlier mode after Skip and have not reported it yet.
@@ -653,6 +655,7 @@ impl Shares {
             documents_tx: None,
             tasks_tx: None,
             threads_tx: None,
+            thread_looks: HashSet::new(),
             untold: VecDeque::new(),
             restores: skip::Restores::new(),
         }
@@ -2771,7 +2774,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(roles_heard, [(::share::wire::Role::Viewer, Vec::new(), "Priya".to_owned())]);
+        assert_eq!(roles_heard, [(::share::wire::Role::Viewer, vec![::share::wire::Can::ReadThreads], "Priya".to_owned())]);
         assert_eq!(proposals_heard, 2, "the guest hears each drop");
         assert_eq!(shares.hosted["sh-1"].guests[0].role_by.as_ref().map(|by| by.name.as_str()), Some("hayden"));
 
@@ -2871,7 +2874,7 @@ mod tests {
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         hosted.set_role(1, ShareRole::Editor, by("hayden"), Some(by("hayden")), now, "Priya").unwrap();
-        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads, Can::Answer];
+        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads, Can::Answer];
         assert_eq!(roles_heard(&mut queue), [(Role::Editor, send.clone(), "Priya".to_owned())], "the guest hears Send once, from its own role frame");
         let view = hosted.view(now);
         assert_eq!((view.guests[0].approval_on.clone(), view.editors.unwrap().yes_by.map(|by| by.name)), (None, Some("hayden".to_owned())));
@@ -2897,7 +2900,7 @@ mod tests {
         assert_eq!(shares.brake(&key, Err(settled("codex is in Auto")), "Priya"), ["sh-1"]);
         assert_eq!(
             roles_heard(&mut queue),
-            [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads], "Priya".to_owned())],
+            [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads], "Priya".to_owned())],
             "the guest hears at once, with no Send"
         );
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on.as_deref(), Some("approval on: codex is in Auto"), "and the host reads why");
@@ -2907,7 +2910,7 @@ mod tests {
         assert!(shares.brake(&key, Err(settled("codex is in Full access")), "Priya").is_empty(), "the same again changes nothing");
 
         assert_eq!(shares.brake(&key, Ok(()), "Priya"), ["sh-1"]);
-        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads], "Priya".to_owned())]);
+        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::ReadThreads, Can::Comment, Can::SendThreads], "Priya".to_owned())]);
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None);
     }
 
@@ -3285,7 +3288,7 @@ mod tests {
         let (link, mut dialed) = host.link();
         let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
         assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation), "hayden"), vec!["sh-1".to_owned()]);
-        assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { role: Some(::share::wire::Role::Viewer), can, .. } if can.is_empty()));
+        assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { role: Some(::share::wire::Role::Viewer), can, .. } if can == [::share::wire::Can::ReadThreads]));
     }
 
     #[test]

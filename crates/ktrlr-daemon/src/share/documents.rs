@@ -488,7 +488,10 @@ fn list_share(inner: &Inner, share: &str) {
         && let Some(hosted) = state.shares.hosted.get_mut(share)
     {
         hosted.documents_moved(&moved);
+        // The text of a send names the file, which a rename moved.
+        hosted.write_sends_again(crate::share::thread_requests::wall_clock());
         let commented: Vec<String> = hosted.threads.held().paths().filter(|path| moved.again.contains(path)).cloned().collect();
         commented.iter().for_each(|path| state.shares.look_at_threads(share, path));
+        crate::share::publish_threads(&mut state);
     }
 }

@@ -402,12 +402,13 @@ impl Hosted {
         self.proposals.iter().filter_map(|p| p.settled).max().map_or(0, |last| last + 1)
     }
 
-    /// Keeps the `KEPT_DECIDED` proposals that settled last, and every waiting one.
+    /// Keeps the `KEPT_DECIDED` proposals that settled last, every waiting one, and every one that is still on its way to the agent.
     fn trim_decided(&mut self) {
         let mut settled: Vec<u64> = self.proposals.iter().filter_map(|p| p.settled).collect();
         settled.sort_unstable_by(|a, b| b.cmp(a));
         if let Some(&newest_to_drop) = settled.get(KEPT_DECIDED) {
-            self.proposals.retain(|p| p.settled.is_none_or(|at| at > newest_to_drop));
+            let under_way: Vec<String> = self.proposals.iter().filter(|p| self.is_under_way(&p.view.id)).map(|p| p.view.id.clone()).collect();
+            self.proposals.retain(|p| p.settled.is_none_or(|at| at > newest_to_drop) || under_way.contains(&p.view.id));
         }
     }
 

@@ -68,6 +68,8 @@ struct Send {
     document: String,
     state: JoinedSendState,
     why: Option<ThreadRefused>,
+    /// The link was lost since: whether it still waits shows once the host tells of it again.
+    unsure: bool,
 }
 
 type Answer = Result<(), ThreadRefused>;
@@ -183,7 +185,7 @@ impl Joined {
         for opened in self.documents.opened_mut() {
             opened.threads.listed = false;
         }
-        self.requests.sends.retain(|send| send.state == JoinedSendState::Refused);
+        self.requests.sends.iter_mut().filter(|send| send.state != JoinedSendState::Refused).for_each(|send| send.unsure = true);
     }
 
     /// The requests that wait get no answer any more.
@@ -243,6 +245,7 @@ impl Joined {
         let Some(at) = self.requests.sends.iter().position(|send| send.req == req) else { return Applied::Ignored };
         let send = &mut self.requests.sends[at];
         let document = send.document.clone();
+        send.unsure = false;
         match (waiting, why) {
             (true, _) => send.state = JoinedSendState::Waiting,
             (false, Some(why)) => (send.state, send.why) = (JoinedSendState::Refused, Some(why)),
@@ -291,7 +294,7 @@ impl Joined {
         if matches!(input.act, JoinedThreadAct::Edit | JoinedThreadAct::Delete) && !valid_thread_id(&comment) {
             return Err(super::guest::invalid("give the comment's id"));
         }
-        if input.act == JoinedThreadAct::Send && self.requests.sends.iter().any(|send| send.document == document && send.state != JoinedSendState::Refused) {
+        if input.act == JoinedThreadAct::Send && self.requests.sends.iter().any(|send| send.document == document && !send.unsure && send.state != JoinedSendState::Refused) {
             return Err(refused(ThreadRefused::AlreadyWaiting));
         }
         if !self.requests.rate.allow(now, REQUESTS_IN_WINDOW) {
@@ -314,7 +317,7 @@ impl Joined {
         if self.requests.sends.len() >= KEPT_SENDS {
             self.requests.sends.remove(0);
         }
-        self.requests.sends.push(Send { req, document, state: JoinedSendState::Sending, why: None });
+        self.requests.sends.push(Send { req, document, state: JoinedSendState::Sending, why: None, unsure: false });
     }
 }
 
@@ -324,7 +327,7 @@ pub(super) fn read(inner: &Inner, input: &JoinedThreadsIn) -> Result<JoinedThrea
     let (listed, revision, threads, send) = {
         let mut state = inner.state();
         let joined = state.shares.joined.get_mut(id).ok_or_else(|| not_found(id))?;
-        let send = joined.requests.sends.iter().find(|send| send.document == input.document);
+        let send = joined.requests.sends.iter().find(|send| send.document == input.document && !send.unsure);
         let send = send.map(|send| JoinedSend { state: send.state, why: send.why.and_then(|why| serde_json::to_value(why).ok()?.as_str().map(str::to_owned)) });
         let on = joined.documents.opened_mut().find(|opened| opened.id == input.document).map(|opened| &opened.threads);
         on.map_or((false, 0, Vec::new(), None), |on| (on.listed, on.revision, on.threads.clone(), send))

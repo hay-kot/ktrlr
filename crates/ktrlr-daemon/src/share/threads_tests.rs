@@ -24,6 +24,11 @@ fn send(threads: &Threads, seen: u64) -> Result<Sending, ThreadRefused> {
     threads.to_send(&Named { path: PATH, file: None }, seen, &Scope { sees_from: 0, takes: &|_| true, under_way: &none })
 }
 
+fn place_again(threads: &mut Threads, text: &str, now: u64) -> Vec<Change> {
+    let found = find_again(text, threads.quotes(PATH));
+    threads.place_at(PATH, &found, now)
+}
+
 fn why(result: Result<Change, ThreadRefused>) -> Option<ThreadRefused> {
     result.err()
 }
@@ -124,12 +129,12 @@ fn a_thread_never_outgrows_its_frame() {
 fn a_thread_moves_with_its_passage_and_is_outdated_without_it() {
     let mut threads = Threads::default();
     started(&mut threads, &guest(1), "aaaa");
-    assert!(threads.place_again(PATH, TEXT, 1_001).is_empty(), "nothing moved");
-    let moved = threads.place_again(PATH, &format!("New first line\n\n{TEXT}"), 1_002);
+    assert!(place_again(&mut threads, TEXT, 1_001).is_empty(), "nothing moved");
+    let moved = place_again(&mut threads, &format!("New first line\n\n{TEXT}"), 1_002);
     assert_eq!(moved[0].now.as_ref().map(|(head, _)| (head.line, head.outdated)), Some((5, false)));
-    let moved = threads.place_again(PATH, "Something else\n", 1_003);
+    let moved = place_again(&mut threads, "Something else\n", 1_003);
     assert_eq!(moved[0].now.as_ref().map(|(head, _)| (head.line, head.outdated)), Some((5, true)));
-    assert_eq!(threads.place_again(PATH, TEXT, 1_004)[0].now.as_ref().map(|(head, _)| head.outdated), Some(false), "the passage is back");
+    assert_eq!(place_again(&mut threads, TEXT, 1_004)[0].now.as_ref().map(|(head, _)| head.outdated), Some(false), "the passage is back");
     threads.moved("plans", "done/plans");
     assert_eq!(threads.list("done/plans/address-form.md", 0).0.len(), 1);
     threads.moved("done/plan", "elsewhere");
@@ -172,4 +177,10 @@ fn a_send_leaves_out_a_thread_with_words_of_a_guest_whose_words_may_not_go() {
     assert!(!threads.still_holds(&sending, &not_two) && threads.write_again(&sending, &named, false, &not_two).is_none());
     threads.delete(&guest(2), "bbbb", "c1", 1_002).unwrap();
     assert!(!threads.still_holds(&sending, &scope));
+}
+
+#[test]
+fn a_guest_takes_as_many_threads_as_everyone_together_can_start() {
+    let later = usize::from(u8::MAX - FULL_ROOMS) * LATER_ROOM.threads;
+    assert!(HOST_ROOM.threads + usize::from(FULL_ROOMS) * GUEST_ROOM.threads + later <= ::share::wire::MAX_THREADS);
 }

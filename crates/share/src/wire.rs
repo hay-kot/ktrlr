@@ -31,8 +31,8 @@ pub const MAX_QUOTE_CHARS: usize = 2_000;
 /// The most comments one thread holds, and the most text in them, in bytes: a thread always fits one frame.
 pub const MAX_THREAD_COMMENTS: usize = 200;
 pub const MAX_THREAD_BYTES: usize = 256 * 1024;
-/// The most threads a share holds, on all its documents.
-pub const MAX_THREADS: usize = 500;
+/// The most threads a guest takes for one document. The host limits what each person starts, and this is above what they all can start together.
+pub const MAX_THREADS: usize = 6_000;
 
 /// The longest chat line, in bytes of UTF-8.
 pub const MAX_CHAT_BYTES: usize = 1000;
@@ -753,6 +753,8 @@ pub enum Can {
     Typing,
     /// Answer the agent's questions and command approvals (`GuestMsg::Answer`).
     Answer,
+    /// Read the threads on documents. A host without threads does not list it, so its guests show no place for them.
+    ReadThreads,
     /// Start threads on documents, reply, edit and delete its own comments, and resolve and reopen the threads it started.
     Comment,
     /// Send the open threads of a document to the agent.

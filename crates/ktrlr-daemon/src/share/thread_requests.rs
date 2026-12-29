@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::chat::Rate;
 use super::proposals::{MAX_PROPOSALS_PER_GUEST, digest_of, sent_text};
-use super::threads::{Author, Change, Named, Place, Scope, Sending, Who, place, quote_fits};
+use super::threads::{Author, Change, Named, Place, Scope, Sending, Who, find_again, path_after, place, quote_fits};
 use super::{Hosted, ShareRole, Shares, publish_all, roles};
 use crate::{Inner, State};
 
@@ -147,9 +147,10 @@ impl Hosted {
     }
 
     /// The passage of `starting` was looked for. The guest, its role, the document and the limits are read again: they can have changed meanwhile.
-    pub(super) fn start_found(&mut self, now: u64, starting: Starting, id: String, found: Result<Place, ThreadRefused>) {
+    /// Answers whether the thread is there now.
+    pub(super) fn start_found(&mut self, now: u64, starting: Starting, id: String, found: Result<Place, ThreadRefused>) -> bool {
         let Starting { guest, req, document, path, text, .. } = starting;
-        let Some(who) = self.guest_who(guest) else { return };
+        let Some(who) = self.guest_who(guest) else { return false };
         let started = self
             .guest_may(guest, Can::Comment)
             .and_then(|()| self.open_path(guest, &document))
@@ -157,6 +158,7 @@ impl Hosted {
             .and_then(|place| self.threads.held().start(&who, id, &path, place, &text, now));
         let why = started.map(|change| self.threads_changed(now, vec![change])).err();
         self.answer(guest, &req, false, why);
+        why.is_none()
     }
 
     /// The host's own side: its person or an agent. Answers the document. Documents that are off, and a thread nobody can see now, refuse it as they do a guest.
@@ -261,6 +263,7 @@ impl Hosted {
             threads: Some(ShareProposalThreads { path: path.to_owned(), count: sending.count() }),
         };
         self.used_ids.insert(id.clone(), guest);
+        self.threads_moved.insert(path.to_owned());
         self.sendings.insert(id.clone(), Underway { guest, req, sending });
         self.keep_proposal(view);
         Ok(id)
@@ -286,6 +289,7 @@ impl Hosted {
         };
         let Some(under) = self.sendings.remove(&view.id) else { return };
         self.answer(under.guest, &under.req, false, ended);
+        self.threads_moved.insert(under.sending.path.clone());
         if let Some(item) = view.item.as_ref().filter(|_| ended.is_none()) {
             self.written(item.clone(), under.sending);
         }
@@ -369,7 +373,24 @@ impl Hosted {
         let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
         let sending = self.with_named(path, |named| self.threads.held().to_send(named, seen, &scope))?;
         let (text, count) = (sending.text.clone(), sending.count());
+        self.threads_moved.insert(path.to_owned());
         Ok((text, count, self.host_ticket(None, Some(sending))))
+    }
+
+    /// The document or folder at `from` is at `to` now, with its threads and the sends of them that are under way.
+    fn threads_moved_to(&mut self, from: &str, to: &str) {
+        self.threads.held().moved(from, to);
+        let sendings = self.sendings.values_mut().map(|under| &mut under.sending);
+        for sending in sendings.chain(self.host_tickets.values_mut().filter_map(|ticket| ticket.sending.as_mut())) {
+            if let Some(path) = path_after(&sending.path, from, to) {
+                sending.path = path;
+            }
+        }
+    }
+
+    /// Whether proposal `id` is on its way to the agent: what becomes of it is still to be told.
+    pub(super) fn is_under_way(&self, id: &str) -> bool {
+        self.sendings.contains_key(id) || self.tickets.values().any(|(_, proposal)| proposal == id) || self.host_tickets.values().any(|ticket| ticket.proposal.as_deref() == Some(id))
     }
 
     /// How many threads the host's next send of `path` holds.
@@ -406,7 +427,8 @@ impl Hosted {
 
     /// The message under the host's ticket `ticket` does not go: its threads can be sent again. Answers whether the ticket was the host's.
     pub(super) fn host_did_not_send(&mut self, ticket: &str, why: &str) -> bool {
-        let Some(HostTicket { proposal, .. }) = self.host_tickets.remove(ticket) else { return false };
+        let Some(HostTicket { proposal, sending }) = self.host_tickets.remove(ticket) else { return false };
+        self.threads_moved.extend(sending.map(|sending| sending.path));
         if let Some(proposal) = proposal {
             let _ = self.finish_approval(&proposal, Err(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, why)));
         }
@@ -462,8 +484,11 @@ impl Shares {
         (0..32).map(|_| ktrlr_kernel::random_chars(4)).find(|id| !taken(id)).unwrap_or_else(|| ktrlr_kernel::random_chars(12))
     }
 
-    pub(super) fn look_at_threads(&self, share: &str, path: &str) {
-        self.hand_thread_work_over(ThreadWork::Look { share: share.to_owned(), path: path.to_owned() });
+    /// One look at a document waits at most: it reads the file as it is when its turn comes.
+    pub(super) fn look_at_threads(&mut self, share: &str, path: &str) {
+        if self.thread_looks.insert((share.to_owned(), path.to_owned())) {
+            self.hand_thread_work_over(ThreadWork::Look { share: share.to_owned(), path: path.to_owned() });
+        }
     }
 
     pub(super) fn hand_thread_work_over(&self, work: ThreadWork) {
@@ -488,8 +513,8 @@ pub(super) fn publish_threads(state: &mut State) {
 
 /// A document or folder of Drive project `project` moved: the threads on it go along.
 pub(crate) fn document_moved(inner: &Inner, project: &str, from: &str, to: &str) {
-    for hosted in inner.state().shares.hosted.values().filter(|hosted| hosted.documents.as_ref().is_some_and(|documents| documents.is_of(project))) {
-        hosted.threads.held().moved(from, to);
+    for hosted in inner.state().shares.hosted.values_mut().filter(|hosted| hosted.documents.as_ref().is_some_and(|documents| documents.is_of(project))) {
+        hosted.threads_moved_to(from, to);
     }
 }
 
@@ -520,19 +545,29 @@ fn start(inner: &Inner, starting: Starting) {
     let mut state = inner.state();
     let (now, id, share, path) = (state.shares.now(), state.shares.free_thread_id(), starting.share.clone(), starting.path.clone());
     let Some(hosted) = state.shares.hosted.get_mut(&share).filter(|hosted| hosted.ended.is_none()) else { return };
-    hosted.start_found(now, starting, id, found);
-    // The file can have changed after it was read and before the thread was there to be moved.
-    state.shares.look_at_threads(&share, &path);
+    if hosted.start_found(now, starting, id, found) {
+        // The file can have changed after it was read and before the thread was there to be moved.
+        state.shares.look_at_threads(&share, &path);
+    }
     publish_threads(&mut state);
 }
 
 fn look(inner: &Inner, share: &str, path: &str) {
-    let documents = inner.state().shares.hosted.get(share).and_then(|hosted| hosted.documents.clone());
+    let (documents, threads) = {
+        let mut state = inner.state();
+        // Taken before the file is read, so a change after the read makes another look.
+        state.shares.thread_looks.remove(&(share.to_owned(), path.to_owned()));
+        let Some(hosted) = state.shares.hosted.get(share) else { return };
+        (hosted.documents.clone(), hosted.threads.clone())
+    };
     let Some(text) = documents.and_then(|documents| documents.markdown(&documents.id_of(path)?).ok()) else { return };
+    // The search takes long in a long file with many threads, so no lock is held for it. Only this thread moves a passage.
+    let quotes = threads.held().quotes(path);
+    let found = find_again(&text, quotes);
     let mut state = inner.state();
     let now = state.shares.now();
     let Some(hosted) = state.shares.hosted.get_mut(share).filter(|hosted| hosted.ended.is_none()) else { return };
-    let changes = hosted.threads.held().place_again(path, &text, now);
+    let changes = hosted.threads.held().place_at(path, &found, now);
     if !changes.is_empty() {
         hosted.threads_changed(now, changes);
         publish_threads(&mut state);

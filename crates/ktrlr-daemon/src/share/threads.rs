@@ -4,7 +4,7 @@
 //! Every request names its author as the daemon knows it (`Who`), never as a message says it. A thread the author may not see answers as one
 //! that is not there.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 use ::share::wire::{GuestId, HostMsg, MAX_QUOTE_CHARS, MAX_THREAD_BYTES, MAX_THREAD_COMMENTS, Thread, ThreadAuthor, ThreadComment, ThreadHead, ThreadRefused, clean_comment};
@@ -177,6 +177,25 @@ pub(super) struct Place {
 pub(super) fn place(text: &str, quote: &str, line: u32) -> Result<Place, ThreadRefused> {
     let found = Passages::new(text).find(quote, line).ok_or(ThreadRefused::DocumentChanged)?;
     Ok(Place { quote: found.text.chars().take(MAX_QUOTE_CHARS).collect(), line: found.line })
+}
+
+/// The passage a thread is on, to be looked for in a new text of the file.
+pub(super) struct Quote {
+    thread: String,
+    quote: String,
+    line: u32,
+}
+
+/// The line each passage is on in `text`, by the thread's id. None for one that is not there.
+pub(super) fn find_again(text: &str, quotes: Vec<Quote>) -> HashMap<String, Option<u32>> {
+    let passages = Passages::new(text);
+    quotes.into_iter().map(|Quote { thread, quote, line }| (thread, passages.find(&quote, line).map(|passage| passage.line))).collect()
+}
+
+/// Where `path` is once the document or folder at `from` is at `to`. None when it does not move.
+pub(super) fn path_after(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = path.strip_prefix(from)?;
+    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
 }
 
 /// Whether `quote` can be asked for at all, before a file is read for it.
@@ -398,14 +417,18 @@ impl Threads {
         })
     }
 
-    /// The document at `path` has the text `text` now: each thread moves to where its passage is, or is outdated. Answers the ones that moved.
-    pub(super) fn place_again(&mut self, path: &str, text: &str, now: u64) -> Vec<Change> {
+    /// The passage of each thread on `path`, for `find_again`.
+    pub(super) fn quotes(&self, path: &str) -> Vec<Quote> {
+        self.by_path.get(path).into_iter().flatten().map(|thread| Quote { thread: thread.id.clone(), quote: thread.quote.clone(), line: thread.line }).collect()
+    }
+
+    /// Each thread of `found` moves to the line its passage is on now, or is outdated when it is on none. Answers the ones that moved.
+    pub(super) fn place_at(&mut self, path: &str, found: &HashMap<String, Option<u32>>, now: u64) -> Vec<Change> {
         let mut revision = self.revision;
         let Some(threads) = self.by_path.get_mut(path) else { return Vec::new() };
-        let passages = Passages::new(text);
         let mut changes = Vec::new();
         for thread in threads {
-            let found = passages.find(&thread.quote, thread.line).map(|passage| passage.line);
+            let Some(&found) = found.get(&thread.id) else { continue };
             let (line, outdated) = (found.unwrap_or(thread.line), found.is_none());
             if (thread.line, thread.outdated) == (line, outdated) {
                 continue;
@@ -420,10 +443,9 @@ impl Threads {
 
     /// The document or folder at `from` is at `to` now, and the threads with it.
     pub(super) fn moved(&mut self, from: &str, to: &str) {
-        let under = |path: &String| path.strip_prefix(from).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        for path in self.by_path.keys().filter(|path| under(path)).cloned().collect::<Vec<_>>() {
+        for (path, after) in self.by_path.keys().filter_map(|path| Some((path.clone(), path_after(path, from, to)?))).collect::<Vec<_>>() {
             let threads = self.by_path.remove(&path).unwrap_or_default();
-            self.by_path.entry(format!("{to}{}", &path[from.len()..])).or_default().extend(threads);
+            self.by_path.entry(after).or_default().extend(threads);
         }
     }
 

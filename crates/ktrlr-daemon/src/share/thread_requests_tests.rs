@@ -455,3 +455,60 @@ fn a_guest_that_opens_a_document_has_one_list_of_its_threads_wait() {
     }
     assert_eq!(lists, 1);
 }
+
+#[test]
+fn a_send_in_the_queue_is_not_trimmed_by_what_others_propose_and_take_back() {
+    let mut rig = Rig::new();
+    let ticket = rig.send_by_role();
+    let id = rig.proposal().id;
+    for n in 0..=super::super::proposals::KEPT_DECIDED {
+        let other = format!("w{n}");
+        let hosted = rig.hosted();
+        assert!(hosted.propose(3_000, PARTICIPANT, other.clone(), "x".into()) && hosted.withdraw(3_000, PARTICIPANT, &other));
+    }
+    let hosted = rig.hosted();
+    assert_eq!(hosted.tickets.remove(&ticket).map(|(_, proposal)| proposal), Some(id.clone()));
+    hosted.finish_approval(&id, Ok(Some("m-1".into()))).unwrap();
+    assert!(hosted.sendings.is_empty() && hosted.threads.held().list(PATH, 0).0[0].head.sent);
+}
+
+#[test]
+fn a_renamed_document_keeps_the_send_that_waits() {
+    let mut rig = Rig::new();
+    let send = rig.send();
+    assert_eq!(rig.asks(EDITOR, send), Some(Ok(true)));
+    let after = "plans/form.md";
+    let folder = rig.root.path().join("acme/shop");
+    std::fs::copy(folder.join(PATH), folder.join(after)).unwrap();
+    std::fs::remove_file(folder.join(PATH)).unwrap();
+    rig.hosted().threads_moved_to(PATH, after);
+    rig.scan();
+    rig.hosted().write_sends_again(3_000);
+    let card = rig.proposal();
+    assert_eq!((card.state, card.threads.map(|threads| threads.path)), (ProposalState::Waiting, Some(after.to_owned())));
+}
+
+#[test]
+fn the_hosts_windows_hear_when_a_send_starts_and_when_its_threads_are_free_again() {
+    let mut rig = Rig::new();
+    let moved = |rig: &mut Rig| std::mem::take(&mut rig.hosted().threads_moved).into_iter().collect::<Vec<_>>();
+    moved(&mut rig);
+    let (_, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
+    assert_eq!(moved(&mut rig), [PATH]);
+    rig.hosted().host_did_not_send(&ticket, "taken out");
+    assert_eq!(moved(&mut rig), [PATH]);
+    let send = rig.send();
+    assert_eq!(rig.asks(EDITOR, send), Some(Ok(true)));
+    assert_eq!(moved(&mut rig), [PATH]);
+    let id = rig.proposal().id;
+    rig.hosted().decide_checked("sh-1", &id, None, 3_000, ProposalState::Rejected, by("Priya")).unwrap();
+    assert_eq!(moved(&mut rig), [PATH]);
+}
+
+#[test]
+fn one_look_at_a_document_waits_at_most() {
+    let mut rig = Rig::new();
+    (0..3).for_each(|_| rig.shares.look_at_threads("sh-1", PATH));
+    rig.shares.look_at_threads("sh-1", "plans/other.md");
+    assert_eq!(rig.work.try_iter().count(), 2);
+}
