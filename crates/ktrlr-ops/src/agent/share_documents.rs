@@ -1,4 +1,4 @@
-//! The documents of a share: whether a host's guests see them, and what a guest reads of them.
+//! What guests of a share see besides the conversation, and what a guest reads of the documents.
 
 use clap::Args;
 use ktrlr_proto::RpcError;
@@ -20,6 +20,10 @@ pub struct SharePartsIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub documents: Option<bool>,
+    /// Whether guests see the tasks: the ones assigned to the session and everything under them, with their texts and comments as written, earlier ones too. A task the session gets later goes over by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub tasks: Option<bool>,
     /// The agent this call is made for, when a program forwards an agent's call. It only ever names an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
@@ -31,8 +35,8 @@ impl Validate for SharePartsIn {
         if self.share.trim().is_empty() {
             return Err(invalid("give the share's id"));
         }
-        if self.documents.is_none() {
-            return Err(invalid("say what to switch: documents true or false"));
+        if self.documents.is_none() && self.tasks.is_none() {
+            return Err(invalid("say what to switch: documents or tasks, true or false"));
         }
         if self.on_behalf_of.as_ref().is_some_and(|by| by.kind != ShareDeciderKind::Agent || by.name.trim().is_empty()) {
             return Err(invalid("on_behalf_of names an agent: {\"kind\": \"agent\", \"name\": \"...\"}"));
@@ -51,7 +55,8 @@ impl Op for ShareParts {
         toolset: TOOLSET,
         summary: "Switch what guests of a share see besides the conversation",
         guidance: "documents true shows every guest, viewers too, all Markdown and HTML documents in the Drive project of the session's repo; false takes the list away at once, and a document a guest has open gets no more changes. \
-                   What a guest read before, it has seen. Only a person switches documents on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. \
+                   tasks true shows every guest the title, state, text and comments of the tasks assigned to the session and of everything under them, as written, and of an epic above them the title; it follows the tasks as they change. false takes them away. \
+                   What a guest read before, it has seen. Only a person switches either on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. A call that fails switches nothing. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. \
                    Sharing is off by default and not usable yet.",
     };
     type In = SharePartsIn;

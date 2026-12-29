@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use super::invites::InviteLink;
 use super::roles::RoleWork;
-use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, publish_all, roles, working};
+use super::{CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, parts, publish_all, roles, working};
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
 use crate::{Caller, Inner, Router, State, lock};
@@ -79,7 +79,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareUninvite>(|ctx, input| uninvite(ctx.state, &input));
     router.bind::<ShareLink>(|ctx, input| link_text(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
-    router.bind::<ShareParts>(|ctx, input| documents::set_parts(ctx.state, ctx.caller, &input));
+    router.bind::<ShareParts>(|ctx, input| parts::set_parts(ctx.state, ctx.caller, &input));
     router.bind::<ShareJoinedDocuments>(|ctx, input| joined_documents::list(ctx.state, &input.joined));
     router.bind_free::<ShareJoinedDocument>(|inner, _, input| joined_documents::read(inner, &input));
     router.bind::<ShareTyping>(|ctx, input| typing(ctx.state, &input));
@@ -282,6 +282,8 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let session_name = state.sessions.get(&conversation.session).ok().and_then(|session| ::share::wire::clean_session(&session.name)).unwrap_or_default();
     let project = state.sessions.get(&conversation.session).ok().and_then(|session| documents::project_of(&session));
     let documents = project.map(|project| Arc::new(documents::SharedDocuments::new(project, input.documents == Some(true))));
+    let tasks = Arc::new(super::tasks::SharedTasks::default());
+    tasks.switch(input.tasks == Some(true));
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -322,12 +324,13 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             chat: std::collections::VecDeque::new(),
             chat_rates: std::collections::HashMap::new(),
             host_lines: 0,
-            tasks: Arc::default(),
+            tasks,
             chat_count: 0,
             documents,
         },
     );
     state.shares.look_at_documents(documents::Look::Share(id.clone()));
+    super::tasks::tasks_changed(&mut state, &[]);
     publish_all(&mut state, [id.clone()]);
     let view = state.shares.view(&id).ok_or_else(|| not_found(&id));
     drop(state);
@@ -804,7 +807,7 @@ fn agent_label(state: &State, author: &::memories::Author) -> String {
 ///
 /// The second answer is the name for the log's `on_behalf_of` column: the one the call gave, when it was used or when an unverified caller
 /// gave it (so the log shows the claim). A verified or relayed session and a person log none.
-fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> (ShareDecider, Option<String>) {
+pub(super) fn decider(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> (ShareDecider, Option<String>) {
     let author = crate::memories::caller_author(state, caller);
     let relayed = caller.is_some_and(|caller| caller.foreign_machine.is_some());
     if author.kind != ::memories::AuthorKind::Human || relayed {
@@ -838,17 +841,6 @@ pub(crate) fn person_says_yes(state: &State, caller: Option<&Caller>) -> Result<
             .hint("make the guest an Editor without straight_to_agent: its messages wait for approval while the agent does not ask"));
     }
     Ok(by)
-}
-
-/// Refuses a call to show documents to the guests of a running share unless a person makes it, by the rule of `person_says_yes`: an Editor's
-/// message can reach the agent with no approval, and the agent can call ops, so a guest could else open the project to itself. The hub
-/// asks here too before it forwards the call.
-pub(crate) fn person_shows_documents(state: &State, caller: Option<&Caller>, on_behalf_of: Option<&ShareDecider>) -> Result<(), RpcError> {
-    let (by, _) = decider(state, caller, on_behalf_of);
-    if by.kind != ShareDeciderKind::Person {
-        return Err(conflict("only a person at the host can show documents to the guests of a running share").hint("an agent can switch them off, and share.create takes documents for a new share"));
-    }
-    Ok(())
 }
 
 /// The `on_behalf_of` a hub sends with a `share.approve` or `share.reject` it forwards: the remote cannot see this daemon's caller and would
@@ -1115,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_person_shows_documents_and_an_agent_a_claim_a_relay_or_a_forwarded_call_is_refused() {
+    fn only_a_person_shows_more_and_an_agent_a_claim_a_relay_or_a_forwarded_call_is_refused() {
         let state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
         let verified = Caller { verified: true, ..Caller::free("s-1") };
         let relayed = Caller { foreign_machine: Some("box".into()), ..Caller::free("s-1") };
@@ -1125,10 +1117,10 @@ mod tests {
             (Some(relayed), None, "a call relayed from another machine"),
             (None, agent_named("claude"), "an app call on an agent's behalf"),
         ] {
-            let refused = person_shows_documents(&state, caller.as_ref(), behalf.as_ref()).unwrap_err();
+            let refused = crate::share::person_shows_more(&state, caller.as_ref(), behalf.as_ref()).unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::Conflict, "{what}");
         }
-        person_shows_documents(&state, None, None).unwrap();
+        crate::share::person_shows_more(&state, None, None).unwrap();
     }
 
     #[test]

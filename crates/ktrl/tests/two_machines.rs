@@ -8261,6 +8261,9 @@ fn two_machines_share_parts() {
     let id = made["id"].as_str().unwrap();
     let as_agent = c.f.machines.local.run_as("s-caller", &["share", "parts", id, "--documents", "true"]);
     assert!(!as_agent.status.success() && stderr(&as_agent).contains("only a person at the host"), "the hub refuses an agent's call before it forwards it: {}", stderr(&as_agent));
+    let as_agent = c.f.machines.local.run_as("s-caller", &["share", "parts", id, "--tasks", "true"]);
+    assert!(!as_agent.status.success() && stderr(&as_agent).contains("only a person at the host"), "{}", stderr(&as_agent));
+    assert_eq!(c.f.machines.local.json(&["share", "parts", id, "--tasks", "true"])["tasks"], true, "a person's call reaches the remote");
     let nobody = c.f.machines.local.run(&["share", "parts", "box/sh-none", "--documents", "false"]);
     assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "the remote answered that it has no such share: {}", stderr(&nobody));
     let off = c.f.machines.local.json(&["share", "parts", id, "--documents", "false"]);

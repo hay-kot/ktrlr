@@ -402,14 +402,14 @@ fn share_role(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) ->
     by_reference(inner, "share.role", "share", params)
 }
 
-/// `share.parts` of another machine's share. That machine reads the hub's link as a person, so the hub refuses to show documents unless a
-/// person here asked (`share::person_shows_documents`), also when they are on already: the hub does not know.
+/// `share.parts` of another machine's share. That machine reads the hub's link as a person, so the hub refuses to show documents or tasks
+/// unless a person here asked (`share::person_shows_more`), also when they are on already: the hub does not know.
 fn share_parts(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
     let there = params.get("share").and_then(Value::as_str).is_some_and(|reference| matches!(split(inner, reference), (Target::There(_), _)));
     if there {
         let given = params.as_object_mut().and_then(|map| map.remove("on_behalf_of")).and_then(|by| serde_json::from_value(by).ok());
-        if params.get("documents").and_then(Value::as_bool) == Some(true)
-            && let Err(e) = crate::share::person_shows_documents(&inner.state(), caller, given.as_ref())
+        if ["documents", "tasks"].iter().any(|part| params.get(part).and_then(Value::as_bool) == Some(true))
+            && let Err(e) = crate::share::person_shows_more(&inner.state(), caller, given.as_ref())
         {
             return Routed::Done(Err(e));
         }

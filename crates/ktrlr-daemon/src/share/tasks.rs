@@ -198,6 +198,17 @@ impl Hosted {
         }
     }
 
+    /// Switches the tasks for every guest at once. Answers whether that changed anything. The caller fills them in with `tasks_changed`.
+    pub(super) fn switch_tasks(&self, on: bool) -> bool {
+        if !self.tasks.switch(on) {
+            return false;
+        }
+        for out in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed).filter_map(|g| g.out.as_ref()) {
+            out.push(self.about());
+        }
+        true
+    }
+
     fn tell_moved_tasks(&self) {
         let moved = self.tasks.take_untold();
         if moved.is_empty() {

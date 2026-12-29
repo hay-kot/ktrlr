@@ -14,6 +14,7 @@ mod invites;
 mod joined_documents;
 mod joined_tasks;
 mod ops;
+mod parts;
 mod proposals;
 mod roles;
 mod tasks;
@@ -36,7 +37,8 @@ pub(crate) use self::about::session_named;
 pub(crate) use self::documents::drive_changed;
 use self::documents::{Look, SharedDocuments};
 use self::gateway::{Allowlist, Guard, GuestLink, Outbox, Report, Reports, Timing};
-pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, person_shows_documents, share_handlers};
+pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, share_handlers};
+pub(crate) use self::parts::person_shows_more;
 use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
@@ -527,6 +529,7 @@ impl Hosted {
             documents: self.documents.as_ref().map(|documents| documents.on()),
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
+            tasks: Some(self.tasks.on()),
         }
     }
 
@@ -1875,7 +1878,7 @@ mod tests {
     }
 
     /// A state whose share `sh-1` of session `s-1` has one guest, and the task "Mine" of that session under an epic.
-    fn state_with_a_task(on: bool) -> (crate::State, String, gateway::Queue) {
+    pub(super) fn state_with_a_task(on: bool) -> (crate::State, String, gateway::Queue) {
         use ktrlr_tasks::{ItemType, NewItem};
         let (shares, _key, queue) = shares_with_a_late_guest();
         let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());

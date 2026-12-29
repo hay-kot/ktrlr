@@ -5273,7 +5273,7 @@ fn front_matter_whose_aliases_repeat_too_much_reaches_the_guest_as_text() {
 }
 
 #[test]
-fn only_a_person_switches_documents_on_for_a_running_share_and_anyone_switches_them_off() {
+fn only_a_person_shows_more_in_a_running_share_and_anyone_takes_it_away() {
     let mut s = DocumentShare::start_stub(&stub_that_shows_its_env());
     let env = test_support::wait_for_some("the agent wrote its session and token", || {
         let text = std::fs::read_to_string(s.host.paths.config_home.join("bin/claude.env")).ok()?;
@@ -5285,18 +5285,107 @@ fn only_a_person_switches_documents_on_for_a_running_share_and_anyone_switches_t
     agent.call("hello", json!({"caller": env[0], "token": env[1]})).unwrap();
     let mut claimant = Conn::connect(&s.host.paths.socket);
     claimant.call("hello", json!({"caller": env[0]})).unwrap();
-    let on = json!({"share": share["id"], "documents": true});
-    let mut on_behalf = on.clone();
-    on_behalf["on_behalf_of"] = json!({"kind": "agent", "name": "claude"});
-    for (conn, input, who) in [(&mut agent, &on, "an agent session"), (&mut claimant, &on, "an unverified claim"), (&mut s.host.conn(), &on_behalf, "the app for an agent")] {
-        let refused = conn.call("share.parts", input.clone()).unwrap_err();
-        assert_eq!(kind(&refused), "conflict", "{who}: {refused}");
+    for part in ["documents", "tasks"] {
+        let mut on = json!({"share": share["id"]});
+        on[part] = json!(true);
+        let mut on_behalf = on.clone();
+        on_behalf["on_behalf_of"] = json!({"kind": "agent", "name": "claude"});
+        for (conn, input, who) in [(&mut agent, &on, "an agent session"), (&mut claimant, &on, "an unverified claim"), (&mut s.host.conn(), &on_behalf, "the app for an agent")] {
+            let refused = conn.call("share.parts", input.clone()).unwrap_err();
+            assert_eq!(kind(&refused), "conflict", "{part} by {who}: {refused}");
+        }
     }
-    assert_eq!(s.conn.call("share.show", json!({"share": share["id"]})).unwrap()["documents"], false, "the refused calls changed nothing");
+    let view = s.conn.call("share.show", json!({"share": share["id"]})).unwrap();
+    assert_eq!((&view["documents"], &view["tasks"]), (&json!(false), &json!(false)), "the refused calls changed nothing");
 
     assert_eq!(s.switch(&share, true)["documents"], true);
     let off = agent.call("share.parts", json!({"share": share["id"], "documents": false})).unwrap();
     assert_eq!(off["documents"], false, "{off}");
+    assert_eq!(s.conn.call("share.parts", json!({"share": share["id"], "tasks": true})).unwrap()["tasks"], true);
+    assert_eq!(agent.call("share.parts", json!({"share": share["id"], "tasks": false})).unwrap()["tasks"], false);
+}
+
+/// A task of the session under an epic of another one, with a task under it. Answers the ids of the epic, the task and the one under it.
+fn tasks_of(conn: &mut Conn, session: &str) -> [String; 3] {
+    let mut add = |input: Value| conn.call("task.create", input).unwrap()["id"].as_str().unwrap().to_owned();
+    let epic = add(json!({"title": "Checkout", "type": "epic", "desc": SECRET}));
+    let mine = add(json!({"title": "Address form", "desc": "The fields.", "parent_id": epic}));
+    let below = add(json!({"title": "Postcode lookup", "parent_id": mine}));
+    add(json!({"title": SECRET, "parent_id": epic}));
+    conn.call("task.update", json!({"id": mine, "assign_session": session})).unwrap();
+    [epic, mine, below]
+}
+
+#[test]
+fn a_joined_share_follows_the_hosts_tasks_and_one_that_leaves_the_set_is_gone() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let session = h.chat(&mut conn, "Shared", "make a file");
+    let [_, mine, _] = tasks_of(&mut conn, &session);
+    let guest = Host::start_joining(&h);
+    let mut gconn = guest.conn();
+    let share = conn.call("share.create", json!({"session": session, "tasks": true})).unwrap();
+    assert_eq!(share["tasks"], true, "{share}");
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (gid, _) = h.asking(&mut conn, share["id"].as_str().unwrap(), "Alex Kim");
+    let early = gconn.call("share.joined_tasks", json!({"joined": joined})).unwrap();
+    assert_eq!((early["listed"].as_bool(), &early["tasks"]), (Some(false), &json!([])), "nothing before the host lets it in: {early}");
+    conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+
+    let read = |gconn: &mut Conn, task: Option<&str>| gconn.call("share.joined_tasks", json!({"joined": joined, "task": task})).unwrap();
+    let list = until_showing("the tasks come", || read(&mut gconn, None), |l| l["listed"] == true);
+    let rows: Vec<_> = list["tasks"].as_array().unwrap().iter().map(|t| (t["title"].as_str().unwrap(), t["epic"].as_str(), t["parent"].as_str())).collect();
+    let id = list["tasks"][0]["id"].as_str().unwrap();
+    assert_eq!(rows, [("Address form", Some("Checkout"), None), ("Postcode lookup", None, Some(id))], "{list}");
+    until_showing("its text comes", || read(&mut gconn, Some(id)), |l| l["task"]["text"] == "The fields.");
+    assert!(!list.to_string().contains(SECRET) && !list.to_string().contains(&mine), "{list}");
+
+    conn.call("task.comment", json!({"id": mine, "message": "Looks good"})).unwrap();
+    until_showing("the comment comes by itself", || read(&mut gconn, Some(id)), |l| l["task"]["comments"][0]["text"] == "Looks good");
+    conn.call("task.update", json!({"id": mine, "unassign": true})).unwrap();
+    let gone = until_showing("the task and what is under it go", || read(&mut gconn, Some(id)), |l| l["tasks"] == json!([]));
+    assert!(gone["listed"] == true && gone["task"].is_null(), "{gone}");
+    conn.call("task.update", json!({"id": mine, "assign_session": session})).unwrap();
+    until_showing("a task the session picks up goes over by itself", || read(&mut gconn, None), |l| l["tasks"].as_array().unwrap().len() == 2);
+
+    conn.call("share.parts", json!({"share": share["id"], "tasks": false})).unwrap();
+    joined_until(&mut gconn, &joined, |v| !v["parts"].as_array().unwrap().contains(&json!("tasks")));
+    let off = read(&mut gconn, Some(id));
+    assert_eq!((off["listed"].as_bool(), &off["tasks"], off["task"].is_null()), (Some(false), &json!([]), true), "{off}");
+}
+
+#[test]
+fn a_guest_that_is_not_let_in_and_one_that_was_removed_hear_of_no_task() {
+    let h = Host::start();
+    let mut conn = h.conn();
+    let session = h.chat(&mut conn, "Shared", "make a file");
+    let [_, mine, _] = tasks_of(&mut conn, &session);
+    let share = conn.call("share.create", json!({"session": session})).unwrap();
+    assert_eq!(share["tasks"], false, "off unless asked: {share}");
+    let mut guests = join_each(&h, &mut conn, &share, &["Ann", "Bo", "Cy"]);
+    let (mut cy, _) = guests.pop().unwrap();
+    let (mut bo, bo_id) = guests.pop().unwrap();
+    let (mut ann, ann_id) = guests.pop().unwrap();
+    for id in [ann_id, bo_id] {
+        conn.call("share.allow", json!({"share": share["id"], "guest": id})).unwrap();
+    }
+    ann.welcomed_and_snapshot();
+    bo.welcomed_and_snapshot();
+    conn.call("share.remove", json!({"share": share["id"], "guest": bo_id})).unwrap();
+
+    conn.call("share.parts", json!({"share": share["id"], "tasks": true})).unwrap();
+    let heard = ann.heard_until(|m| matches!(m, HostMsg::Task { .. }));
+    let first = heard.iter().position(|m| matches!(m, HostMsg::Tasks { .. }));
+    let named = heard.iter().position(|m| matches!(m, HostMsg::About { parts, .. } if parts.contains(&SharePart::Tasks)));
+    assert!(named.is_some() && named < first, "the share names its tasks before it sends them: {heard:?}");
+    conn.call("task.comment", json!({"id": mine, "message": "a later comment"})).unwrap();
+    ann.heard_until(|m| serde_json::to_string(m).unwrap().contains("a later comment"));
+
+    conn.call("share.stop", json!({"share": share["id"]})).unwrap();
+    for (who, heard) in [("not let in", cy.heard_to_the_end()), ("removed", bo.heard_to_the_end())] {
+        assert!(matches!(heard.last(), Some(HostMsg::Ended { .. })), "{who}: {heard:?}");
+        assert!(!heard.iter().any(|m| matches!(m, HostMsg::Tasks { .. } | HostMsg::Task { .. })), "{who}: {heard:?}");
+    }
 }
 
 #[test]

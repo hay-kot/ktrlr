@@ -365,6 +365,10 @@ pub struct ShareCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub documents: Option<bool>,
+    /// Whether guests see the tasks assigned to the session and everything under them, texts and comments as written. Default: no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub tasks: Option<bool>,
     /// Make an invite link for several guests in place of a one-time code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[command(flatten)]
@@ -719,6 +723,9 @@ pub struct ShareView {
     /// The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_project: Option<String>,
+    /// Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<bool>,
 }
 
 /// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person

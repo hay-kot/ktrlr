@@ -82234,6 +82234,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -83178,6 +83185,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -84056,6 +84070,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -84219,6 +84240,13 @@
           "session": {
             "description": "The session whose agent conversation to share: `s-1a2b`, or with its machine, `box/s-1a2b`. The share lives on the session's machine.",
             "type": "string"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks assigned to the session and everything under them, texts and comments as written. Default: no.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -85060,6 +85088,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -86192,6 +86227,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -87064,6 +87106,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -88025,6 +88074,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -94952,6 +95008,13 @@
               "state": {
                 "$ref": "#/$defs/ShareState"
               },
+              "tasks": {
+                "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "typing_host": {
                 "default": false,
                 "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -95285,7 +95348,7 @@
     },
     {
       "effect": "write",
-      "guidance": "documents true shows every guest, viewers too, all Markdown and HTML documents in the Drive project of the session's repo; false takes the list away at once, and a document a guest has open gets no more changes. What a guest read before, it has seen. Only a person switches documents on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. Sharing is off by default and not usable yet.",
+      "guidance": "documents true shows every guest, viewers too, all Markdown and HTML documents in the Drive project of the session's repo; false takes the list away at once, and a document a guest has open gets no more changes. tasks true shows every guest the title, state, text and comments of the tasks assigned to the session and of everything under them, as written, and of an epic above them the title; it follows the tasks as they change. false takes them away. What a guest read before, it has seen. Only a person switches either on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. A call that fails switches nothing. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. Sharing is off by default and not usable yet.",
       "input_schema": {
         "$defs": {
           "ShareDecider": {
@@ -95358,6 +95421,13 @@
           "share": {
             "description": "The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.",
             "type": "string"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks: the ones assigned to the session and everything under them, with their texts and comments as written, earlier ones too. A task the session gets later goes over by itself.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -96199,6 +96269,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -98308,6 +98385,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -99188,6 +99272,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -100100,6 +100191,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -101065,6 +101163,13 @@
           "state": {
             "$ref": "#/$defs/ShareState"
           },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "typing_host": {
             "default": false,
             "description": "The host is typing a message: its own `share.typing` ping is less than five seconds old.",
@@ -101937,6 +102042,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,
@@ -102843,6 +102955,13 @@
           },
           "state": {
             "$ref": "#/$defs/ShareState"
+          },
+          "tasks": {
+            "description": "Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "typing_host": {
             "default": false,

@@ -14,17 +14,14 @@ use std::time::Duration;
 use ::share::MAX_FRAME;
 use ::share::wire::{DocumentKind, DocumentRef, HostMsg, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, valid_document_id};
 use ktrlr_drive::{DriveError, Entry, EntryKind, ProjectKind, Root};
-use ktrlr_ops::agent::share::{ShareGuestState, ShareView};
-use ktrlr_ops::agent::share_documents::SharePartsIn;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_ops::agent::share::ShareGuestState;
 use tokio::sync::mpsc::{Sender, UnboundedReceiver};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::gateway::Outbox;
-use super::ops::{own_id, person_shows_documents};
 use super::{Hosted, Shares, changed};
-use crate::{Caller, Inner, State, lock};
+use crate::{Inner, lock};
 
 /// The least time between two sends of the same document to one guest: an agent that writes a file many times in a row costs one text per
 /// pause, and the last one is the newest.
@@ -343,7 +340,7 @@ impl Hosted {
     }
 
     /// Switches the documents for every guest at once. Answers whether that changed anything.
-    fn switch_documents(&mut self, on: bool) -> bool {
+    pub(super) fn switch_documents(&mut self, on: bool) -> bool {
         if !self.documents.as_ref().is_some_and(|documents| documents.switch(on)) {
             return false;
         }
@@ -442,28 +439,4 @@ fn list_share(inner: &Inner, share: &str) {
     {
         hosted.documents_moved(&moved);
     }
-}
-
-/// `share.parts`: what guests see besides the conversation.
-pub(super) fn set_parts(state: &mut State, caller: Option<&Caller>, input: &SharePartsIn) -> Result<ShareView, RpcError> {
-    let id = own_id(&input.share).to_owned();
-    let not_found = || RpcError::new(ErrorKind::NotFound, format!("no share {id}")).hint("ktrl share list shows the shares");
-    let shown = state.shares.hosted.get(&id).ok_or_else(not_found)?.shows_documents();
-    if input.documents == Some(true) && !shown {
-        person_shows_documents(state, caller, input.on_behalf_of.as_ref())?;
-    }
-    let hosted = state.shares.hosted.get_mut(&id).ok_or_else(not_found)?;
-    if hosted.ended.is_some() {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("share {id} has ended")));
-    }
-    if let Some(on) = input.documents {
-        if on && hosted.documents.is_none() {
-            return Err(RpcError::new(ErrorKind::Conflict, format!("the session of share {id} has no repo, so it has no documents to share")));
-        }
-        if hosted.switch_documents(on) {
-            state.shares.look_at_documents(Look::Share(id.clone()));
-            changed(state, vec![id.clone()]);
-        }
-    }
-    state.shares.view(&id).ok_or_else(not_found)
 }
