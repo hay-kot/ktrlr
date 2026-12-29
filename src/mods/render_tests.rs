@@ -3015,46 +3015,59 @@ fn settings_machines_show_the_channel_of_a_machine_that_runs_its_own_ktrlr(cx: &
     assert!(tree.contains("st-m-update-vps"), "{tree}");
 }
 
-#[gpui::test]
-fn a_mod_markdown_code_block_gets_the_apps_padding(cx: &mut TestAppContext) {
+/// Draws until the Markdown parsed, then says where the copy button of the block that holds `code` starts.
+fn copy_button_top(context: &mut gpui::VisualTestContext, code: &str) -> gpui::Pixels {
     use std::hash::{Hash, Hasher};
 
+    for _ in 0..3 {
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let found = [code.to_owned(), format!("{code}\n")].iter().find_map(|code| {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        code.as_str().hash(&mut hash);
+        context.debug_bounds(format!("copy-{:x}", hash.finish()).leak())
+    });
+    found.expect("the block has a copy button").top()
+}
+
+fn mount_text_views(cx: &mut TestAppContext, staged: &Staged, views: &str) -> gpui::VisualTestContext {
     cx.update(ktrlr_shell::init);
     cx.update(|cx| ktrlr_shell::set_markdown_host(cx, crate::markdown::body::for_mods));
-    let staged = Staged::new();
-    std::fs::write(
-        staged.0.join("main.js"),
+    let main = format!(
         r##"
-import { View, div } from "gpui-kit";
-import { TextView } from "gpui-base";
-export default class Demo extends View {
-  render() {
-    return div().w(400).child(TextView.markdown("text", "```sh\none\n```\n\n```sh\ntwo\n```\n"));
-  }
+import {{ View, div }} from "gpui-kit";
+import {{ TextView }} from "gpui-base";
+export default class Demo extends View {{
+  render() {{
+    return div().w(400){views};
+  }}
+}}
+"##
+    );
+    std::fs::write(staged.0.join("main.js"), main).unwrap();
+    mount_staged(cx, staged)
 }
-"##,
-    )
-    .unwrap();
-    let mut context = mount_staged(cx, &staged);
-    // From one block's copy button to the next one's: a whole block and the gap under it.
-    let mut step = || {
-        for _ in 0..3 {
-            context.run_until_parked();
-            context.update(|window, cx| window.draw(cx).clear(cx));
-        }
-        let mut top = |code: &str| {
-            let found = [code.to_owned(), format!("{code}\n")].iter().find_map(|code| {
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                code.as_str().hash(&mut hash);
-                context.debug_bounds(format!("copy-{:x}", hash.finish()).leak())
-            });
-            found.expect("the block has a copy button").top()
-        };
-        top("two") - top("one")
-    };
+
+#[gpui::test]
+fn a_mod_markdown_code_block_gets_the_apps_padding(cx: &mut TestAppContext) {
+    let staged = Staged::new();
+    let mut context = mount_text_views(cx, &staged, r#".child(TextView.markdown("text", "```sh\none\n```\n\n```sh\ntwo\n```\n"))"#);
+    let mut step = || copy_button_top(&mut context, "two") - copy_button_top(&mut context, "one");
     let bare = step();
     cx.update(super::apply_theme);
     assert_eq!(step() - bare, crate::settings::z(24.0), "12 px over the code and 12 under it");
+}
+
+/// An HTML view has no header row: the block itself keeps room over the code for the language in its corner.
+#[gpui::test]
+fn a_mod_html_code_block_keeps_the_room_for_its_language(cx: &mut TestAppContext) {
+    let staged = Staged::new();
+    let views = r#".child(TextView.html("html", "<pre><code class=\"language-sh\">one</code></pre>")).child(TextView.markdown("text", "```sh\ntwo\n```\n"))"#;
+    let mut context = mount_text_views(cx, &staged, views);
+    let bare = copy_button_top(&mut context, "two");
+    cx.update(super::apply_theme);
+    assert_eq!(copy_button_top(&mut context, "two"), bare, "the HTML block over it is as tall as before");
 }
 
 #[gpui::test]

@@ -68,7 +68,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
-    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView, TextViewSelection,
+    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView, TextViewSelection, TextViewStyle, Theme,
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
@@ -838,7 +838,9 @@ fn materialize_text_view(runtime: &Rc<ShellRuntime>, spec: crate::spec::TextView
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
     let mut view = match spec.format {
-        crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
+        // HTML has no code block header, so it keeps off the host's default style: the padding there
+        // would take the room a headerless block leaves for its language.
+        crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text).style(TextViewStyle::from_theme(&Theme::global(cx))),
         crate::spec::TextViewFormat::Markdown => {
             let view = TextView::markdown(spec.id, spec.text);
             match cx.try_global::<crate::MarkdownHost>().map(|host| host.0.clone()) {
