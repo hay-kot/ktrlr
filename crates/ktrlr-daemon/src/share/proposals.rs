@@ -195,7 +195,7 @@ impl Hosted {
         }
     }
 
-    /// One guest hears where the share stands -- every proposal it may see and the earlier chat: when it is let in, when it comes back, and when it gets the conversation again after it fell behind.
+    /// One guest hears where the share stands -- every proposal it may see, the earlier chat and the tasks: when it is let in, when it comes back, and when it gets the conversation again after it fell behind.
     pub(super) fn tell_all_to(&self, guest: u8) {
         let Some(guest) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         let Some(out) = &guest.out else { return };
@@ -207,6 +207,7 @@ impl Hosted {
             out.push(HostMsg::ChatHistory { lines });
         }
         self.tell_documents_to(&guest.open_documents, out);
+        self.tell_tasks_to(out);
     }
 
     fn waiting_of(&self, guest: u8) -> usize {

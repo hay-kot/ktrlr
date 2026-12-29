@@ -15,6 +15,7 @@ mod joined_documents;
 mod ops;
 mod proposals;
 mod roles;
+mod tasks;
 mod typing;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -38,6 +39,7 @@ pub(crate) use self::ops::{caller_decider, forwarded_decider, person_says_yes, p
 use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
+pub(crate) use self::tasks::tasks_changed;
 use crate::conversation::ConvKey;
 pub(crate) use crate::conversation::Unasked;
 use crate::conversation::images::Source;
@@ -396,6 +398,8 @@ struct Hosted {
     host_lines: u64,
     /// The documents of the session's repo, on or off. None for a session without one.
     documents: Option<Arc<SharedDocuments>>,
+    /// The tasks of the session, on or off.
+    tasks: Arc<tasks::SharedTasks>,
 }
 
 impl Hosted {
@@ -761,6 +765,7 @@ impl Shares {
         if let Some(documents) = &share.documents {
             documents.switch(false);
         }
+        share.tasks.switch(false);
         // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
         share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
         share.used_ids.clear();
@@ -1492,6 +1497,7 @@ pub(crate) fn tick(inner: &Arc<Inner>) {
     let mut state = inner.state();
     let ids = state.shares.expire();
     publish_all(&mut state, ids);
+    state.shares.tell_moved_tasks();
 }
 
 /// The daemon stops: every share ends and its guests hear it, and the engine closes.
@@ -1718,6 +1724,7 @@ mod tests {
             chat: VecDeque::new(),
             chat_rates: HashMap::new(),
             host_lines: 0,
+            tasks: Arc::default(),
             chat_count: 0,
             session_name: "address-form".into(),
             documents: None,
@@ -1841,6 +1848,89 @@ mod tests {
         assert!(queue.frames.try_recv().is_err(), "an update to an old entry stays hidden");
         shares.item(&key, &item("said-after", Some(150)), &ImageSources::new());
         assert!(matches!(queue.frames.try_recv(), Ok(Out::Msg(HostMsg::Row { row })) if row.id == "said-after"));
+    }
+
+    /// The titles of each list of tasks and the texts of each task the queue's writer would send now.
+    fn tasks_heard(queue: &mut gateway::Queue) -> (Vec<Vec<String>>, Vec<String>) {
+        let (mut lists, mut texts) = (Vec::new(), Vec::new());
+        while let Ok(frame) = queue.frames.try_recv() {
+            let Out::Tasks(tasks, frames) = frame else { continue };
+            for msg in frames.iter().filter_map(|frame| tasks.read(frame)) {
+                match msg {
+                    HostMsg::Tasks { tasks, .. } => lists.push(tasks.into_iter().map(|task| task.title).collect()),
+                    HostMsg::Task { text, .. } => texts.push(text),
+                    other => panic!("not about tasks: {other:?}"),
+                }
+            }
+        }
+        (lists, texts)
+    }
+
+    /// A state whose share `sh-1` of session `s-1` has one guest, and the task "Mine" of that session under an epic.
+    fn state_with_a_task(on: bool) -> (crate::State, String, gateway::Queue) {
+        use ktrlr_tasks::{ItemType, NewItem};
+        let (shares, _key, queue) = shares_with_a_late_guest();
+        let mut state = crate::State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), crate::RunStore::open_in_memory().unwrap());
+        state.shares = shares;
+        state.shares.hosted["sh-1"].tasks.switch(on);
+        let new = |kind, title: &str, parent_id, session: &str| NewItem {
+            kind,
+            title: title.into(),
+            desc: format!("text of {title}"),
+            parent_id,
+            repo: String::new(),
+            tags: Vec::new(),
+            session_id: session.into(),
+            props: Default::default(),
+        };
+        let (epic, _) = state.tasks.create(new(ItemType::Epic, "Epic", None, "")).unwrap();
+        let (mine, changes) = state.tasks.create(new(ItemType::Task, "Mine", Some(epic.id), "s-1")).unwrap();
+        crate::tasks::publish_changes(&mut state, changes);
+        (state, mine.id, queue)
+    }
+
+    fn write_task(state: &mut crate::State, id: &str, update: ktrlr_tasks::ItemUpdate) {
+        let (_, changes) = state.tasks.update(id, update).unwrap();
+        crate::tasks::publish_changes(state, changes);
+    }
+
+    #[test]
+    fn a_task_write_reaches_an_allowed_guest_at_the_next_tick_and_a_task_that_left_is_gone_at_once() {
+        let (mut state, mine, mut queue) = state_with_a_task(true);
+        assert_eq!(tasks_heard(&mut queue), Default::default(), "the timer sends, not the write");
+        state.shares.tell_moved_tasks();
+        assert_eq!(tasks_heard(&mut queue), (vec![vec!["Mine".to_owned()]], vec!["text of Mine".to_owned()]));
+
+        write_task(&mut state, &mine, ktrlr_tasks::ItemUpdate { desc: Some("new text".into()), ..Default::default() });
+        state.shares.tell_moved_tasks();
+        write_task(&mut state, &mine, ktrlr_tasks::ItemUpdate { session_id: Some(String::new()), ..Default::default() });
+        assert_eq!(tasks_heard(&mut queue), Default::default(), "the text that waited in the queue does not go out");
+        state.shares.hosted["sh-1"].tell_all_to(1);
+        assert_eq!(tasks_heard(&mut queue), (vec![Vec::new()], Vec::new()), "a guest let in before the tick hears of none");
+        state.shares.tell_moved_tasks();
+        assert_eq!(tasks_heard(&mut queue), (vec![Vec::new()], Vec::new()));
+        state.shares.tell_moved_tasks();
+        assert_eq!(tasks_heard(&mut queue), Default::default());
+    }
+
+    #[test]
+    fn only_a_guest_that_is_in_hears_of_tasks_and_only_while_they_are_on() {
+        for (on, guest) in [(false, ShareGuestState::Allowed), (true, ShareGuestState::Requesting), (true, ShareGuestState::Lost), (true, ShareGuestState::Removed)] {
+            let (mut state, _, mut queue) = state_with_a_task(on);
+            let hosted = state.shares.hosted.get_mut("sh-1").unwrap();
+            hosted.guests[0].state = guest;
+            hosted.tell_all_to(1);
+            state.shares.tell_moved_tasks();
+            assert_eq!(tasks_heard(&mut queue), Default::default(), "{on} {guest:?}");
+        }
+        let (mut state, ..) = state_with_a_task(true);
+        let parts = |state: &crate::State| match state.shares.hosted["sh-1"].about() {
+            HostMsg::About { parts, .. } => parts.contains(&::share::wire::SharePart::Tasks),
+            other => panic!("{other:?}"),
+        };
+        assert!(parts(&state));
+        state.shares.end("sh-1", ShareEndReason::Stopped);
+        assert!(!parts(&state) && !state.shares.hosted["sh-1"].tasks.on(), "the end drops the tasks");
     }
 
     fn with_image(mut item: Item, id: &str) -> Item {

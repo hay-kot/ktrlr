@@ -26,6 +26,7 @@ use tokio::time::{Instant, timeout};
 use super::Source;
 use super::documents::{self, Listed, SharedDocuments, list_frames};
 use super::images::{ImageCache, LinkImages, NOT_AVAILABLE, prepare};
+use super::tasks::{SharedTasks, TaskFrame};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
 pub(crate) const GUEST_QUEUE: usize = 256;
@@ -306,6 +307,25 @@ pub(crate) enum Out {
     },
     /// The list of documents, cut into frames by the writer too.
     Documents(Listed),
+    /// Frames about the tasks, which the writer reads when each one's turn comes.
+    Tasks(Arc<SharedTasks>, Vec<TaskFrame>),
+}
+
+/// A frame whose turn comes next.
+#[allow(clippy::large_enum_variant)]
+enum Due {
+    Msg(HostMsg),
+    Tasks(Arc<SharedTasks>, TaskFrame),
+}
+
+impl Due {
+    /// The frame to send now, or none for a task that is no longer shared.
+    fn read(self) -> Option<HostMsg> {
+        match self {
+            Due::Msg(msg) => Some(msg),
+            Due::Tasks(tasks, frame) => tasks.read(&frame),
+        }
+    }
 }
 
 /// What the daemon says to one guest, queued without waiting: a full queue marks the guest behind and the frame is dropped.
@@ -383,6 +403,10 @@ impl Outbox {
         if crate::lock(&self.documents_waiting).insert(id.to_owned()) {
             let _ = self.documents.send(id.to_owned());
         }
+    }
+
+    pub(crate) fn push_tasks(&self, tasks: Arc<SharedTasks>, frames: Vec<TaskFrame>) {
+        self.queue(Out::Tasks(tasks, frames));
     }
 
     /// Has the writer send image `id` after the frames queued so far, once per link. `source` is where its bytes are; none says the host
@@ -470,11 +494,12 @@ fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
     frames
 }
 
-fn frames_of(out: Out) -> Vec<HostMsg> {
+fn frames_of(out: Out) -> Vec<Due> {
     match out {
-        Out::Msg(msg) => vec![msg],
-        Out::Snapshot { rows, status } => snapshot_frames(rows, status),
-        Out::Documents(listed) => list_frames(&listed),
+        Out::Msg(msg) => vec![Due::Msg(msg)],
+        Out::Snapshot { rows, status } => snapshot_frames(rows, status).into_iter().map(Due::Msg).collect(),
+        Out::Documents(listed) => list_frames(&listed).into_iter().map(Due::Msg).collect(),
+        Out::Tasks(tasks, frames) => frames.into_iter().map(|frame| Due::Tasks(tasks.clone(), frame)).collect(),
     }
 }
 
@@ -533,7 +558,7 @@ async fn write_loop(
         // What the last round sent is out, so the next document may be read.
         drop(document_under_way.take());
         // Frames first: an image never goes ahead of a row or a snapshot queued before it, and a snapshot's images wait for all its frames.
-        let msgs = tokio::select! {
+        let due = tokio::select! {
             biased;
             last = &mut queue.last => {
                 finished = Some(last.ok().flatten());
@@ -551,9 +576,9 @@ async fn write_loop(
             Some(documents::Read { msg, sent }) = read.recv() => {
                 document_under_way = Some(sent);
                 // The documents can go off between the read and this moment.
-                if documents.as_ref().is_some_and(|documents| documents.may_send(&msg)) { vec![msg] } else { Vec::new() }
+                if documents.as_ref().is_some_and(|documents| documents.may_send(&msg)) { vec![Due::Msg(msg)] } else { Vec::new() }
             }
-            Some((id, outcome)) = prepared.recv() => vec![link_images.finish(&cache, id, outcome)],
+            Some((id, outcome)) = prepared.recv() => vec![Due::Msg(link_images.finish(&cache, id, outcome))],
             image = queue.images.recv() => match image {
                 Some((id, source)) => {
                     if link_images.claim(&id) {
@@ -564,7 +589,7 @@ async fn write_loop(
                 None => break 'frames,
             },
         };
-        for msg in msgs {
+        for msg in due.into_iter().filter_map(Due::read) {
             let may_list = || documents.as_ref().zip(listing.as_ref()).is_some_and(|(documents, listing)| documents.may_list(listing));
             if matches!(msg, HostMsg::Documents { .. }) && !may_list() {
                 break;
@@ -1314,6 +1339,17 @@ mod tests {
         assert_eq!(row_of(&sent, "sh-old").from, Some(RowFrom { guest: Some(GuestId(2)), name: "Alex".into() }));
         assert_eq!(row_of(&sent, "sh-new").from, Some(RowFrom { guest: None, name: "Alex".into() }), "guest 2 of a later share is someone else");
         assert_eq!(row_of(&Item { from: Some(MessageFrom { share: None, ..from("sh-old").unwrap() }), ..sent }, "sh-old").from.and_then(|f| f.guest), None);
+    }
+
+    #[test]
+    fn a_task_frame_that_names_nothing_any_more_is_skipped_and_the_frames_after_it_go_out() {
+        let rt = ShareRuntime::start().unwrap();
+        let mut wired = wired(&rt);
+        let outbox = start_with_images(&rt, &mut wired, ImageCache::default());
+        outbox.push_tasks(Arc::default(), vec![TaskFrame::List, TaskFrame::Task("k-1".into())]);
+        outbox.push(HostMsg::Status { status: Status { working: true } });
+        let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
+        assert_eq!(frame["type"], "status", "{frame}");
     }
 
     #[test]

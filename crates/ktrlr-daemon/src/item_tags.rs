@@ -79,7 +79,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
                 Change::Set(tags) => ItemUpdate { clear_tags: true, add_tags: tags.to_vec(), ..ItemUpdate::default() },
             };
             let (item, changes) = state.tasks.update(id, update).map_err(store_error)?;
-            publish_changes(&mut state.hub, changes);
+            publish_changes(&mut state, changes);
             Ok(TagsOut { kind, id: item.id, tags: item.tags })
         }
         TagKind::Inbox | TagKind::Folder => {

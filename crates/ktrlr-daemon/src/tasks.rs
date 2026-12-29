@@ -11,11 +11,16 @@ use ktrlr_kernel::Timestamp;
 use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter};
 
 use crate::errors::store_error;
-use crate::{Ctx, EventHub, Router};
+use crate::{Ctx, EventHub, Router, State};
 
 /// Publishes in the order the store reports. Callers hold the state lock, so a
-/// snapshot never falls between a write and its events.
-pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
+/// snapshot never falls between a write and its events. Every task write ends here, and the shares look at their tasks again.
+pub(crate) fn publish_changes(state: &mut State, changes: Vec<Change>) {
+    if changes.is_empty() {
+        return;
+    }
+    crate::share::tasks_changed(state);
+    let hub = &mut state.hub;
     for change in changes {
         let (kind, data) = match change {
             Change::Created(item) => ("task.created", serde_json::to_value(item)),
@@ -73,7 +78,7 @@ pub fn task_handlers(router: &mut Router) {
         };
         let tree = NewTree { item: root, reference: String::new(), blockers: Vec::new(), children };
         let (task, refs, changes) = ctx.state.tasks.create_tree(tree).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(TaskCreateOut { task, refs })
     });
 
@@ -117,13 +122,13 @@ pub fn task_handlers(router: &mut Router) {
             props: input.props,
         };
         let (item, changes) = ctx.state.tasks.update(&input.id, update).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(item)
     });
 
     router.bind::<TaskDelete>(|ctx, input| {
         let changes = ctx.state.tasks.delete(&input.id).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(TaskDeleteOut { id: input.id })
     });
 
@@ -137,7 +142,7 @@ pub fn task_handlers(router: &mut Router) {
         if !input.dry_run {
             for id in &deleted {
                 let changes = ctx.state.tasks.delete(id).map_err(store_error)?;
-                publish_changes(&mut ctx.state.hub, changes);
+                publish_changes(ctx.state, changes);
             }
         }
         Ok(TaskPruneOut { deleted, dry_run: input.dry_run })
@@ -145,19 +150,19 @@ pub fn task_handlers(router: &mut Router) {
 
     router.bind::<TaskArchive>(|ctx, input| {
         let (item, changes) = ctx.state.tasks.archive(&input.id).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(item)
     });
 
     router.bind::<TaskRestore>(|ctx, input| {
         let (item, changes) = ctx.state.tasks.restore(&input.id).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(item)
     });
 
     router.bind::<TaskComment>(|ctx, input| {
         let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(comment)
     });
 
@@ -190,7 +195,7 @@ pub fn task_handlers(router: &mut Router) {
         };
         let claim = ItemUpdate { status: Some(Status::InProgress), session_id: Some(caller.to_string()), ..ItemUpdate::default() };
         let (claimed, changes): (Item, _) = ctx.state.tasks.update(&item.id, claim).map_err(store_error)?;
-        publish_changes(&mut ctx.state.hub, changes);
+        publish_changes(ctx.state, changes);
         Ok(claimed)
     });
 }
@@ -236,7 +241,7 @@ pub(crate) fn archive_finished(inner: &crate::Inner) {
     let cutoff = Timestamp(Timestamp::now().0.saturating_sub(age));
     let mut state = inner.state();
     match state.tasks.archive_finished(cutoff) {
-        Ok(changes) => publish_changes(&mut state.hub, changes),
+        Ok(changes) => publish_changes(&mut state, changes),
         Err(e) => tracing::warn!(error = %e, "cannot archive finished tasks"),
     }
 }

@@ -320,6 +320,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             chat: std::collections::VecDeque::new(),
             chat_rates: std::collections::HashMap::new(),
             host_lines: 0,
+            tasks: Arc::default(),
             chat_count: 0,
             documents,
         },
