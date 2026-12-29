@@ -143,6 +143,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("notifications".into(), json!({ "unread": 0, "changed": 0 })),
         ("plugins".into(), json!({ "changed": 0 })),
         ("sharing".into(), json!({ "changed": 0 })),
+        ("needsYou".into(), json!({ "count": 0, "shown": false })),
         ("spaces".into(), json!([])),
         ("agents".into(), json!([])),
         ("terminals".into(), json!([])),
@@ -929,6 +930,20 @@ fn the_page_bar_bell_shows_the_badge_count(cx: &mut TestAppContext) {
         assert!(tree.contains("page-bell") && tree.contains("Notifications"), "the bell never goes away: {tree}");
         assert!(tree.contains("ktrlr.BarButton \"page-bell-button\"") && tree.contains("bell.svg"), "the bar's one counted button: {tree}");
         assert!(tree.contains(&format!("(\"count\", Number({unread}.0))")), "{unread}: {tree}");
+    }
+}
+
+/// t-h02p7efz: the Needs you button shows only while the app says so, and it can show with nothing to count.
+#[gpui::test]
+fn the_page_bar_shows_the_needs_you_button_when_the_app_says_so(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (count, shown) in [(0, false), (0, true), (3, true)] {
+        let mut values = fixture(true, json!({}), updates("current", "current"));
+        values.insert("needsYou".into(), json!({ "count": count, "shown": shown }));
+        let tree = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
+        assert_eq!(tree.contains("ktrlr.BarButton \"page-needs-you-button\"") && tree.contains("alert.svg"), shown, "{tree}");
+        assert_eq!(tree.contains("(\"count\", Number(3.0))"), count == 3, "{tree}");
     }
 }
 

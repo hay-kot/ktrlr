@@ -89,9 +89,6 @@ const WORKFLOW_SPACE_PREFIX: &str = "workflow:";
 
 const SHARED_SPACE_PREFIX: &str = "shared:";
 
-/// The one space the "Needs you" tab lives in, beside the sessions like an inbox's.
-pub const NEEDS_YOU_SPACE: &str = "needs-you:";
-
 /// The space an inbox's tab lives in, so it sits beside the sessions instead of inside whichever
 /// one is active. `inbox` is the inbox id, which already names its machine. Window view state like
 /// a page space: never a session, never in a machine's document.
@@ -134,8 +131,6 @@ pub fn window_space_kind(id: &str) -> Option<&'static str> {
         Some("inbox")
     } else if is_workflow_space(id) {
         Some("workflow")
-    } else if id == NEEDS_YOU_SPACE {
-        Some("needs-you")
     } else {
         None
     }
@@ -143,7 +138,7 @@ pub fn window_space_kind(id: &str) -> Option<&'static str> {
 
 /// A space that exists only in this window and is no session.
 pub fn is_window_space(id: &str) -> bool {
-    is_page_space(id) || is_inbox_space(id) || is_workflow_space(id) || is_shared_space(id) || id == NEEDS_YOU_SPACE
+    is_page_space(id) || is_inbox_space(id) || is_workflow_space(id) || is_shared_space(id)
 }
 
 impl Space {
@@ -447,8 +442,6 @@ impl Model {
                 "Workflow"
             } else if is_shared_space(space) {
                 "Shared"
-            } else if space == NEEDS_YOU_SPACE {
-                "Needs you"
             } else {
                 return false;
             };

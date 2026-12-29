@@ -1,15 +1,16 @@
-//! The "Needs you" view: every open question of every machine in one keyboard list, oldest first, each on the shared
-//! question card, and under them the agents that wait on something a card cannot answer. It only draws what the app
-//! already holds from the daemon (`ask.list` with its events, and the sessions).
+//! What the "Needs you" button opens: everything that waits for the person, on every machine, in one keyboard list. One question is
+//! open on the shared question card and the rest are rows, first what holds an agent or a guest up, then what does not block.
+//! It only draws what the app already holds from the daemon ([`daemon::needs_you`]).
 
 mod list;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
 
+pub use self::list::{Item, Kind, List, Sources};
 use crate::ask_card::{self, Call};
 use crate::daemon;
 use crate::question_card::{Place, QuestionCard, is_shift_tab};
@@ -18,12 +19,16 @@ use crate::settings::{color as c, z};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::{self, Button, ButtonKind, Load, tokens};
 
-pub const VIEW: &str = "needs-you";
+/// The id of the overlay that shows the view.
+pub const OVERLAY: &str = "needs-you";
+pub const WIDTH: f32 = 460.0;
+pub const MAX_HEIGHT: f32 = 640.0;
 
-const COLUMN_WIDTH: f32 = 680.0;
-const ROW_GAP: f32 = 16.0;
-const PART_GAP: f32 = 4.0;
+const EDGE: f32 = 12.0;
+const ROW_HEIGHT: f32 = 44.0;
+const ROW_GAP: f32 = 6.0;
 const LINE_GAP: f32 = 8.0;
+const EMPTY_HEIGHT: f32 = 140.0;
 
 /// Whether the ask's or agent's session can be gone to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,105 +42,26 @@ pub enum Session {
     Unlisted,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Ask {
-    pub ask: Value,
-    pub id: String,
-    pub name: String,
-    pub agent: Option<String>,
-    pub machine: String,
-    pub session: Session,
-    /// `nav.go`'s arguments, for an open session: with the agent while the session lists it.
-    pub target: Value,
-    /// Its machine did not answer, so the card shows what it said before.
-    pub unreachable: bool,
-}
-
-/// An agent that waits on something no card can answer: its own question tool or a permission.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Waiting {
-    pub session: String,
-    pub agent: String,
-    pub name: String,
-    pub machine: String,
-    pub words: Option<String>,
-    pub unreachable: bool,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     /// None before the first `ask.list` answered.
     pub read: Option<Result<(), String>>,
-    pub asks: Vec<Ask>,
-    pub waiting: Vec<Waiting>,
+    pub list: List,
+    /// The machines that did not answer, each with why.
     pub unreachable: Vec<(String, String)>,
 }
 
 impl Snapshot {
-    /// `asks` are the answerable ones, oldest first. `current` says whether a machine's session list is its own word.
-    pub fn build(read: Option<Result<(), String>>, unreachable: Vec<(String, String)>, asks: Vec<Value>, sessions: &BTreeMap<String, Value>, current: impl Fn(&str) -> bool) -> Snapshot {
-        let silent = |machine: &str| unreachable.iter().any(|(m, _)| m == machine);
-        let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let mut asked = HashSet::new();
-        let asks: Vec<Ask> = asks
-            .into_iter()
-            .filter_map(|ask| {
-                let id = text(&ask["id"])?;
-                let machine = daemon::machine_of(&ask).to_owned();
-                let session_id = text(&ask["session"]);
-                let item = session_id.as_ref().and_then(|s| sessions.get(s));
-                let agent = text(&ask["agent"]);
-                if let (Some(s), Some(a)) = (&session_id, agent.clone().or_else(|| item.and_then(agents::last_active))) {
-                    asked.insert((s.clone(), a));
-                }
-                let session = match (&session_id, item) {
-                    (None, _) => Session::None,
-                    (Some(_), Some(item)) if item["state"] == "stopped" => Session::Stopped,
-                    (Some(_), Some(_)) => Session::Open,
-                    (Some(_), None) if current(&machine) => Session::Gone,
-                    (Some(_), None) => Session::Unlisted,
-                };
-                let listed = item.and_then(|item| text(&item["name"])).or_else(|| text(&ask["session_name"]));
-                let name = match &session_id {
-                    Some(session_id) => listed.unwrap_or_else(|| session_id.clone()),
-                    None => listed.or_else(|| agent.clone()).unwrap_or_else(|| "Outside a session".to_owned()),
-                };
-                let agent = agent.filter(|a| session_id.is_some() || *a != name);
-                let target = match &agent {
-                    Some(agent) if item.is_some_and(|item| agents::named(item, agent).is_some()) => json!({ "session": session_id, "agent": agent }),
-                    _ => json!({ "session": session_id }),
-                };
-                Some(Ask { unreachable: silent(&machine), id, name, agent, machine, session, target, ask })
-            })
-            .collect();
-        let mut waiting = Vec::new();
-        for (session, item) in sessions.iter().filter(|(_, item)| item["state"] != "stopped") {
-            let machine = daemon::machine_of(item).to_owned();
-            for (agent, words) in blocked_agents(item) {
-                if !asked.contains(&(session.clone(), agent.clone())) {
-                    let unreachable = silent(&machine) || item["stale"] == true;
-                    let name = text(&item["name"]).unwrap_or_else(|| session.clone());
-                    waiting.push(Waiting { session: session.clone(), agent, name, machine: machine.clone(), words, unreachable });
-                }
-            }
-        }
-        Snapshot { read, asks, waiting, unreachable }
+    fn item(&self, key: &str) -> Option<&Item> {
+        self.list.items.iter().find(|item| item.key == key)
     }
 
-    fn read() -> Snapshot {
-        let (read, unreachable) = daemon::ask_list();
-        let asks = daemon::open_asks();
-        daemon::with_sessions(|s| Snapshot::build(read, unreachable, asks, &s.items, |machine| s.current(Some(machine))))
+    fn position(&self, key: &str) -> Option<usize> {
+        self.list.items.iter().position(|item| item.key == key)
     }
 
-    fn spans_machines(&self) -> bool {
-        let mut machines = self.asks.iter().map(|a| &a.machine).chain(self.waiting.iter().map(|w| &w.machine));
-        let first = machines.next();
-        machines.any(|m| Some(m) != first)
-    }
-
-    fn position(&self, ask: &str) -> Option<usize> {
-        self.asks.iter().position(|a| a.id == ask)
+    fn has_card(&self, key: &str) -> bool {
+        self.item(key).is_some_and(Item::has_card)
     }
 }
 
@@ -165,20 +91,24 @@ impl EventEmitter<NeedsYouEvent> for NeedsYouView {}
 pub struct NeedsYouView {
     snapshot: Snapshot,
     cards: HashMap<String, Entity<QuestionCard>>,
-    /// The one card the keys reach. None until the person picks again, after the armed ask left for a reason that was
-    /// not their answer: a key already on its way must not answer another question.
-    armed: Option<String>,
-    /// The first list was shown, after which only the person arms a card.
+    /// The one question that shows its card.
+    open: Option<String>,
+    /// The item the keys reach: the open card, or a row the arrows went to. None until the person picks again, after the item left
+    /// for a reason that was not their answer: a key already on its way must not answer another question.
+    at: Option<String>,
+    /// The first list was shown, after which only the person gives a card the keys.
     settled: bool,
-    /// Asks with a call from this view on its way, and those the daemon took.
+    /// Items with a call from this view on its way, and those the daemon took.
     flying: HashSet<String>,
     answered: HashSet<String>,
-    /// The armed ask left before the reply to its call did: what left and what to arm if the call went through.
+    /// Why the daemon refused what the person pressed on a row.
+    refused: HashMap<String, String>,
+    /// The item with the keys left before the reply to its call did: what left and what to open if the call went through.
     awaiting: Option<(String, Option<String>)>,
-    /// An ask `needs_you.open` named before it was listed.
-    wanted: Option<String>,
+    /// An ask `needs_you.open` named before it was listed, and whether a person named it.
+    wanted: Option<(String, bool)>,
     /// The person's typing lost its field with its card. The letters still to come are text, so they are no keys until the
-    /// person arms a card or presses Esc.
+    /// person picks an item or presses Esc.
     cut_off: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -193,14 +123,16 @@ impl Focusable for NeedsYouView {
 
 impl NeedsYouView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let watch = daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.apply(Snapshot::read(), window, cx));
+        let watch = daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.apply(daemon::needs_you(), window, cx));
         let mut view = NeedsYouView {
             snapshot: Snapshot::default(),
             cards: HashMap::new(),
-            armed: None,
+            open: None,
+            at: None,
             settled: false,
             flying: HashSet::new(),
             answered: HashSet::new(),
+            refused: HashMap::new(),
             awaiting: None,
             wanted: None,
             cut_off: false,
@@ -210,134 +142,222 @@ impl NeedsYouView {
         };
         // A test gives its own lists: the daemon's state is one per test process.
         if !cfg!(test) {
-            view.apply(Snapshot::read(), window, cx);
+            view.apply(daemon::needs_you(), window, cx);
         }
         view
+    }
+
+    /// The pop-over comes up. A person's click or key gives the open question the keys. One that a command opened waits for a click
+    /// or an arrow, since the person can be typing somewhere else.
+    pub fn shown(&mut self, person: bool, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            self.open = self.first_card();
+        }
+        let at = self.open.clone().filter(|_| person);
+        self.settled = !person || at.is_some() || self.snapshot.read.is_some();
+        self.go(at, cx);
+        self.cut_off = !person;
+        self.scroll_to(self.open.clone());
+    }
+
+    fn first_card(&self) -> Option<String> {
+        self.snapshot.list.items.iter().find(|item| item.has_card()).map(|item| item.key.clone())
     }
 
     pub fn apply(&mut self, next: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         if next == self.snapshot {
             return;
         }
-        let listed: HashSet<&str> = next.asks.iter().map(|a| a.id.as_str()).collect();
-        if let Some(armed) = self.armed.take_if(|armed| !listed.contains(armed.as_str())) {
-            let at = self.snapshot.position(&armed).unwrap_or_default();
-            let stays = |a: &&Ask| listed.contains(a.id.as_str());
-            let after = self.snapshot.asks.iter().skip(at + 1).find(stays);
-            let following = after.or_else(|| self.snapshot.asks.iter().take(at).rev().find(stays)).map(|a| a.id.clone());
-            if self.answered.contains(&armed) {
-                self.armed = following;
-            } else if self.flying.contains(&armed) {
-                self.awaiting = Some((armed, following));
-            }
-        }
-        // A field that goes with its card would leave the keyboard nowhere.
-        if let Some((left, _)) = self.cards.iter().find(|(id, card)| !listed.contains(id.as_str()) && card.read(cx).field_focused(window, cx)) {
+        let listed: HashSet<&str> = next.list.items.iter().map(|item| item.key.as_str()).collect();
+        let gone = |key: &String| !listed.contains(key.as_str());
+        // The last frame's elements still know who holds the keyboard. A field or button that goes with its item would leave it nowhere.
+        let typing = self.typing_in(window, cx).filter(|key| gone(key));
+        let held_by_gone = self.open.as_ref().is_some_and(gone) && self.typing_in(window, cx).is_none();
+        if typing.is_some() || held_by_gone && self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
+        }
+        if let Some(left) = &typing {
             // An answer the person sent from the field ended their typing.
             self.cut_off = !self.answered.contains(left) && !self.flying.contains(left);
         }
-        self.cards.retain(|id, _| listed.contains(id.as_str()));
-        self.answered.retain(|id| listed.contains(id.as_str()));
-        self.snapshot = next;
-        for ask in self.snapshot.asks.clone() {
-            if !self.cards.contains_key(&ask.id) {
-                let card = self.new_card(&ask.ask, cx);
-                self.cards.insert(ask.id, card);
+        let following = self.at.as_ref().filter(|at| gone(at)).map(|at| self.following(at, &listed));
+        self.open.take_if(|open| gone(open));
+        if let Some(following) = following
+            && let Some(left) = self.at.take()
+        {
+            if self.answered.contains(&left) {
+                self.open = self.open.take().or(following);
+                self.at = self.open.clone();
+            } else if self.flying.contains(&left) {
+                self.awaiting = Some((left, following));
             }
         }
-        if let Some(wanted) = self.wanted.take_if(|wanted| self.snapshot.position(wanted).is_some()) {
-            self.arm(Some(wanted), cx);
-            self.scroll_to_armed();
-        } else if !self.settled && self.wanted.is_none() {
-            self.armed = self.snapshot.asks.first().map(|a| a.id.clone());
+        self.cards.retain(|key, _| listed.contains(key.as_str()));
+        self.answered.retain(|key| listed.contains(key.as_str()));
+        self.refused.retain(|key, _| listed.contains(key.as_str()));
+        let was_empty = self.snapshot.list.items.is_empty();
+        self.snapshot = next;
+        for item in self.snapshot.list.items.clone() {
+            if !self.cards.contains_key(&item.key)
+                && let Some(card) = self.new_card(&item, cx)
+            {
+                self.cards.insert(item.key, card);
+            }
         }
-        self.settled |= !self.snapshot.asks.is_empty() || matches!(self.snapshot.read, Some(Ok(())));
-        self.mark_armed(cx);
+        if let Some((wanted, person)) = self.wanted.take_if(|(wanted, _)| self.snapshot.has_card(wanted)) {
+            self.unfold(wanted, person, cx);
+        } else if !self.settled && self.wanted.is_none() {
+            self.open = self.first_card();
+            self.at = self.open.clone();
+        }
+        if was_empty && self.open.is_none() {
+            self.open = self.first_card();
+        }
+        self.settled |= !self.snapshot.list.items.is_empty() || matches!(self.snapshot.read, Some(Ok(())));
+        self.mark_keyed(cx);
         cx.notify();
     }
 
-    fn new_card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
-        ask_card::card_of(ask, Place::List, cx, |this, card, call, cx| match call {
+    /// The question after `left` that stays, else the one before it. Never a row: a key on its way does nothing on a new card, but it
+    /// would press a row.
+    fn following(&self, left: &str, listed: &HashSet<&str>) -> Option<String> {
+        let at = self.snapshot.position(left)?;
+        let stays = |item: &&Item| item.has_card() && listed.contains(item.key.as_str());
+        let (before, after) = self.snapshot.list.items.split_at(at);
+        after.iter().skip(1).find(stays).or_else(|| before.iter().rev().find(stays)).map(|item| item.key.clone())
+    }
+
+    fn new_card(&mut self, item: &Item, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
+        let on_event = |this: &mut Self, card: Entity<QuestionCard>, call: Option<Call>, cx: &mut Context<Self>| match call {
             Some(call) => this.send(card, call, cx),
             None => cx.notify(),
-        })
+        };
+        match &item.kind {
+            Kind::Ask(ask) => Some(ask_card::card_of(ask, Place::List, cx, on_event)),
+            Kind::Question { request, tool } => Some(ask_card::tool_card_of(&item.key, request, tool, &item.target, cx, on_event)),
+            Kind::Permission { .. } | Kind::Elsewhere { .. } | Kind::Guest { .. } => None,
+        }
     }
 
     fn send(&mut self, card: Entity<QuestionCard>, call: Call, cx: &mut Context<Self>) {
-        let (ask, view) = (call.ask.clone(), cx.weak_entity());
+        let (key, view) = (call.ask.clone(), cx.weak_entity());
         let replied = {
-            let ask = ask.clone();
+            let key = key.clone();
             move |ok: bool, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| this.replied(&ask, ok, cx));
+                let _ = view.update(cx, |this, cx| this.replied(&key, ok, cx));
             }
         };
         if ask_card::send(card, call, cx, replied) {
-            self.flying.insert(ask);
+            self.flying.insert(key);
         }
     }
 
-    fn replied(&mut self, ask: &str, ok: bool, cx: &mut Context<Self>) {
-        self.flying.remove(ask);
-        if let Some((_, following)) = self.awaiting.take_if(|(left, _)| left == ask) {
-            if ok && self.armed.is_none() {
-                self.arm(following.filter(|id| self.snapshot.position(id).is_some()), cx);
-                self.scroll_to_armed();
-            }
-        } else if ok && self.snapshot.position(ask).is_some() {
-            self.answered.insert(ask.to_owned());
+    /// What a row's button sends. A refusal shows under the row. The list takes the keyboard back, since the button goes with its
+    /// row. After a key press nothing has the keys: a second Enter must not answer something else.
+    fn press(&mut self, key: &str, method: &'static str, params: Value, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if by_key {
+            self.go(None, cx);
         }
-    }
-
-    #[cfg(test)]
-    pub fn armed(&self) -> Option<&str> {
-        self.armed.as_deref()
-    }
-
-    fn arm(&mut self, ask: Option<String>, cx: &mut Context<Self>) {
-        self.armed = ask;
-        self.awaiting = None;
-        self.cut_off = false;
-        self.mark_armed(cx);
+        if self.answered.contains(key) {
+            return;
+        }
+        let (view, pressed) = (cx.weak_entity(), key.to_owned());
+        let sent = ask_card::send_call(Call { ask: key.to_owned(), method, params }, cx, move |reply, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let ok = reply.is_ok();
+                if let Err(why) = reply
+                    && this.snapshot.item(&pressed).is_some()
+                {
+                    this.refused.insert(pressed.clone(), why);
+                }
+                this.replied(&pressed, ok, cx);
+                cx.notify();
+            });
+        });
+        if sent {
+            self.refused.remove(key);
+            self.flying.insert(key.to_owned());
+        }
         cx.notify();
     }
 
-    fn mark_armed(&mut self, cx: &mut Context<Self>) {
-        for (id, card) in &self.cards {
-            let armed = self.armed.as_ref() == Some(id);
-            card.update(cx, |card, cx| card.set_armed(armed, cx));
+    fn replied(&mut self, key: &str, ok: bool, cx: &mut Context<Self>) {
+        self.flying.remove(key);
+        if let Some((_, following)) = self.awaiting.take_if(|(left, _)| left == key) {
+            if ok && self.at.is_none() {
+                let following = self.open.clone().or(following).filter(|key| self.snapshot.has_card(key));
+                self.go(following.clone(), cx);
+                self.scroll_to(following);
+            }
+        } else if ok && self.snapshot.item(key).is_some() {
+            self.answered.insert(key.to_owned());
         }
     }
 
-    fn scroll_to_armed(&self) {
-        if let Some(at) = self.armed.as_ref().and_then(|id| self.snapshot.position(id)) {
-            self.scroll.scroll_to_item(at);
+    /// The question whose card takes the keys.
+    #[cfg(test)]
+    pub fn armed(&self) -> Option<&str> {
+        self.at.as_deref().filter(|at| self.snapshot.has_card(at))
+    }
+
+    /// Gives an item the keys. A question opens, and a row leaves the open card as it is.
+    fn go(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if let Some(card) = key.as_ref().filter(|key| self.snapshot.has_card(key)) {
+            self.open = Some(card.clone());
+        }
+        self.at = key;
+        self.awaiting = None;
+        self.cut_off = false;
+        self.mark_keyed(cx);
+        cx.notify();
+    }
+
+    fn mark_keyed(&mut self, cx: &mut Context<Self>) {
+        for (key, card) in &self.cards {
+            let keyed = self.at.as_ref() == Some(key);
+            card.update(cx, |card, cx| card.set_armed(keyed, cx));
         }
     }
 
-    /// Arms the card of `ask`, now or once it is listed. False when the list was read and has no such ask.
-    pub fn focus_ask(&mut self, ask: &str, cx: &mut Context<Self>) -> bool {
+    fn scroll_to(&self, key: Option<String>) {
+        let Some(at) = key.and_then(|key| self.snapshot.position(&key)) else { return };
+        // A heading stands over each group.
+        let second = !self.snapshot.list.items[at].blocking && self.snapshot.list.blocking() > 0;
+        self.scroll.scroll_to_item(at + 1 + usize::from(second));
+    }
+
+    /// Opens the card of `ask`, now or once it is listed. False when the list was read and has no such ask.
+    pub fn show_ask(&mut self, ask: &str, person: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // The app keeps this machine's ids bare.
         let ask = ask.strip_prefix("local/").unwrap_or(ask);
-        if self.snapshot.position(ask).is_some() {
-            self.wanted = None;
-            self.arm(Some(ask.to_owned()), cx);
-            self.scroll_to_armed();
+        let person = person && self.typing_in(window, cx).is_none();
+        self.wanted = None;
+        if self.snapshot.has_card(ask) {
+            window.focus(&self.focus, cx);
+            self.unfold(ask.to_owned(), person, cx);
             return true;
         }
-        self.arm(None, cx);
+        self.go(None, cx);
         let read = matches!(self.snapshot.read, Some(Ok(())));
-        self.wanted = (!read).then(|| ask.to_owned());
+        self.wanted = (!read).then(|| (ask.to_owned(), person));
         !read
     }
 
-    fn move_armed(&mut self, key: NavKey, cx: &mut Context<Self>) {
-        let at = self.armed.as_ref().and_then(|id| self.snapshot.position(id));
-        if let Nav::Move(to) = list_nav::step(at, key, &list_nav::flat(self.snapshot.asks.len()), list_nav::PAGE, Edge::Clamp) {
+    fn unfold(&mut self, key: String, person: bool, cx: &mut Context<Self>) {
+        self.open = Some(key.clone());
+        self.go(Some(key.clone()).filter(|_| person), cx);
+        self.cut_off = !person;
+        self.scroll_to(Some(key));
+    }
+
+    fn step(&mut self, key: NavKey, cx: &mut Context<Self>) {
+        let at = self.at.as_ref().and_then(|at| self.snapshot.position(at));
+        if let Nav::Move(to) = list_nav::step(at, key, &list_nav::flat(self.snapshot.list.items.len()), list_nav::PAGE, Edge::Clamp) {
             self.wanted = None;
-            self.arm(self.snapshot.asks.get(to).map(|a| a.id.clone()), cx);
+            self.go(self.snapshot.list.items.get(to).map(|item| item.key.clone()), cx);
         }
-        self.scroll_to_armed();
+        self.scroll_to(self.at.clone());
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,7 +366,7 @@ impl NeedsYouView {
             self.cut_off = false;
             return self.leave_field(window, cx);
         }
-        // A text field or a button in a card has the keyboard.
+        // A text field or a button has the keyboard.
         if !self.focus.is_focused(window) {
             return;
         }
@@ -359,119 +379,260 @@ impl NeedsYouView {
                 key => list_nav::nav_key(key).filter(|key| !matches!(key, NavKey::Left | NavKey::Right)),
             };
             if let Some(key) = moved {
-                self.move_armed(key, cx);
+                self.step(key, cx);
                 cx.stop_propagation();
                 return;
             }
         }
-        let Some(card) = self.armed.as_ref().and_then(|id| self.cards.get(id)).cloned() else { return };
-        if card.update(cx, |card, cx| card.key(keystroke, window, cx)) {
+        let Some(item) = self.at.as_ref().and_then(|at| self.snapshot.item(at)) else { return };
+        if let Some(card) = self.cards.get(&item.key).cloned() {
+            if card.update(cx, |card, cx| card.key(keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        } else if keystroke.key == "enter" && !keystroke.modifiers.modified() {
+            if let Ok(target) = way_to(item) {
+                cx.emit(NeedsYouEvent::Open(target));
+            }
             cx.stop_propagation();
         }
     }
 
+    /// The question with a field that has the keyboard.
+    fn typing_in(&self, window: &Window, cx: &App) -> Option<String> {
+        self.cards.iter().find(|(_, card)| card.read(cx).field_focused(window, cx)).map(|(key, _)| key.clone())
+    }
+
     /// Esc in a card's field gives the keyboard back to the list. It sends nothing.
     fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let held = self.cards.iter().find(|(_, card)| card.read(cx).field_focused(window, cx)).map(|(id, _)| id.clone());
-        if held.is_some() {
-            self.arm(held, cx);
+        if let Some(held) = self.typing_in(window, cx) {
+            self.go(Some(held), cx);
             window.focus(&self.focus, cx);
             cx.stop_propagation();
         }
     }
 
-    /// The line over a card, and the whole of a waiting agent's row. `words` take the room left before Open.
-    #[allow(clippy::too_many_arguments)]
-    fn header(&self, id: SharedString, name: &str, agent: Option<&str>, machine: Option<&str>, age: Option<String>, words: Option<String>, open: Result<Value, String>, cx: &mut Context<Self>) -> Div {
+    /// A click on another item. A field in the card that folds would keep the keyboard out of sight.
+    fn pick(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = None;
+        if self.typing_in(window, cx).is_some_and(|held| held != key) {
+            window.focus(&self.focus, cx);
+        }
+        self.go(Some(key), cx);
+    }
+
+    fn open_button(&self, item: &Item, cx: &mut Context<Self>) -> Button {
+        let button = Button::new(format!("needs-you-open-{}", item.key), "Open", ButtonKind::Secondary).compact().tab_stop();
+        match way_to(item) {
+            Ok(target) => button.on_click(cx.listener(move |_, _, _, cx| cx.emit(NeedsYouEvent::Open(target.clone())))),
+            Err(why) => button.disabled(true).tip(why),
+        }
+    }
+
+    /// The open question: who asks over its card.
+    fn open_item(&self, item: &Item, card: Entity<QuestionCard>, spans: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = match item.session {
+            Session::Stopped => format!("{}, stopped", item.name),
+            Session::Gone => format!("{}, gone", item.name),
+            _ => item.name.clone(),
+        };
         let detail = |text: String| div().flex_none().child(text);
-        let mut line = div()
+        let header = div()
             .flex()
             .items_center()
             .gap(z(LINE_GAP))
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("muted"))
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(name.to_owned()));
-        if let Some(agent) = agent {
-            line = line.child(detail(agent.to_owned()));
-        }
-        if let Some(machine) = machine {
-            line = line.child(detail(crate::new_session::machine_label(machine).into()));
-        }
-        if let Some(age) = age {
-            line = line.child(detail(age).text_color(c("dim")));
-        }
-        let button = Button::new(id, "Open", ButtonKind::Secondary).compact().tab_stop();
-        let button = match open {
-            Ok(args) => button.on_click(cx.listener(move |_, _, _, cx| cx.emit(NeedsYouEvent::Open(args.clone())))),
-            Err(why) => button.disabled(true).tip(why),
-        };
-        line.child(div().flex_1().min_w_0().truncate().text_color(c("dim")).children(words)).child(button)
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(name))
+            .children(item.agent.clone().map(detail))
+            .children(machine_of(item, spans).map(detail))
+            .children(age_of(item).map(detail))
+            .child(div().flex_1())
+            .child(self.open_button(item, cx));
+        let key = item.key.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(ROW_GAP))
+            .when(item.unreachable, |d| d.opacity(tokens::fade::INACTIVE))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("needs-you-card-{key}")
+            })
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                this.wanted = None;
+                this.go(Some(key.clone()), cx);
+            }))
+            .child(header)
+            .child(card)
+            .into_any_element()
     }
 
-    fn ask_row(&self, ask: &Ask, spans: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let card = self.cards.get(&ask.id)?.clone();
-        let name = match ask.session {
-            Session::Stopped => format!("{}, stopped", ask.name),
-            Session::Gone => format!("{}, gone", ask.name),
-            _ => ask.name.clone(),
+    fn row(&self, item: &Item, spans: bool, cx: &mut Context<Self>) -> AnyElement {
+        let key = item.key.clone();
+        let who = match &item.kind {
+            Kind::Guest { check, .. } => vec!["Sharing".to_owned(), if check.is_empty() { String::new() } else { format!("Words: {check}") }],
+            _ => vec![item.name.clone(), item.agent.clone().unwrap_or_default()],
         };
-        let open = match ask.session {
-            Session::Open => Ok(ask.target.clone()),
-            Session::None => Err("This question is not from a session".to_owned()),
-            Session::Stopped => Err("The session is stopped".to_owned()),
-            Session::Gone => Err("The session no longer exists".to_owned()),
-            Session::Unlisted => Err(format!("{} has not listed its sessions", crate::new_session::machine_label(&ask.machine))),
-        };
-        let age = ask.ask["created_at"].as_str().map(ui::time::ago);
-        let machine = spans.then_some(ask.machine.as_str());
-        let header = self.header(format!("needs-you-open-{}", ask.id).into(), &name, ask.agent.as_deref(), machine, age, None, open, cx);
-        let id = ask.id.clone();
-        let selector = format!("needs-you-ask-{id}");
-        Some(row(ask.unreachable, header.into_any_element(), Some(card.into_any_element())).debug_selector(move || selector).capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-            this.wanted = None;
-            this.arm(Some(id.clone()), cx);
-        })))
+        let about = who.into_iter().chain(machine_of(item, spans)).chain(age_of(item)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        // What the person allows here shows whole.
+        let whole = matches!(item.kind, Kind::Permission { .. } | Kind::Guest { .. });
+        let words = div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(item.words());
+        let words = if whole { words.whitespace_normal() } else { words.truncate() };
+        let text = div().flex_1().min_w_0().child(words).child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(about));
+        let row = div()
+            .id(SharedString::from(format!("needs-you-row-{key}")))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("needs-you-row-{key}")
+            })
+            .flex()
+            .items_center()
+            .gap(z(LINE_GAP))
+            .w_full()
+            .min_h(z(ROW_HEIGHT))
+            .px(z(10.0))
+            .py(z(ROW_GAP))
+            .rounded(z(tokens::radius::LG))
+            .border_1()
+            .border_color(c("border"))
+            .overflow_hidden()
+            .bg(c("surface"))
+            .cursor_pointer()
+            .hover(|row| row.bg(c("hover")))
+            .when(item.unreachable, |d| d.opacity(tokens::fade::INACTIVE));
+        let row = if self.at.as_ref() == Some(&key) { ui::keyboard_focus(row) } else { row };
+        let target = way_to(item).ok();
+        let row = row.on_click(cx.listener({
+            let (key, has_card) = (key.clone(), item.has_card());
+            move |this, _, window, cx| match &target {
+                _ if has_card => this.pick(key.clone(), window, cx),
+                Some(target) => cx.emit(NeedsYouEvent::Open(target.clone())),
+                None => {}
+            }
+        }));
+        let row = row.child(text).child(self.actions(item, cx));
+        let refused = self.refused.get(&key).map(|why| {
+            div()
+                .debug_selector({
+                    let key = key.clone();
+                    move || format!("needs-you-refused-{key}")
+                })
+                .px(z(10.0))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(ui::danger())
+                .whitespace_normal()
+                .child(why.clone())
+        });
+        div().flex().flex_col().gap(z(ROW_GAP)).child(row).children(refused).into_any_element()
     }
 
-    fn waiting_row(&self, waiting: &Waiting, spans: bool, cx: &mut Context<Self>) -> Div {
-        let key = format!("{}-{}", waiting.session, waiting.agent);
-        let open = Ok(json!({ "session": waiting.session, "agent": waiting.agent }));
-        let machine = spans.then_some(waiting.machine.as_str());
-        let words = waiting.words.as_deref().map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "));
-        let header = self.header(format!("needs-you-open-{key}").into(), &waiting.name, Some(&waiting.agent), machine, None, words, open, cx);
-        row(waiting.unreachable, header.into_any_element(), None).debug_selector(move || format!("needs-you-waiting-{key}"))
+    fn actions(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let pair = |no: &'static str, yes: &'static str, answer: &dyn Fn(bool) -> (&'static str, Value)| {
+            let button = |label: &'static str, allow: bool| {
+                let (method, params) = answer(allow);
+                let key = item.key.clone();
+                let busy = ask_card::sending(&key, cx) || self.answered.contains(&key);
+                Button::new(format!("needs-you-{}-{key}", if allow { "allow" } else { "decline" }), label, ButtonKind::Secondary)
+                    .compact()
+                    .tab_stop()
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.press(&key, method, params.clone(), matches!(event, ClickEvent::Keyboard(_)), window, cx)))
+            };
+            vec![button(no, false), button(yes, true)]
+        };
+        let buttons = match &item.kind {
+            Kind::Ask(_) | Kind::Question { .. } => return ui::icon(ui::Icon::ChevronRight, ui::sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
+            Kind::Permission { request, .. } => pair("Decline", "Allow", &|allow| ("conversation.answer", ask_card::to_agent(&item.target, json!({ "request": request, "allow": allow })))),
+            Kind::Guest { share, guest, .. } => pair("Deny", "Allow", &|allow| (if allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }))),
+            Kind::Elsewhere { .. } => vec![self.open_button(item, cx)],
+        };
+        // A click on a button is its own: the row under it opens the session.
+        let own = SharedString::from(format!("needs-you-actions-{}", item.key));
+        div().id(own).flex().flex_none().gap(z(ROW_GAP)).on_click(|_, _, cx| cx.stop_propagation()).children(buttons).into_any_element()
     }
 }
 
-/// One entry of the list, centred in a column of a readable width.
-fn row(unreachable: bool, header: AnyElement, body: Option<AnyElement>) -> Div {
-    let column = div().flex().flex_col().w_full().min_w_0().max_w(z(COLUMN_WIDTH)).gap(z(PART_GAP)).when(unreachable, |d| d.opacity(tokens::fade::INACTIVE)).child(header).children(body);
-    div().flex().justify_center().w_full().px(z(ROW_GAP)).pt(z(ROW_GAP)).child(column)
+/// `nav.go`'s arguments for an item, or why nothing can be opened.
+fn way_to(item: &Item) -> Result<Value, String> {
+    match item.session {
+        Session::Open => Ok(item.target.clone()),
+        Session::None => Err("This question is not from a session".to_owned()),
+        Session::Stopped => Err("The session is stopped".to_owned()),
+        Session::Gone => Err("The session no longer exists".to_owned()),
+        Session::Unlisted => Err(format!("{} has not listed its sessions", crate::new_session::machine_label(&item.machine))),
+    }
+}
+
+fn machine_of(item: &Item, spans: bool) -> Option<String> {
+    spans.then(|| crate::new_session::machine_label(&item.machine).to_string())
+}
+
+fn age_of(item: &Item) -> Option<String> {
+    item.at.map(ui::time::ago_ms)
+}
+
+/// "2 waiting, 1 not blocking", beside the title.
+fn summary(list: &List) -> String {
+    let (waiting, later) = (list.blocking(), list.count() - list.blocking());
+    let part = |count: usize, words: &str| (count > 0).then(|| format!("{count} {words}"));
+    [part(waiting, "waiting"), part(later, "not blocking")].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 impl Render for NeedsYouView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let spans = self.snapshot.spans_machines();
+        let spans = self.snapshot.list.spans_machines();
         let load = match &self.snapshot.read {
             None => Load::Loading,
             Some(Ok(())) => Load::Ready(()),
             Some(Err(e)) => Load::Failed(e.clone().into()),
         };
-        let nothing = self.snapshot.asks.is_empty() && self.snapshot.waiting.is_empty();
-        let body = if nothing {
-            match load {
+        let body = if self.snapshot.list.items.is_empty() {
+            let note = match load {
                 Load::Ready(()) => ui::empty_state("Nothing needs you", Some("Questions from your agents show up here.".into())).debug_selector(|| "needs-you-empty".into()).into_any_element(),
                 load => div().size_full().children(ui::load_note("needs-you-load", &load, |_| false, "", ui::load::Place::Pane)).into_any_element(),
-            }
+            };
+            div().h(z(EMPTY_HEIGHT)).child(note).into_any_element()
         } else {
-            let mut rows: Vec<AnyElement> = self.snapshot.asks.iter().filter_map(|ask| Some(self.ask_row(ask, spans, cx)?.into_any_element())).collect();
-            rows.extend(self.snapshot.waiting.iter().map(|w| self.waiting_row(w, spans, cx).into_any_element()));
-            // After the asks, so a row's place in the list stays its ask's.
-            if self.snapshot.asks.is_empty() && matches!(load, Load::Failed(_)) {
+            let heading = |words: &'static str| ui::section_label(words).flex_none().pt(z(LINE_GAP)).font_weight(FontWeight::SEMIBOLD).into_any_element();
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for (at, item) in self.snapshot.list.items.iter().enumerate() {
+                if at == 0 || self.snapshot.list.items[at - 1].blocking != item.blocking {
+                    rows.push(heading(if item.blocking { "Waiting for you" } else { "Not blocking" }));
+                }
+                let open = self.cards.get(&item.key).filter(|_| self.open.as_ref() == Some(&item.key));
+                rows.push(match open {
+                    Some(card) => self.open_item(item, card.clone(), spans, cx),
+                    None => self.row(item, spans, cx),
+                });
+            }
+            // After the items, so a place in the list stays its item's.
+            if matches!(load, Load::Failed(_)) {
                 rows.extend(ui::load_note("needs-you-load", &load, |_| false, "", ui::load::Place::List));
             }
-            div().id("needs-you-list").size_full().overflow_y_scroll().track_scroll(&self.scroll).pb(z(ROW_GAP)).children(rows).into_any_element()
+            div()
+                .id("needs-you-list")
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
+                .gap(z(ROW_GAP))
+                .px(z(EDGE))
+                .pb(z(EDGE))
+                .children(rows.into_iter().map(|row| div().flex_none().w_full().child(row)))
+                .into_any_element()
         };
+        let title = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(LINE_GAP))
+            .h(z(ui::shell::BAR))
+            .px(z(EDGE))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("Needs you"))
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(summary(&self.snapshot.list)));
         let lines = self.snapshot.unreachable.iter().map(|(machine, why)| ui::connection_strip::line(&crate::new_session::machine_label(machine), why)).collect();
         div()
             .debug_selector(|| "needs-you".into())
@@ -479,10 +640,12 @@ impl Render for NeedsYouView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| this.leave_field(window, cx)))
-            .size_full()
+            .w_full()
+            .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(body))
+            .child(title)
+            .child(body)
             .children(ui::connection_strip::strip("needs-you-connection", lines))
     }
 }
@@ -490,8 +653,10 @@ impl Render for NeedsYouView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Ask, NeedsYouEvent, NeedsYouView, Session, Snapshot};
+    use super::{Item, Kind, List, NeedsYouEvent, NeedsYouView, Session, Snapshot, Sources, summary};
     use crate::ask_card;
+    use crate::open_requests::OpenRequests;
+    use crate::sharing::Shares;
     use gpui::{AppContext as _, Entity, Focusable as _, VisualTestContext};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -517,7 +682,48 @@ mod tests {
     }
 
     fn snapshot(asks: Vec<Value>) -> Snapshot {
-        Snapshot::build(Some(Ok(())), Vec::new(), asks, &sessions(), |_| true)
+        built(asks, &sessions(), &OpenRequests::default(), &Shares::default(), &[], |_| true)
+    }
+
+    fn built(asks: Vec<Value>, sessions: &BTreeMap<String, Value>, requests: &OpenRequests, shares: &Shares, unreachable: &[(String, String)], current: impl Fn(&str) -> bool) -> Snapshot {
+        Snapshot { read: Some(Ok(())), list: List::build(Sources { asks, sessions, requests, shares, unreachable }, current), unreachable: unreachable.to_vec() }
+    }
+
+    /// One question, a command that needs a yes, a terminal's prompt, a guest and a question that does not block, in that order.
+    fn every_kind() -> Snapshot {
+        let agent = |name: &str, view: &str, status: &str| json!({ "name": name, "view": view, "state": "running", "status": status });
+        let agents = json!([agent("claude", "conversation", "blocked"), agent("codex", "terminal", "blocked"), agent("pi", "terminal", "idle")]);
+        let sessions = BTreeMap::from([("s-1".to_owned(), json!({ "id": "s-1", "name": "api", "state": "active", "agents": agents }))]);
+        let mut requests = OpenRequests::default();
+        let tool = |name: &str, request: &str, input: Value| json!({ "id": request, "started_at": 1, "tool": { "name": name, "status": "asking", "request": request, "input": input } });
+        let question = json!({ "questions": [{ "question": "Which version?", "options": [{ "label": "Latest" }, { "label": "2.4" }] }] });
+        let items = json!({ "items": [tool("AskUserQuestion", "r1", question), tool("Bash", "r2", json!({ "command": "git push" }))] });
+        requests.apply(&("s-1".into(), "claude".into()), "conversation.changed", &items);
+        let mut shares = Shares::default();
+        shares.apply(&json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live",
+            "guests": [{ "id": 2, "name": "Sam", "state": "requesting", "role": "viewer", "words": ["amber", "tiger"] }] }));
+        let mut later = ask("later", Some("s-1"), "pi");
+        later["nonblocking"] = true.into();
+        built(vec![later], &sessions, &requests, &shares, &[], |_| true)
+    }
+
+    fn without(from: &Snapshot, key: &str) -> Snapshot {
+        let mut next = from.clone();
+        next.list.items.retain(|item| item.key != key);
+        next
+    }
+
+    fn opened(view: &Entity<NeedsYouView>, cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::RefCell<Vec<Value>>> {
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &NeedsYouEvent, _| {
+                let NeedsYouEvent::Open(args) = event;
+                seen.borrow_mut().push(args.clone());
+            })
+            .detach();
+        });
+        opened
     }
 
     fn three() -> Snapshot {
@@ -574,12 +780,12 @@ mod tests {
     #[gpui::test]
     fn asks_keep_their_order_and_name_machines_only_when_they_differ(cx: &mut gpui::TestAppContext) {
         let one = snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("a2", Some("s-1"), "pi")]);
-        assert!(!one.spans_machines());
+        assert!(!one.list.spans_machines());
         let two = snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("box/a9", Some("box/s-9"), "pi")]);
-        assert!(two.spans_machines());
-        assert_eq!(two.asks.iter().map(|a| (a.id.as_str(), a.machine.as_str())).collect::<Vec<_>>(), [("a1", "local"), ("box/a9", "box")]);
+        assert!(two.list.spans_machines());
+        assert_eq!(two.list.items.iter().map(|a| (a.key.as_str(), a.machine.as_str())).collect::<Vec<_>>(), [("a1", "local"), ("box/a9", "box")]);
         let (view, cx) = show(cx, two);
-        let (first, second) = (cx.debug_bounds("needs-you-ask-a1").unwrap(), cx.debug_bounds("needs-you-ask-box/a9").unwrap());
+        let (first, second) = (cx.debug_bounds("needs-you-card-a1").unwrap(), cx.debug_bounds("needs-you-row-box/a9").unwrap());
         assert!(first.bottom() <= second.top(), "oldest first");
         assert_eq!(armed(&view, cx).as_deref(), Some("a1"));
     }
@@ -693,7 +899,7 @@ mod tests {
         let (view, cx) = show(cx, three());
         apply(&view, cx, snapshot(vec![ask("a2", Some("s-1"), "pi"), ask("a3", Some("s-1"), "codex")]));
         assert_eq!(armed(&view, cx), None);
-        click(cx, "question-text-a3");
+        click(cx, "needs-you-row-a3");
         assert_eq!(armed(&view, cx).as_deref(), Some("a3"));
         press(cx, "2");
         assert_eq!(picks(&view, cx, "a3"), ["JSON column"]);
@@ -753,9 +959,7 @@ mod tests {
         press(cx, "3");
         cx.simulate_input("a view");
         redraw(cx);
-        let mut more = three();
-        more.asks.push(snapshot(vec![ask("a4", Some("s-1"), "claude")]).asks.remove(0));
-        apply(&view, cx, more);
+        apply(&view, cx, snapshot(["a1", "a2", "a3", "a4"].map(|id| ask(id, Some("s-1"), "claude")).to_vec()));
         assert_eq!(picks(&view, cx, "a1"), ["a view"]);
     }
 
@@ -784,10 +988,10 @@ mod tests {
         let mut gone = ask("a2", Some("s-9"), "claude");
         gone["session_name"] = "old-work".into();
         let asks = vec![ask("a1", Some("s-2"), "claude"), gone, ask("a3", None, "pi"), ask("box/a4", Some("box/s-1"), "pi")];
-        let built = Snapshot::build(Some(Ok(())), Vec::new(), asks, &sessions(), |machine| machine == "local");
-        let read = |a: &Ask| (a.name.clone(), a.agent.clone(), a.session);
+        let built = built(asks, &sessions(), &OpenRequests::default(), &Shares::default(), &[], |machine| machine == "local");
+        let read = |a: &Item| (a.name.clone(), a.agent.clone(), a.session);
         assert_eq!(
-            built.asks.iter().map(read).collect::<Vec<_>>(),
+            built.list.items.iter().map(read).collect::<Vec<_>>(),
             [
                 ("fix-login".to_owned(), Some("claude".to_owned()), Session::Stopped),
                 ("old-work".to_owned(), Some("claude".to_owned()), Session::Gone),
@@ -800,47 +1004,29 @@ mod tests {
     #[test]
     fn open_names_the_agent_while_its_session_lists_it() {
         let built = snapshot(vec![ask("a1", Some("s-1"), "claude"), ask("a2", Some("s-1"), "pi")]);
-        assert_eq!(built.asks.iter().map(|a| a.target.clone()).collect::<Vec<_>>(), [json!({"session": "s-1", "agent": "claude"}), json!({"session": "s-1"})]);
+        assert_eq!(built.list.items.iter().map(|a| a.target.clone()).collect::<Vec<_>>(), [json!({"session": "s-1", "agent": "claude"}), json!({"session": "s-1"})]);
     }
 
     #[gpui::test]
     fn open_goes_to_a_live_session_only_and_a_stopped_ones_ask_is_still_answerable(cx: &mut gpui::TestAppContext) {
         let (view, cx) = show(cx, snapshot(vec![ask("a1", Some("s-2"), "claude"), ask("a2", Some("s-1"), "pi")]));
-        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen = opened.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&view, move |_, event: &NeedsYouEvent, _| {
-                let NeedsYouEvent::Open(args) = event;
-                seen.borrow_mut().push(args.clone());
-            })
-            .detach();
-        });
+        let opened = opened(&view, cx);
         click(cx, "needs-you-open-a1");
         assert!(opened.borrow().is_empty());
+        click(cx, "needs-you-row-a2");
         click(cx, "needs-you-open-a2");
         assert_eq!(opened.borrow().as_slice(), [json!({"session": "s-1"})]);
+        click(cx, "needs-you-row-a1");
         click(cx, "question-option-a1-0-0");
         click(cx, "question-answer-a1");
         assert_eq!(sent(cx), [answered("a1", "Join table")]);
     }
 
     #[test]
-    fn a_blocked_agent_has_a_row_until_it_has_an_ask() {
+    fn a_stopped_session_waits_on_nothing() {
         let mut sessions = sessions();
-        sessions.get_mut("s-1").unwrap()["agents"] = json!([
-            {"name": "claude", "view": "conversation", "state": "running", "status": "blocked", "question": "Run rm -rf target?"},
-            {"name": "pi", "view": "terminal", "state": "running", "status": "working"},
-        ]);
         sessions.get_mut("s-2").unwrap()["agents"][0]["status"] = "blocked".into();
-        let build = |asks| Snapshot::build(Some(Ok(())), Vec::new(), asks, &sessions, |_| true);
-        let rows = build(Vec::new()).waiting;
-        assert_eq!(
-            rows.iter().map(|w| (w.name.as_str(), w.agent.as_str(), w.words.as_deref())).collect::<Vec<_>>(),
-            [("api", "claude", Some("Run rm -rf target?"))],
-            "a stopped session waits on nothing"
-        );
-        assert!(build(vec![ask("a1", Some("s-1"), "claude")]).waiting.is_empty());
-        assert_eq!(build(vec![ask("a1", Some("s-1"), "pi")]).waiting.len(), 1, "another agent's ask");
+        assert!(built(Vec::new(), &sessions, &OpenRequests::default(), &Shares::default(), &[], |_| true).list.items.is_empty());
     }
 
     #[gpui::test]
@@ -848,8 +1034,8 @@ mod tests {
         let (view, cx) = show(cx, snapshot(Vec::new()));
         assert!(cx.debug_bounds("needs-you-empty").is_some() && cx.debug_bounds("needs-you-connection").is_none());
         let silent = vec![("box".to_owned(), "box did not answer in time".to_owned())];
-        let built = Snapshot::build(Some(Ok(())), silent, vec![ask("box/a1", Some("box/s-1"), "pi")], &sessions(), |_| false);
-        assert!(built.asks[0].unreachable);
+        let built = built(vec![ask("box/a1", Some("box/s-1"), "pi")], &sessions(), &OpenRequests::default(), &Shares::default(), &silent, |_| false);
+        assert!(built.list.items[0].unreachable);
         apply(&view, cx, built);
         assert!(cx.debug_bounds("needs-you-connection").is_some() && cx.debug_bounds("question-card-box/a1").is_some());
         apply(&view, cx, Snapshot { read: Some(Err("no daemon".into())), ..Snapshot::default() });
@@ -859,9 +1045,93 @@ mod tests {
     #[gpui::test]
     fn an_ask_named_before_it_is_listed_is_armed_when_it_shows(cx: &mut gpui::TestAppContext) {
         let (view, cx) = show(cx, Snapshot::default());
-        assert!(view.update(cx, |view, cx| view.focus_ask("local/a2", cx)));
+        let named = |cx: &mut VisualTestContext, ask: &str| view.update_in(cx, |view, window, cx| view.show_ask(ask, true, window, cx));
+        assert!(named(cx, "local/a2"));
         apply(&view, cx, three());
         assert_eq!(armed(&view, cx).as_deref(), Some("a2"));
-        assert!(!view.update(cx, |view, cx| view.focus_ask("nope", cx)));
+        assert!(!named(cx, "nope"));
+    }
+
+    #[gpui::test]
+    fn one_question_is_open_and_the_rest_are_rows_in_two_groups(cx: &mut gpui::TestAppContext) {
+        let all = every_kind();
+        assert_eq!(summary(&all.list), "4 waiting, 1 not blocking");
+        assert!(matches!(&all.list.items[3].kind, Kind::Guest { check, .. } if check == "amber-tiger"));
+        let (view, cx) = show(cx, all);
+        assert_eq!(armed(&view, cx).as_deref(), Some("request/s-1/claude/r1"));
+        for row in ["needs-you-row-request/s-1/claude/r2", "needs-you-row-agent/s-1/codex", "needs-you-row-guest/local/sh-1/2", "needs-you-row-later"] {
+            assert!(cx.debug_bounds(row).is_some(), "{row}");
+        }
+        click(cx, "needs-you-row-later");
+        assert!(cx.debug_bounds("needs-you-card-later").is_some() && cx.debug_bounds("needs-you-row-request/s-1/claude/r1").is_some());
+    }
+
+    #[gpui::test]
+    fn an_agents_own_question_is_answered_in_its_conversation(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, every_kind());
+        press(cx, "2 enter");
+        assert_eq!(sent(cx), [("conversation.answer", json!({ "session": "s-1", "agent": "claude", "request": "r1", "answers": { "Which version?": ["2.4"] } }))]);
+        apply(&view, cx, without(&every_kind(), "request/s-1/claude/r1"));
+        assert_eq!(armed(&view, cx).as_deref(), Some("later"), "the next question, never a row");
+    }
+
+    #[gpui::test]
+    fn a_row_answers_only_with_its_own_buttons(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, every_kind());
+        let opened = opened(&view, cx);
+        press(cx, "down");
+        assert_eq!(armed(&view, cx), None);
+        press(cx, "1 y a space");
+        assert!(sent(cx).is_empty() && opened.borrow().is_empty());
+        assert!(cx.debug_bounds("needs-you-card-request/s-1/claude/r1").is_some(), "the open question stays as it is");
+        assert!(picks(&view, cx, "request/s-1/claude/r1").is_empty());
+        press(cx, "enter");
+        assert_eq!(opened.borrow().as_slice(), [json!({ "session": "s-1", "agent": "claude" })]);
+
+        click(cx, "needs-you-allow-request/s-1/claude/r2");
+        click(cx, "needs-you-decline-guest/local/sh-1/2");
+        let answer = json!({ "session": "s-1", "agent": "claude", "request": "r2", "allow": true });
+        assert_eq!(sent(cx), [("conversation.answer", answer), ("share.deny", json!({ "share": "local/sh-1", "guest": 2 }))]);
+        assert_eq!(opened.borrow().len(), 1, "a button opens nothing");
+    }
+
+    #[gpui::test]
+    fn a_refused_row_says_why_and_can_be_pressed_again(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = show(cx, every_kind());
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        let allow = "needs-you-allow-request/s-1/claude/r2";
+        click(cx, allow);
+        click(cx, allow);
+        assert_eq!(sent(cx).len(), 1, "one call at a time");
+        cx.update(|_, cx| ask_card::reply_for_test("request/s-1/claude/r2", Err("the daemon is away".into()), cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("needs-you-refused-request/s-1/claude/r2").is_some());
+        click(cx, allow);
+        assert_eq!(sent(cx).len(), 1);
+        assert!(cx.debug_bounds("needs-you-refused-request/s-1/claude/r2").is_none());
+    }
+
+    #[gpui::test]
+    fn the_keyboard_stays_in_the_list_when_the_pressed_row_goes(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, every_kind());
+        click(cx, "needs-you-allow-request/s-1/claude/r2");
+        apply(&view, cx, without(&every_kind(), "request/s-1/claude/r2"));
+        assert!(cx.update(|window, cx| view.focus_handle(cx).contains_focused(window, cx)));
+        assert_eq!(armed(&view, cx).as_deref(), Some("request/s-1/claude/r1"), "the open question keeps its keys");
+        press(cx, "1");
+        assert_eq!(view.read_with(cx, |view, cx| view.cards["request/s-1/claude/r1"].read(cx).answers(cx).merged().len()), 1);
+    }
+
+    #[gpui::test]
+    fn a_list_a_command_opened_takes_no_key_until_the_person_picks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, three());
+        view.update(cx, |view, cx| view.shown(false, cx));
+        redraw(cx);
+        press(cx, "j 1 enter");
+        assert_eq!((armed(&view, cx), sent(cx)), (None, vec![]));
+        press(cx, "down 1");
+        assert_eq!(picks(&view, cx, "a1"), ["Join table"]);
+        view.update(cx, |view, cx| view.shown(true, cx));
+        assert_eq!((armed(&view, cx).as_deref(), picks(&view, cx, "a1")), (Some("a1"), vec!["Join table".to_owned()]), "and a pick is still there the next time");
     }
 }

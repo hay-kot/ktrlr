@@ -64,7 +64,7 @@ features:
   - { id: ask-late-answer, area: Sessions, title: "An agent asks without waiting and gets the answer later (ktrl ask create --wait 0)", page: guides/conversation-view.md#answer-an-agent-that-did-not-wait, status: page, media: none, since: 0.1.361 }
   - { id: ask-chip, area: Sessions, title: "A question that does not block is a chip that opens its card", page: guides/conversation-view.md#answer-an-agent-that-did-not-wait, status: page, media: shot, since: 0.1.361 }
   - { id: ask-reply-context, area: Sessions, title: "Reply to an ask, add a note or context, or let it outlive its session", page: guides/conversation-view.md#reply-and-add-context, status: page, media: none, since: 0.1.349 }
-  - { id: needs-you, area: Sessions, title: "Needs you: every open question in one list", page: guides/conversation-view.md#answer-every-open-question-in-one-place, status: page, media: none, since: 0.1.351 }
+  - { id: needs-you, area: Sessions, title: "Needs you: a page bar button with everything that waits for you", page: guides/conversation-view.md#answer-every-open-question-in-one-place, status: page, media: none, since: 0.1.351 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
   - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: page, media: shot, since: 0.1.68 }
   - { id: diff-commits, area: Sessions, title: Step through a branch's commits in the diff pane, page: guides/diff-and-reviews.md#step-through-the-commits, status: page, media: none, since: 0.1.315 }

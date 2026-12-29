@@ -231,7 +231,7 @@ Any agent, in a terminal or a conversation, can ask you a question through `ktrl
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column" --header Storage
 ```
 
-The ask shows in the notification bell. While the agent waits, it also shows as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. The [**Needs you** view](#answer-every-open-question-in-one-place) lists the asks of every session.
+The ask shows in the notification bell. While the agent waits, it also shows as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. [**Needs you**](#answer-every-open-question-in-one-place) lists the asks of every session.
 
 - `ktrl ask create` waits until the ask settles and prints it. With `--wait 0` the agent goes on and gets your answer later. See [Answer an agent that did not wait](#answer-an-agent-that-did-not-wait).
 - Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Answer in your own words**.
@@ -246,13 +246,20 @@ A pending ask stays over a daemon restart, and after `/clear`, `/new` or `/resum
 
 ### Answer every open question in one place
 
-Press <kbd>Cmd+Shift+Y</kbd>, or <kbd>Ctrl+Shift+Y</kbd> on Linux and Windows, or pick **Needs you** in the command palette. The view lists every ask that waits, from every machine, oldest first.
+When something waits for you, the page bar shows the **Needs you** button with a count, left of the bell. Click it, press <kbd>Cmd+Shift+Y</kbd> (<kbd>Ctrl+Shift+Y</kbd> on Linux and Windows), or pick **Needs you** in the command palette. The list shows what waits on every machine, oldest first:
 
-- <kbd>Up</kbd> and <kbd>Down</kbd>, or <kbd>K</kbd> and <kbd>J</kbd>, pick a question. A number picks an answer, and <kbd>Enter</kbd> sends it. <kbd>S</kbd> skips one question of several.
-- Click **Open** on a row under the questions to go to an agent that waits on its own question tool or a permission.
+- A question, from `ktrl ask` or an agent's own question tool. One is open on its card. Click another to open it.
+- A command that needs a yes, with **Decline** and **Allow**.
+- A guest who asks to join a shared conversation, with their check words, **Deny** and **Allow**.
+- An agent that waits on something in its terminal, with **Open**.
+
+Questions that do not hold up their agent come last, under **Not blocking**.
+
+- <kbd>Up</kbd> and <kbd>Down</kbd>, or <kbd>K</kbd> and <kbd>J</kbd>, move through the list. On the open question, a number picks an answer and <kbd>Enter</kbd> sends it. <kbd>S</kbd> skips one question of several.
+- <kbd>Enter</kbd> on any other row goes to its session. No key allows a command from here.
 - An ask whose session is gone still shows the session's name, and you can still answer it.
 
-To close the view answers nothing.
+<kbd>Esc</kbd> or a click elsewhere closes the list and answers nothing. To keep the button when nothing waits, turn on **Always show Needs you** in **Settings > Notifications**.
 
 ### Reply and add context
 

@@ -722,6 +722,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
+    /// A view of the app's own in place of a mod, for content a mod cannot draw.
+    native: Option<AnyView>,
     /// `at: "top"`: centered, this far below the window's top.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
@@ -1100,7 +1102,8 @@ pub struct AppWindow {
     workflows_panel: Option<(Entity<crate::flow_view::panel::WorkflowsPanel>, Vec<Subscription>)>,
     /// The workflow view of each workflow pane in a tab, by pane id.
     flow_views: HashMap<String, Entity<crate::flow_view::FlowView>>,
-    needs_you_views: HashMap<String, (Entity<crate::needs_you::NeedsYouView>, Subscription)>,
+    /// Made at the first open of the pop-over, and kept.
+    needs_you: Option<(Entity<crate::needs_you::NeedsYouView>, Subscription)>,
     /// The sidebar sections a Code tab showed before the inbox panel took its place, by tab id (in memory: a restart falls back to every section).
     sections_before_inbox: HashMap<String, Vec<String>>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
@@ -1404,7 +1407,7 @@ impl AppWindow {
                 local.connection(true, None, None);
                 [(String::new(), local)].into()
             },
-            initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
+            initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| crate::mirror::View::read(&s).ok()),
             pointer: Point::default(),
             closed_from: None,
             unanswered_workspace_deletes: HashMap::new(),
@@ -1456,7 +1459,7 @@ impl AppWindow {
             inbox_views: HashMap::new(),
             workflows_panel: None,
             flow_views: HashMap::new(),
-            needs_you_views: HashMap::new(),
+            needs_you: None,
             sections_before_inbox: HashMap::new(),
             failed_creates: Vec::new(),
             new_session: None,
@@ -1615,11 +1618,20 @@ impl AppWindow {
                         let notifications = mods::publish_notifications(this.notifications_value());
                         let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
                         let sharing = mods::publish_sharing(crate::daemon::sharing_changes(), crate::daemon::sharing_waiting(), crate::daemon::sharing_on());
+                        let needs_you = this.publish_needs_you();
                         // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
                         let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
                         let surfaces = mods::publish_surfaces(crate::daemon::surface_hashes());
                         crate::machine_scope::forget_removed(crate::daemon::with_machines(|m| m.loaded.then(|| m.items.keys().cloned().collect::<Vec<_>>())).as_deref());
-                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || sharing || updates {
+                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())))
+                            || surfaces
+                            || workspaces
+                            || notifications
+                            || plugins
+                            || sharing
+                            || needs_you
+                            || updates
+                        {
                             this.refresh_snapshot_mods(cx);
                         }
                         if this.take_machine_ids(window, cx) {
@@ -2400,6 +2412,7 @@ impl AppWindow {
         }
         // The bell's count follows the notification settings.
         mods::publish_notifications(self.notifications_value());
+        self.publish_needs_you();
         // features() and notifications() readers, when only those changed.
         self.refresh_snapshot_mods(cx);
         cx.notify();
@@ -2564,13 +2577,6 @@ impl AppWindow {
         crate::ui::empty_state("Not linked to that machine", Some("This pane shows something on a machine that this computer is not linked to. Add the machine in Settings > Machines.".into()))
     }
 
-    /// Whether the window draws a pane of the view `kind` now.
-    fn shows_pane_view(&self, kind: &str) -> bool {
-        let in_tab = self.model.active_tab().filter(|_| self.shows_tab()).into_iter().flat_map(|t| t.shown().visible_blocks());
-        let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::visible_blocks);
-        in_tab.chain(in_overlays).any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == kind))
-    }
-
     /// Gives each tasks pane in a tab its own tasks view, scoped as its props
     /// say, and drops the views of panes that are gone.
     fn sync_pane_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2728,51 +2734,87 @@ impl AppWindow {
         self.sync_conversation_images(window, cx);
         self.sync_inbox(window, cx);
         self.sync_flow(window, cx);
-        self.sync_needs_you(window, cx);
     }
 
-    fn sync_needs_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::needs_you::{NeedsYouEvent, NeedsYouView};
-        let panes = self.view_blocks(crate::needs_you::VIEW);
-        self.needs_you_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
-        for (pane, _) in panes {
-            if self.needs_you_views.contains_key(&pane) {
-                continue;
-            }
+    /// Shows the Needs you pop-over. `ask` opens that question. Its view stays when the pop-over closes, so a half-typed answer is there the next time.
+    fn open_needs_you(&mut self, ask: Option<String>, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        use crate::needs_you::{self, NeedsYouEvent, NeedsYouView};
+        if self.needs_you.is_none() {
             let view = cx.new(|cx| NeedsYouView::new(window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, _, event: &NeedsYouEvent, window, cx| {
                 let NeedsYouEvent::Open(args) = event;
+                this.close_overlay(needs_you::OVERLAY, window, cx);
                 this.run("nav.go", args.clone(), window, cx);
             });
-            self.needs_you_views.insert(pane, (view, subscription));
+            self.needs_you = Some((view, subscription));
         }
-    }
-
-    /// The one "Needs you" tab: the one a pane shows already, else a new one in its own space. `ask` arms that question.
-    fn open_needs_you(&mut self, ask: Option<String>, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let shown = self.model.tabs().flat_map(|t| t.root.panes()).find(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::needs_you::VIEW)).map(|n| n.id.clone());
-        let pane = match shown {
-            Some(pane) => pane,
-            None => {
-                let (tab, pane) = (self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
-                let content = Content::View { view: crate::needs_you::VIEW.to_owned(), props: json!({}) };
-                let space = model::NEEDS_YOU_SPACE;
-                let folder = self.folder_for(space);
-                if !self.model.place_tab(space, Tab::with_pane(&tab, "Needs you", Node::block(pane.clone(), content)), &folder, false) {
-                    return Err("cannot open the Needs you tab".to_owned());
-                }
-                pane
+        let Some(view) = self.needs_you.as_ref().map(|(view, _)| view.clone()) else { return Ok(json!({})) };
+        if self.needs_you_shown() {
+            view.focus_handle(cx).focus(window, cx);
+        } else {
+            let clicked = ktrlr_shell::clicked::take(self.pointer).filter(|button| self.page_bar_bounds().is_some_and(|bar| bar.contains(&button.center())));
+            if self.just_closed_from_here() {
+                return Ok(json!({ "overlay": Value::Null }));
             }
-        };
-        self.sync_pane_views(window, cx);
-        let opened = self.nav_go(nav::Target::Pane(pane.clone()), person, window, cx)?;
+            let anchor = clicked.or_else(|| self.machine_chip_bounds());
+            view.update(cx, |view, cx| view.shown(person, cx));
+            let focus = view.focus_handle(cx);
+            focus.focus(window, cx);
+            self.overlays.push(Overlay {
+                id: needs_you::OVERLAY.to_owned(),
+                kind: OverlayKind::Popup,
+                slot: format!("overlay:{}", needs_you::OVERLAY),
+                at: self.pointer,
+                size: size(needs_you::WIDTH, needs_you::MAX_HEIGHT),
+                min: size(0.0, 0.0),
+                max: size(needs_you::WIDTH, 0.0),
+                expires: None,
+                lasts: None,
+                paused: None,
+                focus,
+                layout: None,
+                native: Some(view.clone().into()),
+                top: anchor.is_none().then_some(POPUP_FROM_TOAST_TOP),
+                fit: true,
+                modal: false,
+                bare: false,
+                place: None,
+                key: None,
+                frame: false,
+                anchor,
+                needs: false,
+                shown_at: cx.background_executor().now(),
+                leaving: None,
+            });
+            self.republish_needs_you(cx);
+            cx.notify();
+        }
         if let Some(ask) = ask
-            && let Some((view, _)) = self.needs_you_views.get(&pane)
-            && !view.update(cx, |view, cx| view.focus_ask(&ask, cx))
+            && !view.update(cx, |view, cx| view.show_ask(&ask, person, window, cx))
         {
             return Err(format!("no open question {ask:?}"));
         }
-        Ok(opened)
+        Ok(json!({ "overlay": needs_you::OVERLAY }))
+    }
+
+    /// The page bar's Needs you button. It stays while the pop-over is open, so what the pop-over hangs from is there.
+    fn publish_needs_you(&self) -> bool {
+        self.publish_needs_you_count(crate::daemon::needs_you().list.count())
+    }
+
+    fn republish_needs_you(&mut self, cx: &mut Context<Self>) {
+        if self.publish_needs_you() {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    fn publish_needs_you_count(&self, count: usize) -> bool {
+        let kept = self.needs_you_shown() || settings::get().notifications.always_show_needs_you;
+        mods::publish_needs_you(count, crate::features::enabled("needs-you") && (count > 0 || kept))
+    }
+
+    fn needs_you_shown(&self) -> bool {
+        self.overlays.iter().any(|o| o.id == crate::needs_you::OVERLAY)
     }
 
     /// Each workflow pane in a tab gets its own view of its workflow.
@@ -5936,11 +5978,10 @@ impl AppWindow {
         let flow = || self.flow_views.get(pane).map(|v| v.focus_handle(cx));
         let diff = || self.diff_views.get(pane).map(|(v, _)| v).or_else(|| self.share_diff_views.get(pane).map(|(v, _, _)| v)).map(|v| v.focus_handle(cx));
         let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
-        let needs_you = || self.needs_you_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let chat = || self.chat_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
         let documents = || self.document_views.get(pane).map(|v| v.read(cx).focus_target());
         let shared_tasks = || self.shared_tasks_views.get(pane).map(|v| v.read(cx).focus_target());
-        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you).or_else(chat).or_else(documents).or_else(shared_tasks)
+        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(chat).or_else(documents).or_else(shared_tasks)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -6370,6 +6411,7 @@ impl AppWindow {
         changed |= mods::publish_notifications(self.notifications_value());
         changed |= mods::publish_plugins(crate::daemon::plugin_changes());
         changed |= mods::publish_sharing(crate::daemon::sharing_changes(), crate::daemon::sharing_waiting(), crate::daemon::sharing_on());
+        changed |= self.publish_needs_you();
         changed |= mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
         for tab in spaces.iter_mut().flat_map(|space| space["tabs"].as_array_mut().into_iter().flatten()) {
             let lead = crate::tab_label::lead_of(&panes, tab["id"].as_str().unwrap_or_default()).map(crate::tab_label::Lead::of);
@@ -7041,7 +7083,7 @@ impl AppWindow {
         }
         notification["read"] = json!({ "ids": [row["id"]] });
         // The question is in the list, and its toast would cover the cards.
-        let listed = row["source"] == "ask" && self.shows_pane_view(crate::needs_you::VIEW);
+        let listed = row["source"] == "ask" && self.needs_you_shown();
         if delivery.toast && !listed {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
@@ -12273,10 +12315,19 @@ impl AppWindow {
     /// elements have no bounds the window can read, so this is the bar's right end, where the picker sits; None on a page
     /// with no page bar.
     fn machine_chip_bounds(&self) -> Option<Bounds<Pixels>> {
-        let bounds = self.bounds.borrow();
-        let bar = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if name == "page-bar")).and_then(|n| bounds.get(&n.id).copied())?;
+        let bar = self.page_bar_bounds()?;
         let width = px(240.0);
         Some(Bounds::new(point((bar.right() - width - px(8.0)).max(bar.left()), bar.top()), size(width, bar.size.height)))
+    }
+
+    fn page_bar_bounds(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds.borrow();
+        self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if name == "page-bar")).and_then(|n| bounds.get(&n.id).copied())
+    }
+
+    /// Whether the click that opens a popup now is the one that just closed it: a second click on its button only closes.
+    fn just_closed_from_here(&mut self) -> bool {
+        self.closed_from.take().is_some_and(|(button, at)| at.elapsed() < POPUP_TOGGLE && button.contains(&self.pointer))
     }
 
     /// Whether `bounds` (what was just clicked) lies in a toast.
@@ -12347,11 +12398,7 @@ impl AppWindow {
         // A button's menu hangs from the button; a right-click menu (no click) and `at` keep their place.
         let clicked = (kind == OverlayKind::Popup && spec.get("at").is_none()).then(|| ktrlr_shell::clicked::take(self.pointer)).flatten();
         let anchor = if kind == OverlayKind::Popup && spec.get("at").is_none() { opener } else { None };
-        if kind == OverlayKind::Popup
-            && let Some((button, at)) = self.closed_from.take()
-            && at.elapsed() < POPUP_TOGGLE
-            && button.contains(&self.pointer)
-        {
+        if kind == OverlayKind::Popup && self.just_closed_from_here() {
             return;
         }
         let anchor = match (anchor, clicked) {
@@ -12404,6 +12451,7 @@ impl AppWindow {
             needs,
             focus,
             layout,
+            native: None,
             top,
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
@@ -12730,6 +12778,9 @@ impl AppWindow {
             }
             self.bounds.borrow_mut().remove(&o.slot);
             self.remove_copy(&o.slot, window, cx);
+            if o.id == crate::needs_you::OVERLAY {
+                self.republish_needs_you(cx);
+            }
             if o.layout.is_some() {
                 self.sync(window, cx);
                 self.sync_pane_views(window, cx);
@@ -12888,9 +12939,10 @@ impl AppWindow {
     /// The window's own dialogs that are open, by name: they are not mod overlays, so `overlays` does not list them.
     /// The name `ktrlr status` lists an overlay by: its mod, or `layout`.
     fn overlay_name(&self, o: &Overlay) -> Option<String> {
-        match &o.layout {
-            Some(_) => Some("layout".to_owned()),
-            None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
+        match (&o.layout, &o.native) {
+            (_, Some(_)) => Some(o.id.clone()),
+            (Some(_), None) => Some("layout".to_owned()),
+            (None, None) => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
         }
     }
 
@@ -14416,9 +14468,10 @@ impl AppWindow {
                 h = crate::ui::popover::room(h, viewport, o.anchor, o.top.map(settings::z));
             }
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
-            let content = match &o.layout {
-                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
-                None => self.render_slot(&o.slot, cx),
+            let content = match (&o.layout, &o.native) {
+                (_, Some(view)) => view.clone().into_any_element(),
+                (Some(l), None) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
+                (None, None) => self.render_slot(&o.slot, cx),
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
             let body = div()
@@ -14427,7 +14480,8 @@ impl AppWindow {
                     let id = o.id.clone();
                     move || format!("overlay-{id}")
                 })
-                .track_focus(&o.focus)
+                // The app's own view tracks its handle itself.
+                .when(o.native.is_none(), |d| d.track_focus(&o.focus))
                 // Esc stays with terminals (agents use it to interrupt) and windows.
                 .when(o.kind.modal_keys() && !o.holds_terminal(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| match grown_width(o, w) {
@@ -14436,7 +14490,13 @@ impl AppWindow {
                 })
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(o.kind == OverlayKind::Window && o.fit && !sized(o.size.height) && bound(o.max.height).is_some(), |d| d.max_h(bound(o.max.height).unwrap_or_default()))
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c(if o.needs { "blocked" } else { "panel_border" })).rounded(settings::z(tokens::radius::LG)).shadow_lg())
+                .when(!o.bare, |d| {
+                    d.bg(c("popover"))
+                        .border_1()
+                        .border_color(c(if o.needs { "blocked" } else { "panel_border" }))
+                        .rounded(settings::z(if o.native.is_some() { tokens::radius::DIALOG } else { tokens::radius::LG }))
+                        .shadow_lg()
+                })
                 .when(o.kind == OverlayKind::Toast, |d| d.opacity(motion.toast_opacity(o)))
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
@@ -15719,6 +15779,7 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, n
         return;
     }
 
+    let space = &*crate::mirror::space_for_terminal(space, crate::address::machine(addr));
     let pane = adoption_id(model, "p", addr);
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
     if model.space(space).is_none() {
@@ -20901,7 +20962,46 @@ mod tests {
     }
 
     #[test]
-    fn needs_you_opens_one_view() {
+    fn the_needs_you_button_counts_what_waits_and_may_stay_at_zero() {
+        in_own_process("needs_you_button_live");
+    }
+
+    #[gpui::test]
+    fn needs_you_button_live(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("needs_you_button_live") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        let mut button = |settings: &str, count: usize| {
+            std::fs::write(crate::settings::path(), settings).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.reload_config(window, cx);
+                // Nothing waits in the test's daemon: at 0 the reload alone must publish.
+                if count > 0 {
+                    this.publish_needs_you_count(count);
+                }
+            });
+            let value = crate::mods::published_needs_you();
+            (value["shown"].as_bool().unwrap(), value["count"].as_u64().unwrap())
+        };
+        assert_eq!((button("{}", 0), button("{}", 2)), ((false, 0), (true, 2)));
+        let muted = r#"{"notifications":{"badge":false,"events":[],"kinds":[],"do_not_disturb":true}}"#;
+        assert_eq!(button(muted, 2), (true, 2), "what waits does not depend on what notifies");
+        assert_eq!(button(r#"{"notifications":{"always_show_needs_you":true}}"#, 0), (true, 0), "the setting applies live");
+        assert_eq!(button("{}", 0), (false, 0));
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("needs_you.open", json!({}), true, window, cx);
+            assert_eq!(crate::mods::published_needs_you()["shown"], true, "the open pop-over keeps its button");
+            this.close_overlay(crate::needs_you::OVERLAY, window, cx);
+            assert_eq!(crate::mods::published_needs_you()["shown"], false);
+        });
+    }
+
+    #[test]
+    fn needs_you_opens_one_popover() {
         in_own_process("needs_you_open");
     }
 
@@ -20911,24 +21011,41 @@ mod tests {
         if !running_alone("needs_you_open") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
-        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
-        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| {
-            let opened = this.run_as("needs_you.open", json!({}), false, window, cx);
-            assert_eq!(opened["space"], json!(crate::model::NEEDS_YOU_SPACE), "{opened}");
-            let pane = opened["pane"].as_str().expect("a pane").to_owned();
-            let needs_you = this.needs_you_views[&pane].0.clone();
-            assert_eq!(this.pane_focus(&pane, cx), Some(gpui::Focusable::focus_handle(needs_you.read(cx), cx)));
-            let ask = |id: &str| json!({"id": id, "questions": [{"id": "q1", "question": "Ship it?", "options": []}], "status": "pending"});
-            let listed = crate::needs_you::Snapshot::build(Some(Ok(())), Vec::new(), vec![ask("a1"), ask("a2")], &Default::default(), |_| true);
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let shown = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.id == crate::needs_you::OVERLAY).count();
+        let needs_you = view.update_in(cx, |this, window, cx| {
+            let opened = this.run_as("needs_you.open", json!({}), true, window, cx);
+            assert_eq!((opened["overlay"].as_str(), shown(this)), (Some(crate::needs_you::OVERLAY), 1), "{opened}");
+            let needs_you = this.needs_you.as_ref().expect("the view").0.clone();
+            assert!(gpui::Focusable::focus_handle(needs_you.read(cx), cx).is_focused(window));
+            let ask = |id: &str| json!({"id": id, "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}], "other": true}], "status": "pending"});
+            let (requests, shares, sessions) = (Default::default(), Default::default(), Default::default());
+            let sources = crate::needs_you::Sources { asks: vec![ask("a1"), ask("a2")], sessions: &sessions, requests: &requests, shares: &shares, unreachable: &[] };
+            let listed = crate::needs_you::Snapshot { read: Some(Ok(())), list: crate::needs_you::List::build(sources, |_| true), unreachable: Vec::new() };
             needs_you.update(cx, |v, cx| v.apply(listed, window, cx));
+            this.run_as("needs_you.open", json!({ "ask": "a2" }), true, window, cx);
+            assert_eq!((shown(this), needs_you.read(cx).armed()), (1, Some("a2")), "one pop-over");
+            assert!(this.run_as("needs_you.open", json!({ "ask": "gone" }), true, window, cx)["error"].is_string());
+            this.run_as("needs_you.open", json!({ "ask": "a2" }), true, window, cx);
+            needs_you
+        });
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("overlay-needs-you").expect("the pop-over");
+        let card = cx.debug_bounds("question-card-a2").expect("the open card");
+        assert!(frame.contains(&card.origin) && card.bottom() <= frame.bottom(), "it is as tall as what is in it: {card:?} in {frame:?}");
 
-            let again = this.run_as("needs_you.open", json!({ "ask": "a2" }), false, window, cx);
-            assert_eq!((again["pane"].as_str(), again["tab"].clone()), (Some(pane.as_str()), opened["tab"].clone()), "one view");
+        cx.simulate_keystrokes("n");
+        cx.simulate_input("later");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(view.read_with(cx, |this, _| shown(this)), 1, "the first Esc leaves the field");
+        cx.simulate_keystrokes("1 escape");
+        assert_eq!(view.read_with(cx, |this, _| shown(this)), 0, "the next one closes");
+        assert!(cx.update(|_, cx| crate::ask_card::take_sent(cx)).is_empty(), "and answers nothing");
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("needs_you.open", json!({}), true, window, cx);
+            assert_eq!(this.needs_you.as_ref().map(|(v, _)| v.entity_id()), Some(needs_you.entity_id()), "the same view, with what was typed");
             assert_eq!(needs_you.read(cx).armed(), Some("a2"));
-            assert!(this.run_as("needs_you.open", json!({ "ask": "gone" }), false, window, cx)["error"].is_string());
         });
     }
 
@@ -20948,7 +21065,7 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "work", "pa", "t1"));
             this.window_active = true;
-            let mut raise = |this: &mut super::AppWindow, id: i64, source: &str| {
+            let raise = |this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>, id: i64, source: &str| {
                 let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
                 let before = toasts(this);
                 crate::daemon::push_notification_for_test(json!({ "id": id, "machine": "local", "at": crate::ui::time::stamp(super::unix_now_ms()), "event": "raised", "level": "needs",
@@ -20957,14 +21074,12 @@ mod tests {
                 toasts(this) - before
             };
             this.model.select_tab("a");
-            assert_eq!(raise(this, 1, "ask"), 1, "Needs you is not open");
-            let tab = crate::model::Tab::with_pane("n", "Needs you", crate::layout::Node::block("pn", crate::layout::Content::View { view: crate::needs_you::VIEW.into(), props: json!({}) }));
-            this.model.add_space(crate::model::NEEDS_YOU_SPACE, "", "", tab);
-            this.model.select_tab("n");
-            assert_eq!(raise(this, 2, "ask"), 0, "the list has it");
-            assert_eq!(raise(this, 3, "backup"), 1, "the list has only questions");
-            this.model.select_tab("a");
-            assert_eq!(raise(this, 4, "ask"), 1, "its tab is behind another");
+            assert_eq!(raise(this, window, cx, 1, "ask"), 1, "Needs you is not open");
+            this.run_as("needs_you.open", json!({}), true, window, cx);
+            assert_eq!(raise(this, window, cx, 2, "ask"), 0, "the list has it");
+            assert_eq!(raise(this, window, cx, 3, "backup"), 1, "the list has only questions");
+            this.close_overlay(crate::needs_you::OVERLAY, window, cx);
+            assert_eq!(raise(this, window, cx, 4, "ask"), 1, "it is closed again");
         });
     }
 
@@ -30658,6 +30773,15 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(tab.focused.as_deref(), Some("p1"));
         assert_eq!(tab.zoomed.as_deref(), Some("p1"));
         assert_eq!(tab.before, ["previous"]);
+    }
+
+    #[test]
+    fn a_terminal_of_the_old_needs_you_tab_comes_back_under_terminals() {
+        let mut model = crate::model::Model::default();
+        super::adopt_layout(&mut model, "t1", "needs-you:", Some("tb1"), "", || "/work".into());
+        super::adopt_layout(&mut model, "box/t1", "box/needs-you:", Some("box/tb1"), "", || "/work".into());
+        assert_eq!(model.spaces.iter().map(|s| (s.id.as_str(), s.machine.as_deref())).collect::<Vec<_>>(), [("terminals", None), ("box/terminals", Some("box"))]);
+        assert!(model.spaces.iter().all(|s| s.holds_plain_terminals()));
     }
 
     #[test]

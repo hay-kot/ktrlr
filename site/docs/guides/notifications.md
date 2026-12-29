@@ -26,7 +26,7 @@ A toast is the one-line pop-up in the window's bottom-right corner. Its mark say
 - Toasts list one above another with the newest on top, none covering another. Pointing at a toast moves nothing: its tooltip shows the whole text, and Tab opens it in place. The bell lists every notification, including ones no longer shown as toasts.
 - A toast fades out when it goes, and the toasts above it slide down into its place. Close one with its **x** while the pointer is on the list and its place stays empty until the pointer leaves, so the next **x** does not slide under the pointer.
 - A toast that needs you has a terminal button that goes to the agent.
-- A question shows no toast while [Needs you](conversation-view.md#answer-every-open-question-in-one-place) is on screen, because the list there has it.
+- A question shows no toast while [Needs you](conversation-view.md#answer-every-open-question-in-one-place) is open, because the list there has it.
 - At most 3 show at once. A newer one pushes the oldest off; it stays unread in the bell's list.
 - A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the list, every toast's clock stops.
 - A notification older than 60 seconds when it reaches the app goes to the history with no toast, sound or desktop notification.
@@ -42,6 +42,7 @@ These settings in **Settings > Notifications** only stop delivery. The history k
 | **Desktop notifications** | **In the back**: while Ktrlr is not active. **Always**: whenever you do not look at the agent. **Never**. | In the back |
 | **Bounce the Dock** | One bounce when an agent needs you. macOS only. | On |
 | **Unread count** | The count on the bell. | On |
+| **Always show Needs you** | Keeps the [Needs you](conversation-view.md#answer-every-open-question-in-one-place) button in the page bar when nothing waits. | Off |
 | **Events** | **Needs you**, **Finished**, **Stopped**. A mod or `ktrl notify` always notifies. | All three |
 | **Kinds** | **Code sessions**, **Chats**, **Terminals**, **Other machines**. | All four |
 | **Do not disturb** | Toast only: no sound, desktop notification or bounce. | Off |

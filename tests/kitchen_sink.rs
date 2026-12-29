@@ -145,6 +145,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("notifications", json!({ "unread": 0, "changed": 0 })),
         ("plugins", json!({ "changed": 0 })),
         ("sharing", json!({ "changed": 0 })),
+        ("needsYou", json!({ "count": 0 })),
         (
             "spaces",
             json!([{

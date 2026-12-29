@@ -40,6 +40,7 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
     pages: () => tabs, layout: () => page.layout ?? { id: "root", children: [] }, pageSidebar: () => page.sidebar ?? null, shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
     nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),
     notifications: () => ({ unread: 0, changed: 0 }), sharing: () => ({ changed: 0, waiting: Number(store["test.waiting"] ?? 0), on: store["test.sharing"] !== false }),
+    needsYou: () => store["test.needs"] ?? { count: 0, shown: false },
     BarButton: { new: (_id: string, props: unknown) => Object.assign(element(), { props }) },
     keys: () => [{ section: "global", keys: "cmd-shift-m", action: "machine.menu" }], tint: (c: unknown, level: string) => `${c}/${level}`, daemonMachines: () => [],
   };
@@ -269,6 +270,19 @@ test("the Share button is left of the bell, counts what waits for the host and o
   const bar = await pageBar(tabs);
   (bar.render().findById("page-share")!.calls.on_click[0] as () => void)();
   expect(bar.ran).toEqual([["page.open", { kind: "share" }]]);
+});
+
+test("the Needs you button is the first at the right end, and only while the app says it shows", async () => {
+  const quiet = order((await pageBar(tabs)).render());
+  expect(quiet).not.toContain("page-needs-you");
+  const bar = await pageBar(tabs, { "test.needs": { count: 3, shown: true } });
+  const row = bar.render();
+  expect((row.findById("page-bar-end")!.nodes as Element[])[0].calls.id[0]).toBe("page-needs-you");
+  expect(order(row).filter(id => id !== "page-needs-you")).toEqual(quiet);
+  const button = row.findById("page-needs-you")!;
+  expect((button.nodes[0] as unknown as { props: unknown }).props).toMatchObject({ label: "Needs you", count: 3 });
+  (button.calls.on_click[0] as () => void)();
+  expect(bar.ran).toEqual([["needs_you.open"]]);
 });
 
 test("the right end's buttons sit one gap apart, and a layout with a bar slot gets the bar's end from the slot", async () => {

@@ -1267,6 +1267,8 @@ pub struct Snapshot {
     plugins: Value,
     /// { changed } counts the share events of every machine, this machine's daemon.json edits and connects.
     sharing: Value,
+    /// { count, shown } of the Needs you button.
+    needs_you: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
@@ -1298,6 +1300,7 @@ impl Default for Snapshot {
             notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
             plugins: json!({ "changed": 0 }),
             sharing: json!({ "changed": 0, "waiting": 0, "on": false }),
+            needs_you: json!({ "count": 0, "shown": false }),
             agents: json!([]),
             panes: json!([]),
             program_backgrounds: HashMap::new(),
@@ -1386,6 +1389,15 @@ pub fn published_plugins() -> Value {
 pub fn publish_sharing(changed: u64, waiting: usize, on: bool) -> bool {
     let v = json!({ "changed": changed, "waiting": waiting, "on": on });
     publish("sharing", |s| (std::mem::replace(&mut s.sharing, v.clone()), v))
+}
+pub fn publish_needs_you(count: usize, shown: bool) -> bool {
+    let v = json!({ "count": count, "shown": shown });
+    publish("needsYou", |s| (std::mem::replace(&mut s.needs_you, v.clone()), v))
+}
+/// What mods read as `needsYou()` now.
+#[cfg(test)]
+pub fn published_needs_you() -> Value {
+    SNAPSHOT.with(|s| s.borrow().needs_you.clone())
 }
 /// What mods read as `sharing()` now.
 #[cfg(test)]
@@ -2312,6 +2324,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         .function("notifications", reader(reads.clone(), "notifications", |s| &s.notifications))
         .function("plugins", reader(reads.clone(), "plugins", |s| &s.plugins))
         .function("sharing", reader(reads.clone(), "sharing", |s| &s.sharing))
+        .function("needsYou", reader(reads.clone(), "needsYou", |s| &s.needs_you))
         .function("daemonMachines", reader(reads.clone(), "daemonMachines", |s| &s.daemon_machines))
         .async_function("daemonCall", |a| {
             let method = a.string(0)?.to_owned();

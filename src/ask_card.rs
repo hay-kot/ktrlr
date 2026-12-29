@@ -350,7 +350,8 @@ impl Global for Sends {}
 
 type Finish = Box<dyn FnOnce(Result<(), String>, &mut App)>;
 
-fn sending(ask: &str, cx: &App) -> bool {
+/// Whether a call for the ask, or for another thing in the Needs you list, is on its way.
+pub fn sending(ask: &str, cx: &App) -> bool {
     cx.try_global::<Sends>().is_some_and(|sends| sends.flying.contains(ask))
 }
 
@@ -361,25 +362,64 @@ pub fn card_of<V: 'static>(ask: &Value, place: Place, cx: &mut Context<V>, on_ev
     let id = ask["id"].as_str().unwrap_or_default().to_owned();
     let questions = from_ask_record(ask);
     let context = AskContext::from_record(ask);
-    let card = cx.new(|_| QuestionCard::new(id.clone(), questions.clone(), place).ask(context));
-    card.update(cx, |card, cx| {
-        card.set_sending(sending(&id, cx), cx);
-        let id = id.clone();
-        cx.observe_global::<Sends>(move |card, cx| card.set_sending(sending(&id, cx), cx)).detach();
-    });
-    cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| {
-        let call = |method, params| Some(Call { ask: id.clone(), method, params });
-        let call = match event {
-            QuestionCardEvent::Answered(answers) => match answer_call(&id, &questions, answers) {
-                Some(params) => call("ask.answer", params),
-                None => return,
-            },
-            QuestionCardEvent::Replied(words) => call("ask.reply", json!({ "id": id, "text": words })),
-            QuestionCardEvent::Declined(note) => call("ask.cancel", with_note(json!({ "id": id }), note.as_deref())),
-            QuestionCardEvent::Resized => None,
-            QuestionCardEvent::Turned { .. } => return,
+    let card = QuestionCard::new(id.clone(), questions.clone(), place).ask(context);
+    let ask = id.clone();
+    let calls = move |event: &QuestionCardEvent| match event {
+        QuestionCardEvent::Answered(answers) => Some(("ask.answer", answer_call(&ask, &questions, answers)?)),
+        QuestionCardEvent::Replied(words) => Some(("ask.reply", json!({ "id": ask, "text": words }))),
+        QuestionCardEvent::Declined(note) => Some(("ask.cancel", with_note(json!({ "id": ask }), note.as_deref()))),
+        QuestionCardEvent::Resized | QuestionCardEvent::Turned { .. } => None,
+    };
+    wire(id, card, calls, cx, on_event)
+}
+
+/// The card of a question an agent asks with its own tool in a conversation, on the `key` it has in a list. `agent` names the
+/// session and the agent. Its calls are `conversation.answer`, as the conversation's own card sends them.
+pub fn tool_card_of<V: 'static>(
+    key: &str,
+    request: &str,
+    tool: &Value,
+    agent: &Value,
+    cx: &mut Context<V>,
+    on_event: impl Fn(&mut V, Entity<QuestionCard>, Option<Call>, &mut Context<V>) + 'static,
+) -> Entity<QuestionCard> {
+    let card = QuestionCard::new(key, question_card::from_agent_tool(tool), Place::List);
+    let (request, agent) = (request.to_owned(), agent.clone());
+    let calls = move |event: &QuestionCardEvent| {
+        let answer = match event {
+            QuestionCardEvent::Answered(answers) => json!({ "request": request, "answers": answers.merged() }),
+            QuestionCardEvent::Declined(_) => crate::conversation_view::decline_answer(&request),
+            QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized | QuestionCardEvent::Turned { .. } => return None,
         };
-        on_event(this, card, call, cx);
+        Some(("conversation.answer", to_agent(&agent, answer)))
+    };
+    wire(key.to_owned(), card, calls, cx, on_event)
+}
+
+/// `params` of a conversation op, for the session and agent that `agent` names.
+pub fn to_agent(agent: &Value, mut params: Value) -> Value {
+    params["session"] = agent["session"].clone();
+    params["agent"] = agent["agent"].clone();
+    params
+}
+
+fn wire<V: 'static>(
+    key: String,
+    card: QuestionCard,
+    calls: impl Fn(&QuestionCardEvent) -> Option<(&'static str, Value)> + 'static,
+    cx: &mut Context<V>,
+    on_event: impl Fn(&mut V, Entity<QuestionCard>, Option<Call>, &mut Context<V>) + 'static,
+) -> Entity<QuestionCard> {
+    let card = cx.new(|_| card);
+    card.update(cx, |card, cx| {
+        card.set_sending(sending(&key, cx), cx);
+        let key = key.clone();
+        cx.observe_global::<Sends>(move |card, cx| card.set_sending(sending(&key, cx), cx)).detach();
+    });
+    cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| match calls(event) {
+        Some((method, params)) => on_event(this, card, Some(Call { ask: key.clone(), method, params }), cx),
+        None if matches!(event, QuestionCardEvent::Resized) => on_event(this, card, None, cx),
+        None => {}
     })
     .detach();
     card
@@ -388,6 +428,15 @@ pub fn card_of<V: 'static>(ask: &Value, place: Place, cx: &mut Context<V>, on_ev
 /// Sends a card's call. A refusal shows on the card; on success the ask leaves the list at the next refresh. False when a
 /// call for the ask is already on its way: nothing is sent then. `replied` gets whether the daemon took it.
 pub fn send(card: Entity<QuestionCard>, call: Call, cx: &mut App, replied: impl FnOnce(bool, &mut App) + 'static) -> bool {
+    send_call(call, cx, move |reply, cx| {
+        let ok = reply.is_ok();
+        card.update(cx, |card, cx| card.set_error(reply.err(), cx));
+        replied(ok, cx);
+    })
+}
+
+/// [`send`] for a call with no card: `replied` gets the refusal, to show it where the person pressed.
+pub fn send_call(call: Call, cx: &mut App, replied: impl FnOnce(Result<(), String>, &mut App) + 'static) -> bool {
     let Call { ask, method, params } = call;
     if !cx.default_global::<Sends>().flying.insert(ask.clone()) {
         return false;
@@ -395,9 +444,7 @@ pub fn send(card: Entity<QuestionCard>, call: Call, cx: &mut App, replied: impl 
     let id = ask.clone();
     let finish: Finish = Box::new(move |reply, cx| {
         cx.default_global::<Sends>().flying.remove(&id);
-        let ok = reply.is_ok();
-        card.update(cx, |card, cx| card.set_error(reply.err(), cx));
-        replied(ok, cx);
+        replied(reply, cx);
     });
     #[cfg(test)]
     {

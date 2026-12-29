@@ -1760,7 +1760,8 @@ What's about the user, never a look:
   `badge`: `true` (the default); `false` hides the unread count on the page bar's bell
   and keeps the bell. The count takes only the unread rows that `events`, `kinds`,
   `mute_tags` and each item's own mode let through. Nothing draws a Dock badge for
-  notifications. `events`: `["needs_you", "finished", "stopped"]` (the default, any of them; a row
+  notifications. `always_show_needs_you`: `false` (the default); `true` keeps the Needs
+  you button in the page bar when nothing waits. `events`: `["needs_you", "finished", "stopped"]` (the default, any of them; a row
   raised by a mod or `ktrl notify` is not filtered by it). `kinds`: `["code", "chat",
   "terminal", "remote"]` (the default): which items notify (code sessions, chats, plain
   terminals, items on another machine). `do_not_disturb`: `false`; when on, a toast is
@@ -2032,7 +2033,7 @@ a feature that is off leaves nothing behind (no panels, menu entries,
 palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
-The features: `needs-you` (the Needs you view and `needs_you.open`; on by
+The features: `needs-you` (the Needs you button and `needs_you.open`; on by
 default), `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
@@ -2048,18 +2049,28 @@ Pages need no feature to be hidden: the bar shows only what was opened (see Page
 
 ### Needs you
 
-The Needs you view (`needs_you.open {ask?}`, `cmd-shift-y`, `ctrl-shift-y`
-off macOS, or "Needs you" in the palette) lists every pending `ktrl ask` of
-every machine, oldest first, each on a card. A tab, a split (view kind
-`needs-you`) and a mod can open it. Below the questions, one row for each agent
-that is blocked on something a card cannot answer, such as its own question
-tool or a permission, with Open. In the view Up and Down (or J and K) pick the
-question, and a number, Enter, S, N, R and Shift+Tab answer that one only. When
-the picked question leaves and the person did not answer it there, no question
-is picked until they press Up or Down or click one. When their typing in a card was cut
-off that way, letters and Enter do nothing until then either. Esc in a card's text field
-leaves the field. A new question shows no toast while the view is on screen. Closing the view sends nothing: no answer is never a yes.
-`ask` (an id from `ktrl ask list`) picks that question.
+The Needs you button sits in the page bar, left of Share and the bell, while
+something waits for the person, with a count. A click, `needs_you.open {ask?}`,
+`cmd-shift-y` (`ctrl-shift-y` off macOS) or "Needs you" in the palette opens its
+pop-over: everything that waits on every machine, oldest first. One question is
+open on a card, a `ktrl ask` or an agent's own question, and the rest are rows. A
+command that needs a yes has Decline and Allow, a guest who asks to join a share
+Deny and Allow with the check words, and an agent that waits on something only
+its own screen can answer has Open. Questions their agent went on without
+(`--wait 0`) come last, under Not blocking. Up and Down (or J and K) move, Enter on
+a question's row opens it and on another row goes to its session, and a number,
+Enter, S, N, R and Shift+Tab answer the open card only. No key allows a command
+from the list. When the open question leaves and the person did not answer it
+there, no question takes keys until they move or click. Esc in a card's text field
+leaves the field, and the next Esc closes the pop-over. Closing it sends nothing: no
+answer is never a yes. A new question shows no toast while it is open. `ask` (an id
+from `ktrl ask list`) opens that question. A call from you opens the list with no
+question taking keys, so the person's typing never answers one.
+
+`notifications.always_show_needs_you` keeps the button when nothing waits. Mods read
+`needsYou()`, which answers `{ count, shown }`; the notification settings do not
+change the count. There is no `needs-you` view: a saved layout or tab that
+has one opens without it.
 
 ### The conversation view
 

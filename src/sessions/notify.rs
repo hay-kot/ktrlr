@@ -164,6 +164,8 @@ pub struct Notifications {
     pub dock_bounce: bool,
     /// The unread count on the bell in the page bar.
     pub badge: bool,
+    /// Keep the Needs you button in the page bar when nothing waits.
+    pub always_show_needs_you: bool,
     pub events: Vec<Event>,
     pub kinds: Vec<Kind>,
     pub do_not_disturb: bool,
@@ -220,6 +222,7 @@ impl Default for Notifications {
             desktop: Desktop::Background,
             dock_bounce: true,
             badge: true,
+            always_show_needs_you: false,
             events: vec![Event::NeedsYou, Event::Finished, Event::Stopped],
             kinds: vec![Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote],
             do_not_disturb: false,

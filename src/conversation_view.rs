@@ -4492,7 +4492,7 @@ pub(crate) fn answered_by_words_for_test(tool: &Value) -> Option<String> {
 }
 
 /// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
-fn decline_answer(request: &str) -> Value {
+pub fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
 }
 

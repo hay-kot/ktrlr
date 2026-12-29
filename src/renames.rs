@@ -34,10 +34,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
 type Rule = fn(&mut Value) -> Vec<String>;
 
 /// Rules for `layouts/*.json`, and for a layout file read from outside the home.
-const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar, pane_area_is_panes, page_bar_slot_is_bar, sheet_mods_are_plain_mods];
+const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar, pane_area_is_panes, page_bar_slot_is_bar, sheet_mods_are_plain_mods, needs_you_is_a_button];
 
 /// Rules for `layouts/.state/*.json`, the clicks keyed by node id.
-const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks, pane_area_in_clicked_file, page_bar_slot_in_clicked_file, sheet_mods_in_clicked_file];
+const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks, pane_area_in_clicked_file, page_bar_slot_in_clicked_file, sheet_mods_in_clicked_file, needs_you_in_clicked_file];
 
 /// Rules for `keys.json` and `keys.macos.json` in the home.
 const KEYS_RULES: &[Rule] = &[renamed_commands_in_keys];
@@ -364,6 +364,74 @@ fn sheet_mods_in_clicked_file(state: &mut Value) -> Vec<String> {
     }
 }
 
+const NEEDS_YOU_IS_A_BUTTON: &str = "the `needs-you` view is gone: the page bar has a Needs you button";
+
+/// The `needs-you` view became a pop-over. Its blocks go, and a neighbor takes the room. A layout of nothing else shows the
+/// panes of the open tab, since a layout cannot be empty.
+fn needs_you_is_a_button(layout: &mut Value) -> Vec<String> {
+    let mut gone = Vec::new();
+    if take_out_needs_you(layout, &mut gone) {
+        layout["type"] = "block".into();
+        layout["content"] = serde_json::json!({ "panes": "active" });
+        if let Some(root) = layout.as_object_mut() {
+            root.remove("children");
+        }
+    }
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    // An option that sets a field of a node that is not there would refuse the whole layout.
+    for option in layout.get_mut("options").and_then(Value::as_object_mut).into_iter().flat_map(|options| options.values_mut()) {
+        for nodes in option.get_mut("set").and_then(Value::as_object_mut).into_iter().flat_map(|sets| sets.values_mut()).filter_map(Value::as_object_mut) {
+            nodes.retain(|id, _| !gone.contains(id));
+        }
+    }
+    vec![NEEDS_YOU_IS_A_BUTTON.to_owned()]
+}
+
+/// Whether `node` itself goes. `gone` gets the id of each node that went.
+fn take_out_needs_you(node: &mut Value, gone: &mut Vec<String>) -> bool {
+    let is_view = |node: &Value| node["content"]["view"] == "needs-you";
+    let id = |node: &Value| node["id"].as_str().unwrap_or_default().to_owned();
+    if is_view(node) {
+        gone.push(id(node));
+        return true;
+    }
+    if let Some(floats) = node.get_mut("floating").and_then(Value::as_array_mut) {
+        floats.retain(|float| {
+            let goes = is_view(float);
+            if goes {
+                gone.push(id(float));
+            }
+            !goes
+        });
+    }
+    let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else { return false };
+    let before = children.len();
+    children.retain_mut(|child| !take_out_needs_you(child, gone));
+    if children.len() == before {
+        return false;
+    }
+    if children.is_empty() {
+        gone.push(id(node));
+        return true;
+    }
+    // A last child with a fixed size would leave the room of the other one empty.
+    if let [only] = children.as_mut_slice()
+        && let Some(only) = only.as_object_mut()
+    {
+        only.remove("size");
+    }
+    false
+}
+
+fn needs_you_in_clicked_file(state: &mut Value) -> Vec<String> {
+    match state.get_mut("file") {
+        Some(file) => needs_you_is_a_button(file),
+        None => Vec::new(),
+    }
+}
+
 fn apply(rules: &[Rule], value: &mut Value) -> Vec<String> {
     rules.iter().flat_map(|rule| rule(value)).collect()
 }
@@ -657,6 +725,31 @@ mod tests {
         assert_eq!(home.read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"main":{"size":{"px":3}}},"file":new_panes()}));
         assert_eq!(home.backup("layouts/mine.json"), OLD_PANES);
         assert_eq!(home.backup("layouts/.state/mine@mine-2.json"), state);
+    }
+
+    /// A layout a person made on v0.1.360, with the needs-you view beside the tab's panes and in a float.
+    #[test]
+    fn a_layout_with_the_needs_you_view_opens_without_it() {
+        let old = r#"{"id":"root","type":"row","options":{"wide":{"kind":"switch","label":"Wide","default":true,"set":{"on":{"asks":{"hidden":false},"main":{"hidden":false}}}}},"children":[
+          {"id":"main","type":"block","size":{"px":300},"content":{"panes":"active"},"floating":[{"id":"f","content":{"view":"needs-you"}}]},
+          {"id":"asks","type":"block","content":{"view":"needs-you"}}]}"#;
+        let new = json!({"id":"root","type":"row","options":{"wide":{"kind":"switch","label":"Wide","default":true,"set":{"on":{"main":{"hidden":false}}}}},"children":[
+          {"id":"main","type":"block","content":{"panes":"active"},"floating":[]}]});
+        let home = Home::new("needs-you");
+        home.write("layouts/mine.json", old);
+        home.write("layouts/.state/mine@mine-2.json", &format!(r#"{{"nodes":{{"asks":{{"size":{{"px":3}}}}}},"file":{old}}}"#));
+        assert_eq!(home.migrate_twice().len(), 2);
+        assert_eq!(home.read("layouts/mine.json"), new);
+        assert_eq!(home.read("layouts/.state/mine@mine-2.json")["file"], new);
+        assert_eq!(home.backup("layouts/mine.json"), old);
+        let (_, notes) = crate::layout::parse_file("mine", old).expect("it opens");
+        assert_eq!(notes, [format!("mine: {NEEDS_YOU_IS_A_BUTTON}")]);
+
+        let mut only = json!({"id":"root","type":"column","children":[{"id":"asks","type":"block","content":{"view":"needs-you"}}]});
+        migrate_layout_in_memory(&mut only);
+        assert_eq!(only, json!({"id":"root","type":"block","content":{"panes":"active"}}));
+        let mut plain = json!({"id":"root","type":"block","content":{"panes":"active"}});
+        assert!(migrate_layout_in_memory(&mut plain).is_empty() && plain.get("options").is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@
       "title": "Needs you",
       "about": "One list of every question your agents ask, on every machine, to answer from the keyboard.",
       "default": true,
-      "adds": { "views": [{ "kind": "needs-you", "title": "Needs you", "icon": "bell", "view": "needs-you", "new": "needs_you.open" }], "commands": ["needs_you.open"] }
+      "adds": { "commands": ["needs_you.open"] }
     },
     {
       "id": "sessions",

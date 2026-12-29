@@ -2078,10 +2078,21 @@ pub fn with_conversation<T>(session: &str, agent: &str, f: impl FnOnce(Option<&C
     f(shared().conversations.get(&conversation_key(session, agent)))
 }
 
-/// The sessions and what the agents of their conversations wait on, under one lock.
-pub fn with_sessions_and_requests<T>(f: impl FnOnce(&Sessions, &crate::open_requests::OpenRequests) -> T) -> T {
+/// Everything that waits for the person, on every machine, read under one lock.
+pub fn needs_you() -> crate::needs_you::Snapshot {
     let shared = shared();
-    f(&shared.sessions, &shared.open_requests)
+    let sources = crate::needs_you::Sources {
+        asks: pending_asks_of(&shared, has_questions),
+        sessions: &shared.sessions.items,
+        requests: &shared.open_requests,
+        shares: &shared.shares,
+        unreachable: &shared.ask_unreachable,
+    };
+    crate::needs_you::Snapshot {
+        read: shared.ask_list.clone(),
+        list: crate::needs_you::List::build(sources, |machine| shared.sessions.current(Some(machine))),
+        unreachable: shared.ask_unreachable.clone(),
+    }
 }
 
 /// Starts a read of a conversation: call it before `conversation.show`, and end it with `set_conversation` or
@@ -3050,18 +3061,24 @@ fn has_questions(ask: &Value) -> bool {
 }
 
 /// Every pending ask of every machine that a card can answer, oldest first.
+#[cfg(test)]
 pub fn open_asks() -> Vec<Value> {
     pending_asks(has_questions)
 }
 
 /// Whether the asks were read (`Shared::ask_list`), and the machines that did not answer.
+#[cfg(test)]
 pub fn ask_list() -> (Option<Result<(), String>>, Vec<(String, String)>) {
     let shared = shared();
     (shared.ask_list.clone(), shared.ask_unreachable.clone())
 }
 
 fn pending_asks(keep: impl Fn(&Value) -> bool) -> Vec<Value> {
-    let mut asks: Vec<Value> = shared().asks.values().filter(|ask| keep(ask)).cloned().collect();
+    pending_asks_of(&shared(), keep)
+}
+
+fn pending_asks_of(shared: &Shared, keep: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut asks: Vec<Value> = shared.asks.values().filter(|ask| keep(ask)).cloned().collect();
     // The daemon writes `created_at` in one fixed RFC 3339 shape, so the text sorts as the time.
     asks.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
     asks

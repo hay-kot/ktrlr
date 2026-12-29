@@ -89,6 +89,11 @@ export function plugins(): { changed: number };
  *  sharing is announced: it is on for a machine this app reaches, or a share is hosted or joined. The Share button shows either way. */
 export function sharing(): { changed: number; waiting: number; on: boolean };
 
+/** What the Needs you button in the page bar draws. `count` is everything that still waits for the person on every machine: open
+ *  questions, agents that wait on a permission, and guests who ask to join a share. The notification settings do not change it.
+ *  `shown` says whether the button shows. `run("needs_you.open")` opens its pop-over. */
+export function needsYou(): { count: number; shown: boolean };
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own

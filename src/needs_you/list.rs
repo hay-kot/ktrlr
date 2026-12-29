@@ -15,23 +15,17 @@ pub enum Kind {
     /// A `ktrl ask` record, answered on its card.
     Ask(Value),
     /// A question tool of the agent's own in a conversation, answered on the same card with `conversation.answer`.
-    Question {
-        request: String,
-        tool: Value,
-    },
+    Question { request: String, tool: Value },
     /// A tool call in a conversation that needs a yes.
-    Permission {
-        request: String,
-        words: String,
-    },
+    Permission { request: String, words: String },
     /// Something only the agent's own view can answer: a terminal's prompt, or a plan to read.
-    Elsewhere {
-        words: Option<String>,
-    },
+    Elsewhere { words: Option<String> },
     Guest {
         share: String,
         guest: u8,
         words: String,
+        /// The words both sides see, so the host can tell who asks.
+        check: String,
     },
 }
 
@@ -58,6 +52,17 @@ pub struct Item {
 impl Item {
     pub fn has_card(&self) -> bool {
         matches!(self.kind, Kind::Ask(_) | Kind::Question { .. })
+    }
+
+    /// What the item says on one row.
+    pub fn words(&self) -> String {
+        let question = |questions: Vec<crate::question_card::Question>| questions.first().map(|q| one_line(&q.question)).unwrap_or_default();
+        match &self.kind {
+            Kind::Ask(ask) => question(crate::question_card::from_ask_record(ask)),
+            Kind::Question { tool, .. } => question(crate::question_card::from_agent_tool(tool)),
+            Kind::Permission { words, .. } | Kind::Guest { words, .. } => words.clone(),
+            Kind::Elsewhere { words } => words.clone().unwrap_or_else(|| "Waits for an answer in its own view".to_owned()),
+        }
     }
 
     fn rank(&self) -> u8 {
@@ -111,7 +116,7 @@ impl List {
                 target: json!({ "session": share.session, "agent": share.agent }),
                 unreachable: is_silent(&from, &machine),
                 machine,
-                kind: Kind::Guest { share: id, guest: guest.id, words: format!("Wants to join {} as {}", one_line(name), guest.role.label()) },
+                kind: Kind::Guest { share: id, guest: guest.id, words: format!("{} wants to join {} as {}", guest.shown_name(), one_line(name), guest.role.label()), check: guest.shown_words() },
             });
         }
         items.sort_by(|a, b| (a.rank(), a.at, &a.key).cmp(&(b.rank(), b.at, &b.key)));
@@ -280,7 +285,7 @@ mod tests {
         assert_eq!((list.count(), list.blocking()), (7, 6));
         assert_eq!(list.items[3].kind, Kind::Permission { request: "r1".into(), words: "Wants to run: cargo test --all".into() });
         assert_eq!(list.items[5].name, "Sam");
-        assert!(matches!(&list.items[5].kind, Kind::Guest { words, .. } if words == "Wants to join recipe-tags as Viewer"));
+        assert!(matches!(&list.items[5].kind, Kind::Guest { words, .. } if words == "Sam wants to join recipe-tags as Viewer"));
     }
 
     /// An agent that went on after a question can stop at a permission: that row must not hide behind the question.

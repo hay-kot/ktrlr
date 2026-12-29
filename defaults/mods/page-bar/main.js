@@ -1,7 +1,7 @@
 // The tab bar across the top of every page: the sidebar toggle (faded on a
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
-// opens the page menu, as the terminal tabs' + does. The Share button, left of the bell,
+// opens the page menu, as the terminal tabs' + does. The Needs you button shows while something waits for the person. The Share button, left of the bell,
 // opens the Share page and counts what waits for the host. The bell opens the
 // notification history and counts the unread rows; the machine picker sits at the far right. A page tab closes
 // (its X, middle-click) like a session tab, unless it is pinned; the page menu opens any page again.
@@ -9,7 +9,7 @@
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, keys, tint, sharing, BarButton } from "ktrlr";
+import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, keys, tint, sharing, needsYou, BarButton } from "ktrlr";
 import { Reorder, Rename, findNode, formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -209,6 +209,12 @@ export default class PageBar extends View {
     const bell = () => div().id("page-bell").flex_none()
       .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
+    // Everything that still waits for the person, whatever the notification settings let through. It comes and goes at the group's
+    // left end, so no other button moves. The app says when it shows: src/window.rs, `publish_needs_you`.
+    const waits = needsYou();
+    const needs = () => div().id("page-needs-you").flex_none()
+      .on_mouse_down("left", stop).on_click(() => run("needs_you.open"))
+      .child(BarButton.new("page-needs-you-button", { icon: "icons/ui/alert.svg", label: "Needs you", count: waits.count }));
     // What waits for the host across every share this app hosts: guests who ask to get in and their messages. No count at 0.
     // Always drawn: joining a share needs no opt-in, and the Share page is where a person joins with an invite link.
     const waiting = sharing().waiting ?? 0;
@@ -233,6 +239,7 @@ export default class PageBar extends View {
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
       .child(h_flex().id("page-bar-end").flex_none().ml(8).gap(BUTTON.gap).items_center()
+        .when(waits.shown, el => el.child(needs()))
         .child(share())
         .child(bell())
         .when(sidebarRight, el => el.child(sidebarButton()))

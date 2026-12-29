@@ -181,7 +181,37 @@ impl Model {
     }
 }
 
+/// View kinds that no longer exist. A document or view saved by an older build can hold one, so the panes go as it is read.
+const RETIRED_VIEWS: &[&str] = &["needs-you"];
+
+/// The space of the old Needs you tab. A terminal opened beside it still carries the label.
+const RETIRED_SPACE: &str = "needs-you:";
+
+/// Where a terminal labeled with `space` belongs: the plain terminals, when its space no longer exists.
+pub fn space_for_terminal<'a>(space: &'a str, machine: Option<&str>) -> std::borrow::Cow<'a, str> {
+    if local(space, machine) == RETIRED_SPACE { crate::model::terminals_space(machine).into() } else { space.into() }
+}
+
+/// False: `root` had only retired views, so its tab goes. A tab without one stays as it is.
+fn drop_retired_views(root: &mut Node) -> bool {
+    RETIRED_VIEWS.iter().all(|kind| {
+        let holds = root.walk().into_iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == kind));
+        !holds || root.take_out_view(kind)
+    })
+}
+
 impl Document {
+    /// A machine's saved document, without the views this build no longer has.
+    pub fn read(value: serde_json::Value) -> serde_json::Result<Self> {
+        let mut document: Self = serde_json::from_value(value)?;
+        document.spaces.retain_mut(|space| {
+            let had_tabs = !space.tabs.is_empty();
+            space.tabs.retain_mut(|tab| drop_retired_views(&mut tab.root));
+            !(had_tabs && space.tabs.is_empty())
+        });
+        Ok(document)
+    }
+
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
         let records = |content: &mut Content| crate::layout_ids::save(content, machine, &model.machine_ids);
@@ -243,6 +273,16 @@ impl Document {
 }
 
 impl View {
+    /// The saved view.json, without the views this build no longer has.
+    pub fn read(text: &str) -> serde_json::Result<Self> {
+        let mut view: Self = serde_json::from_str(text)?;
+        view.closed.retain_mut(|closed| match closed {
+            crate::closed_tabs::Closed::Tab(tab) => drop_retired_views(&mut tab.root),
+            _ => true,
+        });
+        Ok(view)
+    }
+
     /// The space the window showed when this was saved.
     pub fn active(&self) -> Option<&str> {
         self.active.as_deref()
@@ -381,6 +421,36 @@ mod tests {
         let old = r#"{"active":null,"spaces":{},"tabs":{},"recent":[],"attention":{}}"#;
         assert!(serde_json::from_str::<View>(old).unwrap().closed.is_empty());
     }
+    /// What v0.1.360 saved: its needs-you view beside a terminal, alone in a tab, and as the only tab of a space.
+    #[test]
+    fn a_saved_needs_you_view_goes_and_its_neighbor_takes_the_room() {
+        let view = |id: &str| serde_json::json!({ "id": id, "type": "block", "content": { "view": "needs-you" }, "size": { "weight": 0.5 } });
+        let terminal = serde_json::json!({ "id": "p1", "type": "block", "content": { "terminal": "t1" }, "size": { "weight": 0.5 } });
+        let split = serde_json::json!({ "id": "c1", "type": "row", "children": [terminal, view("p2")] });
+        let tab = |id: &str, root: serde_json::Value| serde_json::json!({ "id": id, "name": "", "root": root });
+        let saved = serde_json::json!({ "spaces": [
+            { "id": "s-1", "name": "api", "folder": "/api", "tabs": [tab("tb1", split.clone()), tab("tb2", view("p3"))] },
+            { "id": "s-2", "name": "old", "folder": "/old", "tabs": [tab("tb3", view("p4"))] },
+            { "id": "s-3", "name": "empty", "folder": "/empty", "tabs": [] },
+        ] });
+        let document = Document::read(saved).unwrap();
+        let mut model = Model::default();
+        document.replace(&mut model, None);
+        let left: Vec<(&str, usize)> = model.spaces.iter().map(|s| (s.id.as_str(), s.tabs.len())).collect();
+        assert!(left.contains(&("s-1", 1)) && left.contains(&("s-3", 0)) && left.len() == 2, "{left:?}");
+        let root = &model.tab("tb1").unwrap().root;
+        assert_eq!(root.panes().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1"]);
+        assert_eq!(root.panes()[0].size, Some(crate::layout::Size::Weight { weight: 1.0 }));
+        assert_eq!(Document::capture(&model, None), document, "nothing of it comes back");
+
+        let closed = |root: serde_json::Value| serde_json::json!({ "kind": "tab", "space": { "id": "s-1", "name": "api", "folder": "/api" }, "at": 0, "name": "", "root": root });
+        let text =
+            serde_json::json!({ "active": "needs-you:", "spaces": { "needs-you:": "tb9" }, "tabs": {}, "recent": [], "attention": {}, "closed": [closed(view("p5")), closed(split)] }).to_string();
+        let view = View::read(&text).unwrap();
+        view.apply(&mut model);
+        assert_eq!((model.closed.len(), model.active.as_deref()), (1, None));
+    }
+
     #[test]
     fn focus_zoom_and_settle_are_private() {
         let mut m = model();

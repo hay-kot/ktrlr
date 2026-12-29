@@ -998,6 +998,19 @@ impl Node {
         Some(removed)
     }
 
+    /// Takes the panes of a view out, each giving its room to its neighbor as a closed one does. False: nothing is left.
+    pub fn take_out_view(&mut self, kind: &str) -> bool {
+        let is_gone = |content: &Content| matches!(content, Content::View { view, .. } if view == kind);
+        let gone: Vec<String> = self.walk().into_iter().filter(|n| n.content().is_some_and(is_gone)).map(|n| n.id.clone()).collect();
+        for id in gone {
+            if self.id == id {
+                return false;
+            }
+            self.remove(&id);
+        }
+        !self.panes().is_empty()
+    }
+
     /// Removes a composition slot without simplifying the authored layout.
     pub fn remove_slot(&mut self, id: &str) -> Option<Node> {
         let removed = remove_inner(self, id)?;
