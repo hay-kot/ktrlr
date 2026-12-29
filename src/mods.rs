@@ -2721,7 +2721,7 @@ pub fn text_view_style(theme: &gpui_base::Theme) -> gpui_base::TextViewStyle {
     // Markdown code blocks otherwise sit on gpui-base's `accent`, which
     // is ktrlr's faint `hover`: code read washed out on every surface.
     use gpui::Styled as _;
-    let code = gpui::StyleRefinement::default().text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
+    let code = crate::markdown::typography::code_block_padding(gpui::StyleRefinement::default()).text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
     gpui_base::TextViewStyle::from_theme(theme).with_code_background(crate::settings::color("code")).with_code_block(code)
 }
 

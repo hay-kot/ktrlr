@@ -9,6 +9,12 @@
 - On the iPhone, a long line in a list inside a list wraps. Before, it could end in "...".
 - On the iPhone, a very large or very deeply nested message shows as plain text, 500 lines at a time, so the app stays responsive. A long code block or question opens 500 lines at a time too.
 
+### Tasks
+
+#### Fixes
+
+- A code block in a task's description or comment has room around its text, as in a Drive document. Before, the language and the code touched its left edge.
+
 ## [0.1.358] - 2026-12-29
 
 ### Drive

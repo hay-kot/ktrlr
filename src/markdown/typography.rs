@@ -28,6 +28,12 @@ pub const CODE_SCALE: f32 = 0.86;
 /// Line height of a fenced code block.
 pub const CODE_LINE_HEIGHT: f32 = 1.5;
 
+/// The room between a fenced code block's edge and its code, the same in a document and in a compact body
+/// (`mods::text_view_style`).
+pub fn code_block_padding(block: StyleRefinement) -> StyleRefinement {
+    block.px(z(14.0)).py(z(12.0))
+}
+
 /// The size of a heading at `level` (1..=6) for a body of `body` points.
 pub fn heading_size(level: u8, body: f32) -> Pixels {
     z(body * HEADING_SCALE[usize::from(level.clamp(1, 6)) - 1])
@@ -83,13 +89,10 @@ pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
             if level <= 1 { style.pb(size * H1_RULE_GAP).border_b_1().border_color(border).mb(size * 0.35) } else { style }
         })
         .with_code_block(
-            StyleRefinement::default()
+            code_block_padding(StyleRefinement::default())
                 .text_color(c("code_foreground"))
                 .text_size(z(body * CODE_SCALE))
                 .line_height(relative(CODE_LINE_HEIGHT))
-                .px(z(14.0))
-                .pt(z(12.0))
-                .pb(z(12.0))
                 .border_1()
                 .border_color(c("border"))
                 .rounded(px(7.0)),
@@ -129,6 +132,15 @@ mod tests {
         assert_eq!(style.strong().color, Some(c("foreground")));
         assert!(style.heading(1).border_widths.bottom.is_some(), "a rule under h1");
         assert!(style.heading(2).border_widths.bottom.is_none());
+    }
+
+    #[test]
+    fn a_compact_bodys_code_block_has_the_readers_padding() {
+        let compact = crate::mods::text_view_style(&gpui_base::Theme::default());
+        let reader = style(TextViewStyle::default(), &Reader::default());
+        assert_eq!(compact.code_block().padding, reader.code_block().padding);
+        assert_eq!(compact.code_block().padding.left, Some(z(14.0).into()));
+        assert_eq!(compact.code_block().padding.top, Some(z(12.0).into()));
     }
 
     #[test]

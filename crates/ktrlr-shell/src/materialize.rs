@@ -68,7 +68,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
-    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView, TextViewSelection, TextViewStyle, Theme,
+    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView, TextViewSelection,
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
@@ -846,8 +846,7 @@ fn materialize_text_view(runtime: &Rc<ShellRuntime>, spec: crate::spec::TextView
                 None => view,
             }
         }
-    }
-    .style(TextViewStyle::from_theme(&Theme::global(cx)));
+    };
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }

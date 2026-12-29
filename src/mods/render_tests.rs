@@ -3016,6 +3016,48 @@ fn settings_machines_show_the_channel_of_a_machine_that_runs_its_own_ktrlr(cx: &
 }
 
 #[gpui::test]
+fn a_mod_markdown_code_block_gets_the_apps_padding(cx: &mut TestAppContext) {
+    use std::hash::{Hash, Hasher};
+
+    cx.update(ktrlr_shell::init);
+    cx.update(|cx| ktrlr_shell::set_markdown_host(cx, crate::markdown::body::for_mods));
+    let staged = Staged::new();
+    std::fs::write(
+        staged.0.join("main.js"),
+        r##"
+import { View, div } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Demo extends View {
+  render() {
+    return div().w(400).child(TextView.markdown("text", "```sh\none\n```\n\n```sh\ntwo\n```\n"));
+  }
+}
+"##,
+    )
+    .unwrap();
+    let mut context = mount_staged(cx, &staged);
+    // From one block's copy button to the next one's: a whole block and the gap under it.
+    let mut step = || {
+        for _ in 0..3 {
+            context.run_until_parked();
+            context.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let mut top = |code: &str| {
+            let found = [code.to_owned(), format!("{code}\n")].iter().find_map(|code| {
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                code.as_str().hash(&mut hash);
+                context.debug_bounds(format!("copy-{:x}", hash.finish()).leak())
+            });
+            found.expect("the block has a copy button").top()
+        };
+        top("two") - top("one")
+    };
+    let bare = step();
+    cx.update(super::apply_theme);
+    assert_eq!(step() - bare, crate::settings::z(24.0), "12 px over the code and 12 under it");
+}
+
+#[gpui::test]
 fn a_mod_markdown_code_block_gets_the_apps_copy_button(cx: &mut TestAppContext) {
     use std::hash::{Hash, Hasher};
 
