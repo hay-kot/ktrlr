@@ -7,48 +7,31 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::core::ports::{ListeningPort, PortListening, PortListeningOut};
 use ktrlr_proto::{ErrorKind, RpcError};
-use sessions::Session;
-
-use crate::errors::store_error;
-use crate::{Router, agent_sessions};
 
 /// Ports below this are the system's (sshd, cups, mail), never a dev server.
 const FIRST_USER_PORT: u16 = 1024;
 
 /// One listening socket, before it is tied to a session.
 #[derive(Debug, Clone, PartialEq)]
-struct Socket {
-    port: u16,
-    address: String,
-    pid: u32,
-    program: String,
-    cwd: Option<PathBuf>,
+pub(crate) struct Socket {
+    pub(crate) port: u16,
+    pub(crate) address: String,
+    pub(crate) pid: u32,
+    pub(crate) program: String,
+    pub(crate) cwd: Option<PathBuf>,
 }
 
-pub(crate) fn handlers(router: &mut Router) {
-    router.bind_free::<PortListening>(|inner, _, _| {
-        let sessions = inner.state().sessions.list().map_err(store_error)?;
-        Ok(PortListeningOut { machine: LOCAL.to_owned(), ports: ports(sockets()?, &sessions) })
-    });
+pub(crate) fn discover() -> Result<Vec<Socket>, RpcError> {
+    Ok(forwardable(sockets()?))
 }
 
-fn ports(sockets: Vec<Socket>, sessions: &[Session]) -> Vec<ListeningPort> {
+fn forwardable(sockets: Vec<Socket>) -> Vec<Socket> {
     let own = std::process::id();
     // A server listening on both IPv4 and IPv6 is one port to forward.
-    let mut by_port: BTreeMap<u16, ListeningPort> = BTreeMap::new();
+    let mut by_port = BTreeMap::new();
     for s in sockets.into_iter().filter(|s| s.port >= FIRST_USER_PORT && s.pid != own && reachable(&s.address)) {
-        let session = s.cwd.as_deref().and_then(|cwd| agent_sessions::session_at(sessions, cwd));
-        by_port.entry(s.port).or_insert(ListeningPort {
-            port: s.port,
-            address: s.address,
-            pid: s.pid,
-            program: s.program,
-            session: session.as_ref().map(|s| s.id.clone()),
-            session_name: session.map(|s| s.name),
-        });
+        by_port.entry(s.port).or_insert(s);
     }
     by_port.into_values().collect()
 }
@@ -217,43 +200,18 @@ mod tests {
     }
 
     #[test]
-    fn only_reachable_user_ports_count_once_each_with_the_session_that_holds_their_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let checkout = dir.path().join("app");
-        std::fs::create_dir_all(checkout.join("web")).unwrap();
-        let session = Session {
-            id: "s-1".into(),
-            machine: LOCAL.into(),
-            name: "web app".into(),
-            slug: "web-app".into(),
-            remote: String::new(),
-            repo: String::new(),
-            path: checkout.to_string_lossy().into_owned(),
-            owned: false,
-            state: sessions::State::Active,
-            launch: Default::default(),
-            props: Default::default(),
-            tags: Vec::new(),
-            created_at: ktrlr_kernel::Timestamp(0),
-            updated_at: ktrlr_kernel::Timestamp(0),
-            kind: Default::default(),
-            workspace: None,
-            source_item: None,
-            token_hash: None,
-        };
-        let socket = |port: u16, address: &str, pid: u32, cwd: Option<PathBuf>| Socket { port, address: address.into(), pid, program: "node".into(), cwd };
-        let found = ports(
-            vec![
-                socket(5173, "127.0.0.1", 7, Some(checkout.join("web"))),
-                socket(5173, "::1", 7, Some(checkout.join("web"))),
-                socket(8080, "0.0.0.0", 8, Some(dir.path().to_path_buf())),
-                socket(9000, "10.0.0.5", 9, None),
-                socket(631, "127.0.0.1", 10, None),
-                socket(7777, "127.0.0.1", std::process::id(), None),
-            ],
-            &[session],
-        );
-        let short: Vec<(u16, Option<&str>, Option<&str>)> = found.iter().map(|p| (p.port, p.session.as_deref(), p.session_name.as_deref())).collect();
-        assert_eq!(short, [(5173, Some("s-1"), Some("web app")), (8080, None, None)], "one address only, system ports and the daemon's own stay out");
+    fn only_reachable_user_ports_count_once_each() {
+        let other = if std::process::id() == 7 { 8 } else { 7 };
+        let socket = |port: u16, address: &str, pid: u32| Socket { port, address: address.into(), pid, program: "node".into(), cwd: None };
+        let found = forwardable(vec![
+            socket(5173, "127.0.0.1", other),
+            socket(5173, "::1", other),
+            socket(8080, "0.0.0.0", other),
+            socket(9000, "10.0.0.5", other),
+            socket(631, "127.0.0.1", other),
+            socket(7777, "127.0.0.1", std::process::id()),
+        ]);
+        let addresses: Vec<_> = found.iter().map(|p| (p.port, p.address.as_str())).collect();
+        assert_eq!(addresses, [(5173, "127.0.0.1"), (8080, "0.0.0.0")]);
     }
 }

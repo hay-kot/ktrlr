@@ -76,6 +76,7 @@ mod plugin_pieces;
 mod plugin_trust;
 mod plugin_updates;
 mod plugins;
+mod port_listening;
 mod powershell;
 mod private_data;
 mod proc_stats;
@@ -167,7 +168,7 @@ pub fn all_handlers(router: &mut Router) {
     run_handlers(router);
     machine_handlers(router);
     forwards::port_handlers(router);
-    listening::handlers(router);
+    port_listening::handlers(router);
     pin_handlers(router);
     notification_handlers(router);
     push::push_handlers(router);
