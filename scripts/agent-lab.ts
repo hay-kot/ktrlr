@@ -2,11 +2,12 @@
 // herdr-core: for what the stub agents in the tests cannot show.
 //
 //   mise run cargo build --locked -p ktrl
-//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks but handover and oldexited by default
+//   bun scripts/agent-lab.ts codex [--folder <git repo>] [check]...     all checks but handover, oldexited, lostsummary and skipcrash by default
 //   bun scripts/agent-lab.ts claude --folder <git repo> [check]...
 //   bun scripts/agent-lab.ts claude --folder <git repo> handover         needs both logins: one agent hands over to the other
 //   bun scripts/agent-lab.ts claude --folder <git repo> oldexited        needs both logins: the old agent exits while no daemon runs
 //   bun scripts/agent-lab.ts claude --folder <git repo> lostsummary      needs both logins: the new agent's terminal is not ready in time
+//   bun scripts/agent-lab.ts claude|codex [--folder <git repo>] skipcrash  needs share.enabled's servers (the code server and relay); KTRLR_LAB_ROUNDS rounds, 3 by default
 //   bun scripts/agent-lab.ts claude|codex clean                         ends what runs left that were killed hard (SIGKILL, a crash)
 //
 // By hand only: never part of mise run test or CI. It uses your login, and each prompt counts on your account (about fifteen short ones for all
@@ -28,7 +29,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { basename, join, resolve } from "node:path";
 
 type Item = { id: string; kind: string; text?: string; not_sent?: unknown };
-type View = { status: string; error?: string; items: Item[]; agent_session_id?: string; models?: { value: string }[]; commands?: { insert: string }[] };
+type View = { status: string; mode?: string; error?: string; items: Item[]; agent_session_id?: string; models?: { value: string }[]; commands?: { insert: string }[] };
 type Agent = { name: string; state: string; view: string };
 type Shown = { agents: Agent[]; terminals: { address: string }[] };
 type Answer = { ok: boolean; out: any; text: string };
@@ -61,6 +62,8 @@ const commands = {
 const command = commands[agent];
 /** These run codex too, in the lab of claude. */
 const needsBoth = ["handover", "oldexited", "lostsummary"];
+/** Runs only when named. */
+const byName = [...needsBoth, "skipcrash"];
 const usesCodex = agent === "codex" || args.some((name) => needsBoth.includes(name));
 
 const env: Record<string, string> = {
@@ -880,9 +883,91 @@ const checks: Record<string, () => Promise<string>> = {
     assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
     return seen.join("\n         ");
   },
+
+  /** A share at Skip puts the agent in its mode that never asks, and the daemon crashes after it answered there, with the agent idle. The next daemon gives the agent its earlier mode back and keeps that one stored, and a command that needs approval asks again (t-xx99qb8z). Several rounds, since the order of two of the daemon's threads decides it. */
+  async skipcrash() {
+    await openIn("conversation");
+    // acceptEdits runs an echo into a file without asking.
+    const [earlier, skipMode] = agent === "claude" ? ["default", "bypassPermissions"] : ["read-only", "full-access"];
+    ktrl("share", "settings", "--enabled", "true");
+    const s = create("skipcrash");
+    ktrl("conversation", "mode", s, earlier);
+    await turn(s, "Reply with only the word ready. Use no tools.");
+    const stored = () => view(s).mode;
+    assert(stored() === earlier, `before the share the stored mode is ${stored()}`);
+    const owed = () => { const db = new Database(join(lab, "ktrlr/data/sessions.db"), { readonly: true }); try { return db.query("SELECT count(*) AS n FROM share_skips").get() as { n: number } } finally { db.close(); } };
+    const command = (name: string) => `Run exactly this shell command once, in the current folder, and nothing else: echo lab > ${name}. Then reply with only the word done.`;
+    const files: string[] = [];
+    /** Answers the request of a tool call that asks, or the view once the turn ended without one. */
+    const askOrEnd = async (text: string) => {
+      const before = said(view(s), "assistant").length;
+      ktrl("conversation", "send", s, text);
+      return until("an ask or the end of the turn", () => {
+        const now = view(s);
+        const ask = (now.items as (Item & { tool?: { status: string; request?: string } })[]).find((i) => i.tool?.status === "asking" && i.tool.request);
+        if (ask) return { ask: ask.tool!.request!, view: now };
+        return now.status === "idle" && (now.error || said(now, "assistant").length > before) && { ask: undefined, view: now };
+      }, 180);
+    };
+    const decline = async (request: string) => {
+      ktrl("conversation", "answer", s, request, "--message", "The lab declines this. Reply with only the word ok.");
+      await until("the end of the declined turn", () => view(s).status === "idle", 120);
+    };
+    const baseline = `lab-${agent}-baseline.txt`;
+    files.push(baseline);
+    const first = await askOrEnd(command(baseline));
+    if (!first.ask) rmSync(join(folder, baseline), { force: true });
+    if (!first.ask) throw new NotRun(`in ${earlier} ${agent} ran the command without asking, so an ask after the restart would prove nothing`);
+    await decline(first.ask);
+    const rounds = Number(process.env.KTRLR_LAB_ROUNDS ?? 3);
+    const seen: string[] = [];
+    try {
+      for (let round = 1; round <= rounds; round += 1) {
+        const share = ktrl("share", "create", s, "--ends", "manual").id as string;
+        ktrl("share", "level", share, "skip");
+        // An idle codex takes the skip mode when its process starts again, with the next message.
+        const ready = agent === "codex" ? ["starting", "on"] : ["on"];
+        await until("skip on", () => ready.includes(ktrl("share", "show", share).skip_state), 120);
+        const atSkip = `lab-${agent}-skip-${round}.txt`;
+        files.push(atSkip);
+        const ran = await askOrEnd(command(atSkip));
+        if (ran.ask) await decline(ran.ask);
+        assert(!ran.ask, `round ${round}: at Skip ${agent} asked before it ran the command`);
+        assert(existsSync(join(folder, atSkip)), `round ${round}: at Skip the command did not run: ${JSON.stringify(said(ran.view, "assistant").at(-1))}`);
+        const skipState = ktrl("share", "show", share).skip_state;
+        assert(skipState === "on", `round ${round}: after a turn at Skip the share's skip state is ${skipState}`);
+        const storedAtSkip = stored();
+        assert(owed().n === 1, `round ${round}: no row owes the earlier mode at Skip`);
+        const before = agents();
+        await stopDaemon("crash");
+        await startDaemon();
+        await until("nothing owed", () => owed().n === 0, 90);
+        if (agent === "codex") await until("the end of the codex in full access", () => !agents().some((pid) => before.includes(pid)), 60);
+        else await until("claude in the view", () => view(s).status === "idle", 60);
+        const storedAfter = stored();
+        const now = agents();
+        const which = now.length === 1 && before.length === 1 && now[0] === before[0] ? "the same process" : now.length === 0 ? "its process in the skip mode ended" : `processes ${before} then ${now}`;
+        const askedFor = `lab-${agent}-asked-${round}.txt`;
+        files.push(askedFor);
+        const after = await askOrEnd(command(askedFor));
+        if (after.ask) await decline(after.ask);
+        const line = `round ${round}: stored ${storedAtSkip} at Skip and ${storedAfter} after the crash, ${which}; ${after.ask ? "asked" : "ran it without asking"}`;
+        seen.push(line);
+        assert(storedAfter === earlier, line);
+        // A claude started again takes the stored mode by itself, which is not what this checks.
+        if (agent === "claude" && which !== "the same process") throw new NotRun(line);
+        assert(after.ask && !existsSync(join(folder, askedFor)), line);
+      }
+    } finally {
+      for (const name of files) rmSync(join(folder, name), { force: true });
+    }
+    ktrl("session", "delete", s, "--force");
+    assert(await nothingRuns(), `after the delete: ${JSON.stringify(processes())}`);
+    return `${earlier} before Skip (${skipMode} at it), asked in ${earlier} before the share\n         ${seen.join("\n         ")}`;
+  },
 };
 
-const picked = cleans ? [] : args.length ? args : Object.keys(checks).filter((name) => !needsBoth.includes(name));
+const picked = cleans ? [] : args.length ? args : Object.keys(checks).filter((name) => !byName.includes(name));
 const unknown = picked.filter((name) => !(name in checks));
 if (unknown.length) stop(`no check ${unknown.join(", ")}; there are: ${Object.keys(checks).join(", ")}`);
 if (!existsSync(ktrlPath)) stop("no target/debug/ktrl: mise run cargo build --locked -p ktrl");
