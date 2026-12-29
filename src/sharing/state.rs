@@ -1,10 +1,12 @@
 //! The shares of every machine, as the daemon lists them and `share.changed` keeps them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
+
+use super::proposals::{Card, CardLook, host_cards};
 
 /// A diff file the daemon holds back from guests until the host says yes. `version` names the content the host saw.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -828,8 +830,8 @@ impl Shares {
         self.items.get(qualified_id)
     }
 
-    /// What waits for the host across every machine: guests who ask to get in, and messages guests proposed that no one answered. The
-    /// page bar's Share button counts it. A message of a guest who is gone cannot be sent any more, so it does not count.
+    /// What waits for the host across every machine: guests who ask to get in, messages guests proposed that no one answered, and diff
+    /// files held back from guests. Mods read it as `sharing().waiting`. A message of a guest who is gone cannot be sent any more, so it does not count.
     pub fn waiting_for_host(&self) -> usize {
         self.items.values().filter(|s| !s.is_over()).map(Share::waiting_total).sum()
     }
@@ -888,6 +890,18 @@ impl Shares {
     pub fn requesting(&self) -> impl Iterator<Item = (&Share, &Guest)> {
         let open = self.items.values().filter(|share| !share.is_over());
         open.flat_map(|share| share.guests.iter().filter(|g| g.state == GuestState::Requesting).map(move |g| (share, g)))
+    }
+
+    /// The messages the host has to answer, as the conversation's own cards have them. The daemon sends an Editor's by itself.
+    pub fn messages_to_answer(&self) -> impl Iterator<Item = (&Share, Card)> {
+        let cards = |share| host_cards(share, &HashSet::new(), |_| false).into_iter().filter(|card| card.look == CardLook::Waiting && !card.by_role);
+        self.items.values().flat_map(move |share| cards(share).map(move |card| (share, card)))
+    }
+
+    /// The diff files the host can show to guests. A file with no version has no lines, so the daemon refuses a yes for it.
+    pub fn files_to_show(&self) -> impl Iterator<Item = (&Share, &HeldFile)> {
+        let open = self.items.values().filter(|share| !share.is_over());
+        open.flat_map(|share| share.diff_held.iter().filter(|file| !file.version.is_empty()).map(move |file| (share, file)))
     }
 
     /// Whether a guest of a share still waits for an answer.

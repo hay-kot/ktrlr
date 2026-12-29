@@ -13,10 +13,12 @@ use serde_json::{Value, json};
 
 pub use self::list::{Item, Kind, List, Sources};
 use crate::ask_card::{self, Call};
+use crate::conversation_view::marked_text;
 use crate::daemon;
 use crate::question_card::{Place, QuestionCard, is_shift_tab};
 use crate::sessions::agents;
 use crate::settings::{color as c, z};
+use crate::sharing::proposals::{Card, STALE};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::{self, Button, ButtonKind, Load, tokens};
 
@@ -84,9 +86,12 @@ fn blocked_agents(item: &Value) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+#[derive(Clone)]
 pub enum NeedsYouEvent {
     /// Go to a session or one of its agents: `nav.go`'s arguments.
     Open(Value),
+    /// Go to a part of a share: `share.show`'s arguments.
+    ShowShare(Value),
 }
 
 impl EventEmitter<NeedsYouEvent> for NeedsYouView {}
@@ -179,6 +184,7 @@ impl NeedsYouView {
         }
         let listed: HashSet<&str> = next.list.items.iter().map(|item| item.key.as_str()).collect();
         let kept_places = self.snapshot.list.items.iter().map(|item| &item.key).eq(next.list.items.iter().map(|item| &item.key).take(self.snapshot.list.items.len()));
+        let rewritten = next.list.items.iter().any(|item| !item.has_card() && self.snapshot.item(&item.key).is_some_and(|old| old.kind != item.kind));
         let was_open = self.open.clone();
         let gone = |key: &String| !listed.contains(key.as_str());
         // The last frame's elements still know who holds the keyboard. A field or button that goes with its item would leave it nowhere.
@@ -236,7 +242,7 @@ impl NeedsYouView {
             self.open = self.first_card();
         }
         self.settled |= !self.snapshot.list.items.is_empty() || matches!(self.snapshot.read, Some(Ok(())));
-        if !kept_places || self.open != was_open {
+        if !kept_places || rewritten || self.open != was_open {
             self.moved = Some((cx.background_executor().now(), false));
         }
         self.mark_keyed(cx);
@@ -260,7 +266,7 @@ impl NeedsYouView {
         match &item.kind {
             Kind::Ask(ask) => Some(ask_card::card_of(ask, Place::List, cx, on_event)),
             Kind::Question { request, tool } => Some(ask_card::tool_card_of(&item.key, request, tool, &item.target, cx, on_event)),
-            Kind::Permission { .. } | Kind::Elsewhere { .. } | Kind::Guest { .. } => None,
+            Kind::Permission { .. } | Kind::Elsewhere { .. } | Kind::Guest { .. } | Kind::Message(_) | Kind::HeldFile { .. } => None,
         }
     }
 
@@ -280,6 +286,10 @@ impl NeedsYouView {
     /// What a row's button sends. A refusal shows under the row. The list takes the keyboard back, since the button goes with its
     /// row. After a key press nothing has the keys: a second Enter must not answer something else.
     fn press(&mut self, key: &str, method: &'static str, params: Value, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The button keeps the keyboard when the words beside it change, so Enter can be meant for the words before.
+        if by_key && self.moved.is_some_and(|(at, own)| !own && Self::is_fresh(at, cx)) {
+            return;
+        }
         window.focus(&self.focus, cx);
         if by_key {
             self.go(None, cx);
@@ -294,6 +304,7 @@ impl NeedsYouView {
                 if let Err(why) = reply
                     && this.snapshot.item(&pressed).is_some()
                 {
+                    let why = if method.starts_with("share.") && why.contains("digest") { STALE.to_owned() } else { why };
                     this.refused.insert(pressed.clone(), why);
                     this.moved = Some((cx.background_executor().now(), false));
                 }
@@ -434,8 +445,8 @@ impl NeedsYouView {
                 cx.stop_propagation();
             }
         } else if keystroke.key == "enter" && !keystroke.modifiers.modified() {
-            if let Ok(target) = way_to(item) {
-                cx.emit(NeedsYouEvent::Open(target));
+            if let Ok(way) = way_to(item) {
+                cx.emit(way);
             }
             cx.stop_propagation();
         }
@@ -468,7 +479,7 @@ impl NeedsYouView {
     fn open_button(&self, item: &Item, cx: &mut Context<Self>) -> Button {
         let button = Button::new(format!("needs-you-open-{}", item.key), "Open", ButtonKind::Secondary).compact().tab_stop();
         match way_to(item) {
-            Ok(target) => button.on_click(cx.listener(move |_, _, _, cx| cx.emit(NeedsYouEvent::Open(target.clone())))),
+            Ok(way) => button.on_click(cx.listener(move |_, _, _, cx| cx.emit(way.clone()))),
             Err(why) => button.disabled(true).tip(why),
         }
     }
@@ -516,14 +527,21 @@ impl NeedsYouView {
         let key = item.key.clone();
         let who = match &item.kind {
             Kind::Guest { check, .. } => vec!["Sharing".to_owned(), if check.is_empty() { String::new() } else { format!("Words: {check}") }],
+            Kind::HeldFile { why, .. } => vec!["Sharing".to_owned(), item.name.clone(), why.clone()],
+            Kind::Message(_) => vec!["Sharing".to_owned(), item.name.clone(), item.agent.clone().unwrap_or_default()],
             _ => vec![item.name.clone(), item.agent.clone().unwrap_or_default()],
         };
         let about = who.into_iter().chain(machine_of(item, spans)).chain(age_of(item)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         // What the person allows here shows whole.
-        let whole = matches!(item.kind, Kind::Permission { .. } | Kind::Guest { .. });
+        let whole = matches!(item.kind, Kind::Permission { .. } | Kind::Guest { .. } | Kind::Message(_) | Kind::HeldFile { .. });
         let words = div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(item.words());
         let words = if whole { words.whitespace_normal() } else { words.truncate() };
-        let text = div().flex_1().min_w_0().child(words).child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(about));
+        let message = match &item.kind {
+            Kind::Message(card) => Some(message_body(&key, card)),
+            _ => None,
+        };
+        let stacked = message.is_some();
+        let text = div().min_w_0().map(|d| if stacked { d.w_full() } else { d.flex_1() }).child(words).child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(about));
         let row = div()
             .id(SharedString::from(format!("needs-you-row-{key}")))
             .debug_selector({
@@ -546,16 +564,19 @@ impl NeedsYouView {
             .hover(|row| row.bg(c("hover")))
             .when(item.unreachable, |d| d.opacity(tokens::fade::INACTIVE));
         let row = if self.at.as_ref() == Some(&key) { ui::keyboard_focus(row) } else { row };
-        let target = way_to(item).ok();
+        let way = way_to(item).ok();
         let row = row.on_click(cx.listener({
             let (key, has_card) = (key.clone(), item.has_card());
-            move |this, _, window, cx| match &target {
+            move |this, _, window, cx| match &way {
                 _ if has_card => this.pick(key.clone(), window, cx),
-                Some(target) => cx.emit(NeedsYouEvent::Open(target.clone())),
+                Some(way) => cx.emit(way.clone()),
                 None => {}
             }
         }));
-        let row = row.child(text).child(self.actions(item, cx));
+        // The answers of a message stand under its text, so the whole of it is over them however long it is.
+        let row = if stacked { row.flex_col() } else { row }.child(text).children(message);
+        let actions = self.actions(item, cx);
+        let row = row.child(if stacked { div().w_full().flex().justify_end().child(actions).into_any_element() } else { actions });
         let refused = self.refused.get(&key).map(|why| {
             div()
                 .debug_selector({
@@ -589,7 +610,14 @@ impl NeedsYouView {
             Kind::Ask(_) | Kind::Question { .. } => return ui::icon(ui::Icon::ChevronRight, ui::sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
             Kind::Permission { request, .. } => pair("Decline", "Allow", &|allow| ("conversation.answer", ask_card::to_agent(&item.target, json!({ "request": request, "allow": allow })))),
             Kind::Guest { share, guest, .. } => pair("Deny", "Allow", &|allow| (if allow { "share.allow" } else { "share.deny" }, json!({ "share": share, "guest": guest }))),
-            Kind::Elsewhere { .. } => vec![self.open_button(item, cx)],
+            Kind::Message(card) => pair("Reject", "Approve", &|approve| {
+                let mut params = json!({ "share": card.share, "proposal": card.id });
+                if let Some(digest) = &card.digest {
+                    params["digest"] = json!(digest);
+                }
+                (if approve { "share.approve" } else { "share.reject" }, params)
+            }),
+            Kind::Elsewhere { .. } | Kind::HeldFile { .. } => vec![self.open_button(item, cx)],
         };
         // A click on a button is its own: the row under it opens the session.
         let own = SharedString::from(format!("needs-you-actions-{}", item.key));
@@ -597,10 +625,30 @@ impl NeedsYouView {
     }
 }
 
-/// `nav.go`'s arguments for an item, or why nothing can be opened.
-fn way_to(item: &Item) -> Result<Value, String> {
+/// A guest's whole message as plain text, never Markdown, with what the conversation's own card warns about.
+fn message_body(key: &str, card: &Card) -> AnyElement {
+    let selector = format!("needs-you-message-{key}");
+    let declined = card.declined.as_ref().map(|why| format!("Waits for you: {why}"));
+    let notes = card.notes.iter().cloned().chain(declined).chain(card.shell.clone());
+    div()
+        .debug_selector(move || selector)
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(z(ROW_GAP))
+        .child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).whitespace_normal().child(marked_text(&card.text)))
+        .children(notes.map(|note| div().text_size(z(tokens::text::DETAIL)).text_color(c("warning")).whitespace_normal().child(note)))
+        .into_any_element()
+}
+
+/// Where an item opens, or why nothing can be opened.
+fn way_to(item: &Item) -> Result<NeedsYouEvent, String> {
+    if let Kind::HeldFile { share, .. } = &item.kind {
+        return Ok(NeedsYouEvent::ShowShare(json!({ "share": share, "part": "people" })));
+    }
     match item.session {
-        Session::Open => Ok(item.target.clone()),
+        Session::Open => Ok(NeedsYouEvent::Open(item.target.clone())),
         Session::None => Err("This question is not from a session".to_owned()),
         Session::Stopped => Err("The session is stopped".to_owned()),
         Session::Gone => Err("The session no longer exists".to_owned()),
@@ -736,7 +784,7 @@ mod tests {
     }
 
     fn built(asks: Vec<Value>, sessions: &BTreeMap<String, Value>, requests: &OpenRequests, shares: &Shares, unreachable: &[(String, String)], current: impl Fn(&str) -> bool) -> Snapshot {
-        Snapshot { read: Some(Ok(())), list: List::build(Sources { asks, sessions, requests, shares, unreachable }, current), unreachable: unreachable.to_vec() }
+        Snapshot { read: Some(Ok(())), list: List::build(Sources { asks, sessions, requests, shares, unreachable, shell_waiting: &|_, _| 0 }, current), unreachable: unreachable.to_vec() }
     }
 
     /// One question, a command that needs a yes, a terminal's prompt, a guest and a question that does not block, in that order.
@@ -768,7 +816,7 @@ mod tests {
         let seen = opened.clone();
         cx.update(|_, cx| {
             cx.subscribe(view, move |_, event: &NeedsYouEvent, _| {
-                let NeedsYouEvent::Open(args) = event;
+                let (NeedsYouEvent::Open(args) | NeedsYouEvent::ShowShare(args)) = event;
                 seen.borrow_mut().push(args.clone());
             })
             .detach();
@@ -1210,6 +1258,95 @@ mod tests {
         cx.simulate_click(at, gpui::Modifiers::none());
         redraw(cx);
         assert_eq!(sent(cx).len(), 1, "a click after the person could see it counts");
+    }
+
+    fn message(id: &str, text: &str, digest: &str) -> Value {
+        json!({ "id": id, "guest": 2, "author_name": "Sam Ortiz", "text": text, "sent": format!("<guest>{text}</guest>"), "digest": digest, "at": 5, "state": "waiting" })
+    }
+
+    fn shared(proposals: Value, held: Value) -> Snapshot {
+        let mut shares = Shares::default();
+        shares.apply(&json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "proposals": proposals, "diff_held": held,
+            "guests": [{ "id": 2, "name": "Sam Ortiz", "state": "allowed", "role": "participant" }] }));
+        built(Vec::new(), &sessions(), &OpenRequests::default(), &shares, &[], |_| true)
+    }
+
+    #[gpui::test]
+    fn a_guests_message_is_answered_with_the_digest_of_the_text_on_its_row(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1"), message("p2", "Drop the flag", "d2")]), json!([])));
+        let opened = opened(&view, cx);
+        assert!(cx.debug_bounds("needs-you-message-message/local/sh-1#p1").is_some(), "the row shows the text");
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        click(cx, "needs-you-decline-message/local/sh-1#p2");
+        let answer = |proposal: &str, digest: &str| json!({ "share": "local/sh-1", "proposal": proposal, "digest": digest });
+        assert_eq!(sent(cx), [("share.approve", answer("p1", "d1")), ("share.reject", answer("p2", "d2"))]);
+        assert!(opened.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn no_key_approves_a_guests_message(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1")]), json!([])));
+        let opened = opened(&view, cx);
+        press(cx, "down 1 y a space");
+        assert!(sent(cx).is_empty() && opened.borrow().is_empty());
+        press(cx, "enter");
+        assert_eq!(opened.borrow().as_slice(), [json!({ "session": "s-1", "agent": "claude" })], "Enter opens the conversation");
+        assert!(sent(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_press_meant_for_the_text_before_does_not_approve_the_text_that_replaced_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1")]), json!([])));
+        let key = "message/local/sh-1#p1";
+        let next = shared(json!([message("p1", "Delete the tests", "d2")]), json!([]));
+        view.update_in(cx, |view, window, cx| view.apply(next, window, cx));
+        redraw_at_once(cx);
+        let approve = json!({ "share": "local/sh-1", "proposal": "p1", "digest": "d2" });
+        let at = cx.debug_bounds("needs-you-allow-message/local/sh-1#p1").expect("Approve").center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        view.update_in(cx, |view, window, cx| view.press(key, "share.approve", approve.clone(), true, window, cx));
+        assert!(sent(cx).is_empty(), "neither a click nor Enter on the button");
+        redraw(cx);
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        assert_eq!(sent(cx), [("share.approve", approve)]);
+    }
+
+    #[gpui::test]
+    fn a_stale_approve_says_that_the_message_changed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1")]), json!([])));
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        cx.update(|_, cx| ask_card::reply_for_test("message/local/sh-1#p1", Err("the text of proposal p1 is not the text that digest names".into()), cx));
+        redraw(cx);
+        let refused = view.read_with(cx, |view, _| view.refused.get("message/local/sh-1#p1").cloned());
+        assert_eq!(refused.as_deref(), Some("This message changed. Read it again."));
+    }
+
+    #[gpui::test]
+    fn a_held_diff_file_opens_the_people_of_its_share(cx: &mut gpui::TestAppContext) {
+        let held = json!([{ "path": ".env", "why": "its name is that of a key file", "version": "v1" }, { "path": "deploy.p12", "why": "its name is that of a key file", "version": "" }]);
+        let (view, cx) = show(cx, shared(json!([]), held));
+        let opened = opened(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.snapshot.list.count()), 1, "a file with no lines cannot get a yes");
+        click(cx, "needs-you-open-held/local/sh-1/.env");
+        assert_eq!(opened.borrow().as_slice(), [json!({ "share": "local/sh-1", "part": "people" })]);
+        assert!(sent(cx).is_empty(), "the yes is given there, with its warning");
+    }
+
+    #[test]
+    fn only_messages_that_the_host_can_answer_are_listed() {
+        let mut by_role = message("p2", "Ship it", "d2");
+        by_role["by_role"] = true.into();
+        let mut approved = message("p3", "Done", "d3");
+        approved["state"] = "approved".into();
+        let mut stranger = message("p4", "Bye", "d4");
+        stranger["guest"] = 3.into();
+        let mut shares = Shares::default();
+        shares.apply(&json!({ "id": "sh-1", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live",
+            "proposals": [message("p1", "Cover tabs too", "d1"), by_role, approved, stranger],
+            "guests": [{ "id": 2, "name": "Sam Ortiz", "state": "allowed" }, { "id": 3, "name": "Jo", "state": "left" }] }));
+        let listed = built(Vec::new(), &sessions(), &OpenRequests::default(), &shares, &[], |_| true);
+        assert_eq!(listed.list.items.iter().map(|item| (item.key.as_str(), item.machine.as_str())).collect::<Vec<_>>(), [("message/box/sh-1#p1", "box")]);
     }
 
     #[gpui::test]

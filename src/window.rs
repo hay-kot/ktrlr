@@ -692,9 +692,6 @@ const NO_INBOX_ITEM: &str = "no inbox item: name one with item, or select one in
 
 const ERROR_TOAST_TIME: Duration = Duration::from_millis(8000);
 
-/// What the host reads when the text of a proposal changed after the card was drawn and the daemon refused the digest it sent.
-const STALE_PROPOSAL: &str = "This message changed. Read it again.";
-
 /// One overlay id per error text, so a repeat finds the toast already up.
 fn error_toast_id(title: &str, body: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -2745,9 +2742,12 @@ impl AppWindow {
         if self.needs_you.is_none() {
             let view = cx.new(|cx| NeedsYouView::new(window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, _, event: &NeedsYouEvent, window, cx| {
-                let NeedsYouEvent::Open(args) = event;
+                let (command, args) = match event {
+                    NeedsYouEvent::Open(args) => ("nav.go", args),
+                    NeedsYouEvent::ShowShare(args) => ("share.show", args),
+                };
                 this.close_overlay(needs_you::OVERLAY, window, cx);
-                this.run("nav.go", args.clone(), window, cx);
+                this.run(command, args.clone(), window, cx);
             });
             self.needs_you = Some((view, subscription));
         }
@@ -9681,7 +9681,7 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(e) = &result {
                     let stale = params.get("digest").is_some() && e.kind() == ktrlr_proto::ErrorKind::Conflict && e.message.contains("digest");
-                    this.open_error_toast(title, if stale { STALE_PROPOSAL } else { &e.message }, window, cx);
+                    this.open_error_toast(title, if stale { crate::sharing::proposals::STALE } else { &e.message }, window, cx);
                 }
                 this.proposal_call_done(&op, &params, result.is_ok(), window, cx);
             });
@@ -21095,7 +21095,7 @@ mod tests {
             assert!(gpui::Focusable::focus_handle(needs_you.read(cx), cx).is_focused(window));
             let ask = |id: &str| json!({"id": id, "questions": [{"id": "q1", "question": "Ship it?", "options": [{"label": "Yes"}], "other": true}], "status": "pending"});
             let (requests, shares, sessions) = (Default::default(), Default::default(), Default::default());
-            let sources = crate::needs_you::Sources { asks: vec![ask("a1"), ask("a2")], sessions: &sessions, requests: &requests, shares: &shares, unreachable: &[] };
+            let sources = crate::needs_you::Sources { asks: vec![ask("a1"), ask("a2")], sessions: &sessions, requests: &requests, shares: &shares, unreachable: &[], shell_waiting: &|_, _| 0 };
             let listed = crate::needs_you::Snapshot { read: Some(Ok(())), list: crate::needs_you::List::build(sources, |_| true), unreachable: Vec::new() };
             needs_you.update(cx, |v, cx| v.apply(listed, window, cx));
             this.run_as("needs_you.open", json!({ "ask": "a2" }), true, window, cx);

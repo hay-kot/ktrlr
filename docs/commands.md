@@ -874,7 +874,7 @@ Show the Runs page: every run the daemon has, newest first, with a status and a 
 
 ## `needs_you.open`
 
-Open the Needs you pop-over, which hangs from its button in the page bar: everything that waits for the person on every machine. The questions of `ktrl ask` and of the agents themselves show on a card to answer there, commands that need a yes and guests who ask to join a share have their buttons on a row, and an agent that waits on something only its own screen can answer has Open. Questions their agent went on without come last. A second call puts the keyboard in the open pop-over. ask (an id from `ktrl ask list`) opens that question; it fails when no such question is open. The `cmd-shift-y` key (`ctrl-shift-y` off macOS) does it. Needs the needs-you feature.
+Open the Needs you pop-over, which hangs from its button in the page bar: everything that waits for the person on every machine. The questions of `ktrl ask` and of the agents themselves show on a card to answer there, commands that need a yes, guests who ask to join a share and messages guests suggest have their buttons on a row, and an agent that waits on something only its own screen can answer has Open, as has a diff file held back from the guests of a share. Questions their agent went on without come last. A second call puts the keyboard in the open pop-over. ask (an id from `ktrl ask list`) opens that question; it fails when no such question is open. The `cmd-shift-y` key (`ctrl-shift-y` off macOS) does it. Needs the needs-you feature.
 
 | Argument | Required |
 |---|---|

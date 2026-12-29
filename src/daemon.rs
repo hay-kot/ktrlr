@@ -2087,6 +2087,7 @@ pub fn needs_you() -> crate::needs_you::Snapshot {
         requests: &shared.open_requests,
         shares: &shared.shares,
         unreachable: &shared.ask_unreachable,
+        shell_waiting: &|session, agent| shared.conversations.get(&conversation_key(session, agent)).and_then(|c| c.view.get("shell_waiting")?.as_u64()).unwrap_or(0),
     };
     crate::needs_you::Snapshot {
         read: shared.ask_list.clone(),
@@ -2955,7 +2956,7 @@ pub fn sharing_changes() -> u64 {
     s.shares.changes + s.joined.changes + s.daemon_config_changes + s.gaps_of(LOCAL_MACHINE)
 }
 
-/// What waits for the host across every machine: the page bar's Share button counts it, and mods read it as `sharing().waiting`.
+/// What waits for the host across every machine: mods read it as `sharing().waiting`.
 pub fn sharing_waiting() -> usize {
     shared().shares.waiting_for_host()
 }

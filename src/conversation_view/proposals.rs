@@ -555,7 +555,7 @@ fn not_delivered_line(selector: &str, words: String) -> AnyElement {
 
 /// A proposal's words with the card's own markings (a hidden character written as its code point, a count of blank lines) in the accent
 /// colour, so the guest's own typed `\u{200B}` does not look like a real one.
-fn marked_text(text: &str) -> StyledText {
+pub(crate) fn marked_text(text: &str) -> StyledText {
     let mut whole = String::new();
     let mut marks = Vec::new();
     for piece in revealed_pieces(text) {

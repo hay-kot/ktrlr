@@ -24,6 +24,7 @@ mod extension_ui;
 mod find;
 mod history;
 mod proposals;
+pub(crate) use proposals::marked_text;
 mod questions;
 mod queue;
 mod quotes;

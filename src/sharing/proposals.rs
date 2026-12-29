@@ -13,6 +13,9 @@ pub const MAX_WAITING: usize = 3;
 /// The longest proposed message, in bytes of UTF-8; the daemon refuses more.
 pub const MAX_BYTES: usize = 8 * 1024;
 
+/// What the host reads when the text changed after it was drawn and the daemon refused the digest of the old one.
+pub const STALE: &str = "This message changed. Read it again.";
+
 /// What the composer says about a message over `MAX_BYTES`.
 pub const TOO_LONG: &str = "That message is too long to suggest. The limit is 8 KiB.";
 

@@ -9,6 +9,8 @@ use crate::daemon;
 use crate::open_requests::OpenRequests;
 use crate::sessions::agents;
 use crate::sharing::Shares;
+use crate::sharing::proposals::{Card, revealed, with_shell_note};
+use crate::sharing::state::Share;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -27,6 +29,10 @@ pub enum Kind {
         /// The words both sides see, so the host can tell who asks.
         check: String,
     },
+    /// A message a guest suggests. The digest an answer sends is the one of the text on this card.
+    Message(Box<Card>),
+    /// A diff file held back from guests. The yes is given in the share's People pane, which warns first.
+    HeldFile { share: String, path: String, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,17 +67,21 @@ impl Item {
             Kind::Ask(ask) => question(crate::question_card::from_ask_record(ask)),
             Kind::Question { tool, .. } => question(crate::question_card::from_agent_tool(tool)),
             Kind::Permission { words, .. } | Kind::Guest { words, .. } => words.clone(),
+            Kind::Message(card) => card.title(),
+            Kind::HeldFile { path, .. } => format!("Held back from guests: {path}"),
             Kind::Elsewhere { words } => words.clone().unwrap_or_else(|| "Waits for an answer in its own view".to_owned()),
         }
     }
 
     fn rank(&self) -> u8 {
         match self.kind {
-            _ if !self.blocking => 4,
+            _ if !self.blocking => 6,
             Kind::Ask(_) | Kind::Question { .. } => 0,
             Kind::Permission { .. } => 1,
             Kind::Elsewhere { .. } => 2,
             Kind::Guest { .. } => 3,
+            Kind::Message(_) => 4,
+            Kind::HeldFile { .. } => 5,
         }
     }
 }
@@ -88,6 +98,8 @@ pub struct Sources<'a> {
     pub requests: &'a OpenRequests,
     pub shares: &'a Shares,
     pub unreachable: &'a [(String, String)],
+    /// How many finished shell commands of a conversation go to its agent ahead of the next message.
+    pub shell_waiting: &'a dyn Fn(&str, &str) -> u64,
 }
 
 impl List {
@@ -103,21 +115,23 @@ impl List {
         }
         for (share, guest) in from.shares.requesting() {
             let id = share.qualified_id();
-            let machine = daemon::machine_of(&json!({ "machine": share.machine })).to_owned();
-            let session = from.sessions.get(&share.session);
-            let name = session.and_then(|item| item["name"].as_str()).unwrap_or(&share.agent);
-            items.push(Item {
-                key: format!("guest/{id}/{}", guest.id),
-                name: guest.shown_name(),
-                agent: None,
-                at: None,
-                blocking: true,
-                session: if session.is_some() { Session::Open } else { Session::Unlisted },
-                target: json!({ "session": share.session, "agent": share.agent }),
-                unreachable: is_silent(&from, &machine),
-                machine,
-                kind: Kind::Guest { share: id, guest: guest.id, words: format!("{} wants to join {} as {}", guest.shown_name(), one_line(name), guest.role.label()), check: guest.shown_words() },
-            });
+            let (name, check) = (guest.shown_name(), guest.shown_words());
+            let mut item = share_item(share, format!("guest/{id}/{}", guest.id), None, Kind::Guest { share: id, guest: guest.id, words: String::new(), check }, &from);
+            if let Kind::Guest { words, .. } = &mut item.kind {
+                *words = format!("{name} wants to join {} as {}", item.name, guest.role.label());
+            }
+            items.push(Item { name, agent: None, ..item });
+        }
+        for (share, card) in from.shares.messages_to_answer() {
+            let shell = (from.shell_waiting)(&share.session, &share.agent);
+            for card in with_shell_note(vec![card], shell) {
+                items.push(share_item(share, format!("message/{}", card.key), Some(card.at as i64), Kind::Message(Box::new(card)), &from));
+            }
+        }
+        for (share, file) in from.shares.files_to_show() {
+            let id = share.qualified_id();
+            let kind = Kind::HeldFile { share: id.clone(), path: one_line(&revealed(&file.path)), why: file.why.clone() };
+            items.push(share_item(share, format!("held/{id}/{}", file.path), None, kind, &from));
         }
         items.sort_by(|a, b| (a.rank(), a.at, &a.key).cmp(&(b.rank(), b.at, &b.key)));
         List { items }
@@ -197,6 +211,25 @@ fn ask_item(ask: &Value, from: &Sources, current: &impl Fn(&str) -> bool) -> Opt
     })
 }
 
+/// Something a share asks of the host, under the name of the session it shares.
+fn share_item(share: &Share, key: String, at: Option<i64>, kind: Kind, from: &Sources) -> Item {
+    let machine = daemon::machine_of(&json!({ "machine": share.machine })).to_owned();
+    let session = from.sessions.get(&share.session);
+    let name = session.and_then(|item| item["name"].as_str()).map(one_line);
+    Item {
+        key,
+        kind,
+        at,
+        agent: name.is_some().then(|| share.agent.clone()),
+        name: name.unwrap_or_else(|| share.agent.clone()),
+        blocking: true,
+        session: if session.is_some() { Session::Open } else { Session::Unlisted },
+        target: json!({ "session": share.session, "agent": share.agent }),
+        unreachable: is_silent(from, &machine),
+        machine,
+    }
+}
+
 fn agent_items(session: &str, item: &Value, agent: &str, words: Option<String>, held: &HashSet<(String, String)>, from: &Sources, items: &mut Vec<Item>) {
     let machine = daemon::machine_of(item).to_owned();
     let row = |key: String, at: Option<i64>, kind: Kind| Item {
@@ -268,7 +301,7 @@ mod tests {
 
     fn list(asks: Vec<Value>, item: Value, requests: &OpenRequests, shares: &Shares) -> List {
         let sessions = BTreeMap::from([("s-1".to_owned(), item)]);
-        List::build(Sources { asks, sessions: &sessions, requests, shares, unreachable: &[] }, |_| true)
+        List::build(Sources { asks, sessions: &sessions, requests, shares, unreachable: &[], shell_waiting: &|_, agent| u64::from(agent == "claude") }, |_| true)
     }
 
     fn keys(list: &List) -> Vec<&str> {
@@ -290,6 +323,23 @@ mod tests {
         assert_eq!(list.items[3].kind, Kind::Permission { request: "r1".into(), words: "Wants to run: cargo test --all".into() });
         assert_eq!(list.items[5].name, "Sam");
         assert!(matches!(&list.items[5].kind, Kind::Guest { words, .. } if words == "Sam wants to join recipe-tags as Viewer"));
+    }
+
+    #[test]
+    fn a_shares_messages_and_held_files_come_after_its_join_requests() {
+        let mut shares = Shares::default();
+        shares.apply(&json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live",
+            "guests": [{ "id": 2, "name": "Sam", "state": "allowed" }, { "id": 3, "name": "Mia", "state": "requesting" }],
+            "proposals": [{ "id": "p1", "guest": 2, "author_name": "Sam", "text": "Read @notes.md", "digest": "d1", "at": 7, "state": "waiting" }],
+            "diff_held": [{ "path": "ci/.env", "why": "its name is that of a key file", "version": "v1" }] }));
+        let list = list(vec![ask("later", "s-1", "pi", 1, true)], session(&[]), &OpenRequests::default(), &shares);
+        assert_eq!(keys(&list), ["guest/local/sh-1/3", "message/local/sh-1#p1", "held/local/sh-1/ci/.env", "later"]);
+        assert_eq!(list.blocking(), 3);
+        assert!(list.items[1..3].iter().all(|item| (item.name.as_str(), item.agent.as_deref()) == ("recipe-tags", Some("claude"))));
+        assert_eq!((list.items[1].words().as_str(), list.items[2].words().as_str()), ("Sam wants to send", "Held back from guests: ci/.env"));
+        let Kind::Message(card) = &list.items[1].kind else { panic!("{:?}", list.items[1]) };
+        assert_eq!((card.text.as_str(), card.digest.as_deref(), card.at), ("Read @notes.md", Some("d1"), 7));
+        assert!(card.notes[0].contains("@notes.md") && card.shell.is_some(), "it warns as the conversation's card does");
     }
 
     /// An agent that went on after a question can stop at a permission: that row must not hide behind the question.
