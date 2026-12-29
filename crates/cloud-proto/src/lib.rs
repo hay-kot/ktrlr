@@ -1,6 +1,8 @@
 //! The JSON the Ktrlr Cloud server (`ktrlr-cloud`) sends and takes. The server and every client
 //! (the ktrl daemon's `cloud.*` ops, the web app's types) build on these, so a field changes in one place.
 
+pub mod anchor;
+
 use serde::{Deserialize, Serialize};
 
 /// `GET /healthz`: 200 when the server answers and its database opens, 503 otherwise.

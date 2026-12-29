@@ -168,7 +168,7 @@ impl Store {
         let now = jiff::Timestamp::now().to_string();
         // The line diff can take a while on a big push, so it runs before the lock. A push that lands in between
         // leaves the map for the wrong version, and the threads fall back to the quote search.
-        let lines = self.anchored_version(account_id, push)?.map(|(sha, prev)| (sha, crate::anchor::LineMap::new(&prev, &push.content)));
+        let lines = self.anchored_version(account_id, push)?.map(|(sha, prev)| (sha, ktrlr_cloud_proto::anchor::LineMap::new(&prev, &push.content)));
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let existing = tx

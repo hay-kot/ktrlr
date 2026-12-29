@@ -2,7 +2,6 @@
 //! `.hive/design-docs/2026-12-07-ktrlr-cloud.md` has the plan. It links no daemon crate: the ktrl daemon is a
 //! client of this server's HTTP API, never the other way round.
 
-pub mod anchor;
 pub mod auth;
 pub mod codes;
 pub mod config;

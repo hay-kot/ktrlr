@@ -9,10 +9,10 @@
 use ktrlr_cloud_proto::{Anchor, Author, Comment, DocumentKind, Thread, ThreadCreate};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::anchor::{self, line_count};
 use crate::auth::{AuthError, Principal, Scope, Via, rfc3339};
 use crate::documents;
 use crate::store::{PageAt, Paged, Store, new_id};
+use ktrlr_cloud_proto::anchor::{self, line_count};
 
 pub const MAX_THREADS_PER_DOCUMENT: i64 = 500;
 pub const MAX_COMMENTS_PER_THREAD: i64 = 200;

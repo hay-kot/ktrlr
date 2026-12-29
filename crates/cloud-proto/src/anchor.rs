@@ -3,6 +3,8 @@
 //! nearest the old place, whole words first; with no match the thread is outdated and keeps its old lines, and every
 //! later push searches for it again.
 //!
+//! It is in this crate because the ktrl daemon places the threads of a live share by the same rule (`find_passage`).
+//!
 //! Lines are 1-based and count the front matter, as the reader numbers them. A final line without a newline counts.
 
 /// A thread's place in one version of a document.
@@ -59,6 +61,55 @@ pub fn reanchor(lines: Option<&LineMap>, next: &str, anchors: &[Anchor], html: b
 /// when the source does not hold the text: a script wrote it.
 pub fn locate_html(content: &str, quote: &str, prefix: &str, suffix: &str) -> Option<(u32, u32)> {
     normalize_html(content).find_in_context(&normalize_quote(quote), &normalize_quote(prefix), &normalize_quote(suffix))
+}
+
+/// Where a Markdown document has a quote: the line it starts on, and the document's own words for it, without the marks that start a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Passage {
+    pub line: u32,
+    pub text: String,
+}
+
+/// Finds `quote`, rendered text, in Markdown source, nearest line `hint`. A quote across a link is found too: where the link points is no
+/// part of what a reader selects.
+pub fn find_passage(source: &str, quote: &str, hint: u32) -> Option<Passage> {
+    let quote = normalize_quote(quote);
+    [false, true].into_iter().find_map(|without_targets| {
+        let kept = kept_chars(source, without_targets);
+        let mut normalized = Normalized { text: String::new(), line_of: Vec::new() };
+        // For each byte of the normalized text, the character of `kept` it came from.
+        let mut from = Vec::new();
+        for (at, (c, line)) in kept.iter().enumerate() {
+            append_normalized(&mut normalized.text, c.encode_utf8(&mut [0; 4]), Some((&mut normalized.line_of, *line)));
+            from.resize(normalized.text.len(), at);
+        }
+        let start = normalized.find_at(&quote, hint)?;
+        let end = start + quote.len() - 1;
+        Some(Passage { line: normalized.line_of[start], text: kept[from[start]..=from[end]].iter().map(|(c, _)| c).collect() })
+    })
+}
+
+/// The characters of `source` with their lines, without the marks that start a line and, when asked, without where its links point.
+fn kept_chars(source: &str, without_targets: bool) -> Vec<(char, u32)> {
+    let mut kept = Vec::with_capacity(source.len());
+    for (i, line) in source.split('\n').enumerate() {
+        let number = i as u32 + 1;
+        let mut rest = &line[block_prefix_len(line)..];
+        while let Some(c) = rest.chars().next() {
+            let target = rest.strip_prefix("](").filter(|_| without_targets).and_then(|after| after.find(')').map(|end| &after[end + 1..]));
+            rest = match target {
+                Some(after) => after,
+                None => {
+                    if !(without_targets && c == '[') {
+                        kept.push((c, number));
+                    }
+                    &rest[c.len_utf8()..]
+                }
+            };
+        }
+        kept.push(('\n', number));
+    }
+    kept
 }
 
 /// How many lines the reader numbers in `text`.
@@ -435,12 +486,17 @@ impl Normalized {
     /// The lines of the match of `quote` nearest `hint`. Whole-word matches win over matches inside a word, so
     /// "one" does not land in "someone" when the word itself is there.
     fn find(&self, quote: &str, hint: u32) -> Option<(u32, u32)> {
+        self.find_at(quote, hint).map(|at| (self.line_of[at], self.line_of[at + quote.len() - 1]))
+    }
+
+    /// As [`Normalized::find`], but where the match starts in the normalized text.
+    fn find_at(&self, quote: &str, hint: u32) -> Option<usize> {
         if quote.is_empty() {
             return None;
         }
         let edge = |i: isize| i < 0 || i as usize >= self.text.len() || self.text.as_bytes()[i as usize] == b' ';
         for whole_words in [true, false] {
-            let mut best: Option<(u32, u32, u32)> = None;
+            let mut best: Option<(u32, usize)> = None;
             let mut from = 0;
             while let Some(found) = self.text[from..].find(quote) {
                 let at = from + found;
@@ -448,14 +504,13 @@ impl Normalized {
                 if whole_words && (!edge(at as isize - 1) || !edge((at + quote.len()) as isize)) {
                     continue;
                 }
-                let (start, end) = (self.line_of[at], self.line_of[at + quote.len() - 1]);
-                let distance = start.abs_diff(hint);
-                if best.is_none_or(|(d, _, _)| distance < d) {
-                    best = Some((distance, start, end));
+                let distance = self.line_of[at].abs_diff(hint);
+                if best.is_none_or(|(d, _)| distance < d) {
+                    best = Some((distance, at));
                 }
             }
-            if let Some((_, start, end)) = best {
-                return Some((start, end));
+            if let Some((_, at)) = best {
+                return Some(at);
             }
         }
         None
@@ -474,6 +529,22 @@ mod tests {
 
     fn outdated(start: u32, end: u32, quote: &str) -> Anchor {
         Anchor { outdated: true, ..anchor(start, end, quote) }
+    }
+
+    #[test]
+    fn a_passage_is_the_documents_own_words_nearest_the_line() {
+        let source = "# Plan\n\nWe rotate **every** token.\n\n1. first step\n2. second step\n\nSee [the plan](plans/a.md) now.\nWe rotate every token.\n";
+        let at = |quote: &str, hint| find_passage(source, quote, hint).map(|p| (p.line, p.text));
+        assert_eq!(at("rotate every token", 1), Some((3, "rotate **every** token".into())));
+        assert_eq!(at("Rotate   EVERY token.", 9), Some((9, "rotate every token".into())), "the copy a guest sent is not what is kept");
+        assert_eq!(at("first step second step", 5), Some((5, "first step\nsecond step".into())));
+        assert_eq!(at("See the plan now", 8), Some((8, "See the plan now".into())), "a selection does not hold where a link points");
+        assert_eq!(at("we rotate nothing", 3), None);
+        assert_eq!((at(" ** ", 3), at("", 3)), (None, None), "a quote of no words is nowhere");
+        for (line, text) in ["every token", "the plan now"].map(|quote| at(quote, 1).unwrap()) {
+            assert_eq!(at(&text, line), Some((line, text)), "what was found is found again");
+        }
+        assert_eq!(find_passage("Ünï [ö", "ünï ö", 1).unwrap().text, "Ünï [ö");
     }
 
     /// Hive's `TestReanchor`, case for case.
