@@ -291,12 +291,9 @@ impl PeopleView {
         select
     }
 
-    /// Who answers the agent. An agent that never asks has a line and no list; an older daemon's share has no row.
+    /// Who answers the agent. An older daemon's share has no row.
     fn commands_row(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(level) = share.level else {
-            let note = share.level_note.clone()?;
-            return Some(row("share-people-commands".to_owned(), tile(Icon::Shield), words("Commands", note), Vec::new()));
-        };
+        let level = share.level?;
         let select = self.level_list(share, level, window, cx);
         let owes = share.skip_state.is_some_and(|state| state.owes_restore());
         let (note, tone) = match (&self.level_error, &share.level_note) {
@@ -511,7 +508,6 @@ fn hosted(shares: &Shares, id: &str) -> Option<Share> {
     shares.get(id).cloned()
 }
 
-/// A guest who is in or lost has a role the host can change; one who asks joins with the role of the invite and gets no list.
 /// What an Editor's row says about answering the agent: only an Editor a person made answers, so one an agent or an unchecked caller made
 /// says why it does not.
 fn answer_words(share: &Share, guest: &Guest) -> Option<String> {
@@ -529,6 +525,7 @@ fn answer_words(share: &Share, guest: &Guest) -> Option<String> {
     (!made_by_person).then(|| "Answers nothing: a person did not make this Editor. Pick Editor again to let them answer".to_owned())
 }
 
+/// A guest who is in or lost has a role the host can change; one who asks joins with the role of the invite and gets no list.
 fn has_role_list(state: GuestState) -> bool {
     matches!(state, GuestState::Allowed | GuestState::Lost)
 }
@@ -807,7 +804,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_agent_still_in_its_skip_mode_shows_the_note_and_stop_and_a_pi_share_has_a_line_and_no_list(cx: &mut TestAppContext) {
+    fn an_agent_still_in_its_skip_mode_shows_the_note_and_stop_and_a_pi_share_lists_two_levels(cx: &mut TestAppContext) {
         daemon::apply_share_for_test(with_levels("sh-stuck", "editors", json!({ "skip_state": "stuck", "level_note": "claude is still in Bypass permissions" })));
         let (host, cx) = open(cx, "local/sh-stuck");
         assert!(drawn(cx, "share-people-level-note"));
@@ -816,12 +813,14 @@ mod tests {
         news(&host, cx, with_levels("sh-stuck", "editors", json!({})));
         assert!(!drawn(cx, "share-people-stop-agent"), "no Stop once the agent is back in its own mode");
 
-        let mut pi = hosted("sh-pi", json!([guest(1, "allowed")]));
+        let mut pi = with_levels("sh-pi", "editors", json!({ "levels": ["only_me", "editors"] }));
         pi["agent"] = json!("pi");
-        pi["level_note"] = json!("pi never asks before it acts, so there is nothing to answer");
+        pi.as_object_mut().unwrap().remove("skip_mode");
         daemon::apply_share_for_test(pi);
         let (_, cx) = open(cx, "local/sh-pi");
-        assert!(drawn(cx, "share-people-commands") && !drawn(cx, "share-people-level"));
+        assert!(drawn(cx, "share-people-commands") && drawn(cx, "share-people-level"));
+        click(cx, "share-people-level");
+        assert!(drawn(cx, "share-people-level-label-1") && !drawn(cx, "share-people-level-label-2"), "pi lists Only me and Me and Editors, no Skip");
     }
 
     #[gpui::test]

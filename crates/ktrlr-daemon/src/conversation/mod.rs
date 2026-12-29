@@ -411,11 +411,6 @@ pub(crate) fn skip_mode_of(program: &str) -> Option<&'static str> {
     Agent::named(program).and_then(|agent| agent.adapter().skip_mode())
 }
 
-/// Whether `program` never asks anything a share's level could hand to its guests.
-pub(crate) fn never_asks(program: &str) -> bool {
-    Agent::named(program).is_some_and(|agent| agent.adapter().never_asks())
-}
-
 /// The mode the running agent of `key` last confirmed.
 pub(crate) fn reported_mode(state: &State, key: &ConvKey) -> Option<String> {
     state.conversations.by_key.get(key).and_then(|c| c.reported_mode.clone())

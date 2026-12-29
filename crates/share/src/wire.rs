@@ -386,8 +386,8 @@ pub enum HostMsg {
         #[serde(default)]
         cut: bool,
     },
-    /// The share's command level changed. Sent to every allowed guest; an Editor gets a `Role` with its new `can` before it. `None`: the agent never
-    /// asks, so the share has no level. A guest that does not know this frame skips it.
+    /// The share's command level changed. Sent to every allowed guest; an Editor gets a `Role` with its new `can` before it. `None`: the host names
+    /// no level, and the guest shows none. A guest that does not know this frame skips it.
     Level {
         #[serde(default)]
         level: Option<CommandLevel>,
@@ -1253,7 +1253,7 @@ mod tests {
         let frame = serde_json::to_value(&level).unwrap();
         assert_eq!(frame, json!({"type": "level", "level": "skip"}));
         assert_eq!(HostMsg::from_frame(frame).unwrap(), Some(level));
-        assert_eq!(HostMsg::from_frame(json!({"type": "level"})).unwrap(), Some(HostMsg::Level { level: None }), "no level: the agent never asks");
+        assert_eq!(HostMsg::from_frame(json!({"type": "level"})).unwrap(), Some(HostMsg::Level { level: None }), "a frame with no level reads as none");
         assert_eq!(HostMsg::from_frame(json!({"type": "level", "level": "sudo"})).unwrap(), Some(HostMsg::Level { level: Some(CommandLevel::Other) }));
         let answered = HostMsg::Answered { ask: "a1".into(), ok: false, why: Some("Only Jo can answer now".into()) };
         let frame = serde_json::to_value(&answered).unwrap();

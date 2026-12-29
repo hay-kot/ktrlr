@@ -536,17 +536,12 @@ impl Hosted {
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
             tasks: Some(self.tasks.on()),
-            level: self.level(),
+            level: Some(self.level()),
             levels: self.levels(),
             skip_mode: self.skip_mode_label(),
             // A switch still under way belongs to a live share; an ended one shows only what `Shares::level_view` adds.
             skip_state: self.commands.skip_state.filter(|_| self.ended.is_none()),
-            level_note: self
-                .commands
-                .level_note
-                .clone()
-                .filter(|_| self.ended.is_none())
-                .or_else(|| (!self.has_level()).then(|| format!("{} never asks before it acts, so there is nothing to answer", self.program))),
+            level_note: self.commands.level_note.clone().filter(|_| self.ended.is_none()),
         }
     }
 
@@ -800,7 +795,7 @@ impl Shares {
         let at = self.now();
         let Some(share) = self.hosted.get_mut(id).filter(|h| h.ended.is_none()) else { return Vec::new() };
         // Every end owes the agent its earlier mode back, whatever ended the share; the worker gives it, since this runs under the lock.
-        if share.level() == Some(ktrlr_ops::agent::share_commands::CommandLevel::Skip) {
+        if share.level() == ktrlr_ops::agent::share_commands::CommandLevel::Skip {
             self.role_work.push(RoleWork::Restore(ConvKey::new(&share.session, &share.agent)));
         }
         let Some(share) = self.hosted.get_mut(id) else { return Vec::new() };
@@ -4518,7 +4513,7 @@ mod tests {
                 // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
                 "answers.rs" => &["ConvKey", "answer", "still_holds"],
                 // Only a person's `share.level`, a mode pick, a share's end or a restart switches the agent's mode; no guest frame reaches it.
-                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "never_asks", "reported_mode", "mode_stored", "deliver_queued"],
+                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "reported_mode", "mode_stored", "deliver_queued"],
                 // A tick may restart an agent that never confirmed the earlier mode a share owes it, never with a guest's words.
                 "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed", "mode_switch"],
                 _ => &[

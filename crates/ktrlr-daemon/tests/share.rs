@@ -1980,14 +1980,16 @@ fn a_compaction_does_not_end_the_share() {
 }
 
 #[test]
-fn a_pi_share_has_no_level_and_says_pi_never_asks() {
+fn a_pi_share_has_only_me_and_editors_and_no_skip() {
     let host = Host::start();
     let mut hconn = host.conn();
     executable(&host.paths.config_home.join("bin/pi"), STUB_COMPACTING_PI);
     let shared = in_conversation_view(&host, &mut hconn, "pi");
     let made = hconn.call("share.create", json!({"session": shared})).unwrap();
-    assert!(made.get("level").is_none() && made.get("levels").is_none(), "{made}");
-    assert!(made["level_note"].as_str().is_some_and(|note| note.contains("never asks")), "the People pane says why there is no list: {made}");
+    assert_eq!((made["level"].clone(), made["levels"].clone()), (json!("editors"), json!(["only_me", "editors"])), "{made}");
+    assert!(made.get("level_note").is_none() && made.get("skip_mode").is_none(), "{made}");
+    let only_me = hconn.call("share.level", json!({"share": made["id"], "level": "only_me"})).unwrap();
+    assert_eq!(only_me["level"], "only_me", "{only_me}");
     let refused = hconn.call("share.level", json!({"share": made["id"], "level": "skip"})).unwrap_err();
     assert_eq!(kind(&refused), "invalid", "{refused}");
 }

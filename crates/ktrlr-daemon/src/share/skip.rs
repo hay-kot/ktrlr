@@ -84,16 +84,9 @@ impl Hosted {
         ConvKey::new(&self.session, &self.agent)
     }
 
-    /// Whether the share's agent ever asks the host anything a guest could answer. pi never does, so its share has no level.
-    pub(super) fn has_level(&self) -> bool {
-        !crate::conversation::never_asks(&self.program)
-    }
-
-    /// The levels the host may pick: Skip only for an agent with a skip mode.
+    /// The levels the host may pick: Skip only for an agent with a skip mode. pi has none, and still has the other two: Editors answer its
+    /// extensions' dialogs.
     pub(super) fn levels(&self) -> Vec<CommandLevel> {
-        if !self.has_level() {
-            return Vec::new();
-        }
         let mut levels = vec![CommandLevel::OnlyMe, CommandLevel::Editors];
         if crate::conversation::skip_mode_of(&self.program).is_some() {
             levels.push(CommandLevel::Skip);
@@ -106,17 +99,17 @@ impl Hosted {
         self.levels().contains(&CommandLevel::Skip).then(|| skip_label(&self.program).to_owned())
     }
 
-    pub(super) fn level(&self) -> Option<CommandLevel> {
-        self.has_level().then_some(self.commands.level)
+    pub(super) fn level(&self) -> CommandLevel {
+        self.commands.level
     }
 
     /// The level as the guests' frames carry it.
     pub(super) fn wire_level(&self) -> Option<wire::CommandLevel> {
-        self.level().map(wire_level)
+        Some(wire_level(self.level()))
     }
 
     fn at_skip(&self) -> bool {
-        self.ended.is_none() && self.level() == Some(CommandLevel::Skip)
+        self.ended.is_none() && self.level() == CommandLevel::Skip
     }
 
     /// Tells every allowed guest the level, and each Editor what it may do now.
@@ -217,8 +210,7 @@ pub(super) fn set_level(inner: &Arc<Inner>, caller: Option<&Caller>, input: &Sha
             return Err(conflict(format!("share {id} has ended")));
         }
         if !hosted.levels().contains(&input.level) {
-            let why = if hosted.has_level() { format!("{} has no mode that never asks", hosted.program) } else { format!("{} never asks, so its share has no level", hosted.program) };
-            return Err(RpcError::new(ErrorKind::Invalid, why));
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode that never asks", hosted.program)));
         }
         if hosted.commands.level == input.level {
             return state.shares.view(&id).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no share {id}")));

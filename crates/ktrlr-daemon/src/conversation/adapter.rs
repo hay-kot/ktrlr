@@ -130,11 +130,6 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
 
-    /// Whether the agent never asks the person anything a share's guest could answer, so its share has no command level.
-    fn never_asks(&self) -> bool {
-        false
-    }
-
     /// Whether the answer to a permission request can carry a new mode to the agent. When it cannot and the agent `sets_mode_live`, the
     /// mode goes to it as its own request after the answer.
     fn takes_mode_with_answer(&self) -> bool {
