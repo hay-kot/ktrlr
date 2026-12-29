@@ -810,7 +810,9 @@ fn end_cut_switches(inner: &Arc<Inner>, dirs: &[PathBuf]) {
     let hosts: Vec<(&PathBuf, Meta)> = dirs.iter().filter_map(|dir| Some((dir, read_meta(dir)?))).collect();
     let mut ended = std::collections::HashSet::new();
     for (dir, meta) in &hosts {
-        let Some(replaces) = &meta.replaces else { continue };
+        // One that a daemon told to end has no say: the agent may have been opened again since. The rows alone still settle its switch
+        // (`settle_conversations`, `agent_rows::close_cut_off`), and an old agent whose row is closed ends when it is taken over.
+        let Some(replaces) = meta.replaces.as_ref().filter(|_| !ending(dir).exists()) else { continue };
         let owner = std::fs::read_to_string(dir.join("owner")).ok().and_then(|owner| owner.trim().parse().ok());
         if owner == Some(meta.started_by) {
             let rows = agent_rows::rows(&inner.state(), &meta.session);

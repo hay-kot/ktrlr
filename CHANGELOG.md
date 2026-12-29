@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- If you stop a session while it switches to another agent and then open that agent yourself, it stays open. Before, the unfinished switch could close it.
+
 ## [0.1.356] - 2026-12-29
 
 ### Sessions

@@ -127,10 +127,15 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
     // runs again is not this call's to end. An old agent that exited by itself is no reason to stop.
     if !inner.conversation_starts.end_agent_of(&slot.key, old_since) {
         kept.iter().for_each(|path| cut_switch::remove_handoff(path));
-        // A start of the session closes it too, when a stop cut the switch off.
-        close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })
-            .map(drop)
-            .or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+        // Nor is a new agent that something ended, such as a stop: the person may have opened it again.
+        if inner.conversation_starts.end_agent_of(&new_key, new_since) {
+            // It can have exited by itself, which closed its row.
+            close(inner, ConversationCloseIn { session: session.id.clone(), terminal: Some(name.clone()), agent: None })
+                .map(drop)
+                .or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+        } else {
+            agent_rows::close_stopped_new(inner, &session.id, &name)?;
+        }
         return Err(crate::agent_launches::ended_meanwhile());
     }
     if let Err(e) = agent_rows::close_replaced(inner, &session.id, &before.name, &name) {

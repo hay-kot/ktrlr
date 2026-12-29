@@ -55,7 +55,7 @@ impl Replaces {
     }
 }
 
-/// The switches of this daemon that did not close their old agent yet. A later daemon tells by the `active_at` of the two rows that a switch was
+/// The switches of this daemon that are under way, but for one whose new agent was opened again. A later daemon tells by the `active_at` of the two rows that a switch was
 /// cut off, so it stands still in both until then: the agents report things, get tokens and take settings meanwhile (t-q6qoqsmy).
 #[derive(Default)]
 pub(crate) struct Takeovers(Vec<Takeover>);
@@ -63,12 +63,13 @@ pub(crate) struct Takeovers(Vec<Takeover>);
 struct Takeover {
     new: ConvKey,
     replaces: Replaces,
+    old_closed: bool,
 }
 
 impl Takeovers {
     /// The `active_at` for a write to the row of an agent that is not closed: now, but for the two agents of a switch.
     pub(crate) fn active_at(&self, session: &str, agent: &str) -> Timestamp {
-        let of_session = self.0.iter().filter(|takeover| takeover.new.session == session);
+        let of_session = self.0.iter().filter(|takeover| takeover.new.session == session && !takeover.old_closed);
         let held = of_session.filter_map(|takeover| match agent {
             _ if takeover.replaces.agent == agent => Some(Timestamp(takeover.replaces.active_at)),
             _ if takeover.new.agent == agent => Some(takeover.replaces.new_active_at()),
@@ -79,11 +80,27 @@ impl Takeovers {
 
     /// For the write that closes the old agent, under the same lock: one that is opened again after it is no longer the switch's.
     pub(crate) fn old_closes(&mut self, session: &str, old: &str) {
-        self.0.retain(|takeover| takeover.new.session != session || takeover.replaces.agent != old);
+        for takeover in self.0.iter_mut().filter(|takeover| takeover.new.session == session && takeover.replaces.agent == old) {
+            takeover.old_closed = true;
+        }
+    }
+
+    /// Whether `agent` is the new agent of a switch and nobody opened it again since.
+    pub(crate) fn has_new(&self, session: &str, agent: &str) -> bool {
+        self.0.iter().any(|takeover| takeover.new.session == session && takeover.new.agent == agent)
     }
 }
 
-/// Keeps a switch in `Takeovers` until its old agent closes, or the switch fails.
+/// For the open of agent `key` that did not run: when it was the new agent of a switch, it is the person's from now on, and takes over from
+/// no other.
+pub(crate) fn opened_again(state: &mut State, key: &ConvKey) {
+    state.starts.takeovers.0.retain(|takeover| takeover.new != *key);
+    if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+        conversation.replaces = None;
+    }
+}
+
+/// Keeps a switch in `Takeovers` until it ends, or somebody opens its new agent again.
 pub(super) struct UnderWay<'a> {
     inner: &'a Inner,
     new: ConvKey,
@@ -93,7 +110,7 @@ impl<'a> UnderWay<'a> {
     pub(super) fn begin(inner: &'a Inner, new: ConvKey, old: &str) -> Result<(Self, Replaces), RpcError> {
         let mut state = inner.state();
         let replaces = Replaces::of(&agent_rows::row(&state, &new.session, old)?);
-        state.starts.takeovers.0.push(Takeover { new: new.clone(), replaces: replaces.clone() });
+        state.starts.takeovers.0.push(Takeover { new: new.clone(), replaces: replaces.clone(), old_closed: false });
         drop(state);
         Ok((UnderWay { inner, new }, replaces))
     }

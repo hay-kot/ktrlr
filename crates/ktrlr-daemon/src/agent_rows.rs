@@ -12,7 +12,7 @@ use serde_json::Value;
 use sessions::view::{AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, ENDING_VIEW_LABEL, ROLE_LABEL, Role, TERMINAL_LABEL};
 use sessions::{AgentRecord, AgentState, Identity, Session, State as SessionState};
 
-use crate::conversation::cut_switch;
+use crate::conversation::{ConvKey, cut_switch};
 use crate::errors::store_error;
 use crate::{Inner, State};
 
@@ -85,6 +85,9 @@ pub(crate) fn put(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Resul
 /// As `put`, for an agent that somebody opens: it is active from now on.
 pub(crate) fn put_opened(inner: &Arc<Inner>, session: &str, row: &AgentRecord) -> Result<(), RpcError> {
     let mut state = inner.state();
+    if self::row(&state, session, &row.name).is_ok_and(|before| before.state != AgentState::Running) {
+        cut_switch::opened_again(&mut state, &ConvKey::new(session, &row.name));
+    }
     let active_at = state.starts.takeovers.active_at(session, &row.name);
     put_in(&mut state, session, &AgentRecord { active_at, ..row.clone() })
 }
@@ -213,12 +216,26 @@ pub(crate) fn close_cut_off(inner: &Arc<Inner>, session: &str) -> Result<(), Rpc
     let found = cut_off(&inner.state());
     for new in found {
         // The switch can still close the old agent until this lock. Then the new one is all there is, and stays.
-        let closed = close_after(inner, session, &new, |state| if cut_off(state).contains(&new) { Ok(()) } else { Err(crate::agent_launches::ended_meanwhile()) });
-        if closed.is_err() && cut_off(&inner.state()).contains(&new) {
-            return closed;
-        }
+        close_when(inner, session, &new, |state| cut_off(state).contains(&new))?;
     }
     Ok(())
+}
+
+/// Closes the new agent of a switch that came back after a stop. Not one that a start or an open brought back, and not the only agent there
+/// is: a start of the session then has none to run.
+pub(crate) fn close_stopped_new(inner: &Arc<Inner>, session: &str, new: &str) -> Result<(), RpcError> {
+    close_when(inner, session, new, |state| {
+        let rows = rows(state, session);
+        state.starts.takeovers.has_new(session, new)
+            && rows.iter().any(|row| row.name == new && row.state == AgentState::Stopped)
+            && rows.iter().any(|row| row.name != new && row.state != AgentState::Closed)
+    })
+}
+
+/// As `close`, when `wanted` still says so under the lock that closes the row.
+fn close_when(inner: &Arc<Inner>, session: &str, name: &str, wanted: impl Fn(&State) -> bool) -> Result<(), RpcError> {
+    let closed = close_after(inner, session, name, |state| if wanted(state) { Ok(()) } else { Err(crate::agent_launches::ended_meanwhile()) });
+    if closed.is_err() && wanted(&inner.state()) { closed } else { Ok(()) }
 }
 
 /// Runs again every agent of the session that was stopped, as a start does. Answers their names.

@@ -29080,6 +29080,153 @@ fn a_switch_whose_session_was_stopped_and_started_meanwhile_leaves_the_old_agent
     assert_eq!(terminals_and_running_rows(&h, &id), (vec!["claude".to_owned()], vec!["claude".to_owned()]));
 }
 
+/// The person stops the session during a switch and opens the program it was to switch to: that agent is the person's, and not the switch's
+/// to end, neither when the switch comes back nor for a later start or daemon.
+#[cfg(unix)]
+#[test]
+fn a_new_agent_that_was_opened_after_a_stop_during_its_switch_goes_on() {
+    for view in ["terminal", "conversation"] {
+        let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
+        let id = claude_that_can(&h, if view == "terminal" { "session.switch" } else { "conversation.switch" });
+        if view == "conversation" {
+            let config = h.paths.config_home.join("daemon.json");
+            let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            settings["agents"]["open_in"] = json!({"pi": view});
+            let mut sub = h.conn();
+            sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+            std::fs::write(&config, settings.to_string()).unwrap();
+            sub.event_matching(|kind, _| kind == "config.changed");
+        }
+        let (held, release) = hold_in(&h.fake.replace_hold);
+        let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+        held.recv_timeout(TIMEOUT).expect("the new agent runs");
+        h.conn().call("session.stop", json!({"session": id})).unwrap();
+        h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+        assert!(agent_rows(&mut h.conn(), &id).contains(&row("pi", "running", view)), "{view}");
+        release.send(()).unwrap();
+        switch.join().unwrap().unwrap_err();
+        assert_eq!(running_agents(&h, &id), ["pi"], "{view}: once the switch came back");
+        h.restart();
+        h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+        wait_until("the daemon to decide", || !agent_terminals(&h, &id).iter().any(|t| t.labels.contains_key("ktrlr.launch")));
+        assert_eq!(running_agents(&h, &id), ["pi"], "{view}: after a restart");
+    }
+}
+
+/// A daemon can go before it removed the folder of the process that its stop ended. The mark in there is of the switch, and says nothing
+/// about the agent that the person opened after it.
+#[cfg(unix)]
+#[test]
+fn a_new_agent_that_was_opened_after_a_stop_goes_on_beside_the_folder_of_the_one_its_switch_started() {
+    let mut h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "conversation.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    let of_pi = |h: &Harness| {
+        let hosts = conversation_hosts(h, bare(&id)).into_iter().map(|host| host.0);
+        hosts.into_iter().find(|dir| std::fs::read_to_string(dir.join("meta.json")).is_ok_and(|meta| meta.contains("\"replaces\":{"))).expect("pi's folder with the mark")
+    };
+    let folder = of_pi(&h);
+    let [meta, owner] = ["meta.json", "owner"].map(|name| std::fs::read(folder.join(name)).unwrap());
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the first pi to be gone", || !folder.exists());
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    h.conn().call("conversation.switch", json!({"session": id, "terminal": "pi", "view": "conversation", "force": true})).unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("ending"), "").unwrap();
+    std::fs::write(folder.join("owner"), owner).unwrap();
+    std::fs::write(folder.join("meta.json"), meta).unwrap();
+    h.restart();
+    assert_eq!(running_agents(&h, &id), ["pi"]);
+}
+
+/// Nobody opens the new agent after the stop, so it is still the switch's to close.
+#[cfg(unix)]
+#[test]
+fn a_switch_whose_session_was_stopped_meanwhile_closes_its_new_agent() {
+    let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    let rows = agent_rows(&mut h.conn(), &id);
+    assert!(rows.contains(&row("pi", "closed", "terminal")) && rows.contains(&row("claude", "stopped", "terminal")), "{rows:?}");
+}
+
+/// The person's own agent stays the person's when the session is stopped once more.
+#[cfg(unix)]
+#[test]
+fn a_new_agent_that_was_opened_and_stopped_again_during_its_switch_stays_for_the_next_start() {
+    let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    let rows = agent_rows(&mut h.conn(), &id);
+    assert!(rows.contains(&row("pi", "stopped", "terminal")), "{rows:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_whose_old_agent_was_closed_before_a_stop_keeps_its_new_agent_for_the_start() {
+    let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap();
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    release.send(()).unwrap();
+    switch.join().unwrap().unwrap_err();
+    h.conn().call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(running_agents(&h, &id), ["pi"]);
+}
+
+/// Another switch replaced the old agent first, so the one that comes back late has nothing to take over, also after a stop.
+#[cfg(unix)]
+#[test]
+fn a_switch_whose_old_agent_another_one_replaced_leaves_no_agent_for_the_start_after_a_stop() {
+    let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, release) = hold_in(&h.fake.replace_hold);
+    let late = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("session.switch", json!({"session": id, "agent": "claude", "to": "pi", "force": true})).unwrap();
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    release.send(()).unwrap();
+    late.join().unwrap().unwrap_err();
+    h.conn().call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(running_agents(&h, &id), ["pi-2"]);
+}
+
+/// As above, for a stop and a start while the switch is still under way: a start drops the new agent of a switch that was cut off.
+#[cfg(unix)]
+#[test]
+fn a_new_agent_that_was_opened_during_its_switch_is_no_leftover_for_the_next_start() {
+    let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+    let id = claude_that_can(&h, "session.switch");
+    let (held, _release) = hold_in(&h.fake.replace_hold);
+    let _switch = aside(&h, "session.switch", json!({"session": id, "to": "pi", "force": true}));
+    held.recv_timeout(TIMEOUT).expect("the new agent runs");
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    h.conn().call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    h.conn().call("session.start", json!({"session": id})).unwrap();
+    let running = running_agents(&h, &id);
+    assert!(running.contains(&"pi".to_owned()), "{running:?}");
+}
+
 /// The person can close the new agent before the switch closes the old one, which is all there is then.
 #[cfg(unix)]
 #[test]
