@@ -2252,6 +2252,13 @@ doesn't show.
   cancels them all, except those made with `--wait 0`. An ask made with `--outlives-session` stays in both cases.
   `conversation.question {pane?, key?, other?}` sends
   one of those keys, or sets the shown question's Other text.
+- An ask made with `--wait 0` holds nothing up, so its card stays folded and
+  takes no key: a chip under the composer ("1 question"), or one line over a
+  terminal. A click or `conversation.questions {pane?, shown?}` opens the card.
+  While it is open and the composer is empty it takes the keys above, Left and
+  Right step through several asks, and Esc folds it. A dim row in the feed
+  marks where the agent asked, and the late answer shows as a message with the
+  question under it.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
   (absolute paths) to the message being written in a conversation pane
   (default: the focused one, else the only one), as a drop does. Each shows as

@@ -7,6 +7,8 @@
 #### Features
 
 - An agent can ask you a question and go on without the answer (`ktrl ask create --wait 0`, or `wait` 0 in `ask_create`). When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message, once it is idle. The message never goes into a permission prompt or over text you type. If the session is stopped, the question stays open and the agent gets the answer at the next start. An agent that ran `ktrl mcp` before this update asks every question this way until you restart it.
+- A question that does not hold up its agent no longer takes the keys of the message box. In the Conversation View it is a chip under the box, **1 question** or **2 questions**. Click it to open the card over the conversation, and click it again or press Esc to fold it. Left and Right go to the other questions. Over a terminal it is one line, **1 question for you, not blocking**, that opens the card. `conversation.questions` does the same from a script.
+- The conversation marks where the agent asked with a dim row, and shows your late answer as a message with the question under it.
 
 ### Notifications
 

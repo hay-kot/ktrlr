@@ -231,7 +231,7 @@ Any agent, in a terminal or a conversation, can ask you a question through `ktrl
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column" --header Storage
 ```
 
-The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. The [**Needs you** view](#answer-every-open-question-in-one-place) lists the asks of every session.
+The ask shows in the notification bell. While the agent waits, it also shows as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. The [**Needs you** view](#answer-every-open-question-in-one-place) lists the asks of every session.
 
 - `ktrl ask create` waits until the ask settles and prints it. With `--wait 0` the agent goes on and gets your answer later. See [Answer an agent that did not wait](#answer-an-agent-that-did-not-wait).
 - Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Answer in your own words**.
@@ -290,7 +290,22 @@ An agent that can go on without your answer asks with `--wait 0`:
 ktrl ask create "Remove the old menu too?" --option Yes --option No --wait 0
 ```
 
-The agent goes on or ends its turn. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message.
+The agent goes on or ends its turn, so its question does not take your keys:
+
+- In the Conversation View, a chip under the message box says **1 question** or **2 questions**. Click it to open the card over the conversation.
+- Over a terminal, one line says **1 question for you, not blocking**. Click **Show** to open the card.
+
+![A question chip that says 2 questions under the message box, with its card open over the conversation: "How should the rate limiter store its counters?" with three answers, and 1 of 2 waiting in the corner.](../assets/shots/shot-conversation-view-later-question.webp)
+
+| Key | With the card open and the message box empty |
+|---|---|
+| A number, then <kbd>Enter</kbd> | Answers, as [above](#answer-an-agents-question) |
+| <kbd>Left</kbd> and <kbd>Right</kbd> | Go to the question before or after, when more than one waits |
+| <kbd>Esc</kbd> | Folds the card and answers nothing |
+
+A second click on the chip also folds the card. While the message box has text, every key except <kbd>Esc</kbd> goes to your message. Over a terminal the keys stay with the terminal, so click the answer. If the agent also waits on another question, that card has the keys.
+
+In the conversation, a dim row such as **Asked you: Remove the old menu too?** marks where the agent asked. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message. The message shows as your answer, with the question under it.
 
 - The message waits until the agent is idle. It never goes into a permission prompt, a menu or over text you type.
 - After Stop, the message goes before the prompts that wait in the queue.

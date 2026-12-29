@@ -2,7 +2,8 @@
 """A made-up `pi --mode rpc` for the demo home: enough of pi's JSONL on stdio for the conversation view to start, list a
 model, and answer each message with one short made-up turn. A message that contains "questions" asks three questions in
 one `ktrl ask` (the real `ktrl` of the demo home, so the real card shows), and one that contains "stack" asks the same
-three as three asks at once, the way an agent did before an ask took several. "serve" starts two background shells the way
+three as three asks at once, the way an agent did before an ask took several. "later" asks two that do not block (`--wait 0`) and ends
+the turn, so their answers come later as messages. "serve" starts two background shells the way
 a pi extension reports them (docs, "Report background shells"): a preview server that runs until `/shells kill`, and a
 build that fails. Unknown commands get an empty success."""
 
@@ -49,6 +50,11 @@ def one_ask(question):
     if question.get("other") is False:
         line += ["--other", "false"]
     return " ".join(json.dumps(part) if " " in part or ":" in part or "?" in part else part for part in line), line, None
+
+
+def late_ask(question):
+    shown, line, stdin = one_ask(question)
+    return shown + " --wait 0", line + ["--wait", "0"], stdin
 
 
 def batched_ask(questions):
@@ -118,9 +124,14 @@ def turn(text):
     out({"type": "turn_start"})
     lowered = text.lower()
     asks = [batched_ask(QUESTIONS)] if "questions" in lowered else [one_ask(q) for q in QUESTIONS] if "stack" in lowered else []
-    if asks:
+    asks_later = "later" in lowered
+    if asks_later:
+        asks = [late_ask(QUESTIONS[0]), late_ask(QUESTIONS[2])]
+    if text.startswith("Late answer to "):
+        say("Got it. The limiter keeps its counters where you want them.")
+    elif asks:
         calls = [{"type": "toolCall", "id": "call-" + uuid.uuid4().hex[:8], "name": "bash", "arguments": {"command": shown}} for shown, _, _ in asks]
-        out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Three things to settle before I write the limiter."}] + calls, "stopReason": "toolUse", "timestamp": now()}})
+        out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two things you can settle while I write the limiter." if asks_later else "Three things to settle before I write the limiter."}] + calls, "stopReason": "toolUse", "timestamp": now()}})
         # pi runs the tool calls of one message at the same time.
         workers = [threading.Thread(target=run_tool, args=(call, argv, stdin)) for call, (_, argv, stdin) in zip(calls, asks)]
         for worker in workers:
@@ -128,7 +139,7 @@ def turn(text):
         for worker in workers:
             worker.join()
         out({"type": "turn_end"})
-        say("Thanks. I will build the limiter that way.")
+        say("The limiter works with counters in memory for now. I change it when you answer." if asks_later else "Thanks. I will build the limiter that way.")
     elif "serve" in lowered:
         serve()
     else:
