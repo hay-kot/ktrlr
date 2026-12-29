@@ -287,7 +287,11 @@ pub(super) fn item_of(row: Row) -> Item {
     });
     let event = row.event.map(|event| HarnessEvent { kind: word::<EventKind>(&event.kind).unwrap_or(EventKind::Message), summary: event.summary, failed: event.failed });
     // A host names only the sender of a user row, with a name it cleaned; a guest cleans it again, as it does a proposal's author.
-    let from = row.from.filter(|_| kind == ItemKind::User).map(|from| MessageFrom { guest: from.guest.0, name: ::share::wire::clean_name(&from.name).unwrap_or_else(|| "a guest".to_owned()) });
+    let from = row.from.filter(|_| kind == ItemKind::User).map(|from| MessageFrom {
+        guest: from.guest.map(|guest| guest.0),
+        share: None,
+        name: ::share::wire::clean_name(&from.name).unwrap_or_else(|| "a guest".to_owned()),
+    });
     let images =
         row.images.into_iter().take(MAX_ROW_IMAGES).map(|image| ImageRef { id: image.id, name: image.name, media_type: image.media_type, path: None, available: false, note: image.note }).collect();
     Item { id: row.id, kind, text: row.text, tool, event, images, streaming: row.streaming, started_at: None, ended_at: None, parent: row.parent, not_sent: None, from }
@@ -1941,7 +1945,7 @@ mod tests {
     fn a_tool_input_a_real_host_shares_reaches_the_guest_as_the_host_sent_it() {
         for size in [10, 32 * 1024 - 4, 32 * 1024 - 3, 500_000] {
             let on_the_host = Item { tool: Some(ToolCall { input: json!(["\"".repeat(size / 2)]), ..item_of(tool_row(Value::Null)).tool.unwrap() }), ..item_of(row("t", "")) };
-            let sent = super::super::gateway::row_of(&on_the_host);
+            let sent = super::super::gateway::row_of(&on_the_host, "sh-1");
             let input = sent.tool.as_ref().unwrap().input.clone();
             assert_eq!(item_of(sent).tool.unwrap().input, input, "{size}");
         }
@@ -1951,7 +1955,7 @@ mod tests {
     fn colored_and_crlf_output_reaches_the_guest_uncut() {
         for line in ["\u{1b}[32m   Compiling\u{1b}[0m ktrlr v0.1.0\r\n", "\u{1b}[38;5;196m#", "a\r\n", "\r\n"] {
             let text = line.repeat(192 * 1024 / line.len());
-            assert_eq!(super::super::gateway::row_of(&item_of(row("a", &text))).text, text, "{line:?}");
+            assert_eq!(super::super::gateway::row_of(&item_of(row("a", &text)), "sh-1").text, text, "{line:?}");
         }
     }
 
@@ -2237,8 +2241,10 @@ mod tests {
 
     #[test]
     fn a_user_row_keeps_the_guest_the_host_named_with_the_name_cleaned_again() {
-        let said = |kind, name: &str| Row { kind, text: "hi".into(), from: Some(::share::wire::RowFrom { guest: ::share::wire::GuestId(2), name: name.into() }), ..row("u1", "hi") };
-        assert_eq!(item_of(said(RowKind::User, "Alex")).from, Some(MessageFrom { guest: 2, name: "Alex".into() }));
+        let said = |kind, name: &str| Row { kind, text: "hi".into(), from: Some(::share::wire::RowFrom { guest: Some(::share::wire::GuestId(2)), name: name.into() }), ..row("u1", "hi") };
+        assert_eq!(item_of(said(RowKind::User, "Alex")).from, Some(MessageFrom { guest: Some(2), share: None, name: "Alex".into() }));
+        let earlier = Row { from: Some(::share::wire::RowFrom { guest: None, name: "Sam".into() }), ..said(RowKind::User, "Sam") };
+        assert_eq!(item_of(earlier).from, Some(MessageFrom { guest: None, share: None, name: "Sam".into() }), "a guest of an earlier share keeps its name and no place");
         assert_eq!(item_of(said(RowKind::User, "Al\u{202e}ex")).from.map(|f| f.name).as_deref(), Some("a guest"), "a name the host should not have sent");
         assert_eq!(item_of(said(RowKind::Assistant, "Alex")).from, None, "only a person's message has a sender");
     }

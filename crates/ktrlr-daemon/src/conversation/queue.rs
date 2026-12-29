@@ -46,11 +46,10 @@ fn message(row: QueuedPrompt) -> QueuedMessage {
 }
 
 /// Prompt `row` as the strip shows it: a guest's message names the guest and holds the guest's words. The queue keeps the text the agent
-/// gets. An approved prompt keeps its id as the row it becomes, so `verbatim` vouches for it the way `approved_items` does for a row.
+/// gets. A host's approval names the prompt in its logged decision (`share::bind_approval`), an Editor's its ticket.
 fn named(state: &crate::State, session: &str, row: QueuedPrompt) -> QueuedMessage {
-    let approved = row.verbatim;
     let mut message = message(row);
-    if let Some((from, words)) = crate::share::queued_sender(state, session, &message.id, approved, &message.text) {
+    if let Some((from, words)) = crate::share::queued_sender(state, session, &message.id, &message.text) {
         message.text = words;
         message.from = Some(from);
     }
@@ -135,7 +134,8 @@ pub(super) fn put_back_first(inner: &Arc<Inner>, state: &mut crate::State, key: 
 /// that item out of the conversation, as `send` does. None when `send` writes it as usual: the agent can steer, no turn
 /// runs, or the item it replaces is not there (`send` then fails with not_found).
 /// `id` is an Editor's ticket (`share::editor_may_write`), which the row takes as its id; none for any other message.
-pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool, id: Option<&str>) -> Result<Option<ConversationView>, RpcError> {
+/// `approval` is the share and proposal of a host's approval, whose logged decision then names the queued prompt.
+pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendIn, verbatim: bool, id: Option<&str>, approval: Option<(&str, &str)>) -> Result<Option<ConversationView>, RpcError> {
     let Ok((key, machine, _)) = key_of(inner, &input.session, input.terminal.as_deref()) else { return Ok(None) };
     let new = held(&key, machine, input, verbatim, id);
     let mut state = inner.state();
@@ -148,6 +148,12 @@ pub(super) fn hold_until_turn_ends(inner: &Arc<Inner>, input: &ConversationSendI
     }
     state.sessions.queue_add(&new).map_err(store_error)?;
     put_first(&mut state, &key, &new.id)?;
+    if let Some((share, proposal)) = approval {
+        crate::share::bind_approval(&state, share, proposal, &new.id);
+    }
+    if let Some(replaces) = input.replaces.as_deref().filter(|_| verbatim) {
+        carry_unsent_guest(&state, &key, replaces, &input.text, &new.id);
+    }
     take_replaced(inner, &mut state, &key, input)?;
     publish_changed(&mut state, &key);
     view_of(&state, &key, agent_word(&state, &key), false).map(Some)
@@ -166,6 +172,15 @@ fn held(key: &ConvKey, machine: String, input: &ConversationSendIn, verbatim: bo
         created_at: stamp(),
         state: QueueState::Waiting,
         verbatim,
+    }
+}
+
+/// A guest's message that was not sent goes again as `to` with `text`: its logged decision names `to` when the text is the one it held,
+/// so the guest keeps its name. A different text is someone else's words and stays unnamed.
+pub(super) fn carry_unsent_guest(state: &crate::State, key: &ConvKey, replaces: &str, text: &str, to: &str) {
+    let unchanged = state.conversations.by_key.get(key).is_some_and(|c| c.not_sent.iter().any(|item| item.id == replaces && item.not_sent.as_ref().is_some_and(|unsent| unsent.text == text)));
+    if unchanged {
+        crate::share::rebind_approval(state, &key.session, replaces, to);
     }
 }
 
@@ -200,6 +215,9 @@ pub(super) fn add_last(inner: &Inner, state: &mut crate::State, slot: &super::Sl
     }
     let new = held(&slot.key, slot.session.machine.clone(), input, verbatim, id);
     state.sessions.queue_add(&new).map_err(store_error)?;
+    if let Some(replaces) = input.replaces.as_deref().filter(|_| verbatim) {
+        carry_unsent_guest(state, &slot.key, replaces, &input.text, &new.id);
+    }
     take_replaced(inner, state, &slot.key, input)?;
     publish_changed(state, &slot.key);
     Ok(Some(new.id))
@@ -232,6 +250,7 @@ pub(super) fn put_back(inner: &Arc<Inner>, state: &mut crate::State, key: &ConvK
             state: QueueState::Waiting,
             verbatim: message.verbatim,
         };
+        crate::share::rebind_approval(state, &key.session, &message.id, &new.id);
         let refused = match &machine {
             _ if not_queued.is_some() => not_queued,
             Ok(_) => state.sessions.queue_add(&new).err().map(|e| store_error(e).message),

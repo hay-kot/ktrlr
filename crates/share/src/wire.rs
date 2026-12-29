@@ -309,10 +309,12 @@ pub struct Row {
     pub from: Option<RowFrom>,
 }
 
-/// The sender of a user row: a guest of the share, by its id and its name as the host shows it.
+/// The sender of a user row: a guest, by its name as the host shows it, and its id when it sent the row through this share. A guest of an
+/// earlier share has no id here: ids start at 1 again in every share, so that guest's id would name someone else in this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowFrom {
-    pub guest: GuestId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<GuestId>,
     pub name: String,
 }
 
@@ -574,7 +576,7 @@ mod tests {
     fn a_user_row_names_its_guest_and_a_row_from_an_older_host_has_no_sender() {
         let frame = json!({"type": "row", "row": {"id": "u1", "kind": "user", "text": "hi", "from": {"guest": 2, "name": "Alex"}}});
         let Some(HostMsg::Row { row }) = HostMsg::from_frame(frame.clone()).unwrap() else { panic!("a row") };
-        assert_eq!(row.from, Some(RowFrom { guest: GuestId(2), name: "Alex".into() }));
+        assert_eq!(row.from, Some(RowFrom { guest: Some(GuestId(2)), name: "Alex".into() }));
         assert_eq!(serde_json::to_value(HostMsg::Row { row }).unwrap(), frame);
         let older = HostMsg::from_frame(json!({"type": "row", "row": {"id": "u1", "kind": "user", "text": "hi"}})).unwrap();
         assert!(matches!(older, Some(HostMsg::Row { row }) if row.from.is_none()));

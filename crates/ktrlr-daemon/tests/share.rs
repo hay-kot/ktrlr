@@ -2430,7 +2430,7 @@ fn a_guests_message_reaches_the_agent_only_when_the_host_approves_it_and_then_on
     let rows: Vec<&Value> = items["items"].as_array().unwrap().iter().filter(|i| i["text"] == "please add tests").collect();
     assert_eq!(rows.len(), 1, "the transcript has the message once: {items}");
     assert_eq!(rows[0]["kind"], "user", "as a message of the host's own conversation");
-    assert_eq!(rows[0]["from"], json!({"guest": gid, "name": "Alex Kim"}), "the view shows the guest's words under the guest's name");
+    assert_eq!(rows[0]["from"], json!({"guest": gid, "share": bare(&p.share), "name": "Alex Kim"}), "the view shows the guest's words under the guest's name");
     let row = rows[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(decided["item"], row.as_str(), "the host's proposal names the row the message became: {approved}");
     let shown = p.hconn.call("share.show", json!({"share": p.share})).unwrap();
@@ -2520,17 +2520,65 @@ fn a_guests_message_names_the_guest_to_host_and_guest_and_a_typed_or_copied_bloc
     let copied = p.host.agent_messages()[0].clone();
     p.hconn.call("conversation.send", json!({"session": p.shared, "text": copied})).unwrap();
     test_support::wait_for("the agent reads the copy", || p.host.agent_messages().len() == 3);
-    let alex = json!({"guest": gid, "name": "Alex Kim"});
-    let expected = vec![("make a file".to_owned(), Value::Null), (words.to_owned(), alex.clone()), (forged.clone(), Value::Null), (copied.clone(), Value::Null)];
+    let named = |from: Value| vec![("make a file".to_owned(), Value::Null), (words.to_owned(), from), (forged.clone(), Value::Null), (copied.clone(), Value::Null)];
+    let expected = named(json!({"guest": gid, "share": bare(&p.share), "name": "Alex Kim"}));
     let host = conversation_until(&mut p.hconn, &p.shared, |v| senders(&v["items"]).len() == 4);
     assert_eq!(senders(&host["items"]), expected, "only the message the daemon sent for Alex names Alex: {host}");
     let guest = joined_until(&mut p.gconn, &p.joined, |v| senders(&v["rows"]).len() == 4);
-    assert_eq!(senders(&guest["rows"]), expected, "the guest sees the same: {guest}");
+    assert_eq!(senders(&guest["rows"]), named(json!({"guest": gid, "name": "Alex Kim"})), "the guest sees the same, without the host's share id: {guest}");
 
     p.host.restart();
     let mut conn = p.host.conn();
     let again = conversation_until(&mut conn, &p.shared, |v| senders(&v["items"]).len() == 4);
     assert_eq!(senders(&again["items"]), expected, "the log names the guest after a restart, with the share gone: {again}");
+}
+
+#[test]
+fn a_message_of_an_earlier_shares_guest_keeps_its_name_but_not_its_place_in_a_later_share() {
+    let mut p = joined_pair("Alex Kim");
+    let (alex, _) = p.live("Alex Kim");
+    let id = p.propose("from alex");
+    p.host_sees(&id, "waiting");
+    p.approve(&id).unwrap();
+    test_support::wait_for("the agent reads it", || p.host.agent_messages().len() == 1);
+    p.hconn.call("share.stop", json!({"share": p.share})).unwrap();
+
+    let second = p.hconn.call("share.create", json!({"session": p.shared})).unwrap();
+    let (mut sam, sam_id) = p.host.join(&mut p.hconn, &second, "Sam");
+    p.hconn.call("share.allow", json!({"share": second["id"], "guest": sam_id})).unwrap();
+    let heard = sam.heard_until(|m| matches!(m, HostMsg::Snapshot { .. }));
+    let you = heard
+        .iter()
+        .find_map(|m| match m {
+            HostMsg::Welcome { you, .. } => Some(you.0),
+            _ => None,
+        })
+        .expect("a welcome");
+    assert_eq!((alex, you), (1, 1), "both are the first guest of their share");
+    let rows = rows_of(&heard);
+    let from_alex = rows.iter().find(|r| r.text == "from alex").expect("the snapshot has Alex's message, with history on");
+    assert_eq!(from_alex.from, Some(share::wire::RowFrom { guest: None, name: "Alex Kim".into() }), "Sam's place is not Alex's: {from_alex:?}");
+
+    let old = json!({"guest": alex, "share": bare(&p.share), "name": "Alex Kim"});
+    let host = conversation_until(&mut p.hconn, &p.shared, |v| senders(&v["items"]).len() == 2);
+    assert_eq!(senders(&host["items"])[1], ("from alex".to_owned(), old.clone()), "the host's app sees which share Alex was in: {host}");
+    p.host.restart();
+    let mut conn = p.host.conn();
+    let again = conversation_until(&mut conn, &p.shared, |v| senders(&v["items"]).len() == 2);
+    assert_eq!(senders(&again["items"])[1], ("from alex".to_owned(), old), "and after a restart: {again}");
+}
+
+#[test]
+fn a_guest_named_you_is_marked_as_a_guest_on_every_screen_and_in_the_agents_block() {
+    let mut p = joined_pair("you");
+    let (gid, _) = p.live("you (guest)");
+    let id = p.propose("hi");
+    p.host_sees(&id, "waiting");
+    p.approve(&id).unwrap();
+    test_support::wait_for("the agent reads it", || p.host.agent_messages().len() == 1);
+    assert_eq!(p.host.agent_messages(), [from_guest("you (guest)", "hi")]);
+    let guest = joined_until(&mut p.gconn, &p.joined, |v| senders(&v["rows"]).len() == 2);
+    assert_eq!(senders(&guest["rows"])[1], ("hi".to_owned(), json!({"guest": gid, "name": "you (guest)"})), "{guest}");
 }
 
 #[test]
@@ -2942,6 +2990,42 @@ fn an_approved_message_queued_behind_a_turn_goes_out_once_and_behind_the_plain_t
 }
 
 #[test]
+fn an_approved_message_that_waited_in_the_queue_keeps_its_guest_bound_to_its_row() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    let agent = executable(&host.paths.config_home.join("bin/gemini"), HOLDING_ACP);
+    let shared = in_conversation_view(&host, &mut hconn, &agent.to_string_lossy());
+    conversation_until(&mut hconn, &shared, |v| v["status"] == "idle");
+    let prompts = || std::fs::read_to_string(format!("{}.prompts", agent.display())).map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    hconn.call("conversation.send", json!({"session": shared, "text": "one"})).unwrap();
+    wait_for("the agent reads the first prompt", || prompts().len() == 1);
+    let guest = Host::start_joining(&host);
+    let mut gconn = guest.conn();
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": made["code"], "name": "Alex Kim"})).unwrap();
+    let mut p = Pair { share: made["id"].as_str().unwrap().to_owned(), joined: joined["id"].as_str().unwrap().to_owned(), host, guest, hconn, gconn, shared };
+    let (gid, _) = p.live("Alex Kim");
+    let id = p.propose("two");
+    p.host_sees(&id, "waiting");
+    p.approve(&id).unwrap();
+    let alex = json!({"guest": gid, "share": bare(&p.share), "name": "Alex Kim"});
+    let waiting = conversation_until(&mut p.hconn, &p.shared, |v| v["queue"].as_array().is_some_and(|q| q.len() == 1));
+    assert_eq!((&waiting["queue"][0]["text"], &waiting["queue"][0]["from"]), (&json!("two"), &alex), "the strip names the guest while it waits: {waiting}");
+    // The host sends the agent the exact bytes of Alex's message by hand while Alex's waits: the copy names nobody.
+    let copied = from_guest("Alex Kim", "two");
+    std::fs::write(format!("{}.go1", agent.display()), "").unwrap();
+    wait_for("the held message is written when the turn ends", || prompts().len() == 2);
+    std::fs::write(format!("{}.go2", agent.display()), "").unwrap();
+    conversation_until(&mut p.hconn, &p.shared, |v| v["status"] == "idle");
+    p.hconn.call("conversation.send", json!({"session": p.shared, "text": copied})).unwrap();
+    let seen = conversation_until(&mut p.hconn, &p.shared, |v| senders(&v["items"]).len() == 3);
+    assert_eq!(senders(&seen["items"]), [("one".to_owned(), Value::Null), ("two".to_owned(), alex), (copied.clone(), Value::Null)], "{seen}");
+    let row = seen["items"].as_array().unwrap().iter().find(|i| i["text"] == "two").unwrap()["id"].clone();
+    let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
+    assert_eq!(log["decisions"][0]["item"], row, "the log names the row the queue wrote, so it holds after a restart: {log}");
+}
+
+#[test]
 fn with_the_yes_an_editors_message_waits_in_the_queue_and_a_lowered_role_or_an_ended_share_takes_it_back() {
     let host = Host::start();
     let mut hconn = host.conn();
@@ -2966,7 +3050,11 @@ fn with_the_yes_an_editors_message_waits_in_the_queue_and_a_lowered_role_or_an_e
     let approved = p.host_sees(&two, "approved");
     assert_eq!((proposal_in(&approved, &two)["decided_by"]["kind"].as_str(), proposal_in(&approved, &two)["item"].is_null()), (Some("role"), true), "{approved}");
     let waits = conversation_until(&mut p.hconn, &p.shared, |v| queued(v) == 1);
-    assert_eq!((&waits["queue"][0]["text"], &waits["queue"][0]["from"]), (&json!("two"), &json!({"guest": gid, "name": "Alex Kim"})), "it waits in the queue under the Editor's name: {waits}");
+    assert_eq!(
+        (&waits["queue"][0]["text"], &waits["queue"][0]["from"]),
+        (&json!("two"), &json!({"guest": gid, "share": bare(&p.share), "name": "Alex Kim"})),
+        "it waits in the queue under the Editor's name: {waits}"
+    );
     let log = p.hconn.call("share.decisions", json!({"share": p.share})).unwrap();
     assert_eq!(log["decisions"], json!([]), "nothing is logged before it reaches the agent: {log}");
 

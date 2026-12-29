@@ -192,7 +192,7 @@ impl ConversationView {
         match tail {
             Tail::Guest { host, offline, rows: guest } => {
                 for row in &guest {
-                    let sender = Sender::Guest { id: row.guest, name: row.name.clone() };
+                    let sender = Sender::Guest { id: Some(row.guest), share: None, name: row.name.clone() };
                     let line = self.tail_line(&row.tag, &sender, above.as_ref());
                     rows.push(self.guest_row(row, line, &host, offline, top(&mut before), window, cx));
                     above = Some(sender);
@@ -200,7 +200,7 @@ impl ConversationView {
             }
             Tail::Host { cards } => {
                 for card in &cards {
-                    let sender = Sender::Guest { id: card.guest, name: card.author.clone() };
+                    let sender = Sender::Guest { id: Some(card.guest), share: Some(super::senders::bare_share(&card.share).to_owned()), name: card.author.clone() };
                     let line = (card.look == CardLook::Sent).then(|| self.tail_line(&card.tag, &sender, above.as_ref())).flatten();
                     rows.push(self.host_card(card, line, top(&mut before), window, cx));
                     if card.look == CardLook::Sent {

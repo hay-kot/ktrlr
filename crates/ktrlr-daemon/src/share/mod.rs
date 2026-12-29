@@ -507,7 +507,7 @@ impl Hosted {
     }
 
     fn rows_for(&self, guest: &Guest, items: &[Item]) -> Vec<Row> {
-        items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect()
+        items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &self.id)).collect()
     }
 
     /// Queues the images of the rows `guest` gets, after the snapshot: a guest let in later never gets the image of a row it does not see.
@@ -672,11 +672,11 @@ impl Shares {
 
     /// A conversation entry changed or arrived: every allowed guest of its share gets the row.
     pub(crate) fn item(&mut self, key: &ConvKey, item: &Item, sources: &ImageSources) {
-        let mut row = None;
         for share in self.hosted.values().filter(|h| h.is_for(key)) {
+            let mut row = None;
             for guest in share.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.shows(item)) {
                 if let Some(out) = &guest.out {
-                    let row = row.get_or_insert_with(|| gateway::row_of(item));
+                    let row = row.get_or_insert_with(|| gateway::row_of(item, &share.id));
                     out.push(HostMsg::Row { row: row.clone() });
                     queue_images(out, item, sources);
                 }
@@ -993,7 +993,7 @@ impl Shares {
                 }
                 vec![share]
             }
-            Report::Hello { endpoint, share, link } => self.hello(endpoint, share.as_deref(), link, None),
+            Report::Hello { endpoint, share, link } => self.hello(endpoint, share.as_deref(), link, None, ""),
             Report::Left { share, guest } => self.leave(&share, guest),
             Report::Propose { share, guest, id, text } => {
                 let now = self.now();
@@ -1090,7 +1090,8 @@ impl Shares {
     /// A guest dialed and said hello. A guest that paired is admitted as requesting; a lost one within its grace takes its place back,
     /// given `conversation` to be told again where it stands (needed for one that was allowed in). A hello that names `share` is a
     /// redial and only ever returns to that share.
-    fn hello(&mut self, endpoint: EndpointId, share: Option<&str>, link: GuestLink, conversation: Option<Conversation>) -> Vec<String> {
+    /// `host` is the host's own name, which a new guest's name must not read as (`proposals::guest_name`).
+    fn hello(&mut self, endpoint: EndpointId, share: Option<&str>, link: GuestLink, conversation: Option<Conversation>, host: &str) -> Vec<String> {
         let now = self.now();
         let (Some(engine), Some(guard)) = (self.engine.clone(), self.engine.as_ref().and_then(|e| e.guard())) else {
             link.close("the host is not sharing");
@@ -1117,7 +1118,7 @@ impl Shares {
         let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone());
         hosted.guests.push(Guest {
             id,
-            name: peer.name,
+            name: proposals::guest_name(&peer.name, Some(host).filter(|host| !host.is_empty())),
             endpoint,
             held: true,
             words: peer.words,
@@ -1301,11 +1302,26 @@ pub(crate) fn session_deleted(state: &mut State, session: &str) {
     changed(state, ids);
 }
 
-/// The guest who sent user row `id` with text `text` on session `session`, and its words alone. Only a row this daemon wrote for a guest
-/// counts: its decision log holds an approved row for the session with the digest of exactly this text, bound to row `id`, which outlives
-/// a restart, a reload of the agent's history and the share itself. `approved` says the conversation wrote row `id` through an approval
-/// this run. A block that someone typed or sent again by hand has neither, so it stays plain text.
-pub(crate) fn sender_of(state: &State, session: &str, id: &str, approved: bool, text: &str) -> Option<(MessageFrom, String)> {
+/// Names row or queued prompt `item` in the logged decision on proposal `proposal` of share `share`. Called under the lock that makes
+/// the row or the prompt, so a view never sees it unnamed.
+pub(crate) fn bind_approval(state: &State, share: &str, proposal: &str, item: &str) {
+    if let Err(e) = state.sessions.set_share_decision_item(sessions::LOCAL_MACHINE, share, proposal, item) {
+        tracing::warn!(%share, %proposal, "cannot log the row an approved proposal became: {e}");
+    }
+}
+
+/// Row or queued prompt `from` of session `session` goes on as `to`: its logged decision, if any, follows it (`bind_approval`).
+pub(crate) fn rebind_approval(state: &State, session: &str, from: &str, to: &str) {
+    if let Err(e) = state.sessions.rebind_share_decision_item(sessions::LOCAL_MACHINE, session, from, to) {
+        tracing::warn!(%session, "cannot move a share decision from {from} to {to}: {e}");
+    }
+}
+
+/// The guest who sent user row or queued prompt `id` with text `text` on session `session`, and its words alone. Only a row this daemon
+/// wrote for a guest counts: its decision log holds an approved row for the session with the digest of exactly this text, bound to `id`
+/// (`bind_approval`), which outlives a restart, a reload of the agent's history and the share itself. A block that someone typed or
+/// sent again by hand has no such row, so it stays plain text.
+pub(crate) fn sender_of(state: &State, session: &str, id: &str, text: &str) -> Option<(MessageFrom, String)> {
     let words = proposals::words_of(text)?;
     let rows = match state.sessions.approved_share_decisions(sessions::LOCAL_MACHINE, session, &proposals::digest_of(text)) {
         Ok(rows) => rows,
@@ -1314,17 +1330,15 @@ pub(crate) fn sender_of(state: &State, session: &str, id: &str, approved: bool, 
             return None;
         }
     };
-    // The digest alone would also vouch for the same text sent again by hand, wrapper included. A row the log names by id is the proof;
-    // before the log can name it (the row is published before the approval returns its id), the conversation's own mark that it wrote
-    // the row through an approval stands in, and only for a decision no other row has taken.
-    let row = rows.iter().find(|row| row.item.as_deref() == Some(id)).or_else(|| rows.iter().find(|row| approved && row.item.is_none()))?;
-    Some((MessageFrom { guest: row.guest, name: proposals::shown_name(&row.guest_name) }, words))
+    // The digest alone would also vouch for the same text sent again by hand, wrapper included: only the row the log names by id is proof.
+    let row = rows.iter().find(|row| row.item.as_deref() == Some(id))?;
+    Some((MessageFrom { guest: Some(row.guest), share: Some(row.share.clone()), name: proposals::shown_name(&row.guest_name) }, words))
 }
 
 /// `sender_of` for prompt `id` in the conversation's queue. The log has an Editor's message only once it reached the agent, so while it
 /// waits its ticket (`Hosted::tickets`) names the proposal, whose text must still be the one queued.
-pub(crate) fn queued_sender(state: &State, session: &str, id: &str, approved: bool, text: &str) -> Option<(MessageFrom, String)> {
-    if let Some(found) = sender_of(state, session, id, approved, text) {
+pub(crate) fn queued_sender(state: &State, session: &str, id: &str, text: &str) -> Option<(MessageFrom, String)> {
+    if let Some(found) = sender_of(state, session, id, text) {
         return Some(found);
     }
     let (hosted, proposal) = state.shares.hosted.values().find_map(|hosted| hosted.tickets.get(id).map(|(_, proposal)| (hosted, proposal)))?;
@@ -1333,7 +1347,7 @@ pub(crate) fn queued_sender(state: &State, session: &str, id: &str, approved: bo
     if hosted.session != session || view.sent != text {
         return None;
     }
-    Some((MessageFrom { guest: view.guest, name: proposals::shown_name(&view.author_name) }, proposals::words_of(text)?))
+    Some((MessageFrom { guest: Some(view.guest), share: Some(hosted.id.clone()), name: proposals::shown_name(&view.author_name) }, proposals::words_of(text)?))
 }
 
 /// An agent's conversation was closed: its shares end.
@@ -1568,7 +1582,8 @@ fn apply_one(state: &mut State, report: Report, joined: &mut Vec<String>) -> Vec
                 let sources = crate::conversation::image_sources(state, &key, &items);
                 Some(Conversation { host: state.user.clone(), items, status, sources })
             });
-            state.shares.hello(endpoint, share.as_deref(), link, conversation)
+            let host = state.user.clone();
+            state.shares.hello(endpoint, share.as_deref(), link, conversation, &host)
         }
         report => state.shares.apply(report),
     }
@@ -2855,7 +2870,7 @@ mod tests {
 
         let (link, mut dialed) = host.link();
         let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
-        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation)), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation), "hayden"), vec!["sh-1".to_owned()]);
         assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { role: Some(::share::wire::Role::Viewer), can, .. } if can.is_empty()));
     }
 
@@ -2875,7 +2890,7 @@ mod tests {
         assert_eq!(shares.hosted["sh-1"].peers[0].role, ShareRole::Viewer);
 
         let (link, _dialed) = host.link();
-        assert_eq!(shares.hello(ep, None, link, None), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hello(ep, None, link, None, "hayden"), vec!["sh-1".to_owned()]);
         let guest = &shares.hosted["sh-1"].guests[0];
         assert_eq!((guest.role, guest.role_by.is_none()), (ShareRole::Viewer, true), "the code's role is not a change by hand");
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].role, ShareRole::Viewer);
@@ -2968,7 +2983,7 @@ mod tests {
         shares.engine = Some(host.engine.clone());
         shares.hosted.insert("sh-1".into(), hosted_of("sh-1", "s-1", vec![lost_guest(1, ep, ShareGuestState::Requesting, 1_000)]));
         let (link, mut dialed) = host.link();
-        assert!(shares.hello(ep, Some("sh-1"), link, None).is_empty());
+        assert!(shares.hello(ep, Some("sh-1"), link, None, "hayden").is_empty());
         assert!(host.is_closed(&mut dialed), "a hello after the grace is turned away");
         assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Lost, "the tick did not run yet");
     }
@@ -3073,21 +3088,21 @@ mod tests {
         let state_of = |shares: &Shares, id: &str| shares.hosted[id].guests[0].state;
 
         let (link, mut dialed) = host.link();
-        assert!(shares.hello(ep, None, link, None).is_empty(), "two shares hold it and it names neither");
+        assert!(shares.hello(ep, None, link, None, "hayden").is_empty(), "two shares hold it and it names neither");
         assert!(host.is_closed(&mut dialed));
         assert_eq!((state_of(&shares, "sh-1"), state_of(&shares, "sh-2")), (ShareGuestState::Lost, ShareGuestState::Lost));
 
         let (link, _dialed) = host.link();
-        assert_eq!(shares.hello(ep, Some("sh-2"), link, None), vec!["sh-2".to_owned()]);
+        assert_eq!(shares.hello(ep, Some("sh-2"), link, None, "hayden"), vec!["sh-2".to_owned()]);
         assert_eq!((state_of(&shares, "sh-1"), state_of(&shares, "sh-2")), (ShareGuestState::Lost, ShareGuestState::Requesting));
         assert!(shares.hosted["sh-2"].guests[0].out.is_some() && shares.hosted["sh-1"].guests[0].out.is_none());
 
         let (link, _dialed) = host.link();
-        assert_eq!(shares.hello(ep, None, link, None), vec!["sh-1".to_owned()], "one share holds it now, so a hello that names none is not ambiguous");
+        assert_eq!(shares.hello(ep, None, link, None, "hayden"), vec!["sh-1".to_owned()], "one share holds it now, so a hello that names none is not ambiguous");
         assert_eq!(state_of(&shares, "sh-1"), ShareGuestState::Requesting);
 
         let (link, mut dialed) = host.link();
-        assert!(shares.hello(ep, Some("sh-9"), link, None).is_empty(), "a share the host does not have");
+        assert!(shares.hello(ep, Some("sh-9"), link, None, "hayden").is_empty(), "a share the host does not have");
         assert!(host.is_closed(&mut dialed));
     }
 
@@ -3104,7 +3119,7 @@ mod tests {
 
         let (link, mut dialed) = host.link();
         let conversation = Conversation { host: "hayden".into(), items: Vec::new(), status: ConversationStatus::Idle, sources: ImageSources::new() };
-        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation)), vec!["sh-1".to_owned()]);
+        assert_eq!(shares.hello(ep, Some("sh-1"), link, Some(conversation), "hayden"), vec!["sh-1".to_owned()]);
         assert_eq!(shares.hosted["sh-1"].guests[0].state, ShareGuestState::Allowed);
         assert!(shares.hosted["sh-1"].working, "the guest gets the status in its snapshot; the other guests learn it from status()");
         assert!(matches!(host.next_frame(&mut dialed), HostMsg::Welcome { share, you, .. } if share == "sh-1" && you.0 == 1));
@@ -3509,6 +3524,27 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_named_like_the_viewer_or_the_host_is_marked_as_a_guest() {
+        for (asked, kept) in [
+            ("You", "You (guest)"),
+            ("  yOU\u{200B} ", "yOU (guest)"),
+            ("Hayden", "Hayden (guest)"),
+            ("HAYDEN", "HAYDEN (guest)"),
+            ("the host", "the host (guest)"),
+            ("Alex", "Alex"),
+            ("Youssef", "Youssef"),
+            ("Hayden K", "Hayden K"),
+        ] {
+            assert_eq!(proposals::guest_name(asked, Some("Hayden")), kept, "{asked:?}");
+        }
+        let long = format!("Hayden{}", " ".repeat(3));
+        assert_eq!(proposals::guest_name(&long, Some("hayden\u{200E}")), "Hayden (guest)", "the host's name is cleaned the same way");
+        assert_eq!(proposals::guest_name("You", None), "You (guest)", "with no host name known, You is still taken");
+        let marked = proposals::guest_name(&"y".repeat(40), Some(&"y".repeat(40)));
+        assert!(marked.ends_with(" (guest)") && proposals::shown_name(&marked) == marked, "the mark fits in the shown length: {marked}");
+    }
+
+    #[test]
     fn the_author_name_is_the_one_the_app_shows() {
         for (raw, shown) in [
             ("Alex Kim", "Alex Kim"),
@@ -3553,7 +3589,7 @@ mod tests {
         assert!(queue.contains("send_item(inner, input, prompt.verbatim, super::Sender::Queue { prompt: &prompt.id })"), "a queued prompt is written with the mark it was queued with");
         assert_eq!(queue.matches("verbatim: false").count(), 1, "only the person's own queued prompt is not verbatim");
         let conversation = non_test_code(include_str!("../conversation/mod.rs"));
-        assert!(conversation.contains("hold_until_turn_ends(inner, &input, true, id)"), "an approved message is queued as verbatim");
+        assert!(conversation.contains("hold_until_turn_ends(inner, &input, true, id, through.approval())"), "an approved message is queued as verbatim");
     }
 
     /// If `chars[at..]` starts a comment, a string or a character literal, the index after it.
@@ -4046,7 +4082,7 @@ mod tests {
         let engine = shares.engine.clone();
         assert!(shares.hosted.get_mut("sh-1").unwrap().uninvite(0, engine.as_deref()));
         let (link, _dialed) = host.link();
-        assert!(shares.hello(host.guest.id(), None, link, None).is_empty());
+        assert!(shares.hello(host.guest.id(), None, link, None, "hayden").is_empty());
         assert!(shares.hosted["sh-1"].guests.is_empty(), "a guest of a link that is off must not wait for Allow");
     }
 
@@ -4057,7 +4093,7 @@ mod tests {
         let (mut shares, _rt) = shares_with_a_peer_of(&host, &clock, Some(1_000));
         clock.store(1_000, Ordering::SeqCst);
         let (link, _dialed) = host.link();
-        assert!(shares.hello(host.guest.id(), None, link, None).is_empty());
+        assert!(shares.hello(host.guest.id(), None, link, None, "hayden").is_empty());
         assert!(shares.hosted["sh-1"].guests.is_empty());
         assert!(shares.hosted["sh-1"].peers.is_empty(), "the peer's place is gone");
     }

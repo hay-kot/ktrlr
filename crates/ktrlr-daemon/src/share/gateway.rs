@@ -798,7 +798,8 @@ fn code_off_of(error: &PairError) -> ShareCodeOff {
 /// What a guest is allowed to see of one conversation entry. The wire row is the share crate's own type, so an entry's new field
 /// never reaches a guest until it is mapped here: attachments, files the host's agent wrote its output to, a message the
 /// agent never took and the agent's todo list stay with the host. An image goes as its name and type; its bytes follow in an image frame.
-pub(crate) fn row_of(item: &Item) -> Row {
+/// The row goes to a guest of share `share`: a sender keeps its guest id only when it sent the message through that same share.
+pub(crate) fn row_of(item: &Item, share: &str) -> Row {
     Row {
         id: item.id.clone(),
         kind: match item.kind {
@@ -815,7 +816,7 @@ pub(crate) fn row_of(item: &Item) -> Row {
         streaming: item.streaming,
         parent: item.parent.clone(),
         images: item.images.iter().take(::share::wire::MAX_ROW_IMAGES).map(image_of).collect(),
-        from: item.from.as_ref().map(|from| RowFrom { guest: GuestId(from.guest), name: from.name.clone() }),
+        from: item.from.as_ref().map(|from| RowFrom { guest: from.guest.filter(|_| from.share.as_deref() == Some(share)).map(GuestId), name: from.name.clone() }),
     }
 }
 
@@ -884,7 +885,7 @@ fn word<T: Serialize>(value: &T) -> String {
 mod tests {
     use super::super::images::test_images::{inline, noisy_png, small_png};
     use super::super::images::{ImageLimits, MAX_SHARED_IMAGE};
-    use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, ImageRef, NotSent, Subagent, TodoStatus, TodoStep, ToolKind};
+    use ktrlr_ops::agent::conversation::{BackgroundStatus, BackgroundTask, EventKind, HarnessEvent, ImageRef, MessageFrom, NotSent, Subagent, TodoStatus, TodoStep, ToolKind};
     use serde_json::{Value, json};
 
     use super::*;
@@ -927,7 +928,7 @@ mod tests {
             ImageRef { id: "img2".into(), name: "gone.png".into(), media_type: "image/png".into(), path: Some("/home/host/gone.png".into()), available: false, note: None },
         ];
         user.not_sent = Some(NotSent { reason: "the agent stopped".into(), hint: Some("send it again".into()), text: "make a file".into(), attachments: vec!["/home/host/secret.txt".into()] });
-        let row = serde_json::to_value(row_of(&user)).unwrap();
+        let row = serde_json::to_value(row_of(&user, "sh-1")).unwrap();
         assert_eq!(
             row,
             json!({
@@ -972,7 +973,7 @@ mod tests {
             subagents: vec![Subagent { id: "0".into(), title: "private child".into(), has_transcript: true, ..Subagent::default() }],
             nested_in: Some("t0".into()),
         });
-        let row = serde_json::to_value(row_of(&shell)).unwrap();
+        let row = serde_json::to_value(row_of(&shell, "sh-1")).unwrap();
         assert_eq!(
             row,
             json!({"id": "t1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "ls"}, "output": "a.txt", "status": "asking", "nested_in": "t0"}, "streaming": true, "parent": "agent-1"})
@@ -987,7 +988,7 @@ mod tests {
     fn an_event_entry_carries_its_kind_summary_and_failure() {
         let mut event = item("e1", ItemKind::Event);
         event.event = Some(HarnessEvent { kind: EventKind::Task, summary: "Background command failed".into(), failed: true });
-        let row: Value = serde_json::to_value(row_of(&event)).unwrap();
+        let row: Value = serde_json::to_value(row_of(&event, "sh-1")).unwrap();
         assert_eq!(row, json!({"id": "e1", "kind": "event", "event": {"kind": "task", "summary": "Background command failed", "failed": true}}));
     }
 
@@ -1093,10 +1094,10 @@ mod tests {
         let mut user = item("u1", ItemKind::User);
         user.images = vec![ImageRef { id: "img-a".into(), name: "a.png".into(), media_type: "image/png".into(), path: None, available: true, note: None }];
         let png = inline("image/png", &small_png());
-        outbox.push(HostMsg::Row { row: row_of(&user) });
+        outbox.push(HostMsg::Row { row: row_of(&user, "sh-1") });
         outbox.push_image("img-a", Some(png.clone()));
         user.text = "updated".into();
-        outbox.push(HostMsg::Row { row: row_of(&user) });
+        outbox.push(HostMsg::Row { row: row_of(&user, "sh-1") });
         outbox.push_image("img-a", Some(png));
         outbox.push_image("img-z", Some(inline("image/png", &small_png())));
         let frames = frames_until_image(&rt, &mut wired, "img-z");
@@ -1105,6 +1106,15 @@ mod tests {
         let first_row = frames.iter().position(|msg| matches!(msg, HostMsg::Row { .. })).expect("the row");
         let image = frames.iter().position(|msg| matches!(msg, HostMsg::Image { id, .. } if id == "img-a")).unwrap();
         assert!(first_row < image, "the row comes before its image");
+    }
+
+    #[test]
+    fn a_sender_keeps_its_guest_id_only_on_the_rows_of_the_share_it_sent_through() {
+        let from = |share: &str| Some(MessageFrom { guest: Some(2), share: Some(share.into()), name: "Alex".into() });
+        let sent = Item { from: from("sh-old"), ..item("u1", ItemKind::User) };
+        assert_eq!(row_of(&sent, "sh-old").from, Some(RowFrom { guest: Some(GuestId(2)), name: "Alex".into() }));
+        assert_eq!(row_of(&sent, "sh-new").from, Some(RowFrom { guest: None, name: "Alex".into() }), "guest 2 of a later share is someone else");
+        assert_eq!(row_of(&Item { from: Some(MessageFrom { share: None, ..from("sh-old").unwrap() }), ..sent }, "sh-old").from.and_then(|f| f.guest), None);
     }
 
     #[test]
@@ -1343,7 +1353,7 @@ mod tests {
             subagents: Vec::new(),
             nested_in: None,
         });
-        let row = row_of(&shell);
+        let row = row_of(&shell, "sh-1");
         assert!(serde_json::to_vec(&row).unwrap().len() < (::share::MAX_FRAME / 2) as usize);
         assert!(row.text.contains("more bytes not shared"));
         let tool = row.tool.unwrap();
@@ -1368,7 +1378,7 @@ mod tests {
             subagents: Vec::new(),
             nested_in: None,
         });
-        let row = row_of(&shell);
+        let row = row_of(&shell, "sh-1");
         let frame = serde_json::to_vec(&HostMsg::Row { row: row.clone() }).unwrap().len();
         assert!(frame <= ::share::MAX_FRAME as usize, "{frame} bytes");
         let output = row.tool.unwrap().output;
@@ -1439,7 +1449,7 @@ mod tests {
             nested_in: None,
         });
         items.push(tool);
-        outbox.push_snapshot(items.iter().map(row_of).collect(), ::share::wire::Status { working: false });
+        outbox.push_snapshot(items.iter().map(|item| row_of(item, "sh-1")).collect(), ::share::wire::Status { working: false });
         let mut seen = Vec::new();
         while seen.len() < items.len() {
             let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");

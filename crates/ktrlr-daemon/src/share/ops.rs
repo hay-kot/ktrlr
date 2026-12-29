@@ -599,7 +599,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     if !history {
         guest.shown_after = Some(u64::try_from(crate::now_ms()).unwrap_or(0));
     }
-    let rows = items.iter().filter(|item| guest.shows(item)).map(gateway::row_of).collect();
+    let rows = items.iter().filter(|item| guest.shows(item)).map(|item| gateway::row_of(item, &id)).collect();
     let role = guest.role;
     out.push(HostMsg::Welcome {
         version: PROTOCOL_VERSION,
@@ -982,7 +982,7 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         let text = hosted.decide_checked(&id, proposal, digest, now, ProposalState::Approved, decided_by)?;
         // An Editor's message is logged when it reaches the agent (`editor_wrote`): until then a lowered role takes it back.
         let through = match straight {
-            None => crate::conversation::LetThrough::Person,
+            None => crate::conversation::LetThrough::Person { share: id.clone(), proposal: proposal.to_owned() },
             Some(yes) => {
                 let ticket = hosted.new_ticket(proposal).ok_or_else(|| not_found(&id))?;
                 if yes { crate::conversation::LetThrough::Yes(ticket) } else { crate::conversation::LetThrough::Brake(ticket) }

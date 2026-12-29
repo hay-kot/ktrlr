@@ -478,8 +478,14 @@ pub struct Item {
 /// Who sent a message that came from a share's guest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MessageFrom {
-    /// The guest's place in its share, from 1: a client colours the guest by it, as it does on the share's own surfaces.
-    pub guest: u8,
+    /// The guest's place in `share`, from 1. Places start at 1 again in every share, so a client colours the guest by it, or shows the
+    /// guest as itself, only while it looks at that share. On a guest's machine it is set only for a message of the share the guest is in,
+    /// and absent for one from an earlier share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<u8>,
+    /// The host's id of the share the message came through. Set by the host's daemon; absent on a guest's machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
     /// The guest's name as the host shows it: cleaned and at most 40 characters.
     pub name: String,
 }

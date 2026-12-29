@@ -78,12 +78,29 @@ fn is_invisible(c: char) -> bool {
         | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
+const MAX_SHOWN_NAME: usize = 40;
+
 /// The name the host's app shows for a guest (`shown_name` in `sharing/state.rs`): no control or invisible characters, at most 40 characters,
 /// trimmed, and "A guest" when nothing is left.
 pub(super) fn shown_name(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(40).collect();
+    let clean: String = raw.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(MAX_SHOWN_NAME).collect();
     let clean = clean.trim();
     if clean.is_empty() { "A guest".to_owned() } else { clean.to_owned() }
+}
+
+/// The name the host keeps for a guest who asks to join as `asked`, with the host's own name `host`. A name that reads as "You", which
+/// names the viewer on every screen, or as the host gets " (guest)" after it, so a name line never passes a guest off as the viewer or the
+/// host. Any other name stays as asked.
+pub(super) fn guest_name(asked: &str, host: Option<&str>) -> String {
+    let shown = shown_name(asked);
+    let host = host.map(shown_name);
+    let taken = |name: &str| name.eq_ignore_ascii_case("you") || name.eq_ignore_ascii_case(super::typing::HOST_NAME) || host.as_deref().is_some_and(|host| name.to_lowercase() == host.to_lowercase());
+    if !taken(&shown) {
+        return asked.to_owned();
+    }
+    const MARK: &str = " (guest)";
+    let room = MAX_SHOWN_NAME - MARK.chars().count();
+    format!("{}{MARK}", shown.chars().take(room).collect::<String>().trim_end())
 }
 
 /// `text` with every `<guest` and `</guest` (any case) turned into `&lt;guest` and `&lt;/guest`, so a guest cannot close its own block or open

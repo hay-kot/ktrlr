@@ -508,7 +508,7 @@ impl ConversationView {
             .focus_visible(|s| s.bg(c("hover")))
             .when(busy, |d| d.opacity(tokens::fade::DISABLED))
             .child(self.anchors.track(anchor.clone()))
-            .children(item.from.as_ref().map(|from| super::senders::queued_tile(&id, from)))
+            .children(item.from.as_ref().map(|from| super::senders::queued_tile(&id, &super::senders::who(from, &self.viewer()))))
             .child(
                 div()
                     .id(SharedString::from(format!("conversation-queue-text-{id}")))

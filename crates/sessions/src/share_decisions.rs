@@ -90,6 +90,13 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Moves the approved decision bound to row or queued prompt `from` on session `session` to `to`: the queue wrote the prompt as a row,
+    /// a row went back to the queue, or a message that was not sent went again with the same text.
+    pub fn rebind_share_decision_item(&self, machine: &str, session: &str, from: &str, to: &str) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE share_decisions SET item = ?1 WHERE machine = ?2 AND session = ?3 AND item = ?4 AND decision = 'approved'", params![to, machine, session, from])?;
+        Ok(())
+    }
+
     /// The approved decisions whose sent text has `digest`, on session `session`, oldest first: how the daemon knows a user row is a
     /// guest's message it sent, after a restart and after the share ended. Each row's `item` names the row it became, once written.
     pub fn approved_share_decisions(&self, machine: &str, session: &str, digest: &str) -> Result<Vec<ShareDecisionRow>, SessionError> {
@@ -177,6 +184,17 @@ mod tests {
         assert_eq!(found("s-1", "d-no"), [], "a rejected proposal never reached the agent");
         assert_eq!(found("s-9", "d-ok"), [], "another session's row");
         assert!(store.approved_share_decisions("box", "s-1", "d-ok").unwrap().is_empty(), "another machine's row");
+    }
+
+    #[test]
+    fn a_rebind_moves_only_the_approved_decision_of_that_item_on_that_session() {
+        let store = SessionStore::open_in_memory().unwrap();
+        store.record_share_decision(&ShareDecisionRow { item: Some("steer-1".into()), ..decision("p1", "approved") }).unwrap();
+        store.record_share_decision(&ShareDecisionRow { item: Some("steer-1".into()), ..decision("p2", "rejected") }).unwrap();
+        store.record_share_decision(&ShareDecisionRow { item: Some("steer-1".into()), session: "s-9".into(), ..decision("p3", "approved") }).unwrap();
+        store.rebind_share_decision_item("local", "s-1", "steer-1", "m-1").unwrap();
+        let items = store.share_decisions("local", None, None, 10).unwrap().into_iter().map(|d| (d.proposal, d.item.unwrap_or_default())).collect::<Vec<_>>();
+        assert_eq!(items, [("p3".into(), "steer-1".into()), ("p2".into(), "steer-1".into()), ("p1".into(), "m-1".into())]);
     }
 
     #[test]

@@ -2172,8 +2172,7 @@ fn name_sender(state: &State, key: &ConvKey, item: &mut Item) {
     if item.kind != ItemKind::User || item.from.is_some() {
         return;
     }
-    let approved = state.conversations.by_key.get(key).is_some_and(|conversation| conversation.approved_items.contains(&item.id));
-    if let Some((from, words)) = crate::share::sender_of(state, &key.session, &item.id, approved, &item.text) {
+    if let Some((from, words)) = crate::share::sender_of(state, &key.session, &item.id, &item.text) {
         item.text = words;
         item.from = Some(from);
     }
@@ -3158,17 +3157,17 @@ pub(crate) fn send_approved(inner: &Arc<Inner>, session: &str, agent: &str, conv
     still_holds(&inner.state(), session, agent, conversation)?;
     let input = ConversationSendIn { session: session.to_owned(), terminal: Some(agent.to_owned()), agent: None, text: plain_for_agent(text), attachments: Vec::new(), start: false, replaces: None };
     let queued_as = match through {
-        LetThrough::Person => Some(None),
+        LetThrough::Person { .. } => Some(None),
         LetThrough::Yes(ticket) => Some(Some(ticket.as_str())),
         LetThrough::Brake(_) => None,
     };
     if let Some(id) = queued_as
-        && queue::hold_until_turn_ends(inner, &input, true, id)?.is_some()
+        && queue::hold_until_turn_ends(inner, &input, true, id, through.approval())?.is_some()
     {
         return Ok(None);
     }
     let sender = match through {
-        LetThrough::Person => Sender::Person,
+        LetThrough::Person { share, proposal } => Sender::Approved { share, proposal },
         LetThrough::Brake(ticket) => Sender::Editor { brake: true, ticket },
         LetThrough::Yes(ticket) => Sender::Editor { brake: false, ticket },
     };
@@ -3211,8 +3210,9 @@ pub(crate) fn can_take_message(inner: &Arc<Inner>, session: &str, agent: &str) -
 /// (`share::editor_may_write`): it goes only while the ticket does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LetThrough {
-    /// The host approved it.
-    Person,
+    /// The host approved proposal `proposal` of share `share`. Its logged decision is bound to the row or queued prompt it becomes, under
+    /// the lock that makes that row or prompt, so no view sees the row before the log names it (`share::sender_of`).
+    Person { share: String, proposal: String },
     /// An Editor's, while the agent asks before it changes anything: written now or refused, never queued.
     Brake(String),
     /// An Editor's, after a person at the host said yes for the share: it goes as the host's own would, through the queue when the agent
@@ -3223,8 +3223,16 @@ pub(crate) enum LetThrough {
 impl LetThrough {
     pub(crate) fn ticket(&self) -> Option<&str> {
         match self {
-            LetThrough::Person => None,
+            LetThrough::Person { .. } => None,
             LetThrough::Brake(ticket) | LetThrough::Yes(ticket) => Some(ticket),
+        }
+    }
+
+    /// The share and proposal of a host's approval.
+    pub(crate) fn approval(&self) -> Option<(&str, &str)> {
+        match self {
+            LetThrough::Person { share, proposal } => Some((share, proposal)),
+            LetThrough::Brake(_) | LetThrough::Yes(_) => None,
         }
     }
 }
@@ -3234,6 +3242,8 @@ impl LetThrough {
 enum Sender<'a> {
     /// Goes behind the prompts that wait when the agent is about to take those.
     Person,
+    /// A guest's message that the host approved (`LetThrough::Person`): waits as `Person` does.
+    Approved { share: &'a str, proposal: &'a str },
     /// A guest's message that no person approved, which goes only while its ticket holds. With `brake` it is written now or refused, and only
     /// while the brake holds; without, a person said yes for the share and it waits behind the queue as `Person` does.
     Editor { brake: bool, ticket: &'a str },
@@ -3258,7 +3268,7 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     let ticket = match sender {
         Sender::Editor { ticket, .. } => Some(ticket),
         Sender::Queue { prompt } if crate::share::is_editor_prompt(prompt) => Some(prompt),
-        Sender::Person | Sender::Queue { .. } => None,
+        Sender::Person | Sender::Approved { .. } | Sender::Queue { .. } => None,
     };
     if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
         agent_sessions::start(inner, &input.session)?;
@@ -3272,10 +3282,13 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot)?;
         may_go(&state, &slot.key, braked, ticket)?;
-        if matches!(sender, Sender::Person | Sender::Editor { brake: false, .. })
+        if matches!(sender, Sender::Person | Sender::Approved { .. } | Sender::Editor { brake: false, .. })
             && queue::goes_before_a_message(&state, &slot.key)
             && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim, ticket)?
         {
+            if let Sender::Approved { share, proposal } = sender {
+                crate::share::bind_approval(&state, share, proposal, &queued);
+            }
             drop(state);
             end_unless_ready(inner, &slot.key);
             queue::deliver_next(inner, &slot.key);
@@ -3287,6 +3300,14 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         let id = format!("{MESSAGE_ID}{}", sessions::new_uuid());
         if let Some(ticket) = ticket {
             crate::share::editor_wrote(&mut state, ticket, &id);
+        }
+        match sender {
+            Sender::Approved { share, proposal } => crate::share::bind_approval(&state, share, proposal, &id),
+            Sender::Queue { prompt } if ticket.is_none() => crate::share::rebind_approval(&state, &slot.key.session, prompt, &id),
+            Sender::Person | Sender::Editor { .. } | Sender::Queue { .. } => {}
+        }
+        if verbatim && let Some(replaces) = &input.replaces {
+            queue::carry_unsent_guest(&state, &slot.key, replaces, &input.text, &id);
         }
         let conversation = entry(&mut state, &slot.key, agent);
         if verbatim {
@@ -5896,7 +5917,7 @@ pub fn conversation_handlers(router: &mut Router) {
         if approved {
             input.text = plain_for_agent(&input.text);
         }
-        if let Some(view) = queue::hold_until_turn_ends(inner, &input, approved, None)? {
+        if let Some(view) = queue::hold_until_turn_ends(inner, &input, approved, None, None)? {
             return Ok(view);
         }
         send_with(inner, input, approved)
