@@ -781,6 +781,7 @@ impl TerminalView {
     }
 
     pub fn detach(&self) {
+        input_latency::forget(&self.latency, &self.address);
         let g = self.grid.borrow();
         if let Some(ch) = g.channel {
             g.core.detach(ch);
@@ -807,7 +808,6 @@ impl TerminalView {
                         }
                         g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
-                        input_latency::mark(&self.latency, Phase::Applied);
                         input_latency::note_output(cx.entity_id().as_u64());
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
@@ -887,10 +887,15 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
+        if !open {
+            input_latency::forget(&self.latency, &self.address);
+        }
         if self.on_screen_this_frame() {
             if size_changed {
+                input_latency::mark(&self.latency, Phase::Applied);
                 cx.notify();
             } else if self.grid.borrow_mut().vt.shows_change() {
+                input_latency::mark(&self.latency, Phase::Applied);
                 self.redraw_soon(cx);
             }
         }
@@ -955,6 +960,7 @@ impl TerminalView {
 
     /// A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        input_latency::forget(&self.latency, &self.address);
         self.focus_seen = true;
         self.pending_focus = false;
         if self.was_focused {
@@ -6775,6 +6781,72 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
         assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
+    }
+
+    use crate::input_latency;
+
+    const SLOW_KEY: std::time::Duration = std::time::Duration::from_millis(300);
+
+    fn shown_terminal(address: &str, cx: &mut gpui::TestAppContext) -> gpui::Entity<super::TerminalView> {
+        use gpui::AppContext as _;
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), address.into(), (40, 5), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, _| {
+            terminal.mark_shown();
+            let mut grid = terminal.grid.borrow_mut();
+            grid.channel = Some(1);
+            grid.vt.frame();
+        });
+        terminal
+    }
+
+    fn typed_into(address: &str, cx: &mut gpui::TestAppContext) -> gpui::Entity<super::TerminalView> {
+        let terminal = shown_terminal(address, cx);
+        terminal.update(cx, |terminal, _| terminal.send(b"d"));
+        assert_eq!(input_latency::stall_after(SLOW_KEY), Some(input_latency::Stall::NoEcho), "the key waits for its output");
+        terminal
+    }
+
+    #[gpui::test]
+    fn the_last_key_of_a_program_that_exits_is_no_stall(cx: &mut gpui::TestAppContext) {
+        let terminal = typed_into("t1", cx);
+        terminal.update(cx, |terminal, cx| {
+            assert!(terminal.ingest([core_client::Stream::Data(b"exit\r\n".to_vec())], cx));
+            assert_eq!(input_latency::stall_after(SLOW_KEY), Some(input_latency::Stall::NotRendered), "its output waits for a frame");
+            terminal.runs_agent = !terminal.runs_agent;
+            assert!(!terminal.ingest([core_client::Stream::Closed(json!({"reason": "exited"}))], cx));
+        });
+        assert_eq!(input_latency::stall_after(SLOW_KEY), None, "a closed terminal has no frame to wait for");
+    }
+
+    #[gpui::test]
+    fn output_that_changes_nothing_on_screen_does_not_show_a_key(cx: &mut gpui::TestAppContext) {
+        let terminal = typed_into("t1", cx);
+        terminal.update(cx, |terminal, cx| terminal.ingest_test_output(b"\x1b]2;a title\x07", cx));
+        assert_eq!(input_latency::stall_after(SLOW_KEY), Some(input_latency::Stall::NoEcho));
+        terminal.update(cx, |terminal, cx| terminal.ingest_test_output(b"d", cx));
+        assert_eq!(input_latency::stall_after(SLOW_KEY), Some(input_latency::Stall::NotRendered));
+    }
+
+    #[gpui::test]
+    fn a_key_in_a_terminal_that_leaves_the_screen_is_no_stall(cx: &mut gpui::TestAppContext) {
+        let hidden = typed_into("t1", cx);
+        hidden.update(cx, |terminal, _| terminal.blur());
+        assert_eq!(input_latency::stall_after(SLOW_KEY), None, "a hidden tab");
+        let removed = typed_into("box/t1", cx);
+        removed.update(cx, |terminal, _| terminal.detach());
+        assert_eq!(input_latency::stall_after(SLOW_KEY), None, "a closed pane");
+    }
+
+    #[gpui::test]
+    fn a_terminal_that_ends_keeps_the_key_of_another_one(cx: &mut gpui::TestAppContext) {
+        let other = shown_terminal("box/t1", cx);
+        let _typed = typed_into("t1", cx);
+        other.update(cx, |terminal, cx| {
+            terminal.blur();
+            assert!(!terminal.ingest([core_client::Stream::Closed(json!({"reason": "exited"}))], cx));
+        });
+        assert_eq!(input_latency::stall_after(SLOW_KEY), Some(input_latency::Stall::NoEcho));
     }
 
     fn bidi_cell(text: &str) -> crate::vt::Cell {

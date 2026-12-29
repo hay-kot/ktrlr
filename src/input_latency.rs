@@ -31,7 +31,7 @@ pub(crate) enum Phase {
     Queued,
     /// The bytes were handed to the core's writer queue. The write itself happens later on another thread.
     WriteQueued,
-    /// The first change after the input reached the view: output applied, or the composer edit applied.
+    /// The first change after the input reached the view: output that shows on screen, or the composer edit.
     Applied,
     /// The view rendered after the change. Rendering comes before the frame is painted.
     Rendered,
@@ -194,25 +194,52 @@ pub(crate) fn prints(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(|b| *b >= 0x20 && *b != 0x7f)
 }
 
-static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+#[cfg(not(test))]
+fn with_open<R>(f: impl FnOnce(&mut Option<Open>) -> R) -> Option<R> {
+    static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+    OPEN.lock().ok().map(|mut open| f(&mut open))
+}
+
+/// One a thread: tests run side by side, and each types into its own terminal.
+#[cfg(test)]
+fn with_open<R>(f: impl FnOnce(&mut Option<Open>) -> R) -> Option<R> {
+    thread_local!(static OPEN: std::cell::RefCell<Option<Open>> = const { std::cell::RefCell::new(None) });
+    Some(OPEN.with_borrow_mut(f))
+}
+
 static STALLS: Mutex<Reporter> = Mutex::new(Reporter { last: None, suppressed: 0 });
 
 /// Records a new input. It becomes the one the person waits for unless an older input to the same place is still not on
 /// screen: that one keeps its start, and this one's phases count for it too.
 pub(crate) fn opened(trace: Trace, handed_on: Option<HandedOn>, source: Option<Source>, expects_output: bool) {
     let last_present = presents().map(|p| p.last);
-    let Ok(mut open) = OPEN.lock() else { return };
-    if let Some(old) = open.as_mut()
-        && old.trace.surface == trace.surface
-        && old.source == source
-        && !old.told
-        && trace.started.saturating_duration_since(old.trace.started) <= EXPIRY
-        && !on_screen(old, last_present)
-    {
-        old.expects_output |= expects_output;
-        return;
-    }
-    *open = Some(Open { trace, handed_on, source, expects_output, told: false });
+    with_open(|open| {
+        if let Some(old) = open.as_mut()
+            && old.trace.surface == trace.surface
+            && old.source == source
+            && !old.told
+            && trace.started.saturating_duration_since(old.trace.started) <= EXPIRY
+            && !on_screen(old, last_present)
+        {
+            old.expects_output |= expects_output;
+            return;
+        }
+        *open = Some(Open { trace, handed_on, source, expects_output, told: false });
+    });
+}
+
+/// Drops the input waiting in `slot` and the open one of the terminal at `address`: it ended or left the screen, so no
+/// frame will show it and nobody waits for one.
+pub(crate) fn forget(slot: &Cell<Option<Trace>>, address: &str) {
+    slot.set(None);
+    let (machine, id) = crate::address::split(address);
+    let machine = machine.unwrap_or(crate::daemon::LOCAL_MACHINE);
+    with_open(|open| {
+        // Not the whole source: whether an agent runs there can change after the key.
+        if open.as_ref().and_then(|open| open.source.as_ref()).is_some_and(|source| source.terminal == id && source.machine == machine) {
+            *open = None;
+        }
+    });
 }
 
 /// Whether the input's view rendered and, where the platform says, a frame was presented after that.
@@ -224,15 +251,14 @@ fn on_screen(open: &Open, last_present: Option<Option<Instant>>) -> bool {
 /// Adds the phases of `trace` to the open input: a phase seen after a later input to the same place also came after the
 /// open one. A phase the open input has keeps its first time.
 fn follow(trace: &Trace) {
-    if let Ok(mut open) = OPEN.lock()
-        && let Some(open) = open.as_mut().filter(|o| o.trace.surface == trace.surface && trace.started >= o.trace.started)
-    {
+    with_open(|open| {
+        let Some(open) = open.as_mut().filter(|o| o.trace.surface == trace.surface && trace.started >= o.trace.started) else { return };
         for (mine, theirs) in open.trace.stamps.iter_mut().zip(trace.stamps) {
             if mine.is_none() {
                 *mine = theirs;
             }
         }
-    }
+    });
 }
 
 /// Where an input that is not on screen stands.
@@ -293,21 +319,24 @@ fn stall_of(open: &Open, now: Instant, written: Option<u64>, presented: Option<O
 /// screen in `SLOW`, and says where it stands. A pause of the UI thread has its own line.
 pub(crate) fn look_for_stall() {
     let now = Instant::now();
-    let Ok(mut slot) = OPEN.lock() else { return };
-    let Some(open) = slot.as_mut() else { return };
-    let written = open.handed_on.as_ref().map(|h| h.written.load(Ordering::Acquire));
-    let presents = presents();
-    let stall = match stall_of(open, now, written, presents.map(|p| p.last)) {
-        Err(()) => {
-            *slot = None;
-            return;
+    let stalled = with_open(|slot| {
+        let open = slot.as_mut()?;
+        // Read under the lock: a present that lands before the lock would make a key on screen look not presented.
+        let presents = presents();
+        let written = open.handed_on.as_ref().map(|h| h.written.load(Ordering::Acquire));
+        match stall_of(open, now, written, presents.map(|p| p.last)) {
+            Err(()) => {
+                *slot = None;
+                None
+            }
+            Ok(None) => None,
+            Ok(Some(stall)) => {
+                open.told = true;
+                Some((open.clone(), stall, presents))
+            }
         }
-        Ok(None) => return,
-        Ok(Some(stall)) => stall,
-    };
-    open.told = true;
-    let open = open.clone();
-    drop(slot);
+    });
+    let Some((open, stall, presents)) = stalled.flatten() else { return };
     let Some(suppressed) = STALLS.lock().ok().and_then(|mut r| r.admit(now)) else { return };
     let ms = |phase: Phase| open.trace.stamps[phase as usize].map(|at| at.saturating_duration_since(open.trace.started).as_millis() as u64);
     let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_millis() as u64);
@@ -332,6 +361,12 @@ pub(crate) fn look_for_stall() {
         agent = source.map(|s| s.agent),
         "input not on screen while the UI thread is free"
     );
+}
+
+/// The stall the watch would log for this thread's open input after `age`, as if the core had every key.
+#[cfg(test)]
+pub(crate) fn stall_after(age: Duration) -> Option<Stall> {
+    with_open(|open| open.as_ref().and_then(|open| stall_of(open, open.trace.started + age, None, None).ok().flatten())).flatten()
 }
 
 /// When the windows last presented a frame, where the platform says.
