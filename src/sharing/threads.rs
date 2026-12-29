@@ -4,8 +4,10 @@
 //! refused comment keeps its text. Every comment and name is another person's text, so a comment is drawn as a document of the share is:
 //! its links leave for the web only and its pictures are never loaded.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -35,6 +37,12 @@ const BOX: comment_box::Names = comment_box::Names { panel: "share-thread-compos
 /// How many cards the column draws before it asks: a share may hold hundreds of threads, and every card is drawn on each frame.
 const CARDS: usize = 60;
 
+/// How many comments a card draws before it asks: the first, which says what the thread is about, and the newest. For the same reason.
+const COMMENTS: usize = 6;
+
+/// The least width, in unzoomed px, that the text and the column share side by side. Under it the column covers the text while it is asked for.
+const SIDE_BY_SIDE: f32 = 520.0;
+
 /// How far apart two lines of one quote may be in the document, in bytes of its letters: a block's marks and an empty line.
 const LINE_GAP: usize = 200;
 
@@ -46,6 +54,14 @@ pub enum Source {
 }
 
 impl Source {
+    /// Whether there are threads to show at all. A host from before them has none, also for a guest that may do everything else.
+    fn has_threads(&self) -> bool {
+        match self {
+            Source::Hosted(_) => true,
+            Source::Joined(share) => daemon::with_joined(|joined| joined.get(share).is_some_and(|view| view.can_read_threads())),
+        }
+    }
+
     fn share(&self) -> &str {
         match self {
             Source::Hosted(share) | Source::Joined(share) => share,
@@ -219,13 +235,14 @@ impl Rights {
 
 /// The document the threads are drawn on: its text as the reader holds it.
 struct Reader {
+    /// Tells one text from the next, so places found in an older one are not used.
+    number: u64,
     state: Entity<TextViewState>,
     /// The reader's whole source is a header and then the body, which starts here.
     prefix: usize,
-    body: String,
+    body: Arc<str>,
     /// The line of the file the body starts on.
     body_line: u32,
-    letters: Letters,
 }
 
 /// A text as the host compares a quote with it: without marks and link addresses, and with single spaces. `from` has the place in the
@@ -298,15 +315,22 @@ impl Letters {
     }
 }
 
-impl Reader {
-    fn place(&self, thread: &Thread) -> Option<Range<usize>> {
-        if thread.outdated {
-            return None;
-        }
-        let line = thread.line.saturating_sub(self.body_line) as usize;
-        let hint = if line == 0 { 0 } else { self.body.match_indices('\n').nth(line - 1).map_or(self.body.len(), |(at, _)| at + 1) };
-        self.letters.find(&self.body, &thread.quote, hint)
-    }
+/// Where the words of each of `threads` are in `body`, which starts on line `body_line` of the file.
+fn places_in(body: &str, body_line: u32, threads: &[Sought]) -> HashMap<String, Range<usize>> {
+    let letters = Letters::of(body);
+    let lines: Vec<usize> = std::iter::once(0).chain(body.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let place = |sought: &Sought| {
+        let hint = lines.get(sought.line.saturating_sub(body_line) as usize).copied().unwrap_or(body.len());
+        Some((sought.thread.clone(), letters.find(body, &sought.quote, hint)?))
+    };
+    threads.iter().filter_map(place).collect()
+}
+
+/// A thread whose words are to be found.
+struct Sought {
+    thread: String,
+    quote: String,
+    line: u32,
 }
 
 struct Pick {
@@ -416,6 +440,10 @@ pub struct Threads {
     board: Option<Board>,
     /// Where the words of each thread are in the text, by the thread's id.
     places: HashMap<String, Range<usize>>,
+    readers: u64,
+    placing: bool,
+    /// The text or the threads changed while their places were looked for.
+    place_again: bool,
     /// The news the last read asked for; None reads again.
     asked: Option<(u64, bool)>,
     reading: bool,
@@ -432,7 +460,13 @@ pub struct Threads {
     deleting: Option<(String, String)>,
     note: Option<Note>,
     all: bool,
+    /// The threads that show all their comments.
+    whole: HashSet<String>,
     width: SideWidth,
+    /// The width of the text and the column together on the last frame, 0 before the first.
+    room: Rc<Cell<Pixels>>,
+    /// Whether the column covers the text, where both do not fit.
+    covers: bool,
     scroll: ScrollHandle,
     /// What has the keyboard after a comment was written.
     home: FocusHandle,
@@ -451,6 +485,9 @@ impl Threads {
             reader: None,
             board: None,
             places: HashMap::new(),
+            readers: 0,
+            placing: false,
+            place_again: false,
             asked: None,
             reading: false,
             failed: None,
@@ -463,7 +500,10 @@ impl Threads {
             deleting: None,
             note: None,
             all: false,
+            whole: HashSet::new(),
             width: SideWidth::load(COLUMN),
+            room: Rc::default(),
+            covers: false,
             scroll: ScrollHandle::new(),
             home,
             pictures: Pictures::default(),
@@ -503,6 +543,8 @@ impl Threads {
         (self.pick, self.composer, self.active, self.deleting, self.note) = (None, None, None, None, None);
         self.busy.clear();
         self.places.clear();
+        self.whole.clear();
+        self.covers = false;
         (self.sending, self.all) = (false, false);
         self.scroll.set_offset(Point::default());
         self.follow(cx);
@@ -510,25 +552,49 @@ impl Threads {
 
     /// The text of the open document as `state` got it: a header of `prefix` bytes, then `body`, which starts on line `body_line` of the file.
     pub fn set_text(&mut self, state: &Entity<TextViewState>, prefix: usize, body: &str, body_line: u32, cx: &mut Context<Self>) {
-        if self.reader.as_ref().is_some_and(|reader| reader.state == *state && (reader.prefix, reader.body_line) == (prefix, body_line.max(1)) && reader.body == body) {
+        if self.reader.as_ref().is_some_and(|reader| reader.state == *state && (reader.prefix, reader.body_line) == (prefix, body_line.max(1)) && *reader.body == *body) {
             return;
         }
         self.pick = None;
-        self.reader = Some(Reader { state: state.clone(), prefix, body: body.to_owned(), body_line: body_line.max(1), letters: Letters::of(body) });
-        self.place();
+        self.readers += 1;
+        self.reader = Some(Reader { number: self.readers, state: state.clone(), prefix, body: body.into(), body_line: body_line.max(1) });
+        self.places.clear();
+        self.place(cx);
         cx.notify();
     }
 
-    /// Finds the words of every thread again, for a new text or new threads.
-    fn place(&mut self) {
+    /// Finds the words of every thread again, for a new text or new threads. Away from this thread, one search at a time: the text can be
+    /// long, and the other side of the share says how many threads there are and how often they change.
+    fn place(&mut self, cx: &mut Context<Self>) {
+        if self.placing {
+            self.place_again = true;
+            return;
+        }
         let (Some(reader), Some(board)) = (&self.reader, &self.board) else { return self.places.clear() };
-        self.places = board.threads.iter().filter_map(|thread| Some((thread.id.clone(), reader.place(thread)?))).collect();
+        let sought: Vec<Sought> = board.threads.iter().filter(|thread| !thread.outdated).map(|thread| Sought { thread: thread.id.clone(), quote: thread.quote.clone(), line: thread.line }).collect();
+        let (number, body, body_line) = (reader.number, reader.body.clone(), reader.body_line);
+        self.placing = true;
+        let search = cx.background_executor().spawn(async move { places_in(&body, body_line, &sought) });
+        cx.spawn(async move |this, cx| {
+            let places = search.await;
+            let _ = this.update(cx, |this, cx| {
+                this.placing = false;
+                if this.reader.as_ref().is_some_and(|reader| reader.number == number) {
+                    this.places = places;
+                    cx.notify();
+                }
+                if std::mem::take(&mut this.place_again) {
+                    this.place(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads the threads again when the daemon said they changed. One read is on its way at most.
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(document) = self.document.clone() else { return };
+        let Some(document) = self.document.clone().filter(|_| self.source.has_threads()) else { return };
         let now = (self.source.news(), Rights::of(&self.source).live);
         if self.reading || (self.asked == Some(now) && self.failed.is_none()) {
             return;
@@ -554,9 +620,10 @@ impl Threads {
                 match answer {
                     Ok(board) => {
                         this.failed = None;
-                        if this.board != board {
+                        // The host's list is on its way again after the link was lost: what is here stays until it comes.
+                        if board.is_some() && this.board != board {
                             this.board = board;
-                            this.place();
+                            this.place(cx);
                         }
                         this.follow(cx);
                     }
@@ -590,7 +657,7 @@ impl Threads {
         rendered
             .source()
             .get(reader.prefix..)?
-            .starts_with(&reader.body)
+            .starts_with(&*reader.body)
             .then(|| self.marks(rendered).into_iter().map(|(range, active)| RangeHighlight::new(range, c(if active { "comment_mark_active" } else { "comment_mark" }))).collect())
     }
 
@@ -729,6 +796,7 @@ impl Threads {
     /// A card was clicked: the reader scrolls to its words, which take the stronger mark.
     fn go_to(&mut self, id: &str, cx: &mut Context<Self>) {
         self.active = Some(id.to_owned());
+        self.covers = false;
         if let (Some(reader), Some(thread)) = (&self.reader, self.board.as_ref().and_then(|board| board.thread(id))) {
             let state = reader.state.clone();
             let range = self.in_reader(reader, thread, &state.read(cx).rendered_text());
@@ -741,11 +809,14 @@ impl Threads {
 
     /// The bar's controls: the column's switch with the count of open threads, and Send for who may send.
     pub fn controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.source.has_threads() {
+            return Empty.into_any_element();
+        }
         let rights = Rights::of(&self.source);
         let none = Board::default();
         let board = self.board.as_ref().unwrap_or(&none);
         let open = board.threads.iter().filter(|thread| thread.resolved_by.is_none()).count();
-        let shown = !self.width.hidden();
+        let shown = self.shows_column();
         let toggle = div()
             .id("share-threads-toggle")
             .debug_selector(|| "share-threads-toggle".into())
@@ -764,7 +835,11 @@ impl Threads {
             .child(ui::icon(Icon::Message, 13.0, c("muted")))
             .child(open.to_string())
             .on_click(cx.listener(|this, _, _, cx| {
-                this.width.toggle();
+                if fits(this.room.get()) {
+                    this.width.toggle();
+                } else {
+                    this.covers = !this.covers;
+                }
                 cx.notify();
             }))
             .tooltip(ui::tip(if shown { "Hide the comments" } else { "Show the comments" }));
@@ -839,9 +914,28 @@ impl Threads {
         comment_box::editor(editor, Self::close_composer, Self::save, cx)
     }
 
-    /// The column at the reader's right edge. None while it is hidden.
-    pub fn column(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.width.hidden() {
+    fn shows_column(&self) -> bool {
+        self.source.has_threads() && if fits(self.room.get()) { !self.width.hidden() } else { self.covers }
+    }
+
+    /// `reader` with the column at its right edge when `on`, or over it where both do not fit.
+    pub fn beside(&self, reader: Div, on: bool, cx: &mut Context<Self>) -> Div {
+        let (room, view) = (self.room.clone(), cx.entity().downgrade());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if fits(room.replace(bounds.size.width)) != fits(bounds.size.width) {
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div().relative().flex().flex_1().min_w_0().h_full().child(measure.absolute().size_full()).child(reader).children(if on { self.column(cx) } else { None })
+    }
+
+    fn column(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.shows_column() {
             return None;
         }
         let rights = Rights::of(&self.source);
@@ -875,9 +969,9 @@ impl Threads {
         } else {
             list.gap(z(8.0)).px(z(12.0)).py(z(10.0)).children(cards)
         };
+        let panel = if fits(self.room.get()) { self.width.panel("share-threads-edge", |this: &mut Self| &mut this.width, cx) } else { div().absolute().inset_0().occlude().bg(c("background")) };
         Some(
-            self.width
-                .panel("share-threads-edge", |this: &mut Self| &mut this.width, cx)
+            panel
                 .debug_selector(|| "share-threads".into())
                 .flex()
                 .flex_col()
@@ -946,7 +1040,22 @@ impl Threads {
             .when(resolved.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
             .child(div().flex_none().font_family(ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("L{}", thread.line)));
         let tip = resolved.map(|by| format!("Resolved by {}", shown_name(&by.name)));
-        let comments = thread.comments.iter().enumerate().map(|(at, comment)| self.comment((ix, at), thread, comment, rights, cx)).collect::<Vec<_>>();
+        let editing = writing.is_some_and(|composer| matches!(composer.writing, Writing::Edit { .. }));
+        let hidden = if editing || self.whole.contains(&thread.id) { 0 } else { thread.comments.len().saturating_sub(COMMENTS) };
+        let mut comments: Vec<AnyElement> = Vec::new();
+        for (at, comment) in thread.comments.iter().enumerate().filter(|(at, _)| *at == 0 || *at > hidden) {
+            comments.push(self.comment((ix, at), thread, comment, rights, cx));
+            if at == 0 && hidden > 0 {
+                let whole = thread.id.clone();
+                let more =
+                    link(("share-thread-earlier", ix), format!("Show {hidden} more")).debug_selector(move || format!("share-thread-earlier-{ix}")).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.whole.insert(whole.clone());
+                        cx.notify();
+                    }));
+                comments.push(div().flex().child(more).into_any_element());
+            }
+        }
         let card = card()
             .id(("share-thread", ix))
             .debug_selector(move || format!("share-thread-{ix}"))
@@ -1002,6 +1111,8 @@ impl Threads {
     fn comment(&self, (ix, at): (usize, usize), thread: &Thread, comment: &Comment, rights: &Rights, cx: &mut Context<Self>) -> AnyElement {
         let key = (thread.id.clone(), comment.id.clone());
         let name = if comment.deleted { "Deleted comment".to_owned() } else { shown_name(&comment.by.name) };
+        // An agent the host's daemon could not name is only the badge.
+        let nameless = comment.by.kind == Kind::Agent && !comment.deleted && name == "agent";
         let when = if comment.edited { format!("{}, edited", ui::time::ago_ms(comment.at as i64)) } else { ui::time::ago_ms(comment.at as i64) };
         let head = div()
             .flex()
@@ -1009,7 +1120,7 @@ impl Threads {
             .gap(z(6.0))
             .h(z(20.0))
             .min_w_0()
-            .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
+            .when(!nameless, |d| d.child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name)))
             .when(comment.by.kind == Kind::Agent && !comment.deleted, |d| d.child(ui::chip("Agent", None, Tone::Neutral)))
             .when(!comment.deleted, |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(when)))
             .child(div().flex_1())
@@ -1087,6 +1198,11 @@ impl Threads {
             })));
         Some(ui::hover_only(row, "share-comment").into_any_element())
     }
+}
+
+/// Whether the text and the column have room side by side in `room`.
+fn fits(room: Pixels) -> bool {
+    room == Pixels::ZERO || room >= z(SIDE_BY_SIDE)
 }
 
 fn comment_key((thread, comment): &(String, String)) -> String {

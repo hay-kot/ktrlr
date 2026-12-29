@@ -2180,7 +2180,7 @@ Add one hour to a share that ends by itself. A share the host stops by hand has 
 
 ## `share.show`
 
-Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation; chat, what its people write to each other and the agent never reads; people, who is in it with their roles, the invite and Stop sharing; documents, the documents of its project, or tasks, the tasks of its session, while guests see them) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. document (with part documents in a joined share) opens a document by its folder and name as the list shows them. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.
+Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation; chat, what its people write to each other and the agent never reads; people, who is in it with their roles, the invite and Stop sharing; documents, the documents of its project, or tasks, the tasks of its session, while guests see them) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. document (with part documents) opens a document by its folder and name as the list shows them. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|

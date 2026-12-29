@@ -2562,11 +2562,12 @@ impl DriveView {
         };
         let page = self.shows_page();
         if let Some(threads) = threads {
-            let (column, overlay) = match doc.kind {
-                Kind::Markdown => threads.update(cx, |threads, cx| (threads.column(cx), threads.overlay(cx))),
-                _ => (None, None),
-            };
-            let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(overlay)).children(column);
+            let commentable = doc.kind == Kind::Markdown;
+            let reading = threads.update(cx, |threads, cx| {
+                let overlay = commentable.then(|| threads.overlay(cx)).flatten();
+                threads.beside(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(overlay), commentable, cx)
+            });
+            let reading = div().flex().size_full().child(reading);
             return (top_bar(self.tree_toggle(cx), Some(doc), shown.as_deref(), controls, more), reading.into_any_element());
         }
         let commentable = self.file.is_none() && (matches!(doc.kind, Kind::Markdown | Kind::Image) || page);
@@ -2790,6 +2791,7 @@ impl Render for DriveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("drive", cx);
         self.follow_scope(window, cx);
+        self.repaint_marks_in_theme(cx);
         let side = self
             .tree
             .panel("drive-tree-edge", |v: &mut Self| &mut v.tree, cx)

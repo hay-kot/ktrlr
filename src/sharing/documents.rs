@@ -213,8 +213,8 @@ pub struct DocumentsView {
     /// The pane, for the keys of the reader.
     focus: FocusHandle,
     threads: Entity<Threads>,
-    /// The parse whose marks are painted, until the threads change.
-    painted: Option<RenderedText>,
+    /// The parse whose marks are painted, and in which colour, until the threads change.
+    painted: Option<(RenderedText, Hsla)>,
     reader_watch: Option<Subscription>,
     _threads: Subscription,
     _watch: Task<()>,
@@ -468,14 +468,19 @@ impl DocumentsView {
     /// Marks the words people commented on, once the reader has read the text.
     fn paint(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.markdown.clone() else { return };
-        let rendered = state.read(cx).rendered_text();
-        if self.painted.as_ref() == Some(&rendered) {
+        let painting = (state.read(cx).rendered_text(), c("comment_mark"));
+        if self.painted.as_ref() == Some(&painting) {
             return;
         }
-        let Some(highlights) = self.threads.read(cx).highlights(&rendered) else { return };
+        let Some(highlights) = self.threads.read(cx).highlights(&painting.0) else { return };
         if state.update(cx, |state, cx| state.set_range_highlights(highlights, cx).is_ok()) {
-            self.painted = Some(rendered);
+            self.painted = Some(painting);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_color_for_test(&self) -> Option<Hsla> {
+        self.painted.as_ref().map(|(_, color)| *color)
     }
 
     fn toggle(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -664,6 +669,8 @@ const ROWS_SPACER: usize = 1;
 
 impl Render for DocumentsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A switch of the theme only draws again, and the marks hold the colour they were painted in.
+        self.paint(cx);
         let frame = div()
             .id("share-documents")
             .debug_selector(|| "share-documents".into())
@@ -691,15 +698,18 @@ impl Render for DocumentsView {
         let tree = (!self.tree.hidden()).then(|| self.tree.panel("share-documents-edge", |this: &mut Self| &mut this.tree, cx).child(self.render_tree(cx)));
         let reader = self.render_reader(&now, cx);
         // A box someone writes in stays while the document is away.
-        let (column, overlay) = self.threads.update(cx, |threads, cx| (threads.column(cx), threads.overlay(cx)));
-        let column = column.filter(|_| self.has_text());
+        let has_text = self.has_text();
+        let reading = self.threads.update(cx, |threads, cx| {
+            let overlay = threads.overlay(cx);
+            threads.beside(div().flex_1().min_w_0().h_full().child(reader).children(overlay), has_text, cx)
+        });
         frame.child(
             div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .child(self.bar(cx))
-                .child(div().relative().flex().flex_1().min_h_0().children(tree).child(div().flex_1().min_w_0().h_full().child(reader).children(overlay)).children(column))
+                .child(div().relative().flex().flex_1().min_h_0().children(tree).child(reading))
                 .child(SideWidth::drag_listener(|this: &mut Self| &mut this.tree, cx)),
         )
     }

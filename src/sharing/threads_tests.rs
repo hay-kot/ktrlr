@@ -18,6 +18,7 @@ struct Daemon {
     send: Mutex<Option<Value>>,
     acts: Mutex<Vec<Value>>,
     refuse: Mutex<Option<String>>,
+    unlisted: Mutex<bool>,
 }
 
 impl SessionCalls for Daemon {
@@ -29,7 +30,7 @@ impl SessionCalls for Daemon {
         match command {
             "share.joined_documents" => Ok(json!({ "documents": [{ "id": "d-1", "folder": "", "name": "plan.md", "title": "Plan", "kind": "markdown" }], "left_out": 0 })),
             "share.joined_document" => Ok(json!({ "state": "ready", "body": BODY, "body_line": 5, "front_matter": { "status": "draft" }, "revision": 1 })),
-            "share.joined_threads" => Ok(json!({ "listed": true, "revision": 7, "threads": *self.threads.lock().unwrap(), "send": *self.send.lock().unwrap() })),
+            "share.joined_threads" => Ok(json!({ "listed": !*self.unlisted.lock().unwrap(), "revision": 7, "threads": *self.threads.lock().unwrap(), "send": *self.send.lock().unwrap() })),
             "share.joined_thread" => {
                 self.acts.lock().unwrap().push(params);
                 match self.refuse.lock().unwrap().clone() {
@@ -69,7 +70,11 @@ impl gpui::Render for Host {
     }
 }
 
+/// What a guest may do at a host from before threads.
+const OLD_HOST: &[&str] = &["propose", "chat"];
+
 fn joined(id: &str, state: &str, can: &[&str]) {
+    let can: Vec<&str> = can.iter().copied().chain((can != OLD_HOST).then_some("read_threads")).collect();
     let view =
         json!({ "id": id, "machine": "local", "state": state, "host": "Priya", "agent": "claude", "parts": ["agent", "documents"], "documents_revision": 1, "created_at": 1, "you": 2, "can": can });
     daemon::apply_joined_for_test("local", view);
@@ -321,4 +326,75 @@ fn the_words_of_an_open_thread_are_marked_and_a_resolved_one_only_when_picked(cx
     assert_eq!(marked(cx), [("the postal code".to_owned(), false)]);
     click(cx, "share-thread-1");
     assert_eq!(marked(cx), [("the postal code".to_owned(), false), ("A city".to_owned(), true)]);
+}
+
+#[gpui::test]
+fn a_host_from_before_threads_leaves_no_place_for_them(cx: &mut TestAppContext) {
+    let daemon = Daemon::with(vec![]);
+    let (_, cx) = open(cx, "sj-thr-old", OLD_HOST, &daemon);
+    assert!(drawn(cx, "share-documents-reader"));
+    for id in ["share-threads", "share-threads-toggle", "share-threads-send"] {
+        assert!(!drawn(cx, id), "{id}");
+    }
+}
+
+#[gpui::test]
+fn a_reply_keeps_its_place_while_the_list_comes_again(cx: &mut TestAppContext) {
+    let daemon = Daemon::with(vec![thread("k1", 7, "postal code", guest(3, "Mia"))]);
+    let (view, cx) = open(cx, "sj-thr-relist", &["comment"], &daemon);
+    click(cx, "share-thread-reply-0");
+    *daemon.unlisted.lock().unwrap() = true;
+    news("sj-thr-relist", &view, cx);
+    assert!(drawn(cx, "share-thread-reply-editor-0") && !drawn(cx, "share-thread-orphan"));
+}
+
+#[gpui::test]
+fn a_long_thread_draws_its_first_and_newest_comments_until_asked(cx: &mut TestAppContext) {
+    let mut long = thread("k1", 7, "postal code", guest(3, "Mia"));
+    long["comments"] = (1..=200).map(|n| json!({ "id": format!("c{n}"), "by": guest(2, "Alex"), "text": "x", "at": 1 })).collect();
+    let daemon = Daemon::with(vec![long]);
+    let (_, cx) = open(cx, "sj-thr-long", &["comment"], &daemon);
+    let shown = |cx: &mut VisualTestContext| ["share-comment-delete-0-0", "share-comment-delete-0-1", "share-comment-delete-0-194", "share-comment-delete-0-195"].map(|id| drawn(cx, id));
+    assert_eq!(shown(cx), [true, false, false, true]);
+    click(cx, "share-thread-earlier-0");
+    assert_eq!(shown(cx), [true; 4]);
+}
+
+#[gpui::test]
+fn a_theme_switch_recolors_the_marks(cx: &mut TestAppContext) {
+    let daemon = Daemon::with(vec![thread("k1", 7, "postal code", guest(3, "Mia"))]);
+    let (view, cx) = open(cx, "sj-thr-theme", &[], &daemon);
+    let color = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.mark_color_for_test());
+    let before = color(cx);
+    let original = crate::settings::get();
+    let other = if original.theme == "hive-light" { "hive" } else { "hive-light" }.to_owned();
+    crate::settings::set(crate::settings::Settings { theme: other, ..(*original).clone() });
+    let theirs = crate::settings::color("comment_mark");
+    cx.update(|window, _| window.refresh());
+    draw(cx);
+    let after = color(cx);
+    crate::settings::set((*original).clone());
+    assert!(before.is_some() && before != after && after == Some(theirs), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn in_a_narrow_pane_the_column_covers_the_text_only_while_asked_for(cx: &mut TestAppContext) {
+    let daemon = Daemon::with(vec![thread("k1", 7, "postal code", guest(3, "Mia"))]);
+    let (_, cx) = open(cx, "sj-thr-narrow", &[], &daemon);
+    let reader = |cx: &mut VisualTestContext| cx.debug_bounds("share-documents-reader").expect("the reader is drawn").size.width;
+    assert!(drawn(cx, "share-threads"));
+    let resize = |cx: &mut VisualTestContext, width: f32| {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.0)));
+        draw(cx);
+        draw(cx);
+    };
+    resize(cx, 640.0);
+    assert!(!drawn(cx, "share-threads"), "the text has the room");
+    let room = reader(cx);
+    click(cx, "share-threads-toggle");
+    assert!(drawn(cx, "share-threads") && reader(cx) == room, "the text under it does not move");
+    click(cx, "share-thread-0");
+    assert!(!drawn(cx, "share-threads"), "a card shows its words");
+    resize(cx, 1_200.0);
+    assert!(drawn(cx, "share-threads"), "the choice for a wide pane is kept");
 }

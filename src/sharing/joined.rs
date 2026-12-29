@@ -177,6 +177,11 @@ impl JoinedView {
         self.can.iter().any(|can| can == super::chat::CAN)
     }
 
+    /// Whether the host has comment threads that this guest reads. Only the list says so.
+    pub fn can_read_threads(&self) -> bool {
+        self.can.iter().any(|can| can == "read_threads")
+    }
+
     /// Whether the guest may comment on documents. Only the list says so: an older host takes none.
     pub fn can_comment(&self) -> bool {
         self.can.iter().any(|can| can == "comment")

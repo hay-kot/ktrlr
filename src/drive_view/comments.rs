@@ -210,6 +210,8 @@ pub(super) struct Comments {
     pub(super) dirty: bool,
     /// The rendered text the marks were last set for.
     painted: Option<RenderedText>,
+    /// The colour the marks were painted in.
+    tint: Option<Hsla>,
     scroll: ScrollHandle,
     pub(super) width: SideWidth,
     /// What was set last, for tests: the reader's state does not expose its highlights.
@@ -237,6 +239,7 @@ impl Comments {
             history: false,
             dirty: true,
             painted: None,
+            tint: None,
             scroll: ScrollHandle::new(),
             width: SideWidth::load(COLUMN),
             #[cfg(test)]
@@ -498,6 +501,14 @@ impl DriveView {
             .collect()
     }
 
+    /// A switch of the theme only draws again, and the marks hold the colour they were painted in.
+    pub(super) fn repaint_marks_in_theme(&mut self, cx: &mut Context<Self>) {
+        if self.comments.tint.is_some_and(|tint| tint != c("comment_mark")) {
+            self.comments.dirty = true;
+            self.paint_marks(cx);
+        }
+    }
+
     /// Sets the reader's highlights: the commented quotes and the words a search opened the document with. This is the
     /// only place that sets them, so neither clobbers the other. The reader's rendered text follows its last landed
     /// parse, so this waits until that parse is of the text this view holds.
@@ -556,6 +567,7 @@ impl DriveView {
             return;
         }
         self.comments.painted = Some(rendered);
+        self.comments.tint = Some(c("comment_mark"));
         self.comments.dirty = false;
         #[cfg(test)]
         {

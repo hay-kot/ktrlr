@@ -265,8 +265,8 @@ impl AppWindow {
             return Err(format!("Guests see no {} in this share.", part.word()));
         }
         let document = Self::owned(args, "document");
-        if document.is_some() && !matches!((part, &kind), (Some(Part::Documents), Kind::Joined { .. })) {
-            return Err("share.show: document needs part documents of a joined share".to_owned());
+        if document.is_some() && !matches!(part, Some(Part::Documents)) {
+            return Err("share.show: document needs part documents".to_owned());
         }
         let space = model::shared_space(&share);
         if let Some(saved) = layouts::load().get(&space) {
@@ -295,6 +295,9 @@ impl AppWindow {
             let view = shown.as_ref().and_then(|pane| self.people_views.get(pane)).map(|(view, _)| view.clone()).ok_or("share.show: role_list needs part people")?;
             let guest = u8::try_from(guest).map_err(|_| "share.show: role_list is a guest id".to_owned())?;
             view.update(cx, |view, cx| view.open_role_list(guest, window, cx))?;
+        }
+        if let (Some(path), Some((view, _))) = (&document, shown.as_ref().and_then(|pane| self.drive_views.get(pane))) {
+            view.clone().update(cx, |view, cx| view.open(None, Some(path.clone()), window, cx));
         }
         if let (Some(path), Some(view)) = (document, shown.as_ref().and_then(|pane| self.document_views.get(pane))) {
             if !view.clone().update(cx, |view, cx| view.show(&path, cx)) {

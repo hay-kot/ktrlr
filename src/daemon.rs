@@ -1865,12 +1865,6 @@ pub fn share_thread_changes(share: &str) -> u64 {
     counted(|shared| shared.share_thread_changes.get(share).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(share)))
 }
 
-/// Counts a `share.thread` for the views of this test.
-#[cfg(test)]
-pub fn count_share_thread_change_for_test(share: &str) {
-    count_here(|here| *here.share_thread_changes.entry(share.to_owned()).or_default() += 1);
-}
-
 /// Counts a `drive.comments_changed` for the views of this test.
 #[cfg(test)]
 pub fn count_drive_comment_change_for_test(project: &str, path: &str) {
