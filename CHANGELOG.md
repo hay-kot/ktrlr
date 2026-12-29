@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- `ktrlr do session.open` no longer starts a second agent, such as codex-2, beside the one that runs. The window shows the running agent when it is in the conversation view or a tab has its terminal. **Start agent** in a session with no open tabs shows a running conversation too.
+
+### Chats
+
+#### Improvements
+
+- When Codex asks for approval in a conversation, the row shows the reason that Codex gives, in its own words.
+
+### Drive
+
+#### Fixes
+
+- When you switch the theme, the marks of your comments in a document take the color of the new theme. Before, they kept the old one.
+
 ## [0.1.359] - 2026-12-29
 
 ### Chats
