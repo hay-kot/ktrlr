@@ -300,6 +300,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         "share.approve" | "share.reject" => share_decision(inner, caller, method, params),
+        "share.create" => share_create(inner, params),
         "share.role" => share_role(inner, caller, params),
         "share.parts" => share_parts(inner, caller, params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
@@ -377,6 +378,19 @@ fn share_decision(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut
         name_hub_caller(&inner.state(), caller, &ktrlr_proto::host_name(), &mut params);
     }
     by_reference(inner, method, "share", params)
+}
+
+/// `share.create` on another machine. A machine whose ktrl does not know documents or tasks shares without them: the app names both parts
+/// in every call, and guests then see less than the host picked, never more. The answer names no such part.
+fn share_create(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    let there = params.get("session").and_then(Value::as_str).and_then(|reference| match split(inner, reference) {
+        (Target::There(machine), _) => inner.machines.conn(&machine),
+        _ => None,
+    });
+    if let (Some(conn), Some(map)) = (there, params.as_object_mut()) {
+        map.retain(|field, _| !matches!(field.as_str(), "documents" | "tasks") || conn.takes("share.create", field));
+    }
+    by_reference(inner, "share.create", "session", params)
 }
 
 /// `share.role` of another machine's share. That machine reads the hub's link as a person, so the hub refuses a `straight_to_agent` yes that

@@ -5575,13 +5575,25 @@ impl CodeServer {
 /// The remote has sharing on and its session in the conversation view, and the hub made a share of it there.
 #[cfg(unix)]
 fn shared_on_the_remote() -> (Conversations, CodeServer, Value) {
-    let c = Conversations::new();
+    shared_on(Conversations::new(), &[])
+}
+
+fn shared_on(c: Conversations, parts: &[&str]) -> (Conversations, CodeServer, Value) {
     let server = CodeServer::start();
     // The relay is never reached: a share only binds its endpoint and asks the code server for a code.
     c.f.machines.local.json(&["share", "settings", "--machine", REMOTE, "--enabled", "true", "--relay", "http://127.0.0.1:1", "--code-server", &server.url]);
     c.ask();
-    let made = c.f.machines.local.json(&["share", "create", &Fixture::qualified()]);
+    let made = c.f.machines.local.json(&[&["share", "create", &Fixture::qualified()], parts].concat());
     (c, server, made)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_machine_that_knows_no_documents_or_tasks_still_shares_without_them() {
+    let older = Conversations::with_box_env(&[("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "share.create.documents, share.create.tasks")]);
+    let (_c, _server, made) = shared_on(older, &["--documents", "false", "--tasks", "true"]);
+    assert_eq!((made["machine"].as_str(), made["state"].as_str()), (Some(REMOTE), Some("pending")), "{made}");
+    assert_ne!(made["tasks"], true, "guests see less than the call asked for: {made}");
 }
 
 #[cfg(unix)]
@@ -6230,15 +6242,20 @@ impl Conversations {
 
     /// Like `new`, with `program` (a stub script named after the agent) as the agent of both sessions.
     fn with_agent(program: &str, stub: &str) -> Conversations {
-        Conversations::seeded(program, stub, None)
+        Conversations::seeded(program, stub, None, &[])
+    }
+
+    /// Like `new`, with `box_env` for the remote's daemon, such as the hooks that make it answer as an older one.
+    fn with_box_env(box_env: &[(&str, &str)]) -> Conversations {
+        Conversations::seeded("claude", STUB_CLAUDE, None, box_env)
     }
 
     /// Like `new`, with the remote session's claude started on conversation `remote_conversation`.
     fn with_remote_conversation(remote_conversation: &str) -> Conversations {
-        Conversations::seeded("claude", STUB_CLAUDE, Some(remote_conversation))
+        Conversations::seeded("claude", STUB_CLAUDE, Some(remote_conversation), &[])
     }
 
-    fn seeded(program: &str, stub: &str, remote_conversation: Option<&str>) -> Conversations {
+    fn seeded(program: &str, stub: &str, remote_conversation: Option<&str>, box_env: &[(&str, &str)]) -> Conversations {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
         let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
@@ -6249,7 +6266,8 @@ impl Conversations {
             let conversation = if std::ptr::eq(scratch, &machines.remote) { remote_conversation } else { None };
             scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path(&format!("agent/{program}")).to_string_lossy(), State::Active, conversation);
         }
-        machines.link(json!({}));
+        machines.local.link_to(REMOTE, &machines.remote.stdio_argv_with(box_env), json!({ "list_ms": 15_000 }));
+        machines.local.wait_for_link(REMOTE, "connected");
         Conversations { f: Fixture { machines, folder } }
     }
 
