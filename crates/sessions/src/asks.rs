@@ -8,6 +8,33 @@ use crate::store::SessionStore;
 /// The `status` of an ask that still waits. Every other value is a settled one.
 pub const PENDING: &str = "pending";
 
+/// How far the answer to an ask is on its way to an agent that did not wait for it. An ask that owes its agent nothing has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The agent is to get it once it is free.
+    Owed,
+    /// A daemon began to send it. One that ended meanwhile does not know whether the agent has it.
+    Sending,
+    Sent,
+    /// The agent read it itself before it was sent.
+    Read,
+}
+
+impl Delivery {
+    fn as_str(self) -> &'static str {
+        match self {
+            Delivery::Owed => "owed",
+            Delivery::Sending => "sending",
+            Delivery::Sent => "sent",
+            Delivery::Read => "read",
+        }
+    }
+
+    fn read(word: &str) -> Option<Self> {
+        [Delivery::Owed, Delivery::Sending, Delivery::Sent, Delivery::Read].into_iter().find(|delivery| delivery.as_str() == word)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskRow {
     pub id: String,
@@ -24,6 +51,8 @@ pub struct AskRow {
     pub expires_at: Option<Timestamp>,
     pub settled_at: Option<Timestamp>,
     pub details: String,
+    pub nonblocking: bool,
+    pub delivery: Option<Delivery>,
 }
 
 /// Which asks to read. A field that is not set filters nothing.
@@ -34,7 +63,7 @@ pub struct AskFilter<'a> {
     pub agent: Option<&'a str>,
 }
 
-const COLUMNS: &str = "id, machine, session, agent, terminal, questions, status, answers, settled_by, note, created_at, expires_at, settled_at, details";
+const COLUMNS: &str = "id, machine, session, agent, terminal, questions, status, answers, settled_by, note, created_at, expires_at, settled_at, details, nonblocking, delivery";
 
 fn row(row: &Row<'_>) -> rusqlite::Result<AskRow> {
     Ok(AskRow {
@@ -52,13 +81,15 @@ fn row(row: &Row<'_>) -> rusqlite::Result<AskRow> {
         expires_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
         settled_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
         details: row.get(13)?,
+        nonblocking: row.get(14)?,
+        delivery: row.get::<_, Option<String>>(15)?.as_deref().and_then(Delivery::read),
     })
 }
 
 impl SessionStore {
     pub fn put_ask(&mut self, ask: &AskRow) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT INTO asks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO asks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 ask.id,
                 ask.machine,
@@ -74,6 +105,8 @@ impl SessionStore {
                 ask.expires_at.map(|at| at.0),
                 ask.settled_at.map(|at| at.0),
                 ask.details,
+                ask.nonblocking,
+                ask.delivery.map(Delivery::as_str),
             ],
         )?;
         Ok(())
@@ -108,9 +141,22 @@ impl SessionStore {
     /// Writes how an ask ended. False when no ask of that id still waits: the first end stays.
     pub fn settle_ask(&mut self, ask: &AskRow) -> Result<bool, SessionError> {
         let changed = self.conn.execute(
-            "UPDATE asks SET status = ?, answers = ?, settled_by = ?, note = ?, settled_at = ? WHERE id = ? AND status = ?",
-            params![ask.status, ask.answers, ask.settled_by, ask.note, ask.settled_at.map(|at| at.0), ask.id, PENDING],
+            "UPDATE asks SET status = ?, answers = ?, settled_by = ?, note = ?, settled_at = ?, delivery = ? WHERE id = ? AND status = ?",
+            params![ask.status, ask.answers, ask.settled_by, ask.note, ask.settled_at.map(|at| at.0), ask.delivery.map(Delivery::as_str), ask.id, PENDING],
         )?;
+        Ok(changed == 1)
+    }
+
+    /// The settled asks whose agent does not have the answer yet, as far as is known, in the order they settled.
+    pub fn undelivered_asks(&self) -> Result<Vec<AskRow>, SessionError> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM asks WHERE delivery IN (?, ?) ORDER BY settled_at, id"))?;
+        let rows = stmt.query_map([Delivery::Owed.as_str(), Delivery::Sending.as_str()], row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Moves the answer to ask `id` on from `from`. False when it was not there any more.
+    pub fn move_delivery(&mut self, id: &str, from: Delivery, to: Delivery) -> Result<bool, SessionError> {
+        let changed = self.conn.execute("UPDATE asks SET delivery = ? WHERE id = ? AND delivery = ?", params![to.as_str(), id, from.as_str()])?;
         Ok(changed == 1)
     }
 
@@ -155,6 +201,8 @@ mod tests {
             expires_at: None,
             settled_at: None,
             details: "{}".into(),
+            nonblocking: false,
+            delivery: None,
         }
     }
 
@@ -193,6 +241,42 @@ mod tests {
         }
         store.prune_asks(Timestamp(100)).unwrap();
         assert_eq!(ids(&store.asks(AskFilter::default()).unwrap()), ["ask-recent", "ask-waits"]);
+    }
+
+    #[test]
+    fn an_answer_is_owed_from_its_end_on_and_each_step_is_taken_once() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        for (id, at) in [("ask-late", 9), ("ask-early", 4)] {
+            let asked = AskRow { nonblocking: true, ..ask(id, 1) };
+            store.put_ask(&asked).unwrap();
+            store.settle_ask(&AskRow { status: "answered".into(), settled_at: Some(Timestamp(at)), delivery: Some(Delivery::Owed), ..asked }).unwrap();
+        }
+        assert_eq!(ids(&store.undelivered_asks().unwrap()), ["ask-early", "ask-late"]);
+        assert!(store.move_delivery("ask-early", Delivery::Owed, Delivery::Sending).unwrap());
+        assert!(!store.move_delivery("ask-early", Delivery::Owed, Delivery::Read).unwrap(), "it is on its way already");
+        assert_eq!(store.undelivered_asks().unwrap()[0].delivery, Some(Delivery::Sending), "a daemon that starts again finds it");
+        store.move_delivery("ask-early", Delivery::Sending, Delivery::Sent).unwrap();
+        store.move_delivery("ask-late", Delivery::Owed, Delivery::Read).unwrap();
+        assert!(store.undelivered_asks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_ask_from_before_late_answers_waited_and_owes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.iter().position(|sql| sql.contains("ADD COLUMN nonblocking")).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute("INSERT INTO asks (id, machine, questions, status, answers, created_at, details) VALUES ('ask-old', 'local', '[]', 'pending', '[]', 1, '{}')", []).unwrap();
+        }
+        let store = SessionStore::open(&path).unwrap();
+        let old = store.ask("ask-old").unwrap().unwrap();
+        assert_eq!((old.nonblocking, old.delivery), (false, None));
+        assert!(store.undelivered_asks().unwrap().is_empty());
     }
 
     /// A database from before the asks table gets it and keeps its rows.

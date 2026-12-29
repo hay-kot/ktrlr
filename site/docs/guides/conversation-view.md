@@ -233,7 +233,7 @@ ktrl ask create "How should tags be stored?" --option "Join table::easy to filte
 
 The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it. The [**Needs you** view](#answer-every-open-question-in-one-place) lists the asks of every session.
 
-- `ktrl ask create` waits until the ask settles and prints it. `--wait 0` returns at once.
+- `ktrl ask create` waits until the ask settles and prints it. With `--wait 0` the agent goes on and gets your answer later. See [Answer an agent that did not wait](#answer-an-agent-that-did-not-wait).
 - Give 2 to 8 options, each with a description of at most 4000 characters. `--multi` allows several. `--other false` hides **Answer in your own words**.
 - Several questions go in one ask. See below.
 - `ktrl ask list` lists pending asks on every machine.
@@ -281,7 +281,21 @@ ktrl ask create "Ship the release?" --option Yes --option No --recommend Yes --b
 - `--body` takes Markdown, at most 16 KiB.
 - `--link <url>` adds a link, up to 8 times. It is an http or https address, or an absolute path on the ask's machine. `::<title>` names it.
 - `--outlives-session` keeps the ask open when the session or its agent ends. The ask needs a session.
-- `--wait 0` returns at once. The agent reads the answer later with `ktrl ask wait <id> --wait 0`.
+
+### Answer an agent that did not wait
+
+An agent that can go on without your answer asks with `--wait 0`:
+
+```sh
+ktrl ask create "Remove the old menu too?" --option Yes --option No --wait 0
+```
+
+The agent goes on or ends its turn. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message.
+
+- The message waits until the agent is idle. It never goes into a permission prompt or over text you type.
+- If the session is stopped, the ask stays open. The agent gets the answer when the session starts again.
+- If the session is gone, ktrlr sends nothing. `ktrl ask wait <id> --wait 0` still shows the answer for 90 days.
+- A skipped, expired or withdrawn ask sends nothing.
 
 ### Ask several questions at once
 

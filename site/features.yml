@@ -61,6 +61,7 @@ features:
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
   - { id: ask-withdraw, area: Sessions, title: Take a question back or let it expire (ktrl ask withdraw and --expires), page: guides/conversation-view.md#questions-from-any-agent, status: page, media: none, since: 0.1.349 }
+  - { id: ask-late-answer, area: Sessions, title: "An agent asks without waiting and gets the answer later (ktrl ask create --wait 0)", page: guides/conversation-view.md#answer-an-agent-that-did-not-wait, status: page, media: none, since: 0.1.361 }
   - { id: ask-reply-context, area: Sessions, title: "Reply to an ask, add a note or context, or let it outlive its session", page: guides/conversation-view.md#reply-and-add-context, status: page, media: none, since: 0.1.349 }
   - { id: needs-you, area: Sessions, title: "Needs you: every open question in one list", page: guides/conversation-view.md#answer-every-open-question-in-one-place, status: page, media: none, since: 0.1.351 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }

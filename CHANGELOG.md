@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- An agent can ask you a question and go on without the answer (`ktrl ask create --wait 0`, or `wait` 0 in `ask_create`). When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message, once it is idle. The message never goes into a permission prompt or over text you type. If the session is stopped, the question stays open and the agent gets the answer at the next start.
+
+### Notifications
+
+#### Improvements
+
+- The notification for a question with no header shows the question. Before, it said "a question".
+
+### CLI
+
+#### Improvements
+
+- `ktrl ask create --input`, the `ask_create` MCP tool and `ask.create` refuse a field they do not know, on the ask and on each question, and name it. Before, they ignored it. This breaks a script that sends extra fields.
+
 ## [0.1.360] - 2026-12-29
 
 ### Sessions

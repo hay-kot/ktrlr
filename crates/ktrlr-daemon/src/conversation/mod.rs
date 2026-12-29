@@ -27,6 +27,7 @@ pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod images;
 mod input;
+mod late_answer;
 mod leaving;
 pub(crate) mod mode_switch;
 pub(crate) mod pi;
@@ -76,6 +77,7 @@ use crate::agent_launches::Launched;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
+pub(crate) use late_answer::{has_late_answer, late_answer_came, send_late_answer, takes_late_answer};
 use leaving::Leaving;
 pub(crate) use starts::{Planned, Since, Starting};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on

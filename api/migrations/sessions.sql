@@ -347,3 +347,8 @@ CREATE TABLE share_skips_left (
   machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, conversation TEXT NOT NULL, record_len INTEGER NOT NULL,
   PRIMARY KEY (session, agent));
 
+-- ktrlr migration 37
+
+ALTER TABLE asks ADD COLUMN nonblocking INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asks ADD COLUMN delivery TEXT;
+

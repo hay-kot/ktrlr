@@ -4054,8 +4054,8 @@ mod tests {
     fn the_queue_path_is_part_of_the_scan_and_a_queued_approved_message_keeps_its_plain_text_mark() {
         assert_eq!(
             mentions_of("hold_until_turn_ends"),
-            [("conversation/mod.rs".to_owned(), false), ("conversation/mod.rs".to_owned(), false), ("conversation/queue.rs".to_owned(), true)],
-            "the queue is entered from `conversation.send` and from send_approved alone"
+            [("conversation/late_answer.rs".to_owned(), false), ("conversation/mod.rs".to_owned(), false), ("conversation/mod.rs".to_owned(), false), ("conversation/queue.rs".to_owned(), true)],
+            "the queue is entered from `conversation.send`, from send_approved and with the host's own late answer alone"
         );
         let queue = non_test_code(include_str!("../conversation/queue.rs"));
         assert!(queue.contains("send_item(inner, input, prompt.verbatim, super::Sender::Queue { prompt: &prompt.id })"), "a queued prompt is written with the mark it was queued with");

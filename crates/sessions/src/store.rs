@@ -379,6 +379,12 @@ CREATE TABLE share_skips_left (
   machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, conversation TEXT NOT NULL, record_len INTEGER NOT NULL,
   PRIMARY KEY (session, agent));
 ",
+    // Whether the agent that asked went on without the answer, and how far the answer to it is on its way (`asks::Delivery`). An ask from
+    // before this waited, as far as anyone knows, and is owed nothing.
+    "
+ALTER TABLE asks ADD COLUMN nonblocking INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asks ADD COLUMN delivery TEXT;
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.

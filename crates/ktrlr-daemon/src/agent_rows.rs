@@ -98,6 +98,8 @@ fn put_in(state: &mut State, session: &str, row: &AgentRecord) -> Result<(), Rpc
     state.sessions.upsert_agent(row).map_err(store_error)?;
     crate::share::conversation_moved(state, session, &row.name, before.as_deref(), row.conversation.as_deref());
     crate::agent_sessions::publish(state, &record, "session.updated");
+    // An agent that is opened again can have a late answer that waits for it.
+    state.asks.wake.notify();
     Ok(())
 }
 
@@ -240,7 +242,10 @@ fn close_when(inner: &Arc<Inner>, session: &str, name: &str, wanted: impl Fn(&St
 
 /// Runs again every agent of the session that was stopped, as a start does. Answers their names.
 pub(crate) fn run_stopped(state: &mut State, session: &str) -> Vec<String> {
-    set_all(state, session, AgentState::Stopped, AgentState::Running)
+    let running = set_all(state, session, AgentState::Stopped, AgentState::Running);
+    // Answers that came while the session was stopped wait for these agents.
+    state.asks.wake.notify();
+    running
 }
 
 fn set_all(state: &mut State, session: &str, from: AgentState, to: AgentState) -> Vec<String> {

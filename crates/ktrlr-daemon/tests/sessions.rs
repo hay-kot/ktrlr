@@ -599,6 +599,11 @@ impl Harness {
         if let Ok(text) = std::fs::read_to_string(paths.data_home.join("terminal-ready")) {
             options.agent_patience.terminal_ready = Duration::from_millis(text.trim().parse().unwrap());
         }
+        // A test of late answers writes how long they wait for a reader and after an unanswered send (`quick_late_answers`).
+        if let Ok(text) = std::fs::read_to_string(paths.data_home.join("late-answers")) {
+            let ms: Vec<Duration> = text.split(' ').map(|n| Duration::from_millis(n.parse().unwrap())).collect();
+            options.late_answer_patience = ktrlr_daemon::LateAnswerPatience { reader: ms[0], unanswered: ms[1] };
+        }
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
         options.file_events = !paths.data_home.join("no-file-events").exists();
@@ -18820,7 +18825,7 @@ fn an_agents_ask_waits_for_the_persons_answer_and_raises_a_needs_row_that_the_an
     assert!(named.get("terminal").is_none(), "{named}");
     conn.call("ask.cancel", json!({"id": named["id"]})).unwrap();
 
-    let second = agent.call("ask.create", json!({"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0})).unwrap();
+    let second = agent.call("ask.create", json!({"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0.001})).unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     let ended = conn.call("ask.wait", json!({"id": second["id"], "wait": 0})).unwrap();
     assert_eq!((ended["status"].as_str(), ended["note"].as_str()), (Some("cancelled"), Some("the session stopped")));
@@ -22696,7 +22701,7 @@ fn an_ask_in_a_chat_of_two_conversation_views_belongs_to_the_agent_that_asked() 
 
     // The core address a view agent's `ktrl` inherits from the daemon's own terminal is not its own: a view agent has no terminal.
     let from_pi = ask_of(&mut pi, "pi: which repo?", json!({"terminal": "t7"}));
-    let from_claude = ask_of(&mut claude, "claude: which repo?", json!({}));
+    let from_claude = ask_of(&mut claude, "claude: which repo?", json!({"wait": 0.001}));
     let (pi_ask, claude_ask) = (from_pi["id"].as_str().unwrap().to_owned(), from_claude["id"].as_str().unwrap().to_owned());
     assert_eq!((from_pi["agent"].as_str(), from_pi.get("terminal")), (Some("pi"), None), "{from_pi}");
     assert_eq!(from_claude["agent"], "claude", "{from_claude}");
@@ -22740,7 +22745,7 @@ fn an_ask_in_a_chat_of_two_conversation_views_belongs_to_the_agent_that_asked() 
     assert_eq!(pending_ask_ids(&mut conn, json!({"session": &id})), [claude_ask.clone()], "claude's ask survives pi closing");
     conn.call("session.stop", json!({"session": &id})).unwrap();
     let stopped = conn.call("ask.wait", json!({"id": &claude_ask, "wait": 0})).unwrap();
-    assert_eq!((stopped["status"].as_str(), stopped["note"].as_str()), (Some("cancelled"), Some("the session stopped")), "a stopped session cancels every ask");
+    assert_eq!((stopped["status"].as_str(), stopped["note"].as_str()), (Some("cancelled"), Some("the session stopped")), "a stopped session cancels an ask its agent waits on");
 }
 
 /// A session with claude in a terminal and pi in the conversation view: each ask names its agent, and only the terminal agent's ask names a
@@ -29512,7 +29517,7 @@ fn an_ask_that_outlives_its_session_stays_over_an_agent_close_a_stop_a_delete_an
     let mut conn = h.conn();
     let id = create_id(&mut conn, json!({"name": "Fix menu", "path": h.folder("work"), "agent": "claude"}));
     let ask = |conn: &mut Conn, outlives: bool| {
-        let input = json!({"session": id, "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "outlives_session": outlives, "wait": 0});
+        let input = json!({"session": id, "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "outlives_session": outlives, "wait": 0.001});
         let made = conn.call("ask.create", input).unwrap();
         assert_eq!((made["agent"].as_str(), made["session_name"].as_str()), (Some("claude"), Some("Fix menu")), "{made}");
         made["id"].as_str().unwrap().to_owned()
@@ -29543,6 +29548,219 @@ fn an_ask_that_outlives_its_session_stays_over_an_agent_close_a_stop_a_delete_an
     conn.call("ask.answer", json!({"id": lasting, "answer": ["Yes"]})).unwrap();
     let late = read(&mut conn, &lasting);
     assert_eq!((late["status"].as_str(), late["answers"][0]["picked"][0].as_str(), late["session_name"].as_str()), (Some("answered"), Some("Yes"), Some("Fix menu")), "{late}");
+}
+
+fn quick_late_answers(paths: &Paths) {
+    std::fs::write(paths.data_home.join("late-answers"), "50 300").unwrap();
+}
+
+/// Starts a daemon with quick late answers and a session of each stub agent in the conversation view: claude, which wants a permission in
+/// every turn, and pi, which ends every turn at once.
+#[cfg(unix)]
+fn claude_and_pi_with_quick_late_answers() -> (Harness, String, String) {
+    let h = Harness::start_seeded(|paths, _| {
+        let bin = paths.config_home.join("bin");
+        let [claude, pi] = [("claude", STUB_CLAUDE), ("pi", STUB_PI)].map(|(name, stub)| executable(&bin.join(name), stub));
+        let agents = json!({"profiles": {"claude": {"command": claude.to_string_lossy()}, "pi": {"command": pi.to_string_lossy()}}, "open_in": {"claude": "conversation", "pi": "conversation"}});
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+        quick_late_answers(paths);
+    });
+    let mut conn = h.conn();
+    let [claude, pi] = ["claude", "pi"].map(|agent| create_id(&mut conn, json!({"name": agent, "path": h.folder(agent), "agent": agent})));
+    (h, claude, pi)
+}
+
+/// Asks as the session's agent, which goes on, and answers it as the person. Answers the ask's bare id.
+fn asked_and_answered(h: &Harness, session: &str, agent: &str, question: &str) -> String {
+    let ask = ask_of(&mut conn_as_agent(h, session, None, Some(agent)), question, json!({}));
+    assert_eq!(ask["nonblocking"], true, "{ask}");
+    h.conn().call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"], "note": "after lunch"})).unwrap();
+    bare(ask["id"].as_str().unwrap()).to_owned()
+}
+
+/// The late answers in the session's conversation, oldest first.
+fn late_answers_in(view: &Value) -> Vec<String> {
+    view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "user").filter_map(|i| i["text"].as_str()).filter(|t| t.starts_with("Late answer to")).map(str::to_owned).collect()
+}
+
+fn delivery_of(h: &Harness, ask: &str) -> Option<String> {
+    let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
+    db.query_row("SELECT delivery FROM asks WHERE id = ?", [ask], |row| row.get(0)).unwrap()
+}
+
+fn delivered(h: &Harness, ask: &str) {
+    wait_until("the late answer to be delivered", || delivery_of(h, ask).as_deref() == Some("sent"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_late_answer_waits_for_a_permission_prompt_and_one_the_agent_read_itself_is_not_sent() {
+    let (h, claude, pi) = claude_and_pi_with_quick_late_answers();
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": claude, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &claude, |v| v["status"] == "blocked");
+    let read = asked_and_answered(&h, &claude, "claude", "Which store?");
+    let owed = asked_and_answered(&h, &claude, "claude", "Ship it?");
+    let got = conn_as_agent(&h, &claude, None, Some("claude")).call("ask.wait", json!({"id": read, "wait": 0})).unwrap();
+    assert_eq!(got["status"], "answered");
+    wait_until("the read to be noted", || delivery_of(&h, &read).as_deref() == Some("read"));
+
+    // pi is free and its answer came last, so by now claude's would have gone.
+    let to_pi = asked_and_answered(&h, &pi, "pi", "And pi?");
+    delivered(&h, &to_pi);
+    assert_eq!(delivery_of(&h, &owed).as_deref(), Some("owed"), "claude waits on a permission");
+
+    conn.call("conversation.answer", json!({"session": claude, "request": "r1", "allow": true})).unwrap();
+    delivered(&h, &owed);
+    let view = conversation_until(&mut conn, &claude, |v| !late_answers_in(v).is_empty());
+    let expected = format!("Late answer to {owed}: the person answered your question.\n\nQuestion: Ship it?\nAnswer: Yes\n\nNote: after lunch");
+    assert_eq!(late_answers_in(&view), [expected]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_to_a_stopped_session_goes_out_once_it_starts_again_and_only_once_over_restarts() {
+    let (mut h, _, pi) = claude_and_pi_with_quick_late_answers();
+    let ask = ask_of(&mut conn_as_agent(&h, &pi, None, Some("pi")), "Ship it?", json!({}));
+    let waiting = ask_of(&mut conn_as_agent(&h, &pi, None, Some("pi")), "Which one?", json!({"wait": 0.001}));
+    let mut conn = h.conn();
+    conn.call("session.stop", json!({"session": pi})).unwrap();
+    assert_eq!(pending_ask_ids(&mut conn, json!({"session": pi})), [ask["id"].as_str().unwrap()], "only the ask its agent waited on ends: {waiting}");
+    h.restart();
+    let mut conn = h.conn();
+    conn.call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"]})).unwrap();
+    let id = bare(ask["id"].as_str().unwrap()).to_owned();
+    h.restart();
+    assert_eq!(delivery_of(&h, &id).as_deref(), Some("owed"), "the session is stopped");
+
+    let mut conn = h.conn();
+    conn.call("session.start", json!({"session": pi})).unwrap();
+    delivered(&h, &id);
+    assert_eq!(late_answers_in(&conversation_until(&mut conn, &pi, |v| !late_answers_in(v).is_empty())).len(), 1);
+}
+
+/// As the terminal's below: the daemon ended before it noted the send, and the agent's own record tells whether the message arrived.
+#[cfg(unix)]
+#[test]
+fn a_late_answer_that_a_restart_cut_off_is_not_sent_again_when_the_agents_record_has_it() {
+    let (mut h, claude, pi) = claude_and_pi_with_quick_late_answers();
+    let mut conn = h.conn();
+    let conversation = conn.call("conversation.show", json!({"session": claude})).unwrap()["agent_session_id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": claude})).unwrap();
+    let project = claude_project(&h, &h.folder("claude"));
+    let late = ask_of(&mut conn, "Ship it?", json!({"session": claude, "agent": "claude"}));
+    conn.call("ask.answer", json!({"id": late["id"], "answer": ["Yes"]})).unwrap();
+    let ask = bare(late["id"].as_str().unwrap()).to_owned();
+    let line = json!({"type": "user", "uuid": "u1", "sessionId": conversation, "message": {"role": "user", "content": format!("Late answer to {ask}: the person answered your question.")}});
+    h.restart_after(|paths| {
+        std::fs::write(project.join(format!("{conversation}.jsonl")), format!("{line}\n")).unwrap();
+        let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();
+        assert_eq!(db.execute("UPDATE asks SET delivery = 'sending' WHERE id = ?", [&ask]).unwrap(), 1);
+    });
+    h.conn().call("session.start", json!({"session": claude})).unwrap();
+    delivered(&h, &ask);
+    delivered(&h, &asked_and_answered(&h, &pi, "pi", "And pi?"));
+    let view = conversation_until(&mut h.conn(), &claude, |v| !late_answers_in(v).is_empty());
+    assert_eq!(late_answers_in(&view).len(), 1, "only the one of claude's record: {view}");
+}
+
+/// The daemon ended between the send and its note of it: the next one looks whether the agent has the message.
+#[test]
+fn a_late_answer_that_a_restart_cut_off_is_sent_only_when_the_terminal_does_not_show_it() {
+    for shows in [true, false] {
+        let mut h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+        let mut conn = h.conn();
+        let id = create_id(&mut conn, json!({"name": "cut", "path": h.folder("cut"), "agent": "claude"}));
+        let address = live_agents(&h, "claude").pop().unwrap().address;
+        let ask = asked_and_answered(&h, &id, "claude", "Ship it?");
+        h.restart_after(|paths| {
+            let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();
+            assert_eq!(db.execute("UPDATE asks SET delivery = 'sending' WHERE id = ?", [&ask]).unwrap(), 1);
+        });
+        if shows {
+            h.fake.core.lock().unwrap().screens.insert(address.clone(), format!("> Late answer to {ask}: the person answered"));
+        }
+        terminal_is(&h, &address, "idle");
+        delivered(&h, &ask);
+        assert_eq!(h.fake.core.lock().unwrap().sent.len(), usize::from(!shows), "the terminal shows it: {shows}");
+    }
+}
+
+fn terminal_is(h: &Harness, address: &str, state: &str) {
+    h.fake.core.lock().unwrap().terminals.get_mut(address).unwrap().status = Some(Status { state: state.into(), ..Status::default() });
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+}
+
+#[test]
+fn a_late_answer_waits_for_an_idle_terminal_with_no_draft_and_is_typed_once() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let mut conn = h.conn();
+    let [blocked, drafting, free] = ["blocked", "drafting", "free"].map(|name| {
+        let id = create_id(&mut conn, json!({"name": name, "path": h.folder(name), "agent": "claude"}));
+        let address = live_agents(&h, "claude").into_iter().find(|t| t.labels["ktrlr.session"] == bare(&id)).unwrap().address;
+        (id, address)
+    });
+    let rule = "─".repeat(40);
+    let screen = |address: &str, box_text: &str| h.fake.core.lock().unwrap().screens.insert(address.to_owned(), format!("● hi\n{rule}\n❯ {box_text}\n{rule}\n  main · opus\n"));
+    screen(&drafting.1, "half a thought");
+    terminal_is(&h, &blocked.1, "blocked");
+    terminal_is(&h, &drafting.1, "idle");
+    terminal_is(&h, &free.1, "idle");
+    let held = [&blocked, &drafting].map(|(id, _)| asked_and_answered(&h, id, "claude", "Ship it?"));
+    let typed = asked_and_answered(&h, &free.0, "claude", "Ship it?");
+    delivered(&h, &typed);
+    assert_eq!(held.each_ref().map(|ask| delivery_of(&h, ask)), [Some("owed".to_owned()), Some("owed".to_owned())]);
+    assert_eq!(h.fake.core.lock().unwrap().sent.iter().map(|(to, _)| to.clone()).collect::<Vec<_>>(), [free.1.clone()]);
+
+    screen(&drafting.1, "");
+    terminal_is(&h, &blocked.1, "idle");
+    held.iter().for_each(|ask| delivered(&h, ask));
+    let core = h.fake.core.lock().unwrap();
+    assert_eq!(core.sent.len(), 3, "each once: {:?}", core.sent);
+    assert!(core.sent_if.iter().all(|only_if| only_if.as_deref() == Some("idle")));
+}
+
+#[test]
+fn an_ask_that_ended_without_an_answer_tells_its_agent_nothing_and_a_deleted_session_keeps_the_answer_readable() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let mut conn = h.conn();
+    let id = create_id(&mut conn, json!({"name": "ends", "path": h.folder("ends"), "agent": "claude"}));
+    let ask = |question: &str| bare(ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), question, json!({}))["id"].as_str().unwrap()).to_owned();
+    let cancelled = ask("Cancelled?");
+    conn.call("ask.cancel", json!({"id": cancelled})).unwrap();
+    assert_eq!(delivery_of(&h, &cancelled), None);
+
+    let answered = ask("Answered?");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("ask.answer", json!({"id": answered, "answer": ["Yes"]})).unwrap();
+    conn.call("session.delete", json!({"session": id})).unwrap();
+    let kept = conn.call("ask.wait", json!({"id": answered, "wait": 0})).unwrap();
+    assert_eq!((kept["status"].as_str(), kept["answers"][0]["picked"][0].as_str()), (Some("answered"), Some("Yes")), "{kept}");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty());
+}
+
+#[test]
+fn an_ask_with_a_field_that_does_not_exist_is_refused_with_its_name() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let options = json!([{"label": "Yes"}, {"label": "No"}]);
+    for input in [json!({"question": "Go?", "options": options, "wat": 0}), json!({"questions": [{"question": "Go?", "options": options, "wat": 0}]})] {
+        let refused = conn.call("ask.create", input).unwrap_err();
+        assert!(refused["message"].as_str().unwrap().contains("`wat`"), "{refused}");
+    }
+    assert!(pending_ask_ids(&mut conn, json!({})).is_empty());
+}
+
+#[test]
+fn the_bell_names_an_ask_without_a_header_by_its_question_on_one_line() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    ask_of(&mut conn, "Ship it\nnow?", json!({}));
+    ask_of(&mut conn, &"long ".repeat(60), json!({}));
+    let rows = conn.call("notification.list", json!({"unread": true})).unwrap();
+    let titles: Vec<&str> = rows["notifications"].as_array().unwrap().iter().filter(|r| r["source"] == "ask").map(|r| r["title"].as_str().unwrap()).collect();
+    assert!(titles.iter().any(|t| t.ends_with("asks: Ship it now?")), "{titles:?}");
+    assert!(titles.iter().any(|t| t.ends_with('…') && t.chars().count() < 110), "{titles:?}");
 }
 
 #[cfg(unix)]

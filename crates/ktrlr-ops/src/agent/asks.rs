@@ -70,6 +70,7 @@ pub struct AskLink {
 
 /// One question of an ask, as `ask.create` takes it in `questions`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AskQuestionIn {
     /// The question, one or two sentences.
     pub question: String,
@@ -215,6 +216,43 @@ pub struct Ask {
     /// The end of its session or agent does not cancel it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub outlives_session: bool,
+    /// Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nonblocking: bool,
+}
+
+/// How the message that brings an agent the late answer to ask `id` starts. The agent's own record of the ask has the id too, so the words
+/// before it are what tells the message from the ask.
+pub fn late_answer_start(id: &str) -> String {
+    format!("Late answer to {id}")
+}
+
+impl Ask {
+    /// The message that brings the answer to an agent that did not wait for it. None when the ask has no answer and no reply.
+    pub fn late_answer(&self) -> Option<String> {
+        let start = late_answer_start(&self.id);
+        let first = match self.status {
+            AskStatus::Answered => format!("{start}: the person answered your question."),
+            AskStatus::Replied => format!("{start}: the person replied and did not pick an answer."),
+            AskStatus::Pending | AskStatus::Cancelled | AskStatus::Expired | AskStatus::Withdrawn => return None,
+        };
+        let mut parts = vec![first];
+        for question in &self.questions {
+            let asked = format!("Question: {}", question.question);
+            if self.status == AskStatus::Replied {
+                parts.push(asked);
+                continue;
+            }
+            let answered = self.answers.iter().find(|answer| answer.id == question.id);
+            let words: Vec<&str> = answered.into_iter().flat_map(|a| a.picked.iter().map(String::as_str).chain(a.other.as_deref())).collect();
+            parts.push(format!("{asked}\nAnswer: {}", if words.is_empty() { "(left out)".to_owned() } else { words.join(", ") }));
+        }
+        if let Some(note) = &self.note {
+            parts.push(format!("{}: {note}", if self.status == AskStatus::Replied { "Reply" } else { "Note" }));
+        }
+        // It can be pasted into a terminal, where an escape sequence would act.
+        Some(parts.join("\n\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect())
+    }
 }
 
 fn parse_option(text: &str) -> Result<AskOption, String> {
@@ -272,6 +310,7 @@ fn check_text(name: &str, text: Option<&str>) -> Result<(), RpcError> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+#[serde(deny_unknown_fields)]
 pub struct AskCreateIn {
     /// The machine of the session. Default: local, the daemon's own machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,7 +361,7 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub outlives_session: bool,
-    /// Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.
+    /// Seconds to wait for the answer before the reply says pending. Default 50. 0: go on without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub wait: Option<f64>,
@@ -439,14 +478,14 @@ impl Op for AskCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Ask the person a question with options to pick, and wait for the answer",
-        guidance: "Use it when the person must choose before you go on: a design choice, an approval (Yes and No), anything you would ask in text. \
-                   Put several questions in one ask (questions). Never make one ask per question: they pile up. \
+        guidance: "Use it when the person must choose before you go on: a design choice, an approval, anything you would ask in text. \
+                   Put several questions in one ask (questions). Never make one ask per question. \
                    `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. \
-                   It waits up to wait seconds. Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. \
+                   Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. \
                    pending: call ask.wait with the id (ask_wait), do not ask again. \
-                   replied: the person sent words back; read note, ask again only if still needed. \
+                   replied: the person's words are in note; ask again only if needed. \
                    cancelled, expired and withdrawn are never a yes. \
-                   If you can go on, give wait 0 and read later with ask.wait, wait 0. \
+                   If you can go on, give wait 0: the answer comes to you later as a message, do not poll. \
                    outlives_session: only for a request others act on after this session. \
                    ktrl ask create without --wait waits until the ask settles.",
     };
@@ -727,4 +766,40 @@ impl Op for AskList {
     };
     type In = AskListIn;
     type Out = AskListOut;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn ended(fields: serde_json::Value) -> Ask {
+        let mut ask = json!({"id": "ask-1", "machine": "local", "created_at": "2026-12-24T10:00:00Z", "nonblocking": true, "questions": [
+            {"id": "q1", "question": "Which store?", "options": [{"label": "Table"}, {"label": "JSON"}], "other": true},
+            {"id": "q2", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "other": true},
+        ]});
+        ask.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(ask).unwrap()
+    }
+
+    #[test]
+    fn a_late_answer_names_the_ask_and_repeats_each_question_with_its_answer() {
+        let ask = ended(json!({"status": "answered", "answers": [{"id": "q1", "question": "Which store?", "picked": ["Table"], "other": "with\u{1b}[31m an index"}], "note": "after lunch"}));
+        let text = ask.late_answer().unwrap();
+        assert!(text.starts_with(&late_answer_start("ask-1")), "{text}");
+        assert_eq!(
+            text,
+            "Late answer to ask-1: the person answered your question.\n\nQuestion: Which store?\nAnswer: Table, with[31m an index\n\nQuestion: Ship it?\nAnswer: (left out)\n\nNote: after lunch"
+        );
+    }
+
+    #[test]
+    fn a_reply_is_a_late_answer_with_no_pick_and_other_ends_are_none() {
+        let replied = ended(json!({"status": "replied", "answers": [], "note": "ask me tomorrow"})).late_answer().unwrap();
+        assert!(replied.ends_with("Question: Ship it?\n\nReply: ask me tomorrow") && !replied.contains("Answer:"), "{replied}");
+        for status in ["pending", "cancelled", "expired", "withdrawn"] {
+            assert_eq!(ended(json!({"status": status, "answers": []})).late_answer(), None, "{status}");
+        }
+    }
 }

@@ -530,13 +530,13 @@ mod tests {
         event("inbox.notify", json!({"machine": "local", "title": "First", "level": "info"}));
         event("ask.changed", ask.clone());
         missed(json!({"machine": "local"}));
-        let had = [row("First", true), row("An agent asks: a question", true)];
+        let had = [row("First", true), row("An agent asks: Ship it?", true)];
         assert_eq!(rows(), had, "a snapshot that lists no asks ends none");
 
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")], "asks": [ask]}));
         assert_eq!(rows(), had, "the updated machine lists what this hub had");
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")], "asks": []}));
-        let after = [row("First", true), row("An agent asks: a question", false), row("Second", true)];
+        let after = [row("First", true), row("An agent asks: Ship it?", false), row("Second", true)];
         assert_eq!(rows(), after);
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First")]}));
         missed(json!({"machine": "local", "inbox_notify": [listed(1, "First"), listed(2, "Second")]}));
@@ -593,7 +593,7 @@ mod tests {
         let (_dir, daemon) = hub_of_box();
         from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(1, "Old")], "asks": []}));
         from_box(&daemon, "snapshot", json!({"inbox_notify": [row_of_box(1, "Old"), row_of_box(2, "New")], "asks": [ask_of_box("ask-1")]}));
-        assert_eq!(titles_of_box(&daemon), ["New", "An agent asks: a question"]);
+        assert_eq!(titles_of_box(&daemon), ["New", "An agent asks: Ship it?"]);
     }
 
     #[test]

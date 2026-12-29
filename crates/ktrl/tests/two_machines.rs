@@ -8206,6 +8206,7 @@ fn two_machines_ask_create() {
     let made = local.json(&["ask", "create", "Which store?", "--option", "Join table", "--option", "JSON column", "--session", &Fixture::qualified(), "--wait", "0"]);
     assert_eq!((made["machine"].as_str(), made["session"].as_str(), made["status"].as_str()), (Some(REMOTE), Some(Fixture::qualified().as_str()), Some("pending")), "{made}");
     assert!(made["id"].as_str().unwrap().starts_with("box/ask-"), "{made}");
+    assert_eq!(made["nonblocking"], true, "{made}");
     let there = remote.json(&["ask", "list"]);
     assert_eq!(there["asks"][0]["questions"][0]["question"], "Which store?", "the ask lives on the session's machine: {there}");
     assert!(local.json(&["ask", "list", "--machine", "local"])["asks"].as_array().unwrap().is_empty());

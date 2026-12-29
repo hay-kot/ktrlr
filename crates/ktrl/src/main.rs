@@ -395,7 +395,7 @@ fn call_and_wait_for_answer(mut client: ktrlr_client::Client, paths: &Paths, cal
     let asked = Instant::now();
     let pending = match method {
         "ask.create" => {
-            input["wait"] = json!(0);
+            input["wait"] = json!(wait.map_or(AT_ONCE, |wait| wait.min(AT_ONCE)));
             let made = client.call(method, with_key(input, matches))?;
             if made["status"] != "pending" || wait == Some(0.0) {
                 return Ok(made);
@@ -410,6 +410,10 @@ fn call_and_wait_for_answer(mut client: ktrlr_client::Client, paths: &Paths, cal
     };
     wait_on_ask(&mut Some(client), paths, caller, pending, wait.map(|seconds| asked + Duration::from_secs_f64(seconds)))
 }
+
+/// The `wait` of an `ask.create` whose waiting `ktrl` does itself. A `wait` of 0 would tell the daemon that the agent goes on without the
+/// answer, and a field of its own would be refused by a linked machine with an older ktrl.
+pub(crate) const AT_ONCE: f64 = 0.001;
 
 /// Whether `ktrl` does the waiting of this call itself. A `wait` the daemon would refuse goes to it as it is.
 pub(crate) fn waits_on_an_ask(method: &str, input: &Value) -> bool {

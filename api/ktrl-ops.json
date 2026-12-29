@@ -1550,6 +1550,10 @@
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
           },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
+          },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
             "type": [
@@ -1954,6 +1958,10 @@
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
           },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
+          },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
             "type": [
@@ -2033,7 +2041,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Use it when the person must choose before you go on: a design choice, an approval (Yes and No), anything you would ask in text. Put several questions in one ask (questions). Never make one ask per question: they pile up. `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. It waits up to wait seconds. Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. pending: call ask.wait with the id (ask_wait), do not ask again. replied: the person sent words back; read note, ask again only if still needed. cancelled, expired and withdrawn are never a yes. If you can go on, give wait 0 and read later with ask.wait, wait 0. outlives_session: only for a request others act on after this session. ktrl ask create without --wait waits until the ask settles.",
+      "guidance": "Use it when the person must choose before you go on: a design choice, an approval, anything you would ask in text. Put several questions in one ask (questions). Never make one ask per question. `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. pending: call ask.wait with the id (ask_wait), do not ask again. replied: the person's words are in note; ask again only if needed. cancelled, expired and withdrawn are never a yes. If you can go on, give wait 0: the answer comes to you later as a message, do not poll. outlives_session: only for a request others act on after this session. ktrl ask create without --wait waits until the ask settles.",
       "input_schema": {
         "$defs": {
           "AskLink": {
@@ -2078,6 +2086,7 @@
             "type": "object"
           },
           "AskQuestionIn": {
+            "additionalProperties": false,
             "description": "One question of an ask, as `ask.create` takes it in `questions`.",
             "properties": {
               "header": {
@@ -2118,6 +2127,7 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "properties": {
           "agent": {
             "description": "The agent that asks, by its name in the session. Default: the calling agent, else the only agent.",
@@ -2215,7 +2225,7 @@
             ]
           },
           "wait": {
-            "description": "Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.",
+            "description": "Seconds to wait for the answer before the reply says pending. Default 50. 0: go on without it.",
             "format": "double",
             "type": [
               "number",
@@ -2476,6 +2486,10 @@
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
           },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
+          },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
             "type": [
@@ -2642,6 +2656,10 @@
               "machine": {
                 "description": "The machine of the session: `local` for the daemon's own.",
                 "type": "string"
+              },
+              "nonblocking": {
+                "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+                "type": "boolean"
               },
               "note": {
                 "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
@@ -3255,6 +3273,10 @@
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
           },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
+          },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
             "type": [
@@ -3606,6 +3628,10 @@
           "machine": {
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
+          },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
           },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",
@@ -4010,6 +4036,10 @@
           "machine": {
             "description": "The machine of the session: `local` for the daemon's own.",
             "type": "string"
+          },
+          "nonblocking": {
+            "description": "Its agent asked and went on: ktrlr sends it the answer as a message. Set when it asks, and a later `ask.wait` does not change it.",
+            "type": "boolean"
           },
           "note": {
             "description": "The words that came with the end: the reply, a note beside an answer, or why it was cancelled or withdrawn.",

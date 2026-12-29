@@ -144,7 +144,7 @@ impl Server {
         let wait = arguments["wait"].as_f64().unwrap_or(ktrlr_proto::ASK_WAIT_DEFAULT_S);
         let asked = Instant::now();
         let waited = if method == "ask.create" {
-            arguments["wait"] = json!(0);
+            arguments["wait"] = json!(wait.min(crate::AT_ONCE));
             let made = self.call_daemon(method, arguments)?;
             if made["status"] != "pending" || wait == 0.0 {
                 return Ok(made);

@@ -155,6 +155,9 @@ fn an_ask_over_mcp_goes_on_after_a_daemon_restart() {
     let made = mcp.request(2, "tools/call", tool("ask_create", later));
     let id = made["result"]["structuredContent"]["id"].as_str().unwrap().to_owned();
     assert_eq!(made["result"]["structuredContent"]["status"], "pending", "{made}");
+    assert_eq!(made["result"]["structuredContent"]["nonblocking"], true, "wait 0 goes on without the answer: {made}");
+    let misspelled = mcp.request(20, "tools/call", tool("ask_create", json!({"question": "Go?", "wat": 0})));
+    assert!(misspelled.to_string().contains("`wat`"), "{misspelled}");
 
     stop(&s, first);
     let second = daemon(&s);
@@ -164,7 +167,9 @@ fn an_ask_over_mcp_goes_on_after_a_daemon_restart() {
 
     mcp.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": tool("ask_create", ask)}));
     test_support::wait_for("the second question to be open", || s.json(&["ask", "list"])["asks"].as_array().is_some_and(|asks| asks.len() == 1));
-    let id = s.json(&["ask", "list"])["asks"][0]["id"].as_str().unwrap().to_owned();
+    let open = s.json(&["ask", "list"])["asks"][0].clone();
+    assert!(open.get("nonblocking").is_none(), "the tool waits, though it asks the daemon with wait 0: {open}");
+    let id = open["id"].as_str().unwrap().to_owned();
     stop(&s, second);
     let third = daemon(&s);
     s.json(&["ask", "answer", &id, "No"]);

@@ -18,7 +18,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sessions::asks::{AskFilter, AskRow};
+use sessions::asks::{AskFilter, AskRow, Delivery};
 use sessions::view::SessionAgent;
 use sessions::{AgentState, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich, Session, SessionError};
 
@@ -45,7 +45,7 @@ pub(crate) struct Wake {
 }
 
 impl Wake {
-    fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         *crate::lock(&self.generation)
     }
 
@@ -54,7 +54,7 @@ impl Wake {
         self.condvar.notify_all();
     }
 
-    fn wait_past(&self, seen: u64, until: Instant) {
+    pub(crate) fn wait_past(&self, seen: u64, until: Instant) {
         let mut generation = crate::lock(&self.generation);
         while *generation == seen {
             let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { return };
@@ -105,6 +105,8 @@ fn row_of(ask: &Ask) -> AskRow {
         expires_at: ask.expires_at,
         settled_at: ask.settled_at,
         details: json_of(&Details { session_name: ask.session_name.clone(), body: ask.body.clone(), links: ask.links.clone(), outlives_session: ask.outlives_session }),
+        nonblocking: ask.nonblocking,
+        delivery: crate::late_answers::is_owed(ask).then_some(Delivery::Owed),
     }
 }
 
@@ -128,6 +130,7 @@ fn ask_of(row: AskRow) -> Result<Ask, RpcError> {
         created_at: row.created_at,
         expires_at: row.expires_at,
         settled_at: row.settled_at,
+        nonblocking: row.nonblocking,
     })
 }
 
@@ -145,6 +148,19 @@ fn stored(state: &State, filter: AskFilter<'_>) -> Result<Vec<Ask>, RpcError> {
     let rows = state.sessions.asks(filter).map_err(store_error)?;
     let read = |row| ask_of(row).map_err(|e| tracing::warn!(error = %e.message, "cannot read an ask")).ok();
     Ok(rows.into_iter().filter_map(read).collect())
+}
+
+/// The asks whose agent is still to get the answer it did not wait for, the first that settled first.
+pub(crate) fn undelivered(state: &State) -> Vec<(Ask, Delivery)> {
+    let rows = state.sessions.undelivered_asks().unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the answers that wait for their agents");
+        Vec::new()
+    });
+    let read = |row: AskRow| {
+        let delivery = row.delivery?;
+        ask_of(row).map_err(|e| tracing::warn!(error = %e.message, "cannot read an ask")).ok().map(|ask| (ask, delivery))
+    };
+    rows.into_iter().filter_map(read).collect()
 }
 
 fn before(now: Timestamp, age: Duration) -> Timestamp {
@@ -174,7 +190,7 @@ fn check_room(state: &State, bytes: usize) -> Result<(), RpcError> {
 }
 
 /// An ask's id as this daemon keeps it: a hub forwards `local/<id>`.
-fn own_id(id: &str) -> &str {
+pub(crate) fn own_id(id: &str) -> &str {
     id.strip_prefix(&format!("{LOCAL_MACHINE}/")).unwrap_or(id)
 }
 
@@ -186,10 +202,22 @@ fn publish(state: &mut State, ask: &Ask) {
     state.hub.publish(Topic::Sessions, "ask.changed", serde_json::to_value(ask).expect("an ask is JSON"));
 }
 
+/// The longest question in a title, in characters.
+const MAX_TITLE: usize = 80;
+
+/// `text` on one line, cut to `MAX_TITLE`.
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_TITLE) {
+        Some(_) => format!("{}…", line.chars().take(MAX_TITLE - 1).collect::<String>().trim_end()),
+        None => line,
+    }
+}
+
 fn raise(state: &mut State, machine: &str, ask: &Ask, asker: &str) {
     let Some(first) = ask.questions.first() else { return };
     let title = match ask.questions.len() {
-        1 => format!("{asker} asks: {}", first.header.as_deref().unwrap_or("a question")),
+        1 => format!("{asker} asks: {}", first.header.clone().unwrap_or_else(|| one_line(&first.question))),
         several => format!("{asker} asks {several} questions"),
     };
     let target = NotificationTarget { agent: ask.agent.clone().filter(|_| ask.session.is_some()), ..ask.session.clone().map(NotificationTarget::session).unwrap_or_default() };
@@ -242,6 +270,8 @@ fn gone(state: &State, ask: &Ask) -> Option<&'static str> {
     let session = ask.session.as_deref().filter(|_| !ask.outlives_session)?;
     match state.sessions.get(session) {
         Err(SessionError::NotFound(_)) => return Some(SESSION_STOPPED),
+        // A start brings the agent back, and its late answer with it.
+        Ok(session) if ask.nonblocking && session.state == sessions::State::Stopped => {}
         Ok(session) if !matches!(session.state, sessions::State::Active | sessions::State::Creating) => return Some(SESSION_STOPPED),
         _ => {}
     }
@@ -398,6 +428,7 @@ fn asking_terminal(inner: &Arc<Inner>, caller: Option<&Caller>, session: &Sessio
 
 fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Result<Ask, RpcError> {
     let wait = input.wait;
+    let nonblocking = wait == Some(0.0);
     let questions: Vec<AskQuestion> = input.asked().into_iter().enumerate().map(|(n, asked)| kept_question(n, asked)).collect();
     if questions.is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, "give a question"));
@@ -446,6 +477,7 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             body: input.body.filter(|body| !body.trim().is_empty()),
             links,
             outlives_session: input.outlives_session,
+            nonblocking,
         };
         prune(&mut state, now);
         check_room(&state, bytes_of(&ask))?;
@@ -505,6 +537,9 @@ fn end(state: &mut State, mut ask: Ask, now: Timestamp) -> Result<Ask, RpcError>
     mark_read(state, &rows);
     publish(state, &ask);
     crate::inbox::settle_question(state, &ask.id, &wire_status(ask.status));
+    if let (true, Some(session), Some(agent)) = (crate::late_answers::is_owed(&ask), &ask.session, &ask.agent) {
+        crate::conversation::late_answer_came(state, session, agent);
+    }
     state.asks.wake.notify();
     Ok(ask)
 }
@@ -703,23 +738,29 @@ pub(crate) fn fit_merged_list(rows: &mut Vec<Value>) {
 
 const SESSION_STOPPED: &str = "the session stopped";
 const AGENT_CLOSED: &str = "the agent closed";
-/// Cancels the pending asks of a session that stopped or went away: no agent waits on them any more. One that outlives its session stays.
+/// Cancels the pending asks of a session that went away: no agent waits on them any more. One that outlives its session stays.
 pub(crate) fn session_ended(inner: &Inner, session: &str) {
-    cancel_pending(inner, AskFilter { session: Some(session), ..AskFilter::default() }, SESSION_STOPPED);
+    cancel_pending(inner, AskFilter { session: Some(session), ..AskFilter::default() }, SESSION_STOPPED, |_| true);
+}
+
+/// As `session_ended`, for a session that a start brings back with its agents. An ask nobody waited on can still be answered: its agent
+/// gets the answer then.
+pub(crate) fn session_stopped(inner: &Inner, session: &str) {
+    cancel_pending(inner, AskFilter { session: Some(session), ..AskFilter::default() }, SESSION_STOPPED, |ask| !ask.nonblocking);
 }
 
 /// Cancels the pending asks of one agent that closed. The other agents of its session wait on theirs still.
 pub(crate) fn agent_closed(inner: &Inner, session: &str, agent: &str) {
-    cancel_pending(inner, AskFilter { session: Some(session), agent: Some(agent), ..AskFilter::default() }, AGENT_CLOSED);
+    cancel_pending(inner, AskFilter { session: Some(session), agent: Some(agent), ..AskFilter::default() }, AGENT_CLOSED, |_| true);
 }
 
-fn cancel_pending(inner: &Inner, filter: AskFilter<'_>, note: &str) {
+fn cancel_pending(inner: &Inner, filter: AskFilter<'_>, note: &str, ends: impl Fn(&Ask) -> bool) {
     let mut state = inner.state();
     let found = stored(&state, AskFilter { pending: true, ..filter }).unwrap_or_else(|error| {
         tracing::warn!(error = %error.message, "cannot read the asks to cancel");
         Vec::new()
     });
-    for ask in found.into_iter().filter(|ask| !ask.outlives_session) {
+    for ask in found.into_iter().filter(|ask| !ask.outlives_session && ends(ask)) {
         cancel_ended(&mut state, &ask.id, note, Timestamp::now());
     }
 }
@@ -826,6 +867,7 @@ mod tests {
             body: None,
             links: Vec::new(),
             outlives_session: false,
+            nonblocking: false,
         }
     }
 

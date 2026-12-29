@@ -365,7 +365,7 @@ pub(crate) fn after_close(inner: &Arc<Inner>, session_id: &str) {
     if session.kind == Kind::Chat && rows.iter().all(|row| row.state != AgentState::Running) {
         tracing::info!(session = %session.id, "the chat's last agent closed: it stops");
         crate::conversation::stop_session(inner, &session.id);
-        crate::asks::session_ended(inner, &session.id);
+        crate::asks::session_stopped(inner, &session.id);
         mark(inner, &session, SessionState::Stopped);
     }
 }
@@ -1537,7 +1537,7 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(e);
     }
     crate::conversation::stop_session(inner, &session.id);
-    crate::asks::session_ended(inner, &session.id);
+    crate::asks::session_stopped(inner, &session.id);
     // The terminals that started late are looked for only once the stopped state is saved: a daemon that stops may leave that look,
     // and then the session must not stay active with its agents ended.
     let stopped = match still_to_stop(inner, &session.id)? {

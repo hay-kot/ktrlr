@@ -1,0 +1,236 @@
+//! Late answers: the answer to an ask whose agent went on without it (`Ask::nonblocking`) goes to that agent as a message, once it is free.
+//! The sessions database holds how far each one is (`sessions::asks::Delivery`), so a daemon that starts again goes on where the last one was.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use core_client::types::SendOptions;
+use ktrlr_kernel::Timestamp;
+use ktrlr_ops::agent::asks::{Ask, AskStatus, late_answer_start};
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde_json::Value;
+use sessions::AgentState;
+use sessions::asks::Delivery;
+
+use crate::{Caller, Inner, State, agent_rows, agent_sessions, asks, conversation, lock};
+
+/// How often to look whether an agent is free, while an answer waits for one that runs.
+const POLL: Duration = Duration::from_secs(1);
+/// How long to wait with no answer that could go. A new end, a start of a session and a stop of the daemon wake the thread before.
+const REST: Duration = Duration::from_secs(60);
+/// The longest pause between two tries for an agent that did not take the answer: a draft can stand in its box for days.
+const LONGEST_PAUSE: Duration = Duration::from_secs(15);
+
+/// How long late answers wait for what cannot be seen.
+#[derive(Clone, Copy, Debug)]
+pub struct LateAnswerPatience {
+    /// From an ask's end, and from the daemon's start, for an `ask.wait` of the agent that reads the answer first. `ktrl` waits in
+    /// several calls, and connects again after a restart.
+    pub reader: Duration,
+    /// From a send that got no answer, before looking whether the agent has it: core holds a send while a person's draft stands in the
+    /// box, for its `draft_wait` of 60 s.
+    pub unanswered: Duration,
+}
+
+impl Default for LateAnswerPatience {
+    fn default() -> Self {
+        LateAnswerPatience { reader: Duration::from_secs(3), unanswered: Duration::from_secs(65) }
+    }
+}
+
+/// Whether the end of `ask` owes its agent a message. Only an answer or a reply does: any other end tells the agent nothing it could use,
+/// and a message would start a turn for it.
+pub(crate) fn is_owed(ask: &Ask) -> bool {
+    ask.nonblocking && ask.session.is_some() && ask.agent.is_some() && matches!(ask.status, AskStatus::Answered | AskStatus::Replied)
+}
+
+/// The id of the ask in `reply`, the reply of an `ask.wait`, when it gives the agent that asked its answer.
+pub(crate) fn read_by_its_agent(caller: Option<&Caller>, reply: &Value) -> Option<String> {
+    let caller = caller.filter(|caller| caller.foreign_machine.is_none())?;
+    let settled = reply["status"].as_str().is_some_and(|status| status != sessions::asks::PENDING);
+    let asked = reply["session"].as_str().map(asks::own_id) == Some(caller.id.as_str()) && caller.agent.is_some() && reply["agent"].as_str() == caller.agent.as_deref();
+    (settled && asked).then(|| reply["id"].as_str().map(|id| asks::own_id(id).to_owned())).flatten()
+}
+
+/// The agent has the answer to ask `id` from its own `ask.wait`, so it is not sent.
+pub(crate) fn note_read(inner: &Inner, id: &str) {
+    move_on(&mut inner.state(), id, Delivery::Owed, Delivery::Read);
+}
+
+fn move_on(state: &mut State, id: &str, from: Delivery, to: Delivery) -> bool {
+    state.sessions.move_delivery(id, from, to).unwrap_or_else(|error| {
+        tracing::warn!(ask = id, %error, "cannot keep how far a late answer is");
+        false
+    })
+}
+
+/// An agent by its session and name.
+type AgentKey = (String, String);
+
+/// What the thread remembers between two looks. A new daemon starts with none of it.
+struct Tries {
+    /// Agents with an answer on its way now. The next one waits, so that no two go into one turn.
+    busy: HashSet<AgentKey>,
+    /// By ask: when to try again, and the pause that led to it.
+    later: HashMap<String, (Instant, Duration)>,
+}
+
+/// What became of one try.
+enum Try {
+    Done,
+    /// The agent took nothing.
+    NotNow,
+    /// Nobody knows whether the agent has it.
+    Unanswered,
+}
+
+pub(crate) fn start(inner: &Arc<Inner>) {
+    let reach = Arc::downgrade(inner);
+    let wake = Arc::clone(&inner.asks_wake);
+    let started = Instant::now();
+    let tries = Arc::new(Mutex::new(Tries { busy: HashSet::new(), later: HashMap::new() }));
+    let spawned = std::thread::Builder::new().name("late-answers".into()).spawn(move || {
+        loop {
+            let seen = wake.generation();
+            let pause = {
+                let Some(inner) = reach.upgrade() else { return };
+                if inner.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                look(&inner, &tries, started)
+            };
+            wake.wait_past(seen, Instant::now() + pause);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("late answers will not reach their agents: {e}");
+    }
+}
+
+/// Starts a try for each agent that can take its next answer now. Answers how long to wait before the next look.
+fn look(inner: &Arc<Inner>, tries: &Arc<Mutex<Tries>>, started: Instant) -> Duration {
+    let patience = inner.options.late_answer_patience;
+    let undelivered = asks::undelivered(&inner.state());
+    lock(tries).later.retain(|id, _| undelivered.iter().any(|(ask, _)| ask.id == *id));
+    let mut pause = REST;
+    let mut seen: HashSet<AgentKey> = HashSet::new();
+    for (ask, delivery) in undelivered {
+        let (Some(session), Some(agent)) = (ask.session.clone(), ask.agent.clone()) else { continue };
+        let key = (session, agent);
+        if !runs(&inner.state(), &key) || !seen.insert(key.clone()) {
+            continue;
+        }
+        pause = POLL;
+        let settled = ask.settled_at.map_or(0, |at| at.0);
+        let since_end = Duration::from_nanos(u64::try_from(Timestamp::now().0.saturating_sub(settled)).unwrap_or(0));
+        let unsure = delivery == Delivery::Sending;
+        let is_early = since_end < patience.reader || started.elapsed() < if unsure { patience.unanswered } else { patience.reader };
+        let mut held = lock(tries);
+        let is_paused = held.later.get(&ask.id).is_some_and(|(at, _)| Instant::now() < *at);
+        if is_early || is_paused || held.busy.contains(&key) || !may_be_free(inner, &key) {
+            continue;
+        }
+        held.busy.insert(key.clone());
+        drop(held);
+        let (sender, kept, id) = (Arc::clone(inner), Arc::clone(tries), ask.id.clone());
+        let on_its_way = key.clone();
+        let spawned = std::thread::Builder::new().name("late-answer".into()).spawn(move || {
+            let became = deliver(&sender, &on_its_way, &ask, delivery);
+            let mut tries = lock(&kept);
+            tries.busy.remove(&on_its_way);
+            let pause = match became {
+                Try::Done => {
+                    tries.later.remove(&id);
+                    return;
+                }
+                Try::NotNow => tries.later.get(&id).map_or(POLL, |(_, last)| (*last * 2).min(LONGEST_PAUSE)),
+                Try::Unanswered => sender.options.late_answer_patience.unanswered,
+            };
+            tries.later.insert(id, (Instant::now() + pause, pause));
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cannot send a late answer: {e}");
+            lock(tries).busy.remove(&key);
+        }
+    }
+    pause
+}
+
+/// Whether the agent's session is active and the agent in it is neither stopped nor closed.
+fn runs(state: &State, (session, agent): &AgentKey) -> bool {
+    state.sessions.get(session).is_ok_and(|session| session.state == sessions::State::Active) && agent_rows::row(state, session, agent).is_ok_and(|row| row.state == AgentState::Running)
+}
+
+/// A look at what the daemon holds in memory, so that a busy agent costs no thread and no call to core.
+fn may_be_free(inner: &Arc<Inner>, (session, agent): &AgentKey) -> bool {
+    let in_view = agent_rows::row(&inner.state(), session, agent).is_ok_and(|row| agent_rows::in_conversation(&row));
+    if in_view {
+        return conversation::takes_late_answer(inner, session, agent);
+    }
+    let state = inner.state();
+    let live = state.live.terminals.get(session).map_or(&[][..], Vec::as_slice);
+    agent_sessions::agent_terminal(live, agent).is_none_or(|t| t.status.as_ref().is_some_and(|status| status.state == "idle"))
+}
+
+fn deliver(inner: &Arc<Inner>, key: &AgentKey, ask: &Ask, delivery: Delivery) -> Try {
+    let (session, agent) = key;
+    let Some(text) = ask.late_answer() else { return Try::Done };
+    if delivery == Delivery::Sending {
+        if conversation::has_late_answer(inner, session, agent, &late_answer_start(&ask.id), &text) {
+            move_on(&mut inner.state(), &ask.id, Delivery::Sending, Delivery::Sent);
+            return Try::Done;
+        }
+        move_on(&mut inner.state(), &ask.id, Delivery::Sending, Delivery::Owed);
+    }
+    let in_view = agent_rows::row(&inner.state(), session, agent).is_ok_and(|row| agent_rows::in_conversation(&row));
+    let sent = if in_view { to_conversation(inner, key, ask, &text) } else { to_terminal(inner, key, ask, &text) };
+    let Err(error) = sent else {
+        move_on(&mut inner.state(), &ask.id, Delivery::Sending, Delivery::Sent);
+        return Try::Done;
+    };
+    tracing::debug!(ask = %ask.id, session, agent, "the agent did not take its late answer: {}", error.message);
+    // With no answer, or a daemon that stops, the text can be with the agent. It stays as it is until that is looked up.
+    if error.kind() == ErrorKind::Unavailable || inner.stopping.load(Ordering::SeqCst) {
+        return Try::Unanswered;
+    }
+    move_on(&mut inner.state(), &ask.id, Delivery::Sending, Delivery::Owed);
+    Try::NotNow
+}
+
+fn not_free(why: &str) -> RpcError {
+    RpcError::new(ErrorKind::Conflict, why)
+}
+
+/// Notes that the answer is on its way, right before it goes: from here on the agent's own read of it comes too late.
+fn begin(inner: &Inner, ask: &Ask) -> Result<(), RpcError> {
+    if move_on(&mut inner.state(), &ask.id, Delivery::Owed, Delivery::Sending) { Ok(()) } else { Err(not_free("the agent read the answer itself")) }
+}
+
+fn to_conversation(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text: &str) -> Result<(), RpcError> {
+    if !conversation::takes_late_answer(inner, session, agent) {
+        return Err(not_free("the agent is busy"));
+    }
+    begin(inner, ask)?;
+    conversation::send_late_answer(inner, session, agent, text)
+}
+
+fn to_terminal(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text: &str) -> Result<(), RpcError> {
+    let record = inner.state().sessions.get(session).map_err(crate::errors::store_error)?;
+    let live = agent_sessions::live_terminals(inner, &record);
+    let terminal = agent_sessions::agent_terminal(&live, agent).ok_or_else(|| not_free("the agent has no terminal"))?;
+    crate::terminals::refuse_shell(terminal, session)?;
+    if terminal.status.as_ref().is_none_or(|status| status.state != "idle") {
+        return Err(not_free("the agent is not idle"));
+    }
+    // Core holds a send for a draft too, but types over one that stands longer than its `draft_wait`.
+    let screen = inner.terminals.screen(&terminal.address).map_err(|e| not_free(&e.message))?;
+    if sessions::input::read(&screen).is_some_and(|input| !input.text.is_empty()) {
+        return Err(not_free("a draft stands in the agent's input box"));
+    }
+    begin(inner, ask)?;
+    // Core checks the status again with the send, so a permission prompt that comes up now gets nothing typed.
+    let only_idle = SendOptions { only_if: Some("idle".to_owned()), ..SendOptions::default() };
+    inner.terminals.send(&terminal.address, text, &only_idle).map(drop)
+}

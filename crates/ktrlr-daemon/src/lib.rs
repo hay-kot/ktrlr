@@ -53,6 +53,7 @@ mod inbox_migrate;
 mod item_tags;
 mod jobs;
 mod kv;
+mod late_answers;
 mod listening;
 mod logging;
 mod machines;
@@ -130,6 +131,7 @@ pub use config::Config;
 pub use conversation::AgentPatience;
 pub use drive::drive_handlers;
 pub use events::{EventHub, Subscription, snapshot};
+pub use late_answers::LateAnswerPatience;
 pub use logging::{LogHandle, init_logging};
 pub use machines::{CoreInstaller, GithubReleases, HcMachines, HcOutput, Installer, MachineCatalog, ReleaseSource, machine_handlers};
 pub use notifications::notification_handlers;
@@ -294,6 +296,8 @@ pub struct DaemonOptions {
     pub background_run_poll: Duration,
     /// How long the daemon waits for a conversation agent that does not read its input or does not stop. Tests shorten it.
     pub agent_patience: AgentPatience,
+    /// How long the late answer to an ask waits for what the daemon cannot see. Tests shorten it.
+    pub late_answer_patience: LateAnswerPatience,
     /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
     /// `workflow.migrate` (with `--dry-run`) can print the plan first.
     pub migrate_workflows: bool,
@@ -365,6 +369,7 @@ impl DaemonOptions {
             conversation_compact_after: 8 * 1024 * 1024,
             background_run_poll: Duration::from_secs(3),
             agent_patience: AgentPatience::default(),
+            late_answer_patience: LateAnswerPatience::default(),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
             replay_hook: None,
@@ -727,6 +732,7 @@ impl Daemon {
         asks::at_start(&mut inner.state());
         inbox::repair_at_start(&mut inner.state());
         asks::start(&inner);
+        late_answers::start(&inner);
         push::restore(&inner);
         machines::start_manager(&inner);
         inner.forwards.open_ledger(&inner.options.paths.run_dir);
