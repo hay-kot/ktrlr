@@ -39,6 +39,8 @@ pub enum GuestViewEvent {
     Typing { joined: String, on: bool },
     /// Stop on an Editor's bar: the window runs `share.joined_stop`.
     Stop { joined: String },
+    /// An answer on a card of the host's agent: the window runs `share.answer`. How the host took it comes back as the share's `answer_note`.
+    Answer { joined: String, ask: String, allow: bool, answers: std::collections::BTreeMap<String, Vec<String>> },
 }
 
 impl EventEmitter<GuestViewEvent> for GuestView {}
@@ -102,16 +104,24 @@ impl GuestView {
             return;
         };
         let host = view.host_name();
+        let answers = crate::conversation_view::GuestAnswers { can: view.can_answer() && !view.is_over(), level: view.level, note: view.answer_note.clone() };
         if let Some(conversation) = &self.conversation {
-            conversation.update(cx, |conversation, cx| conversation.set_host(&host, cx));
+            conversation.update(cx, |conversation, cx| {
+                conversation.set_host(&host, cx);
+                conversation.set_guest_answers(answers, cx);
+            });
         } else {
             let session = conversation_session(&self.joined);
             let conversation = cx.new(|cx| ConversationView::guest(&self.joined, &session, CONVERSATION_AGENT, &host, window, cx));
             self._conversation = Some(cx.subscribe_in(&conversation, window, |this: &mut Self, _, event: &ConversationViewEvent, window, cx| match event {
                 ConversationViewEvent::WithdrawProposal { proposal } => cx.emit(GuestViewEvent::Withdraw { joined: this.joined.clone(), proposal: proposal.clone() }),
                 ConversationViewEvent::EditProposal { text } => this.composer.update(cx, |composer, cx| composer.bring_back(text, window, cx)),
+                ConversationViewEvent::GuestAnswer { ask, allow, answers } => {
+                    cx.emit(GuestViewEvent::Answer { joined: this.joined.clone(), ask: ask.clone(), allow: *allow, answers: answers.clone() })
+                }
                 _ => {}
             }));
+            conversation.update(cx, |conversation, cx| conversation.set_guest_answers(answers, cx));
             self.conversation = Some(conversation);
         }
         if view.is_over() || self.leaving && view.state != JoinedState::Live {
@@ -711,6 +721,59 @@ mod tests {
         }
         let built = cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).answer_cards()));
         assert_eq!(built, Some(0), "no answer card exists for a guest to type into");
+    }
+
+    #[gpui::test]
+    fn an_editor_that_may_answer_allows_and_declines_and_a_host_only_ask_lets_it_only_decline(cx: &mut TestAppContext) {
+        let run = json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "ls" }, "output": "", "status": "asking", "share_ask": "a1" } });
+        let wide = json!({ "id": "wide", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "rm" }, "output": "", "status": "asking", "share_ask": "a2", "host_only": true } });
+        let id = hold("sj-answer", "live", json!({ "role": "editor", "can": ["propose", "answer"], "level": "editors" }), vec![run, wide]);
+        let (host, cx) = open(cx, &id);
+        click(cx, "conversation-allow-run");
+        click(cx, "conversation-allow-wide");
+        click(cx, "conversation-decline-wide");
+        let answers: Vec<(String, bool)> = events(&host, cx)
+            .into_iter()
+            .filter_map(|e| match e {
+                GuestViewEvent::Answer { ask, allow, answers, .. } if answers.is_empty() => Some((ask, allow)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [("a1".to_owned(), true), ("a2".to_owned(), false)], "a host-only ask takes a decline and never an allow");
+    }
+
+    #[gpui::test]
+    fn a_guest_that_may_not_answer_reads_who_can_and_a_refused_answer_says_why(cx: &mut TestAppContext) {
+        let run = || json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "ls" }, "output": "", "status": "asking", "share_ask": "a1" } });
+        let id = hold("sj-faded", "live", json!({ "role": "participant", "can": ["propose"], "level": "editors" }), vec![run()]);
+        let (host, cx) = open(cx, &id);
+        click(cx, "conversation-allow-run");
+        click(cx, "conversation-decline-run");
+        assert!(!events(&host, cx).iter().any(|e| matches!(e, GuestViewEvent::Answer { .. })), "a participant answers nothing");
+        assert!(!drawn(cx, "conversation-guest-refused-run"));
+
+        hold("sj-faded", "live", json!({ "role": "editor", "can": ["answer"], "level": "editors", "revision": 2, "answer_note": "Only Priya can answer now" }), vec![run()]);
+        sync(&host, cx);
+        assert!(drawn(cx, "conversation-guest-refused-run"), "the host's word on the last answer shows under the card");
+    }
+
+    #[gpui::test]
+    fn a_question_is_a_live_card_for_an_editor_and_its_answers_go_as_an_allow(cx: &mut TestAppContext) {
+        let question = json!({ "id": "ask", "kind": "tool", "tool": { "name": "AskUserQuestion", "output": "", "status": "asking", "share_ask": "a3",
+            "input": { "questions": [{ "question": "Which one?", "header": "Pick", "options": [{ "label": "a", "description": "A" }, { "label": "b", "description": "B" }] }] } } });
+        let id = hold("sj-question", "live", json!({ "role": "editor", "can": ["answer"], "level": "skip" }), vec![question]);
+        let (host, cx) = open(cx, &id);
+        let built = cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).answer_cards()));
+        assert_eq!(built, Some(1), "the Editor gets the card to answer with");
+    }
+
+    #[test]
+    fn a_settled_ask_says_who_answered_it() {
+        let tool = |status: &str| json!({ "name": "Bash", "status": status, "answered_by": { "name": "Alex Kim" } });
+        assert_eq!(crate::conversation_view::answered_by_words_for_test(&tool("completed")).as_deref(), Some("Allowed by Alex Kim"));
+        assert_eq!(crate::conversation_view::answered_by_words_for_test(&tool("denied")).as_deref(), Some("Declined by Alex Kim"));
+        assert_eq!(crate::conversation_view::answered_by_words_for_test(&tool("asking")), None);
+        assert_eq!(crate::conversation_view::answered_by_words_for_test(&json!({ "status": "completed" })), None, "the host's own answers carry no name");
     }
 
     fn mine(id: &str, state: &str, text: &str) -> Value {

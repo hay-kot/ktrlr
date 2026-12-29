@@ -71,7 +71,7 @@ impl Hosted {
     }
 
     /// Whether the share's agent ever asks the host anything a guest could answer. pi never does, so its share has no level.
-    fn has_level(&self) -> bool {
+    pub(super) fn has_level(&self) -> bool {
         !crate::conversation::never_asks(&self.program)
     }
 

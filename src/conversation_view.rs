@@ -80,6 +80,13 @@ pub enum ConversationViewEvent {
         digest: Option<String>,
         approve: bool,
     },
+    /// A guest's answer to the host's agent, on a card its role lets it answer: `share.answer`. It never carries words for the agent: those
+    /// need the host's yes, which a guest's screen does not ask for.
+    GuestAnswer {
+        ask: String,
+        allow: bool,
+        answers: BTreeMap<String, Vec<String>>,
+    },
     /// Withdraw on a guest's own waiting row: `share.withdraw`.
     WithdrawProposal {
         proposal: String,
@@ -91,6 +98,15 @@ pub enum ConversationViewEvent {
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
+
+/// What a guest may do with the host's asks, from the joined share: `can` once its role lists answer, the share's level for the faded card's
+/// words, and the host's word on its last answer that did not reach the agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GuestAnswers {
+    pub can: bool,
+    pub level: Option<crate::sharing::commands::Level>,
+    pub note: Option<String>,
+}
 
 /// Tool output lines drawn when a row is open. The daemon keeps 16 KiB of it.
 const OUTPUT_LINES: usize = 40;
@@ -330,6 +346,8 @@ pub struct ConversationView {
     /// A joined share's conversation (a guest reads it): the host's name. It has no composer, header or way to answer the agent, and
     /// its rows come from the joined share, not from a session.
     guest: Option<String>,
+    /// What a guest may answer, from the joined share.
+    guest_answers: GuestAnswers,
     /// The joined share this guest view reads, with its machine: its images come from `share.joined_image`.
     joined: Option<String>,
     /// The share chip is a stop on the Tab path: Enter and Space press it.
@@ -1147,6 +1165,7 @@ impl ConversationView {
             transcripts: Default::default(),
             guest: props["guest"].as_bool().unwrap_or(false).then(String::new),
             joined: None,
+            guest_answers: GuestAnswers::default(),
             share_focus: cx.focus_handle().tab_stop(true),
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),
@@ -1194,6 +1213,26 @@ impl ConversationView {
     }
 
     /// The host's name changed (the welcome came after the view was made).
+    /// What the joined share lets this guest answer now.
+    pub fn set_guest_answers(&mut self, answers: GuestAnswers, cx: &mut Context<Self>) {
+        if self.guest_answers != answers {
+            self.guest_answers = answers;
+            cx.notify();
+        }
+    }
+
+    /// An answer from a card: `conversation.answer` for the host, the guest's `share.answer` by the share's id for the ask. A guest's
+    /// answers allow, since answering the questions lets the agent go on; its decline carries no words.
+    fn answer(&mut self, params: Value, cx: &mut Context<Self>) {
+        if self.guest.is_none() {
+            return self.call("conversation.answer", params, cx);
+        }
+        let answers: BTreeMap<String, Vec<String>> = serde_json::from_value(params["answers"].clone()).unwrap_or_default();
+        let allow = params["allow"].as_bool().unwrap_or(!answers.is_empty());
+        let Some(ask) = params["request"].as_str().map(str::to_owned) else { return };
+        cx.emit(ConversationViewEvent::GuestAnswer { ask, allow, answers });
+    }
+
     pub fn set_host(&mut self, host: &str, cx: &mut Context<Self>) {
         if self.guest.as_deref().is_some_and(|now| now != host) {
             self.guest = Some(host.to_owned());
@@ -2535,6 +2574,10 @@ impl ConversationView {
             let asked = questions.first().map_or_else(String::new, |q| q.question.clone());
             let answer = first_line(tool["output"].as_str().unwrap_or_default()).to_owned();
             let line = if answer.is_empty() { format!("Asked: {asked}") } else { format!("Asked: {asked} \u{b7} {answer}") };
+            let line = match tool["answered_by"]["name"].as_str() {
+                Some(name) => format!("{line} \u{b7} {}", crate::sharing::state::clean_text(name)),
+                None => line,
+            };
             return div()
                 .flex()
                 .items_center()
@@ -2562,11 +2605,11 @@ impl ConversationView {
             match event {
                 QuestionCardEvent::Answered(answers) => {
                     this.questions.remove(&asked);
-                    this.call("conversation.answer", json!({ "request": asked, "answers": answers.merged() }), cx);
+                    this.answer(json!({ "request": asked, "answers": answers.merged() }), cx);
                 }
                 QuestionCardEvent::Declined(_) => {
                     this.questions.remove(&asked);
-                    this.call("conversation.answer", decline_answer(&asked), cx);
+                    this.answer(decline_answer(&asked), cx);
                 }
                 QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized => {}
             }
@@ -2775,9 +2818,26 @@ impl ConversationView {
         let plan = plan_of(tool);
         let questions = from_agent_tool(tool);
         if let Some(host) = self.guest.clone().filter(|_| status == "asking") {
-            let (decline, allow) = match (plan.is_some(), questions.is_empty()) {
+            let host = crate::sharing::state::clean_text(&host);
+            let ask = tool["share_ask"].as_str().filter(|_| self.guest_answers.can).map(str::to_owned);
+            let host_only = tool["host_only"].as_bool().unwrap_or(false);
+            let note = ask.as_ref().and(self.guest_answers.note.clone()).map(|note| crate::sharing::state::clean_text(&note));
+            let selector = format!("conversation-guest-asks-{id}");
+            let frame = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).flex().flex_col().gap(z(space::TIGHT));
+            let refused = |d: Stateful<Div>| {
+                d.when_some(note.clone(), |d, note| {
+                    let at = format!("conversation-guest-refused-{id}");
+                    d.child(div().id(SharedString::from(at.clone())).debug_selector(move || at.clone()).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(note))
+                })
+            };
+            if let (Some(ask), None, false, false) = (&ask, &plan, questions.is_empty(), host_only) {
+                let card = self.question_card(id, questions, Some(ask.clone()), tool, cx);
+                return refused(frame.child(card)).into_any_element();
+            }
+            let has_questions = !questions.is_empty();
+            let (decline, allow) = match (plan.is_some(), has_questions) {
                 (true, _) => ("Keep planning", "Approve"),
-                (_, false) => ("Decline", "Answer"),
+                (_, true) => ("Decline", "Answer"),
                 _ => ("Decline", "Allow"),
             };
             let card = if let Some(plan) = plan {
@@ -2787,25 +2847,32 @@ impl ConversationView {
             } else {
                 header.into_any_element()
             };
-            let selector = format!("conversation-guest-asks-{id}");
-            return div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
-                .flex()
-                .flex_col()
-                .gap(z(space::TIGHT))
-                .opacity(tokens::fade::DISABLED)
-                .child(card)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(z(space::ROW))
-                        .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("Only {} can answer.", crate::sharing::state::clean_text(&host))))
-                        .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), decline, ButtonKind::Secondary).compact().disabled(true))
-                        .child(Button::new(SharedString::from(format!("conversation-allow-{id}")), allow, ButtonKind::Primary).compact().disabled(true)),
-                )
-                .into_any_element();
+            let can_allow = ask.is_some() && !host_only && plan.is_none() && !has_questions;
+            let words = match (&ask, host_only) {
+                (Some(_), true) => format!("Only {host} can allow this. You can decline it."),
+                (Some(_), false) => "You can answer this as an Editor.".to_owned(),
+                (None, _) => crate::sharing::commands::who_answers(&host, self.guest_answers.level),
+            };
+            let (decline_ask, allow_ask) = (ask.clone(), ask.clone());
+            let decline_button =
+                Button::new(SharedString::from(format!("conversation-decline-{id}")), decline, ButtonKind::Secondary).compact().disabled(ask.is_none()).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(ask) = &decline_ask {
+                        this.answer(json!({ "request": ask, "allow": false }), cx);
+                    }
+                }));
+            let allow_button =
+                Button::new(SharedString::from(format!("conversation-allow-{id}")), allow, ButtonKind::Primary).compact().disabled(!can_allow).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(ask) = allow_ask.as_ref().filter(|_| can_allow) {
+                        this.answer(json!({ "request": ask, "allow": true }), cx);
+                    }
+                }));
+            let card = if ask.is_some() { card } else { div().opacity(tokens::fade::DISABLED).child(card).into_any_element() };
+            return refused(
+                frame
+                    .child(card)
+                    .child(div().flex().items_center().gap(z(space::ROW)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words)).child(decline_button).child(allow_button)),
+            )
+            .into_any_element();
         }
         if let Some(plan) = plan {
             return self.plan_card(id, plan, asking, tool, window, cx);
@@ -2820,6 +2887,10 @@ impl ConversationView {
             .flex_col()
             .gap(z(space::TIGHT))
             .child(header)
+            .when_some(answered_by_words(tool), |d, words| {
+                let at = format!("conversation-answered-by-{id}");
+                d.child(div().id(SharedString::from(at.clone())).debug_selector(move || at.clone()).px(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words))
+            })
             .when_some(asking, |d, request| {
                 let (allow, decline) = (request.clone(), request);
                 let allow_view = cx.entity().downgrade();
@@ -4281,6 +4352,21 @@ fn writable(view: &Value) -> bool {
 }
 
 /// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
+/// Who settled an ask that someone other than the host answered: a guest through a share. The host's own answers carry no name.
+fn answered_by_words(tool: &Value) -> Option<String> {
+    let name = crate::sharing::state::clean_text(tool["answered_by"]["name"].as_str()?);
+    match tool["status"].as_str() {
+        Some("asking") | None => None,
+        Some("denied") => Some(format!("Declined by {name}")),
+        Some(_) => Some(format!("Allowed by {name}")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn answered_by_words_for_test(tool: &Value) -> Option<String> {
+    answered_by_words(tool)
+}
+
 fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
 }

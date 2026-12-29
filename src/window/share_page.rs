@@ -445,7 +445,56 @@ impl AppWindow {
             PeopleEvent::Extend => self.run("share.extend", json!({ "share": share }), window, cx),
             PeopleEvent::Stop => self.ask_to_stop_share(share, window, cx),
             PeopleEvent::Leave => self.leave_joined(share, window, cx),
+            PeopleEvent::SetLevel(level) => self.pick_share_level(share, view, *level, window, cx),
+            PeopleEvent::StopAgent { session, agent } => {
+                let name = crate::programs::name(agent);
+                let detail = format!("{name} may still act without asking. This closes it; its conversation stays, and opening it again resumes it in your own mode.");
+                self.ask(&format!("Stop {name}?"), &detail, "Stop agent", "conversation.close", json!({ "session": session, "agent": agent }), window, cx)
+            }
         }
+    }
+
+    /// A person's pick in the Commands list. Skip all permissions asks first, every time: it lets the agent act with no approval, also on what
+    /// Editors send. The other levels only narrow what runs unasked, so they go at once.
+    pub(super) fn pick_share_level(&mut self, share: &str, view: &Entity<PeopleView>, level: crate::sharing::commands::Level, window: &mut Window, cx: &mut Context<Self>) {
+        if level != crate::sharing::commands::Level::Skip {
+            return self.share_level_call(view.clone(), share, level, window, cx);
+        }
+        let facts = crate::daemon::with_shares(|shares| shares.get(share).map(|found| (crate::programs::name(&found.agent), found.skip_mode.clone())));
+        let Some((agent, skip_mode)) = facts else {
+            view.update(cx, |view, cx| view.level_failed(Some("The share is gone."), cx));
+            return;
+        };
+        let (title, detail) = crate::sharing::commands::skip_question(&agent, skip_mode.as_deref());
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Skip permissions", true, cx));
+        let (share, view) = (share.to_owned(), view.clone());
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
+            this.close_question(window, cx);
+            match event {
+                crate::confirm::ConfirmEvent::Confirm => this.share_level_call(view.clone(), &share, level, window, cx),
+                crate::confirm::ConfirmEvent::Cancel => view.update(cx, |view, cx| view.level_failed(None, cx)),
+            }
+        });
+        self.question = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// `share.level` in the background. A failure puts the daemon's level back in the list and says why on the Commands row.
+    fn share_level_call(&mut self, view: Entity<PeopleView>, share: &str, level: crate::sharing::commands::Level, window: &mut Window, cx: &mut Context<Self>) {
+        let (params, calls) = (json!({ "share": share, "level": level.word() }), self.session_calls.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.lifecycle("share.level", params) }).await;
+            if let Err(e) = result {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.shows_people(&view) {
+                        view.update(cx, |view, cx| view.level_failed(Some(&e.message), cx));
+                    } else {
+                        this.open_error_toast("Couldn't change who answers the agent", &e.message, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// A People pane of this share, for what a call about a guest has to say.

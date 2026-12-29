@@ -250,6 +250,12 @@ pub struct Guest {
     /// Empty from a daemon that does not say.
     #[serde(default)]
     pub editor_effect: String,
+    /// Whether this guest answers the agent's questions and command approvals now: an Editor a person made, at a level that lets Editors answer.
+    #[serde(default)]
+    pub answers: bool,
+    /// How the host took this guest's last answer when it did not reach the agent.
+    #[serde(default)]
+    pub answer_note: Option<String>,
     /// When the host's grace for this guest runs out on this app's monotonic clock.
     #[serde(skip)]
     pub lost_deadline: Option<Instant>,
@@ -403,6 +409,20 @@ pub struct Share {
     /// Whether guests see the tasks of the session. None from an older daemon.
     #[serde(default)]
     pub tasks: Option<bool>,
+    /// Who answers the agent. None from an older daemon, and for an agent that never asks.
+    #[serde(default)]
+    pub level: Option<super::commands::Level>,
+    /// The levels the host may pick: Skip only for an agent with a mode that never asks.
+    #[serde(default)]
+    pub levels: Vec<super::commands::Level>,
+    /// The agent's own name for its mode that never asks (`Bypass permissions`).
+    #[serde(default)]
+    pub skip_mode: Option<String>,
+    #[serde(default)]
+    pub skip_state: Option<super::commands::SkipState>,
+    /// The daemon's line about the level, in words for people.
+    #[serde(default)]
+    pub level_note: Option<String>,
 }
 
 /// When an Editor's messages go straight to the agent, as the host's daemon says: while the agent asks before it changes anything, and in
@@ -1181,6 +1201,8 @@ mod tests {
             typing: false,
             approval_on: None,
             editor_effect: String::new(),
+            answers: false,
+            answer_note: None,
             lost_deadline: None,
         };
         assert_eq!(guest("Alex Kim").initials(), "AK");
@@ -1203,6 +1225,8 @@ mod tests {
             typing: false,
             approval_on: None,
             editor_effect: String::new(),
+            answers: false,
+            answer_note: None,
             lost_deadline: None,
             words: vec!["le\u{200d}mon".into(), "\u{202e}orbit".into(), "\u{200b}".into()],
         };

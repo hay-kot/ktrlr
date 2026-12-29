@@ -138,6 +138,12 @@ pub struct JoinedView {
     /// When this app first saw this note.
     #[serde(skip)]
     pub role_note_seen: Option<Instant>,
+    /// Who answers the host's agent. Absent from an older host, and for an agent that never asks.
+    #[serde(default)]
+    pub level: Option<super::commands::Level>,
+    /// Why the host did not take this guest's last answer, in the host's words.
+    #[serde(default)]
+    pub answer_note: Option<String>,
 }
 
 impl JoinedView {
@@ -154,6 +160,11 @@ impl JoinedView {
     /// Whether the guest may ask the host's agent to stop. Only the list says so.
     pub fn can_stop(&self) -> bool {
         self.can.iter().any(|can| can == "stop")
+    }
+
+    /// Whether the guest may answer the host's agent. Only the list says so.
+    pub fn can_answer(&self) -> bool {
+        self.can.iter().any(|can| can == "answer")
     }
 
     /// Whether the guest's typing reaches the host. Only the list says so: no older host is assumed to take it.

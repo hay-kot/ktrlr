@@ -2643,7 +2643,9 @@ impl AppWindow {
                     }
                     crate::conversation_view::ConversationViewEvent::ToggleChat { share } => this.toggle_chat(share, &at, window, cx),
                     crate::conversation_view::ConversationViewEvent::Typing { share, on } => this.typing_call("share.typing", json!({ "share": share, "on": on }), cx),
-                    crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. } | crate::conversation_view::ConversationViewEvent::EditProposal { .. } => {}
+                    crate::conversation_view::ConversationViewEvent::WithdrawProposal { .. }
+                    | crate::conversation_view::ConversationViewEvent::EditProposal { .. }
+                    | crate::conversation_view::ConversationViewEvent::GuestAnswer { .. } => {}
                     crate::conversation_view::ConversationViewEvent::OpenTurnDiff { target, path } => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         let mut args = json!({ "session": session, "path": path });
@@ -9357,6 +9359,13 @@ impl AppWindow {
                 crate::sharing::guest_view::GuestViewEvent::ToggleChat(joined) => this.toggle_chat(joined, &at, window, cx),
                 crate::sharing::guest_view::GuestViewEvent::Typing { joined, on } => this.typing_call("share.joined_typing", json!({ "joined": joined, "on": on }), cx),
                 crate::sharing::guest_view::GuestViewEvent::Stop { joined } => this.joined_stop_call(joined, window, cx),
+                crate::sharing::guest_view::GuestViewEvent::Answer { joined, ask, allow, answers } => {
+                    let mut params = json!({ "joined": joined, "ask": ask, "allow": allow });
+                    if !answers.is_empty() {
+                        params["answers"] = json!(answers);
+                    }
+                    this.share_call("share.answer", params, window, cx)
+                }
                 crate::sharing::guest_view::GuestViewEvent::Close(_) => {
                     if let Some(space) = this.model.space_of(&at).map(|s| s.id.clone()) {
                         this.run("space.close", json!({ "id": space, "confirmed": true }), window, cx);
@@ -9427,6 +9436,7 @@ impl AppWindow {
             "share.uninvite" => "Couldn't turn the invite off",
             "share.parts" => "Couldn't change what guests see",
             "share.settings" => "Couldn't turn sharing on",
+            "share.answer" => "Couldn't send your answer",
             _ => "Couldn't stop sharing",
         };
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
@@ -9480,10 +9490,11 @@ impl AppWindow {
             shares.get(share).map(|found| {
                 let waits_now =
                     found.guest(guest).and_then(|g| g.approval_line()).or_else(|| found.guests.iter().filter(|g| g.role == crate::sharing::state::Role::Editor).find_map(|g| g.approval_line()));
-                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now, found.editors.clone())
+                let answers = found.level.is_some_and(|level| level.editors_answer());
+                (found.guest(guest).map_or_else(String::new, |g| g.shown_name()), found.guest(guest).map_or_else(String::new, |g| g.editor_effect_line()), waits_now, found.editors.clone(), answers)
             })
         });
-        let Some((name, effect, waits_now, editors)) = facts else {
+        let Some((name, effect, waits_now, editors, answers)) = facts else {
             // Without the share there is no warning to show, and an Editor is never made without one.
             if let Some(view) = view {
                 view.update(cx, |view, cx| view.forget_pick(guest, cx));
@@ -9503,6 +9514,7 @@ impl AppWindow {
                 (title, detail, false)
             }
         };
+        let detail = if answers { format!("{detail} At this share's level, {name} also answers the agent's questions and command approvals.") } else { detail };
         let dialog = cx.new(|cx| crate::confirm::Confirm::new(title, detail, "Make Editor", false, cx));
         let share = share.to_owned();
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
@@ -21799,6 +21811,50 @@ mod tests {
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.role".to_owned(), json!({ "share": "box/sh-9", "guest": 1, "role": "editor" }))));
+    }
+
+    #[test]
+    fn skip_all_permissions_asks_every_time_and_cancel_runs_nothing_while_the_other_levels_run_at_once() {
+        in_own_process("share_level_pick");
+    }
+
+    #[gpui::test]
+    fn share_level_pick(cx: &mut gpui::TestAppContext) {
+        use crate::sharing::commands::Level;
+        use serde_json::json;
+        if !running_alone("share_level_pick") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        crate::daemon::apply_share_for_test(json!({ "id": "sh-7", "machine": "box", "session": "box/s-1", "agent": "claude", "state": "live", "guests": [],
+            "level": "editors", "levels": ["only_me", "editors", "skip"], "skip_mode": "Bypass permissions" }));
+        let people = view.update_in(cx, |_, window, cx| cx.new(|cx| crate::sharing::people::PeopleView::new("box/sh-7".to_owned(), window, cx)));
+        let calls = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().iter().filter(|(op, _)| op == "share.level").cloned().collect::<Vec<_>>();
+        let pick = |level: Level, cx: &mut gpui::VisualTestContext| {
+            let people = people.clone();
+            view.update_in(cx, |this, window, cx| this.pick_share_level("box/sh-7", &people, level, window, cx));
+            cx.run_until_parked();
+        };
+
+        pick(Level::OnlyMe, cx);
+        assert_eq!(calls(&fake), [("share.level".to_owned(), json!({ "share": "box/sh-7", "level": "only_me" }))], "a narrower level runs at once");
+        assert!(view.update(cx, |this, _| this.question.is_none()));
+
+        for answer in [crate::confirm::ConfirmEvent::Cancel, crate::confirm::ConfirmEvent::Confirm] {
+            pick(Level::Skip, cx);
+            let question = view.update(cx, |this, _| this.question.as_ref().expect("Skip asks each time").0.clone());
+            let (title, danger, detail) = question.read_with(cx, |q, _| (q.title().to_owned(), q.is_danger(), q.detail().to_owned()));
+            assert_eq!((title.as_str(), danger), ("Skip all permissions?", true));
+            assert!(detail.contains("Bypass permissions") && detail.contains("Editors"), "{detail}");
+            assert_eq!(calls(&fake).len(), 1, "asking changes nothing");
+            question.update(cx, |_, cx| cx.emit(answer));
+            cx.run_until_parked();
+        }
+        assert_eq!(calls(&fake).len(), 2, "Cancel changed nothing, the yes set the level once");
+        assert_eq!(calls(&fake).last().cloned(), Some(("share.level".to_owned(), json!({ "share": "box/sh-7", "level": "skip" }))));
     }
 
     #[test]

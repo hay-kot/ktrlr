@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::commands::Level;
 use super::dialog::{countdown, invite_left_words};
-use super::state::{Guest, GuestState, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
+use super::state::{DeciderKind, Guest, GuestState, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
 use super::{JoinedView, Shares};
 use crate::conversation_view::space;
 use crate::daemon;
@@ -65,6 +66,13 @@ pub enum PeopleEvent {
     Extend,
     /// The window asks before it runs `share.stop`.
     Stop,
+    /// A pick in the Commands list. The window asks before Skip all permissions, each time.
+    SetLevel(Level),
+    /// Stop on the Commands row while the agent may still run in its mode that never asks: the window asks, then closes the agent.
+    StopAgent {
+        session: String,
+        agent: String,
+    },
     Leave,
 }
 
@@ -82,6 +90,12 @@ pub struct PeopleView {
     now: Instant,
     /// The role list of each guest who has one, by guest.
     selects: HashMap<u8, (Entity<Select>, Subscription)>,
+    /// The Commands list of a hosted share whose agent asks.
+    level_select: Option<(Entity<Select>, Subscription)>,
+    /// A level picked here that the daemon has not confirmed yet.
+    level_pick: Option<Level>,
+    /// Why the last level change failed, until the next pick.
+    level_error: Option<String>,
     /// Roles picked here that the daemon has not confirmed yet: the list shows the pick until the news agrees or the call fails.
     picks: HashMap<u8, Role>,
     /// Why the last role change of a guest failed, until the next pick.
@@ -105,7 +119,7 @@ impl PeopleView {
         // The select's keys come before the actions its search field binds.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let taken = weak.update(cx, |this, cx| {
-                let selects: Vec<Entity<Select>> = this.selects.values().map(|(select, _)| select.clone()).collect();
+                let selects: Vec<Entity<Select>> = this.selects.values().chain(&this.level_select).map(|(select, _)| select.clone()).collect();
                 selects.iter().any(|select| select.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx)))
             });
             if taken.unwrap_or(false) {
@@ -127,6 +141,9 @@ impl PeopleView {
             share,
             now: Instant::now(),
             selects: HashMap::new(),
+            level_select: None,
+            level_pick: None,
+            level_error: None,
             picks: HashMap::new(),
             errors: HashMap::new(),
             answering: BTreeSet::new(),
@@ -232,6 +249,74 @@ impl PeopleView {
         cx.notify();
     }
 
+    /// The person took the Skip pick back, or `share.level` failed (`why`): the list shows the daemon's level again.
+    pub fn level_failed(&mut self, why: Option<&str>, cx: &mut Context<Self>) {
+        self.level_pick = None;
+        self.level_error = why.map(str::to_owned);
+        cx.notify();
+    }
+
+    /// The Commands list, kept in step with the daemon's level, except while a pick waits for its answer.
+    fn level_list(&mut self, share: &Share, level: Level, window: &mut Window, cx: &mut Context<Self>) -> Entity<Select> {
+        let items: Vec<SelectItem> = share.levels.iter().map(|l| SelectItem::new(l.word(), l.label()).detail(l.detail(share.skip_mode.as_deref()))).collect();
+        let select = match &self.level_select {
+            Some((select, _)) => select.clone(),
+            None => {
+                let select = cx.new(|cx| {
+                    let mut select = Select::new("share-people-level", window, cx);
+                    select.set_compact(true);
+                    select.wrap_details(z(ROLE_LIST));
+                    select
+                });
+                let picked = cx.subscribe(&select, |this, _, SelectEvent::Change(item), cx| {
+                    if let Some(level) = Level::from_word(&item.value) {
+                        this.level_error = None;
+                        this.level_pick = Some(level);
+                        cx.emit(PeopleEvent::SetLevel(level));
+                        cx.notify();
+                    }
+                });
+                self.level_select = Some((select.clone(), picked));
+                select
+            }
+        };
+        select.update(cx, |select, cx| select.set_items(items, cx));
+        if self.level_pick == Some(level) {
+            self.level_pick = None;
+        }
+        let wanted = self.level_pick.unwrap_or(level);
+        if select.read(cx).selected().and_then(|item| Level::from_word(&item.value)) != Some(wanted) {
+            select.update(cx, |select, cx| select.set_selected(Some(SelectItem::new(wanted.word(), wanted.label())), cx));
+        }
+        select
+    }
+
+    /// Who answers the agent. An agent that never asks has a line and no list; an older daemon's share has no row.
+    fn commands_row(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(level) = share.level else {
+            let note = share.level_note.clone()?;
+            return Some(row("share-people-commands".to_owned(), tile(Icon::Shield), words("Commands", note), Vec::new()));
+        };
+        let select = self.level_list(share, level, window, cx);
+        let owes = share.skip_state.is_some_and(|state| state.owes_restore());
+        let (note, tone) = match (&self.level_error, &share.level_note) {
+            (Some(error), _) => (Some(error.clone()), ui::danger()),
+            (None, Some(note)) => (Some(note.clone()), if owes || level == Level::Skip { c("warning") } else { c("dim") }),
+            (None, None) => (None, c("dim")),
+        };
+        let words = words("Commands", self.level_pick.unwrap_or(level).detail(share.skip_mode.as_deref())).when_some(note, |d, note| d.child(line("share-people-level-note".to_owned(), note, tone)));
+        let (session, agent) = (share.session.clone(), share.agent.clone());
+        let stop = owes.then(|| {
+            Button::new("share-people-stop-agent", "Stop agent", ButtonKind::Secondary)
+                .compact()
+                .danger_ink()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::StopAgent { session: session.clone(), agent: agent.clone() })))
+                .into_any_element()
+        });
+        let icon = if level == Level::Skip || owes { Icon::ShieldOff } else { Icon::Shield };
+        Some(row("share-people-commands".to_owned(), tile(icon), words, stop.into_iter().chain([div().flex_none().w(z(ROLE_LIST)).child(select).into_any_element()]).collect()))
+    }
+
     /// Drops a pick the person took back, so the list shows the daemon's role again.
     pub fn forget_pick(&mut self, guest: u8, cx: &mut Context<Self>) {
         self.picks.remove(&guest);
@@ -299,6 +384,7 @@ impl PeopleView {
             (guest.role.detail().to_owned(), vec![div().flex_none().w(z(ROLE_CONTROL)).child(select).into_any_element(), remove.into_any_element()])
         };
         let words = words(guest.shown_name(), about)
+            .when_some(answer_words(share, guest), |d, words| d.child(line(format!("share-people-answers-{id}"), words, c("dim"))))
             .child(line(format!("share-people-status-{id}"), status, if failed { ui::danger() } else { c("dim") }))
             .when(guest.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE));
         let avatar = guest_avatar(guest.initials(), Some(id), ("share-people-guest", usize::from(id))).when(guest.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE));
@@ -364,6 +450,7 @@ impl PeopleView {
         if share.documents.is_some() || share.tasks.is_some() {
             rows.push(self.also_see_row(share, cx));
         }
+        rows.extend(self.commands_row(share, window, cx));
         let ends = share.ends_in(self.now).map(ends_in_words);
         let extend = ends.is_some().then(|| {
             Button::new("share-people-extend", "+1 hour", ButtonKind::Secondary)
@@ -425,6 +512,23 @@ fn hosted(shares: &Shares, id: &str) -> Option<Share> {
 }
 
 /// A guest who is in or lost has a role the host can change; one who asks joins with the role of the invite and gets no list.
+/// What an Editor's row says about answering the agent: only an Editor a person made answers, so one an agent or an unchecked caller made
+/// says why it does not.
+fn answer_words(share: &Share, guest: &Guest) -> Option<String> {
+    let level = share.level?;
+    if guest.role != Role::Editor || guest.state.is_gone() {
+        return None;
+    }
+    if guest.answers {
+        return Some("Answers the agent's questions and command approvals".to_owned());
+    }
+    if !level.editors_answer() {
+        return Some("Answers nothing at Only me".to_owned());
+    }
+    let made_by_person = guest.role_by.as_ref().is_none_or(|by| by.kind == DeciderKind::Person);
+    (!made_by_person).then(|| "Answers nothing: a person did not make this Editor. Pick Editor again to let them answer".to_owned())
+}
+
 fn has_role_list(state: GuestState) -> bool {
     matches!(state, GuestState::Allowed | GuestState::Lost)
 }
@@ -606,7 +710,8 @@ mod tests {
     use super::{ANSWER_WAIT, PeopleEvent, PeopleView, also_see_words, invite_words, own_role_words, status_words};
     use crate::daemon;
     use crate::sharing::JoinedView;
-    use crate::sharing::state::{Guest, Invite, Role};
+    use crate::sharing::commands::Level;
+    use crate::sharing::state::{Guest, Invite, Role, Share};
 
     struct Host {
         view: Entity<PeopleView>,
@@ -670,6 +775,78 @@ mod tests {
 
     fn role_shown(host: &Entity<Host>, cx: &mut VisualTestContext, guest: u8) -> Option<String> {
         cx.read(|cx| host.read(cx).view.read(cx).selects.get(&guest).and_then(|(select, _)| select.read(cx).selected().map(|item| item.label.to_string())))
+    }
+
+    fn with_levels(id: &str, level: &str, extra: Value) -> Value {
+        let mut raw = hosted(id, json!([guest(1, "allowed")]));
+        raw.as_object_mut().unwrap().extend(json!({ "level": level, "levels": ["only_me", "editors", "skip"], "skip_mode": "Bypass permissions" }).as_object().unwrap().clone());
+        raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        raw
+    }
+
+    #[gpui::test]
+    fn the_commands_list_picks_a_level_and_a_failure_puts_the_daemons_back(cx: &mut TestAppContext) {
+        daemon::apply_share_for_test(with_levels("sh-level", "editors", json!({})));
+        let (host, cx) = open(cx, "local/sh-level");
+        let view = cx.read(|cx| host.read(cx).view.clone());
+        let shown = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).level_select.as_ref().and_then(|(select, _)| select.read(cx).selected().map(|item| item.label.to_string())));
+        assert_eq!(shown(cx).as_deref(), Some("Me and Editors"));
+        click(cx, "share-people-level");
+        click(cx, "share-people-level-label-2");
+        assert_eq!(asked(&host, cx), [PeopleEvent::SetLevel(Level::Skip)], "Skip goes to the window, which asks first");
+        assert_eq!(shown(cx).as_deref(), Some("Skip all permissions"), "the pick shows while the window asks");
+        view.update(cx, |view, cx| view.level_failed(None, cx));
+        draw(cx);
+        assert_eq!(shown(cx).as_deref(), Some("Me and Editors"), "a cancel puts the daemon's level back");
+        click(cx, "share-people-level");
+        click(cx, "share-people-level-label-0");
+        assert_eq!(asked(&host, cx), [PeopleEvent::SetLevel(Level::OnlyMe)]);
+        view.update(cx, |view, cx| view.level_failed(Some("the share has ended"), cx));
+        draw(cx);
+        assert!(drawn(cx, "share-people-level-note"), "a failure says why on the row");
+    }
+
+    #[gpui::test]
+    fn an_agent_still_in_its_skip_mode_shows_the_note_and_stop_and_a_pi_share_has_a_line_and_no_list(cx: &mut TestAppContext) {
+        daemon::apply_share_for_test(with_levels("sh-stuck", "editors", json!({ "skip_state": "stuck", "level_note": "claude is still in Bypass permissions" })));
+        let (host, cx) = open(cx, "local/sh-stuck");
+        assert!(drawn(cx, "share-people-level-note"));
+        click(cx, "share-people-stop-agent");
+        assert_eq!(asked(&host, cx), [PeopleEvent::StopAgent { session: "s-1".into(), agent: "claude".into() }]);
+        news(&host, cx, with_levels("sh-stuck", "editors", json!({})));
+        assert!(!drawn(cx, "share-people-stop-agent"), "no Stop once the agent is back in its own mode");
+
+        let mut pi = hosted("sh-pi", json!([guest(1, "allowed")]));
+        pi["agent"] = json!("pi");
+        pi["level_note"] = json!("pi never asks before it acts, so there is nothing to answer");
+        daemon::apply_share_for_test(pi);
+        let (_, cx) = open(cx, "local/sh-pi");
+        assert!(drawn(cx, "share-people-commands") && !drawn(cx, "share-people-level"));
+    }
+
+    #[gpui::test]
+    fn an_editor_row_says_whether_it_answers_the_agent(cx: &mut TestAppContext) {
+        let editor = |answers: bool, by: &str| json!({ "id": 1, "name": "Alex", "state": "allowed", "role": "editor", "answers": answers, "role_by": { "kind": by, "name": "x" } });
+        let share = |level: &str, guest: Value| {
+            let mut raw = with_levels("sh-answers", level, json!({}));
+            raw["guests"] = json!([guest]);
+            raw
+        };
+        let line = |share: &Share, guest: &Guest| super::answer_words(share, guest);
+        let read = |raw: Value| -> (Share, Guest) {
+            let share: Share = serde_json::from_value(raw).unwrap();
+            let guest = share.guests[0].clone();
+            (share, guest)
+        };
+        let (s, g) = read(share("editors", editor(true, "person")));
+        assert_eq!(line(&s, &g).as_deref(), Some("Answers the agent's questions and command approvals"));
+        let (s, g) = read(share("editors", editor(false, "agent")));
+        assert!(line(&s, &g).is_some_and(|words| words.contains("a person did not make")));
+        let (s, g) = read(share("only_me", editor(false, "person")));
+        assert_eq!(line(&s, &g).as_deref(), Some("Answers nothing at Only me"));
+        daemon::apply_share_for_test(share("editors", editor(true, "person")));
+        let (_, cx) = open(cx, "local/sh-answers");
+        assert!(drawn(cx, "share-people-answers-1"));
     }
 
     #[gpui::test]

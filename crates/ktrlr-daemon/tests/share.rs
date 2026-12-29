@@ -1979,6 +1979,19 @@ fn a_compaction_does_not_end_the_share() {
     assert_ne!(seen["state"], "ended", "the guest reads on after the compaction: {seen}");
 }
 
+#[test]
+fn a_pi_share_has_no_level_and_says_pi_never_asks() {
+    let host = Host::start();
+    let mut hconn = host.conn();
+    executable(&host.paths.config_home.join("bin/pi"), STUB_COMPACTING_PI);
+    let shared = in_conversation_view(&host, &mut hconn, "pi");
+    let made = hconn.call("share.create", json!({"session": shared})).unwrap();
+    assert!(made.get("level").is_none() && made.get("levels").is_none(), "{made}");
+    assert!(made["level_note"].as_str().is_some_and(|note| note.contains("never asks")), "the People pane says why there is no list: {made}");
+    let refused = hconn.call("share.level", json!({"share": made["id"], "level": "skip"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+}
+
 /// A stub whose conversation outgrows one wire frame: six long answers and a tool that answers with megabytes.
 const STUB_BIG: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'

@@ -540,7 +540,7 @@ impl Hosted {
             levels: self.levels(),
             skip_mode: self.skip_mode_label(),
             skip_state: self.commands.skip_state,
-            level_note: self.commands.level_note.clone(),
+            level_note: self.commands.level_note.clone().or_else(|| (!self.has_level()).then(|| format!("{} never asks before it acts, so there is nothing to answer", self.program))),
         }
     }
 
